@@ -1,0 +1,22 @@
+{
+  "peers": [
+    {
+      "name": "dev",
+      "repo": "/absolute/path/to/repo-a",
+      "harness": "agy",
+      "role": "Backend and API development on Antigravity."
+    },
+    {
+      "name": "ops",
+      "repo": "/absolute/path/to/repo-b",
+      "harness": "claude",
+      "role": "Infrastructure and deployment on Claude."
+    },
+    {
+      "name": "qa",
+      "repo": "/absolute/path/to/repo-a",
+      "harness": "codex",
+      "role": "Verification and test automation on Codex."
+    }
+  ]
+}

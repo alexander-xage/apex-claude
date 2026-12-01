@@ -279,6 +279,15 @@ flowchart LR
 
 In Claude Code, `ListAgents` finds peers and `SendMessage` reaches them.
 
+### Antigravity (agy) and cross-harness MCP
+
+For `agy` and cross-harness Multi-Agent Collaboration, `mcp/` provides a local Go Streamable HTTP MCP daemon
+(`apex-mcp`, default `http://127.0.0.1:7420/mcp`) with five peer tools: `peer_register`, `peer_list`, `peer_send`,
+`peer_read` and `peer_unregister`. Live interactive sessions across `agy`, Claude Code and Codex exchange messages
+through the shared thread store, while `sdk`-mode peers run persistent multi-turn sessions through each vendor's
+official Agent SDK (`google-antigravity`, `claude-agent-sdk` and `@openai/codex-sdk`) so cross-harness calls stay
+within Terms of Service. See [mcp/README.md](../../mcp/README.md).
+
 ## Legacy layout
 
 A repo set up before `.apex/` keeps everything under `.claude/` (legacy): `.claude/skills/<agent>/SKILL.md`,

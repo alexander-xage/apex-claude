@@ -72,3 +72,19 @@ Peers talk through the harness's peer-messaging primitive: one call finds runnin
 ### Claude Code harness
 
 `ListAgents` finds running peers and `SendMessage` reaches them.
+
+### Antigravity (agy) and cross-harness MCP
+
+When connected to the `apex-mcp` peer server (Streamable HTTP, e.g. `http://127.0.0.1:7420/mcp`), Collaboration Agents
+across `agy`, Claude Code and Codex share one peer registry and message bus:
+
+- At Startup, call `peer_register` with your `name`, `repo` (`apex where`'s `root`), `harness` (`agy`, `claude` or
+  `codex`) and one-line `role`, then check `peer_read` for unread peer messages.
+- `peer_list` finds running live peers and SDK-backed peers.
+- `peer_send` sends a message to a peer by name or `<repo>:<agent>` id. Live peers receive it in their mailbox;
+  SDK-backed peers run through their official Agent SDK (`google-antigravity`, `claude-agent-sdk` or
+  `@openai/codex-sdk`) and return their reply directly.
+- `peer_read` reads unread or recent messages in your mailbox or a thread.
+- `agy_protocol` returns the Antigravity subagent protocol (`carbon` fast/search, `neon` implementation, `argon` deep
+  reasoning; no orchestrators; `medium` effort by default); `agy_subagent` launches one stateless Antigravity subagent.
+- At Sign off, call `peer_unregister` with your agent id.

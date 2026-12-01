@@ -19,6 +19,7 @@ Usage: scripts/install.sh [options]
   --config-dir DIR        Claude config root (default $CLAUDE_CONFIG_DIR or ~/.claude)
   --with-output-style[=no|yes]   install (or remove) the Apex output style
   --with-claude-mods[=no|yes]    install (or remove) the token-spend and usage-footer mods
+  --with-mcp[=no|yes]            install (or remove) apex-mcp, its SDK drivers, and Python SDK venv
   --check-ponytail        require the ponytail plugin
   --custom, --interactive ask for each choice
   --yes, --non-interactive  never ask
@@ -33,7 +34,7 @@ EOF
 }
 usage_err() { echo "error: $*" >&2; echo "run scripts/install.sh --help" >&2; exit 64; }
 
-WORKFLOW= HARNESS= SKILLS_DIR= PREFIX= CONFIG_DIR= STYLE= MODS= BIN=
+WORKFLOW= HARNESS= SKILLS_DIR= PREFIX= CONFIG_DIR= STYLE= MODS= MCP= BIN=
 PONYTAIL=0 CHECK=0 MODE= # MODE: ask, yes, or empty (ask only on a terminal)
 while [ $# -gt 0 ]; do
   case $1 in
@@ -53,7 +54,9 @@ while [ $# -gt 0 ]; do
     --with-output-style=no) STYLE=no ;;
     --with-claude-mods | --with-claude-mods=yes) MODS=yes ;;
     --with-claude-mods=no) MODS=no ;;
-    --with-output-style=* | --with-claude-mods=*) usage_err "$1: use =yes or =no" ;;
+    --with-mcp | --with-mcp=yes) MCP=yes ;;
+    --with-mcp=no) MCP=no ;;
+    --with-output-style=* | --with-claude-mods=* | --with-mcp=*) usage_err "$1: use =yes or =no" ;;
     --check-ponytail) PONYTAIL=1 ;;
     --custom | --interactive) [ "$MODE" = yes ] || MODE=ask ;; # --yes wins, as in install.ps1
     --yes | --non-interactive) MODE=yes ;;
@@ -153,6 +156,8 @@ TARGETS=$(targets)
 SKILLS=$(workflow_skills "$WORKFLOW")
 STYLE_FILE=$(style_file)
 BIN_DEST=$PREFIX/apex$EXE
+MCP_DEST=$PREFIX/apex-mcp$EXE
+MCP_VENV=${XDG_CONFIG_HOME:-$HOME/.config}/apex/mcp/venv
 
 if [ "$PROMPT" = 1 ]; then
   echo "Will install:"
@@ -164,6 +169,7 @@ EOF
   echo "  apex:     $BIN_DEST"
   [ -z "$STYLE" ] || echo "  output style: $STYLE"
   [ -z "$MODS" ] || echo "  claude mods:  $MODS"
+  [ -z "$MCP" ] || echo "  apex-mcp:     $MCP ($MCP_DEST, venv $MCP_VENV)"
   ask "Proceed? [Y/n] "
   case $REPLY in n | N | no | NO | No) echo "aborted; nothing written"; exit 1 ;; esac
 fi
@@ -171,6 +177,8 @@ fi
 # ---- preflight: every check, zero writes ----
 
 if [ -z "$BIN" ] && ! command -v go >/dev/null 2>&1; then die 2 "go is not on PATH, so apex cannot be built; install Go or pass --bin FILE"; fi
+if [ "$MCP" = yes ] && ! command -v go >/dev/null 2>&1; then die 2 "go is not on PATH; --with-mcp needs Go to build apex-mcp"; fi
+if [ "$MCP" = yes ] && ! command -v python3 >/dev/null 2>&1; then die 2 "python3 is not on PATH; --with-mcp needs python3 for the Agent SDK venv"; fi
 if [ "$MODS" = yes ] && ! command -v claude >/dev/null 2>&1; then die 2 "claude is not on PATH; --with-claude-mods needs the claude CLI"; fi
 [ -z "$BIN" ] || [ -f "$BIN" ] || usage_err "--bin $BIN is not a file"
 if [ "$PONYTAIL" = 1 ] && ! plugin_installed ponytail@ponytail; then
@@ -237,6 +245,22 @@ if [ "$MODS" = yes ]; then
   claude plugin marketplace add "$REPO/mods" || die 1 "claude plugin marketplace add failed"
   for m in $APEX_MODS; do claude plugin install "$m@apex" || die 1 "claude plugin install $m@apex failed"; done
 elif [ "$MODS" = no ]; then remove_mods; fi
+
+# Multi-Agent Collaboration cross-harness MCP daemon + official Agent SDK venv.
+if [ "$MCP" = yes ]; then
+  (cd "$REPO" && go build -trimpath -o "bin/apex-mcp$EXE" ./mcp/cmd/apex-mcp) || die 1 "go build apex-mcp failed"
+  rm -f "$MCP_DEST"
+  cp "$REPO/bin/apex-mcp$EXE" "$MCP_DEST" || die 1 "cannot copy apex-mcp to $MCP_DEST"
+  chmod +x "$MCP_DEST" 2>/dev/null
+  rm -rf "$PREFIX/drivers" && cp -R "$REPO/mcp/drivers" "$PREFIX/drivers" || die 1 "cannot copy MCP drivers to $PREFIX/drivers"
+  mkdir -p "$(dirname "$MCP_VENV")" || die 1 "cannot create $(dirname "$MCP_VENV")"
+  [ -x "$MCP_VENV/bin/python" ] || python3 -m venv "$MCP_VENV" || die 1 "cannot create Python venv at $MCP_VENV"
+  "$MCP_VENV/bin/pip" install --upgrade pip >/dev/null || warn "pip upgrade in $MCP_VENV failed"
+  "$MCP_VENV/bin/pip" install google-antigravity claude-agent-sdk || die 1 "pip install google-antigravity claude-agent-sdk failed"
+elif [ "$MCP" = no ]; then
+  rm -f "$MCP_DEST"
+  rm -rf "$PREFIX/drivers"
+fi
 
 # Manifest: written to a temp file and renamed, so it is never half written.
 mkdir -p "$(dirname "$MANIFEST")" || die 1 "cannot create $(dirname "$MANIFEST")"
