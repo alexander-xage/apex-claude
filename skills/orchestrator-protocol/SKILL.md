@@ -26,8 +26,11 @@ Load `state-protocol`, `git-discipline` and `reply-style`. Replies follow `reply
 
 ## Pick and approach
 
-Take the item the operator names, else the handoff's Next. New work is filed first with `apex add`. The ledger holds
-`concurrent`, so several items may be in progress; keep each one's Log current.
+Take the item the operator names, else the handoff's Next, else the next actionable open item in `apex list`. New work
+is filed first with `apex add`. The ledger holds `concurrent`, so several items may be in progress; keep each one's Log
+current. Keep pulling and dispatching actionable items until the ledger is dry, a blocker hits, or a gated action needs
+the operator's approval—do not pause between items to ask permission to do work (see `state-protocol` Autonomy and
+boundaries).
 
 Fill `## Approach`:
 
@@ -143,7 +146,8 @@ retry `apex worker merge <wid>`.
   in place. Pass `--purge` to `apex worker remove` only when the operator wants the external worktree and branch
   deleted as well.
 - When every worker of an item is merged or dropped and the Goal is met: write `## Outcome`, `apex close <id> "done:
-  <one line>" --agent <agent>`, run the `git-discipline` commit check, then rewrite the handoff.
+  <one line>" --agent <agent>`, run the `git-discipline` commit check, rewrite the handoff, and continue to the next
+  actionable open item in the ledger.
 
 ## Peers
 

@@ -25,6 +25,9 @@ The previous Apex lives in `example/` as a reference only.
 - The protocol skills install as user skills, so they keep bare names (`/apex-init`).
 - Replies follow the `reply-style` skill: answer first, terse, ledger items cited by id, a completion claim backed by
   the command that proved it.
+- Local work is granted by default: reading, research, code edits, local verification, worker dispatch and ledger
+  upkeep need no operator approval. Operator permission is for gated actions (external, irreversible, or git-policy
+  rules), never for doing work. Agents work continuously through open ledger items until none remain actionable.
 - Git is governed by a git-discipline skill with per-repo conventions; push and PR happen only on the operator's word.
 
 ## Resolving paths
@@ -73,8 +76,11 @@ checkout; a worktree reads it through `<root>`.
 | `RULES.md` | what the operator has decided the role may do | the role, only from the operator's words |
 | `skills/<topic>.md` | reminders on how to do the work: traps, good-to-knows, do's and don'ts, one topic per file | the role |
 
-A rule starts with `Allowed:` and grants one specific action: what, on what, when. It carries no date and no history,
-and holds no prohibition or trap; those go in a reminder skill. What no rule allows needs the operator's approval.
+A rule starts with `Allowed:` and grants one specific gated action: what, on what, when. It carries no date and no
+history, and holds no prohibition or trap; those go in a reminder skill. Local work that stays on the machine and
+changes no external or shared state (research, code edits, local builds and tests, worker dispatch, ledger upkeep) is
+granted by default; only gated actions (leaving the machine, external or irreversible changes, and git actions
+restricted by `git-discipline`) need a rule or the operator's approval.
 
 A reminder skill never overrides the role's skill or the protocol. It is plain markdown read with a file read, never
 discovered or invoked by a harness.

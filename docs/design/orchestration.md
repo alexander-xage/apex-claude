@@ -23,6 +23,10 @@ peer-to-peer workflow, Multi-Agent Collaboration, is in [agents.md](agents.md) P
   worktrees and skill metadata. Everything else is a skill the model reads.
 - **Merge-back only on request or policy.** A worker's branch merges into its base only when the operator asks, or,
   after verification, when `<state>/git.md` says `Worker merge: after verification` or a `RULES.md` line allows it.
+- **Proactive execution within local boundaries.** Local code work, research, verification, worker dispatch and ledger
+  upkeep are granted by default. The Orchestrator asks the operator for permission only on gated rules (external,
+  irreversible, or git-policy actions) or ambiguous tradeoffs, never for permission to do work, and keeps pulling open
+  ledger items until none remain actionable.
 
 ## Roles
 

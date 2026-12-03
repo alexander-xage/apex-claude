@@ -1,6 +1,6 @@
 ---
 name: state-protocol
-description: The state rules every stateful Apex role shares, the Orchestrator and Collaboration Agents alike. Covers resolving paths with apex where, the apex ledger verbs and exit codes, the per-ticket and concurrent markers, item bodies and close reasons, the handoff format and freshness check, and upkeep of private notes, rules, reminder skills and the shared LIVE.md. Loaded by orchestrator-protocol and agent-protocol; use whenever a stateful role starts a session, works a ledger item or writes its handoff.
+description: The state rules every stateful Apex role shares, the Orchestrator and Collaboration Agents alike. Covers resolving paths with apex where, the apex ledger verbs and exit codes, the per-ticket and concurrent markers, autonomy and local boundaries, item bodies and close reasons, the handoff format and freshness check, and upkeep of private notes, rules, reminder skills and the shared LIVE.md. Loaded by orchestrator-protocol and agent-protocol; use whenever a stateful role starts a session, works a ledger item or writes its handoff.
 metadata:
   kind: protocol
 ---
@@ -86,6 +86,23 @@ on the operator's word.
    (`git diff --stat <head> HEAD`, `git status`) before trusting it.
 7. Run `apex list --agent <agent>`, with or without a handoff.
 
+## Autonomy and boundaries
+
+Work proactively on tasks within local boundaries. Never ask the operator for permission to do ordinary work.
+
+| Scope | Rule |
+|---|---|
+| Granted by default | Anything that stays on this machine and alters no external or shared state: reading files, researching the codebase or local docs, editing code, running local builds and tests, dispatching and verifying workers, and updating your ledger, handoff and notes |
+| Needs a rule or operator approval | Actions that leave the machine (push, PR, external writes or sends), destructive or irreversible changes, git actions gated by `git-discipline` (`commit` or `worker merge` unless allowed by `<state>/git.md` or `RULES.md`), and ambiguous requirements or tradeoffs |
+
+- **Work the ledger until it is dry.** Code work, research and open ledger items are standing work. When an item closes,
+  move straight to the next actionable open item without stopping to ask whether to continue. Stop only when no
+  actionable items remain, a real blocker requires the operator's input, a gated action needs approval, or the operator
+  signs off.
+- **Ask about rules, not work.** When a task hits a gated action that no `RULES.md` line or `<state>/git.md` entry
+  allows, ask the operator for that decision (or a rule covering that kind of work), not for permission to keep working
+  on unblocked tasks.
+
 ## Item body
 
 The binary owns the frontmatter. You edit only the body sections. Fix a wrong title with `apex retitle`, and a wrong
@@ -155,9 +172,10 @@ contradictions. They hold what outlives one item; per-item progress belongs in t
 
 A fact goes in one file, never both. Move it to `<state>/LIVE.md` once a second role needs it.
 
-**Rules.** Each line starts with `Allowed:` and grants one specific action: what, on what, when. No date, no history,
-no prohibition, no trap; a "don't" goes in a reminder skill. Each rule covers a kind of work, not one item. Add,
-change or delete a rule only when the operator decides it. What no rule allows needs the operator's approval.
+**Rules.** Each line starts with `Allowed:` and grants one specific gated action: what, on what, when. No date, no
+history, no prohibition, no trap; a "don't" goes in a reminder skill. Each rule covers a kind of work, not one item.
+Add, change or delete a rule only when the operator decides it. Only gated actions outside the default local boundary
+need a rule or the operator's approval.
 
 **Reminder skills.** One topic per file, lines starting `Do:`, `Don't:`, `Trap:` or `Good to know:`. An operator limit,
 such as one heavy process at a time, is a reminder, not a rule. A reminder never overrides your skill or this

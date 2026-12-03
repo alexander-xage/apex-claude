@@ -16,8 +16,11 @@ markers, the item body and close prefixes, the handoff format and freshness chec
 
 ## Pick the next item
 
-`apex list --agent <agent>`. Resume the in-progress item if there is one. Otherwise take what the operator names or the
-handoff's Next. New work the operator asks for gets filed first with `apex add` and then worked like any item.
+`apex list --agent <agent>`. Resume the in-progress item if there is one. Otherwise take what the operator names, the
+handoff's Next, or the next actionable open item. New work the operator asks for gets filed first with `apex add` and
+then worked like any item. Keep working through open items until none remain actionable, a real blocker hits, or a
+gated action needs the operator's approval—never pause to ask permission for local work (see `state-protocol` Autonomy
+and boundaries).
 
 ## Work an item
 
@@ -46,7 +49,8 @@ One item at a time, unless your ledger holds `concurrent`. Close the current one
 9. Run the commit check in `git-discipline`, silently. When it passes, commit the item's work: the code plus the
    pending state-directory changes. In a worktree, the code commits in the worktree and the state-directory changes
    commit in `<root>`. When it fails, commit nothing.
-10. Rewrite the handoff after step 9, so `head` covers any commit made there; State names work left uncommitted.
+10. Rewrite the handoff after step 9, so `head` covers any commit made there; State names work left uncommitted. Then
+    return to Pick the next item while actionable open items remain.
 
 ## Collaboration
 
