@@ -28,6 +28,7 @@ to drop it automatically when that process exits. Every live member gets an `agy
 apex channel list [--json]                        # live members: name, pid, start folder
 apex channel send --from agy --to beta "text"     # one member; --to all for everyone; text from stdin if omitted
 apex channel recv --name agy [--wait]             # consume pending messages as a JSON array, oldest first
+apex channel rename --name agy --to agy-orch      # pending messages move with it
 apex channel leave --name agy
 apex channel help
 ```
@@ -45,8 +46,9 @@ target name.
 
 The operator starts sessions with `claude-reg-channel` or `claude-work-channel`; both run `apex channel claude`. Each
 session joins under the name of the folder it started in, such as `my-repo`. A name already taken gets `-2`, and
-`APEX_CHANNEL_NAME` overrides it. Messages reach the session as `<channel source="apex-channel" from="agy" ...>`.
-Run `apex channel list` to get exact names.
+`APEX_CHANNEL_NAME` overrides it. A session can rename itself with its `rename` tool; every member then gets a
+`"<new> is the new name of <old>"` notice from `channel`. Messages reach the session as
+`<channel source="apex-channel" from="agy" ...>`. Run `apex channel list` to get exact names.
 
 ## Rules
 

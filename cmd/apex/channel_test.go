@@ -66,7 +66,20 @@ func TestChannel(t *testing.T) {
 		t.Fatalf("bob got a message meant for agy: %+v", got)
 	}
 
-	b.send("agy", "sess", "hello sess")
+	res = call(`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rename","arguments":{"name":"bob"}}}`)
+	if !strings.Contains(mustJSON(res), "is taken") {
+		t.Fatalf("rename onto a live name: %v", res)
+	}
+	res = call(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"rename","arguments":{"name":"carol"}}}`)
+	if !strings.Contains(mustJSON(res), "you are now carol") {
+		t.Fatalf("rename: %v", res)
+	}
+	if got := b.drain("bob"); len(got) != 1 || got[0].Text != "carol is the new name of sess" {
+		t.Fatalf("bob rename notice: %+v", got)
+	}
+	b.drain("agy")
+
+	b.send("agy", "carol", "hello sess")
 	note := call("")
 	if p := note["params"].(map[string]any); p["content"] != "hello sess" || p["meta"].(map[string]any)["from"] != "agy" {
 		t.Fatalf("notification: %v", note)
@@ -78,8 +91,8 @@ func TestChannel(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range b.members() {
-		if m.Name == "sess" {
-			t.Fatal("sess still registered after its stdin closed")
+		if m.Name == "sess" || m.Name == "carol" {
+			t.Fatal("session still registered after its stdin closed")
 		}
 	}
 }

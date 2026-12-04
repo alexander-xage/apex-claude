@@ -208,7 +208,8 @@ else
   (cd "$REPO" && go build -trimpath -o "bin/apex$EXE" ./cmd/apex) || die 1 "go build failed"
   SRC=$REPO/bin/apex$EXE
 fi
-cp "$SRC" "$BIN_DEST" || die 1 "cannot copy apex to $BIN_DEST"
+# copy then rename: overwriting a binary in place on macOS keeps a stale code signature and the kernel kills it (137)
+cp "$SRC" "$BIN_DEST.tmp" && mv -f "$BIN_DEST.tmp" "$BIN_DEST" || die 1 "cannot copy apex to $BIN_DEST"
 chmod +x "$BIN_DEST" 2>/dev/null
 OLD_BIN=$(mf_get bin)
 if [ -n "$OLD_BIN" ] && [ "$OLD_BIN" != "$BIN_DEST" ] && [ -f "$OLD_BIN" ]; then rm -f "$OLD_BIN"; fi
