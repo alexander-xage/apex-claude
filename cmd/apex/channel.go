@@ -34,7 +34,7 @@ import (
 
 const channelUsage = `usage: apex channel <verb> [args]
   claude [claude args...]                  start interactive Claude Code joined to the channel
-  serve [--name n]                         the stdio MCP channel server Claude Code launches (used by claude)
+  serve [--name n]                         stdio MCP server (idles unless APEX_CHANNEL is set, as by claude)
   list [--json]                            live members
   send --from f --to <name|all> [text]     post a message; text from stdin when omitted
   join --name n [--pid p]                  register a CLI member; it stays live while pid runs (0: until leave)
@@ -271,6 +271,11 @@ func channelCmd(dir string, args []string, stdout io.Writer) error {
 		}
 		return nil
 	}
+	if verb == "serve" {
+		if v := os.Getenv("APEX_CHANNEL"); v == "" || v == "0" {
+			return serveIdle(os.Stdin, stdout)
+		}
+	}
 	b, err := openBus()
 	if err != nil {
 		return err
@@ -352,18 +357,63 @@ func channelCmd(dir string, args []string, stdout io.Writer) error {
 	return usageErr("unknown channel verb %q", verb)
 }
 
-// channelClaude starts Claude Code with this binary loaded as a development channel for that session only; inline
-// --mcp-config keeps it out of every other session.
+func claudeConfigPath() (string, error) {
+	if dir := os.Getenv("CLAUDE_CONFIG_DIR"); dir != "" {
+		return filepath.Join(dir, ".claude.json"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".claude.json"), nil
+}
+
+// ensureChannelMCP registers apex-channel at user scope in Claude's config if missing or pointing elsewhere.
+func ensureChannelMCP(self string) error {
+	wantArgs := []string{"channel", "serve"}
+	cfgPath, err := claudeConfigPath()
+	if err != nil {
+		return err
+	}
+	present := false
+	if data, err := os.ReadFile(cfgPath); err == nil {
+		var cfg struct {
+			MCPServers map[string]struct {
+				Command string   `json:"command"`
+				Args    []string `json:"args"`
+			} `json:"mcpServers"`
+		}
+		if json.Unmarshal(data, &cfg) == nil {
+			if srv, ok := cfg.MCPServers["apex-channel"]; ok {
+				if srv.Command == self && slices.Equal(srv.Args, wantArgs) {
+					return nil
+				}
+				present = true
+			}
+		}
+	}
+	if present {
+		_, _ = exec.Command("claude", "mcp", "remove", "--scope", "user", "apex-channel").CombinedOutput()
+	}
+	out, err := exec.Command("claude", "mcp", "add", "--scope", "user", "apex-channel", "--", self, "channel", "serve").CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("register apex-channel MCP server: %v: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// channelClaude ensures apex-channel is registered at user scope in Claude's config and starts interactive Claude Code
+// with APEX_CHANNEL=1 so serve joins the bus for this session only.
 func channelClaude(args []string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	cfg, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
-		"apex-channel": map[string]any{"command": self, "args": []string{"channel", "serve"}},
-	}})
-	cmd := exec.Command("claude", append([]string{"--mcp-config", string(cfg),
-		"--dangerously-load-development-channels", "server:apex-channel"}, args...)...)
+	if err := ensureChannelMCP(self); err != nil {
+		return err
+	}
+	cmd := exec.Command("claude", append([]string{"--dangerously-load-development-channels", "server:apex-channel"}, args...)...)
+	cmd.Env = append(os.Environ(), "APEX_CHANNEL=1")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	signal.Ignore(os.Interrupt) // Ctrl-C belongs to Claude Code, not to this wrapper
 	if err := cmd.Run(); err != nil {
@@ -380,6 +430,67 @@ type rpcMsg struct {
 	ID     json.RawMessage `json:"id,omitempty"`
 	Method string          `json:"method"`
 	Params json.RawMessage `json:"params,omitempty"`
+}
+
+// serveIdle speaks minimal MCP over in/out without touching the bus or exposing tools/channels.
+func serveIdle(in io.Reader, out io.Writer) error {
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM, os.Interrupt)
+	defer signal.Stop(sigs)
+
+	write := func(v any) {
+		data, _ := json.Marshal(v)
+		fmt.Fprintf(out, "%s\n", data)
+	}
+	reply := func(id json.RawMessage, result any) {
+		write(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+	}
+
+	lines := make(chan string)
+	go func() {
+		sc := bufio.NewScanner(in)
+		sc.Buffer(make([]byte, 4096), 1<<20)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	for {
+		select {
+		case <-sigs:
+			return nil
+		case line, ok := <-lines:
+			if !ok {
+				return nil
+			}
+			var req rpcMsg
+			if json.Unmarshal([]byte(line), &req) != nil {
+				continue
+			}
+			hasID := len(req.ID) > 0 && string(req.ID) != "null"
+			switch req.Method {
+			case "initialize":
+				var p struct {
+					ProtocolVersion string `json:"protocolVersion"`
+				}
+				json.Unmarshal(req.Params, &p)
+				reply(req.ID, map[string]any{
+					"protocolVersion": p.ProtocolVersion,
+					"capabilities":    map[string]any{},
+					"serverInfo":      map[string]any{"name": "apex-channel", "version": "0.1.0"},
+				})
+			case "notifications/initialized":
+			case "ping":
+				reply(req.ID, map[string]any{})
+			case "tools/list":
+				reply(req.ID, map[string]any{"tools": []any{}})
+			default:
+				if hasID {
+					write(map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": map[string]any{"code": -32601, "message": "method not found"}})
+				}
+			}
+		}
+	}
 }
 
 // serveChannel speaks MCP over in/out until in closes: it joins the bus, turns inbox messages into

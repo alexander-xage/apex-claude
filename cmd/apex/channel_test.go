@@ -4,6 +4,9 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -94,6 +97,133 @@ func TestChannel(t *testing.T) {
 		if m.Name == "sess" || m.Name == "carol" {
 			t.Fatal("session still registered after its stdin closed")
 		}
+	}
+}
+
+func TestChannelServeIdle(t *testing.T) {
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- serveIdle(inR, outW) }()
+	out := bufio.NewScanner(outR)
+	call := func(line string) map[string]any {
+		t.Helper()
+		io.WriteString(inW, line+"\n")
+		if !out.Scan() {
+			t.Fatal("idle server output ended")
+		}
+		var m map[string]any
+		if err := json.Unmarshal(out.Bytes(), &m); err != nil {
+			t.Fatalf("bad json %q: %v", out.Text(), err)
+		}
+		return m
+	}
+
+	init := call(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}`)
+	res := init["result"].(map[string]any)
+	if caps := res["capabilities"].(map[string]any); len(caps) != 0 {
+		t.Fatalf("idle capabilities = %v, want empty", caps)
+	}
+	if _, hasInstr := res["instructions"]; hasInstr {
+		t.Fatalf("idle initialize unexpectedly included instructions: %v", res)
+	}
+	io.WriteString(inW, `{"jsonrpc":"2.0","method":"notifications/initialized"}`+"\n")
+
+	tools := call(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if list := tools["result"].(map[string]any)["tools"].([]any); len(list) != 0 {
+		t.Fatalf("idle tools/list = %v, want empty", list)
+	}
+
+	ping := call(`{"jsonrpc":"2.0","id":3,"method":"ping"}`)
+	if _, ok := ping["result"].(map[string]any); !ok {
+		t.Fatalf("idle ping = %v, want result object", ping)
+	}
+
+	unk := call(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"send"}}`)
+	if errObj := unk["error"].(map[string]any); errObj["code"] != float64(-32601) {
+		t.Fatalf("idle unknown method = %v, want -32601", unk)
+	}
+
+	inW.Close()
+	go io.Copy(io.Discard, outR)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	for _, envVal := range []string{"", "0"} {
+		busDir := filepath.Join(t.TempDir(), "bus-should-not-exist")
+		t.Setenv("APEX_CHANNEL_DIR", busDir)
+		t.Setenv("APEX_CHANNEL", envVal)
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		origStdin := os.Stdin
+		os.Stdin = r
+		w.Close()
+		err = channelCmd(t.TempDir(), []string{"serve"}, io.Discard)
+		os.Stdin = origStdin
+		r.Close()
+		if err != nil {
+			t.Fatalf("channelCmd serve (APEX_CHANNEL=%q): %v", envVal, err)
+		}
+		if _, statErr := os.Stat(busDir); !os.IsNotExist(statErr) {
+			t.Fatalf("idle channelCmd created bus dir %s (APEX_CHANNEL=%q)", busDir, envVal)
+		}
+	}
+}
+
+func TestEnsureChannelMCP(t *testing.T) {
+	cfgDir := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", cfgDir)
+	binDir := t.TempDir()
+	logFile := filepath.Join(t.TempDir(), "claude.log")
+	if runtime.GOOS == "windows" {
+		script := filepath.Join(binDir, "claude.cmd")
+		content := "@echo off\r\necho %*>>\"" + logFile + "\"\r\n"
+		if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		script := filepath.Join(binDir, "claude")
+		content := "#!/bin/sh\necho \"$*\" >> \"" + logFile + "\"\n"
+		if err := os.WriteFile(script, []byte(content), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	self := "/fake/apex"
+	// Case 1: .claude.json missing -> invokes claude mcp add.
+	if err := ensureChannelMCP(self); err != nil {
+		t.Fatalf("case 1: %v", err)
+	}
+	got, _ := os.ReadFile(logFile)
+	wantAdd := "mcp add --scope user apex-channel -- /fake/apex channel serve\n"
+	if string(got) != wantAdd {
+		t.Fatalf("case 1 log:\n got  %q\n want %q", string(got), wantAdd)
+	}
+
+	// Case 2: .claude.json matches -> does not invoke claude.
+	os.WriteFile(logFile, nil, 0o644)
+	cfgPath := filepath.Join(cfgDir, ".claude.json")
+	os.WriteFile(cfgPath, []byte(`{"mcpServers":{"apex-channel":{"command":"/fake/apex","args":["channel","serve"]}}}`), 0o644)
+	if err := ensureChannelMCP(self); err != nil {
+		t.Fatalf("case 2: %v", err)
+	}
+	if got, _ := os.ReadFile(logFile); len(got) != 0 {
+		t.Fatalf("case 2 invoked claude unexpectedly: %q", string(got))
+	}
+
+	// Case 3: .claude.json has stale command -> removes then adds.
+	os.WriteFile(cfgPath, []byte(`{"mcpServers":{"apex-channel":{"command":"/old/apex","args":["channel","serve"]}}}`), 0o644)
+	if err := ensureChannelMCP(self); err != nil {
+		t.Fatalf("case 3: %v", err)
+	}
+	got, _ = os.ReadFile(logFile)
+	wantStale := "mcp remove --scope user apex-channel\n" + wantAdd
+	if string(got) != wantStale {
+		t.Fatalf("case 3 log:\n got  %q\n want %q", string(got), wantStale)
 	}
 }
 
