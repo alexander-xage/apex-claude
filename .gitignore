@@ -1,1 +1,3 @@
 /bin/
+# Agent state: ledger, handoff, notes. Local only; holds paths and project names.
+/.apex/
