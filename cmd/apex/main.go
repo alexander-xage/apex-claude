@@ -52,6 +52,8 @@ usage: apex skill <verb> [args] [--json]
   show <name|domain/name> [--body]                      one skill's fields, and with --body its file
   check [<path|name>]                                   validate frontmatter; default: the repo's skills
 
+usage: apex channel <verb> [args]      message other Claude Code sessions and agents; apex channel help
+
 exit: 0 ok, 1 not found, 2 environment, 3 illegal transition, 4 corrupt state, 5 merge conflict, 64 usage
 `
 
@@ -107,6 +109,8 @@ func dispatch(dir, verb string, args []string, stdout, stderr io.Writer) error {
 		return workerCmd(dir, args, stdout)
 	case "skill":
 		return skillCmd(dir, args, stdout, stderr)
+	case "channel":
+		return channelCmd(dir, args, stdout)
 	}
 	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
