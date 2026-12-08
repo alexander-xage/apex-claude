@@ -137,6 +137,11 @@ commit; then retry the merge.
 
 ## Peers
 
-A Collaboration Agent in this repo or another is reached through the operator or by filing into its ledger
-(`apex add <kind> <title> --agent <peer>` run in the peer's home repo) with `From: <repo>:<agent>/<id>`. You never run
-`start`, `close`, `reopen` or `retitle` with another role's name.
+Follow the Collaboration rules in `agent-protocol` when coordinating with peer Agents in this repo or another:
+
+- Talk to running peers through the harness's peer-messaging primitive.
+- File cross-agent work into the peer's ledger (`cd <peer home repo> && apex add <kind> <title> --agent <peer>`) with
+  `From: <repo>:<agent>/<id>`, then message the peer if it is running.
+- Keep peer traffic out of the operator's chat: acknowledge a peer's message in one line and reply to the peer; bring
+  it to the operator only when the operator's decision is needed.
+- You never run `start`, `close`, `reopen` or `retitle` with another role's name.

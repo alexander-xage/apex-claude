@@ -32,7 +32,7 @@ Collect these facts before routing. Read only; change nothing yet.
 |---|---|
 | Layout | `apex where --json`: `layout` is `apex` or `legacy` |
 | Orchestrator | `<root>/.agents/skills/orchestrator/SKILL.md` with `metadata.kind: orchestrator`; check whether `<root>/.apex/workers` exists (absent = Mono-Harness, present = Multi-Harness) |
-| Per-repo protocol skills | `<root>/.agents/skills/{orchestrator-protocol,worker-protocol,sign-off,git-discipline}/SKILL.md` |
+| Per-repo protocol skills | `<root>/.agents/skills/{orchestrator-protocol,worker-protocol,sign-off,git-discipline}/SKILL.md` (plus `agent-protocol/SKILL.md` in Mono-Harness) |
 | Apex Agents | each role skill with `metadata.kind: agent`, or one that loads `agent-protocol`, under `apex where`'s `skills` |
 | Unmigrated notes | an Apex Agent with a tracked `LIVE.md` next to its skill, or without a private folder `.gitignore` |
 | Foreign ledgers | directories of numbered item files kept outside `<state>/ledger/`, such as `DevLedger/` with `INDEX.md` and `NNN-slug.md` |
@@ -61,7 +61,7 @@ The Claude Code memory slug maps `/` and `-` alike, so a `<slug>-*` match counts
 | No Apex roles, and no foreign role cards, ledgers, handoffs or project memory | 3. Mono-Harness Orchestration (default), 3b. Multi-Harness Orchestration when the operator asks for multi-harness, or 4. Collaboration blank slate when the operator asks for named Agents |
 | Any foreign role card, ledger or handoff, or project memory with no Apex roles | 5. Migrate |
 | `layout: legacy` and the operator asks to move it | 6. Legacy layout move |
-| Apex roles present, no foreign layout, and operator asks to refresh protocol skills | overwrite only `<root>/.agents/skills/{orchestrator-protocol,worker-protocol,sign-off,git-discipline}/SKILL.md` from the repo's matching template set (`templates/mono/` if `.apex/workers` is absent, `templates/multi/` if present); never cross modes without an explicit request |
+| Apex roles present, no foreign layout, and operator asks to refresh protocol skills | overwrite only the repo's per-repo protocol skills (`orchestrator-protocol`, `worker-protocol`, `sign-off`, `git-discipline`, plus `agent-protocol` in Mono-Harness) from the matching template set (`templates/mono/` if `.apex/workers` is absent, `templates/multi/` if present); never cross modes without an explicit request |
 | Apex roles present, no foreign layout, and only unmigrated notes or the shared signals in 8 fail | 9. Private folders for roles with unmigrated notes, 7. Shared setup for the failed signals, then 10 |
 | Apex roles present and every signal in 8 holds | 8. Conformant |
 
@@ -75,10 +75,11 @@ modified hold the operator's own edits, and section 10 needs the list.
 
 The default for single-harness repos. Uses the harness's native subagents and worktree isolation—never `apex worker`.
 
-**Anti-leakage rule (strict):** A Mono-Harness repo must never contain any concept of multi-harness orchestration or
-`apex worker` tracking—nor any reassurance that it is "mono-harness". Copy strictly from `templates/mono/` (plus shared
-`LIVE.md`, `shared-LIVE.md`, `git.md`, `CLAUDE-section.md`). Never create `<root>/.apex/workers/`. Never mention
-`apex worker`, multi-harness, mono-harness, or other harnesses in any file written to the repo.
+**Anti-leakage rule (strict):** A Mono-Harness repo must never contain any concept of multi-harness orchestration,
+`apex worker` tracking, or `apex channel`—nor any reassurance that it is "mono-harness". Copy strictly from
+`templates/mono/` (plus shared `LIVE.md`, `shared-LIVE.md`, `git.md`, `CLAUDE-section.md`). Never create
+`<root>/.apex/workers/`. Never mention `apex worker`, `apex channel`, multi-harness, mono-harness, or other harnesses
+in any file written to the repo.
 
 1. Pick the starter worker skills from `templates/mono/starters/`: `implement`, `review`, `research`, `debug`, `draft`
    —all five unless the operator names fewer. A starter whose name an existing skill already uses is skipped and
@@ -90,6 +91,7 @@ The default for single-harness repos. Uses the harness's native subagents and wo
    | `<root>/.agents/skills/orchestrator/SKILL.md` | `templates/mono/orchestrator-SKILL.md`; `{{role}}` is the operator's words, else `Runs this repo's work through stateless subagents and isolated workers.` |
    | `<root>/.agents/skills/orchestrator-protocol/SKILL.md` | `templates/mono/orchestrator-protocol/SKILL.md`, as is |
    | `<root>/.agents/skills/worker-protocol/SKILL.md` | `templates/mono/worker-protocol/SKILL.md`, as is |
+   | `<root>/.agents/skills/agent-protocol/SKILL.md` | `templates/mono/agent-protocol/SKILL.md`, as is |
    | `<root>/.agents/skills/sign-off/SKILL.md` | `templates/mono/sign-off/SKILL.md`, as is |
    | `<root>/.agents/skills/git-discipline/SKILL.md` | `templates/mono/git-discipline/SKILL.md`, as is |
    | `<root>/.apex/orchestrator/.gitignore` | one line, `*` |
@@ -104,8 +106,8 @@ The default for single-harness repos. Uses the harness's native subagents and wo
    - `apex list --status all --agent orchestrator` exits 0 with no items;
    - `apex skill check` exits 0;
    - `<root>/.apex/workers` does NOT exist and `apex worker list` exits 2;
-   - grep `<root>/.agents/skills/` and `<root>/AGENTS.md` for `apex worker`, `multi-harness`, and `mono-harness` and
-     confirm zero matches.
+   - grep `<root>/.agents/skills/` and `<root>/AGENTS.md` for `apex worker`, `apex channel`, `multi-harness`, and
+     `mono-harness` and confirm zero matches.
 5. Commit as in 10.
 6. Report the files written and how to start: `/orchestrator`.
 
@@ -375,7 +377,7 @@ as a failed signal. Paths come from `apex where`.
 | The framing file frames sessions | `<root>/<framing>` contains the `## Apex Agents` heading |
 | Shared files exist | `<state>/git.md` and `<state>/LIVE.md` exist, and `<state>/tiers.md` in the `apex` layout |
 | Notes are private | every stateful role has `<private>/.gitignore` and no tracked `LIVE.md` next to its skill |
-| Orchestrator is set up | when one exists: `<ledger>/concurrent` and per-repo protocol skills (`orchestrator-protocol`, `worker-protocol`, `sign-off`, `git-discipline`) exist under `<root>/.agents/skills/`; if `.apex/workers` exists (Multi-Harness), `<workers>/.gitignore` exists; if absent (Mono-Harness), no `apex worker` references leak into `.agents/skills/` or `AGENTS.md` |
+| Orchestrator is set up | when one exists: `<ledger>/concurrent` and per-repo protocol skills (`orchestrator-protocol`, `worker-protocol`, `sign-off`, `git-discipline`, plus `agent-protocol` in Mono-Harness) exist under `<root>/.agents/skills/`; if `.apex/workers` exists (Multi-Harness), `<workers>/.gitignore` exists; if absent (Mono-Harness), no `apex worker` or `apex channel` references leak into `.agents/skills/` or `AGENTS.md` |
 | Skills are valid | `apex skill check` exits 0 |
 | Line endings | in the `apex` layout, `.gitattributes` holds `/.apex/** text eol=lf` |
 | Claude Code adapter | when Claude Code is in use: `CLAUDE.md` holds `@AGENTS.md` (`apex` layout), and `.claude/settings.json` has `"autoMemoryEnabled": false` |

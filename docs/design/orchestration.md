@@ -17,10 +17,11 @@ peer-to-peer workflow, Multi-Agent Collaboration, is in [agents.md](agents.md) P
   `apex-init`, which installs an airtight copy of `orchestrator-protocol`, `worker-protocol`, `sign-off`, and
   `git-discipline` directly into `<root>/.agents/skills/` (rather than globally).
   - **Mono-Harness (default):** single harness, relying on harness-native subagents and worktree isolation plus
-    standard `git`. Never creates `.apex/workers/`, never mentions `apex worker` or multi-harness, and `apex worker`
-    commands fail (exit 2) while `apex where` omits `workers`.
-  - **Multi-Harness (opt-in):** moving across harnesses with centralized `apex worker` tracking under `.apex/workers/`.
-    Never mentions mono-harness.
+    standard `git`, and harness-native Cross-Agent communication (`agent-protocol`). Never creates `.apex/workers/`,
+    never mentions `apex worker`, `apex channel`, or multi-harness, and `apex worker` commands fail (exit 2) while
+    `apex where` omits `workers`.
+  - **Multi-Harness (opt-in):** moving across harnesses with centralized `apex worker` tracking under `.apex/workers/`
+    and `apex channel` for cross-session A2A messaging. Never mentions mono-harness.
 - **Subagent- and worker-first delegation.** The Orchestrator keeps its context lean by defaulting to read-only
   subagents for exploration/review and isolated workers for code edits, reserving `direct` for trivial single-step
   edits and ledger upkeep. Non-trivial changes follow a Builder-Verifier split (independent read-only review subagent
