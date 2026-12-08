@@ -13,8 +13,22 @@ peer-to-peer workflow, Multi-Agent Collaboration, is in [agents.md](agents.md) P
   state, writes no ledger or handoff, and keeps no memory. Its run ends with its report.
 - **Skill-based workers.** What a worker knows comes from the worker skills the Orchestrator assigns. There are no
   built-in worker personalities.
-- **A temporary worktree and branch per worker.** `apex worker spawn` creates both, and `apex worker remove` or
-  `prune` deletes both. A harness that creates the worktree itself hands it over with `apex worker adopt`. Workers never share a checkout, so concurrent workers never touch each other's files.
+- **Per-repo airtight isolation (Mono-Harness vs Multi-Harness).** Each repo chooses its own orchestration mode via
+  `apex-init`, which installs an airtight copy of `orchestrator-protocol`, `worker-protocol`, `sign-off`, and
+  `git-discipline` directly into `<root>/.agents/skills/` (rather than globally).
+  - **Mono-Harness (default):** single harness, relying on harness-native subagents and worktree isolation plus
+    standard `git`. Never creates `.apex/workers/`, never mentions `apex worker` or multi-harness, and `apex worker`
+    commands fail (exit 2) while `apex where` omits `workers`.
+  - **Multi-Harness (opt-in):** moving across harnesses with centralized `apex worker` tracking under `.apex/workers/`.
+    Never mentions mono-harness.
+- **Subagent- and worker-first delegation.** The Orchestrator keeps its context lean by defaulting to read-only
+  subagents for exploration/review and isolated workers for code edits, reserving `direct` for trivial single-step
+  edits and ledger upkeep. Non-trivial changes follow a Builder-Verifier split (independent read-only review subagent
+  before merge), with flat orchestration (no nested subagents).
+- **A temporary worktree and branch per write worker.** In Mono-Harness repos, the harness's native worktree/branch
+  isolation creates and tracks it. In Multi-Harness repos, `apex worker spawn` creates both (or `apex worker adopt`
+  registers a harness-created worktree), and `apex worker remove` or `prune` deletes/untracks it. Workers never share
+  a checkout, so concurrent workers never touch each other's files.
 - **Progressive skill discovery.** A repo can hold hundreds of skills. The Orchestrator searches metadata and loads
   one skill's body only once a worker needs it, and never bulk-reads a skills directory.
 - **Model and harness agnostic.** Roles ask for a capability tier, never a model. Harness-specific mechanics appear
@@ -81,7 +95,7 @@ prints them.
 | `state` | `.apex` (or `.claude` in the legacy layout) |
 | `skills` | `.agents/skills` (or `.claude/skills` in the legacy layout) |
 | `framing` | `AGENTS.md` (or `CLAUDE.md` in the legacy layout) |
-| `workers` | `.apex/workers` |
+| `workers` | `.apex/workers` (omitted when `.apex/workers` does not exist) |
 | `live`, `git`, `tiers` | the shared `LIVE.md`, `git.md` and `tiers.md` |
 | `skill`, `ledger`, `handoff`, `private` | with `--agent <a>`: that role's skill file, ledger directory, handoff and private folder |
 
@@ -285,10 +299,13 @@ unpushed-commit report leaves out `apex/*` worker branches, which are temporary 
 
 ## Init
 
-`apex-init` sets the workflow up from a blank slate: the Orchestrator skill, its private folder and ledger with the
-`concurrent` marker, `<workers>/.gitignore`, `.apex/{LIVE.md,git.md,tiers.md}`, the starter worker skills
-`implement`, `review` and `research`, and the `AGENTS.md` section. A Claude Code adapter (`CLAUDE.md` holding
-`@AGENTS.md`, memory off) is added only for a repo that uses Claude Code.
+`apex-init` sets the workflow up from a blank slate: per-repo airtight protocol skills (`orchestrator-protocol`,
+`worker-protocol`, `sign-off`, `git-discipline`), the Orchestrator skill, its private folder and ledger with the
+`concurrent` marker, `.apex/{LIVE.md,git.md,tiers.md}` (populating `tiers.md` via model discovery for the active
+harness), the starter worker skills (`implement`, `review`, `research`, `debug`, `draft` in Mono-Harness; `implement`,
+`review`, `research` in Multi-Harness), and the `AGENTS.md` section. `.apex/workers/.gitignore` is created only for
+Multi-Harness repos. A Claude Code adapter (`CLAUDE.md` holding `@AGENTS.md`, memory off) is added only for a repo that
+uses Claude Code.
 
 ## PR review
 

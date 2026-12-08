@@ -52,6 +52,12 @@ func (l Layout) FramingFile(root string) string { return filepath.Join(root, l.F
 // Workers is where worker worktrees and their manifests live, whatever the layout.
 func Workers(root string) string { return filepath.Join(root, ".apex", "workers") }
 
+// WorkersEnabled reports whether repo-level apex worker tracking is initialized (.apex/workers exists as a directory).
+func WorkersEnabled(root string) bool {
+	info, err := os.Stat(Workers(root))
+	return err == nil && info.IsDir()
+}
+
 // ForAgent picks the layout of agent (already validated as a path segment) by where its skill lives, apex first. A
 // ledger left behind on the other layout is a split ledger: reading one half would silently lose the other.
 func ForAgent(root, agent string) (Layout, error) {

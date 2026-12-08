@@ -329,8 +329,8 @@ func TestDefaultInstall(t *testing.T) {
 		code, out := f.install("--yes")
 		f.expect(code, out, 0)
 		f.wantMarked(f.agentsDir(), f.conf["orchestration"])
-		if len(marked(f.agentsDir())) != 8 {
-			t.Fatalf("want 8 orchestration skills")
+		if len(marked(f.agentsDir())) != 4 {
+			t.Fatalf("want 4 orchestration skills")
 		}
 		if !exists(f.defaultBin()) {
 			t.Fatalf("binary not installed at %s", f.defaultBin())
@@ -406,8 +406,8 @@ func TestBothOnTwoHarnesses(t *testing.T) {
 		code, out := f.install("--harness", "agents,claude", "--workflow", "both", "--yes")
 		f.expect(code, out, 0)
 		want := union(f.conf["orchestration"], f.conf["multi-agent"])
-		if len(want) != 9 {
-			t.Fatalf("fixture union has %d skills, want 9", len(want))
+		if len(want) != 7 {
+			t.Fatalf("fixture union has %d skills, want 7", len(want))
 		}
 		f.wantMarked(f.agentsDir(), want)
 		f.wantMarked(filepath.Join(f.claude, "skills"), want)
@@ -420,14 +420,14 @@ func TestBothOnTwoHarnesses(t *testing.T) {
 
 func TestOwnershipGuard(t *testing.T) {
 	each(t, "ownership", func(t *testing.T, f *fx) {
-		mine := filepath.Join(f.agentsDir(), "git-discipline", "notes.txt")
+		mine := filepath.Join(f.agentsDir(), "state-protocol", "notes.txt")
 		write(t, mine, "mine")
 		code, out := f.install("--yes")
 		f.expect(code, out, 1)
 		if b, _ := os.ReadFile(mine); string(b) != "mine" {
 			t.Fatalf("user file touched: %q", b)
 		}
-		if exists(f.defaultBin()) || exists(f.manifest()) || exists(filepath.Join(f.agentsDir(), "sign-off")) {
+		if exists(f.defaultBin()) || exists(f.manifest()) || exists(filepath.Join(f.agentsDir(), "apex-init")) {
 			t.Fatalf("a failed preflight wrote files")
 		}
 	})

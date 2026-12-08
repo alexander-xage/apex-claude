@@ -259,9 +259,14 @@ func where(dir string, args []string, stdout io.Writer) error {
 	out := []kv{
 		{"root", root}, {"layout", lay.Name}, {"state", filepath.Join(root, lay.State)},
 		{"skills", filepath.Join(root, lay.Skills)}, {"framing", lay.FramingFile(root)},
-		{"workers", layout.Workers(root)}, {"live", lay.Shared(root, "LIVE.md")}, {"git", lay.Shared(root, "git.md")},
-		{"tiers", lay.Shared(root, "tiers.md")},
 	}
+	if layout.WorkersEnabled(root) {
+		out = append(out, kv{"workers", layout.Workers(root)})
+	}
+	out = append(out,
+		kv{"live", lay.Shared(root, "LIVE.md")}, kv{"git", lay.Shared(root, "git.md")},
+		kv{"tiers", lay.Shared(root, "tiers.md")},
+	)
 	if *agent != "" {
 		l, _, err := openLedger(dir, root, *agent)
 		if err != nil {

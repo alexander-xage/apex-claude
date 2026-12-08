@@ -267,11 +267,28 @@ func TestWhere(t *testing.T) {
 	for k, want := range map[string]any{
 		"layout": "legacy", "ledger": filepath.Join(root, ".claude", "ledger", "dev"),
 		"private": filepath.Join(root, ".claude", "apex", "dev"), "framing": filepath.Join(root, "CLAUDE.md"),
-		"workers": filepath.Join(root, ".apex", "workers"), "per_ticket": false, "concurrent": false,
+		"per_ticket": false, "concurrent": false,
 	} {
 		if got[k] != want {
 			t.Errorf("%s = %v, want %v", k, got[k], want)
 		}
+	}
+	if _, ok := got["workers"]; ok {
+		t.Errorf("workers present when .apex/workers does not exist: %v", got["workers"])
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".apex", "workers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	code, out, errs = apex(t, root, "where", "--agent", "dev", "--json")
+	if code != 0 {
+		t.Fatalf("where with workers: exit %d: %s", code, errs)
+	}
+	got = map[string]any{}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatalf("bad json %v:\n%s", err, out)
+	}
+	if got["workers"] != filepath.Join(root, ".apex", "workers") {
+		t.Errorf("workers = %v, want %v", got["workers"], filepath.Join(root, ".apex", "workers"))
 	}
 	if code, out, _ := apex(t, root, "where"); code != 0 || !strings.Contains(out, "layout: apex") || strings.Contains(out, "ledger:") {
 		t.Errorf("where without agent on a fresh repo: exit %d\n%s", code, out)
@@ -322,6 +339,9 @@ func TestWorkerVerbs(t *testing.T) {
 	os.WriteFile(filepath.Join(root, "a.txt"), []byte("one\n"), 0o644)
 	git(root, "add", "a.txt")
 	git(root, "commit", "-q", "-m", "init")
+	if err := os.MkdirAll(filepath.Join(root, ".apex", "workers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	code, out, errs := apex(t, root, "worker", "spawn", "clash", "--skill", "go", "--json")
 	if code != 0 {
@@ -434,6 +454,9 @@ func TestWorkerAdopt(t *testing.T) {
 	git(root, "worktree", "add", "-q", "-b", "t3/feat-x", feat)
 	git(root, "worktree", "add", "-q", "--detach", filepath.Join(ext, "det"))
 	git(root, "branch", "t3/solo")
+	if err := os.MkdirAll(filepath.Join(root, ".apex", "workers"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, c := range []struct {
 		args []string
@@ -495,5 +518,23 @@ func TestWorkerAdopt(t *testing.T) {
 	}
 	if _, err := os.Stat(feat); !os.IsNotExist(err) || git(root, "branch", "--list", "t3/feat-x") != "" {
 		t.Fatalf("purge left worktree or branch: %v", err)
+	}
+}
+
+func TestWorkerDisabled(t *testing.T) {
+	root := setup(t)
+	for _, args := range [][]string{
+		{"worker", "spawn", "feat"},
+		{"worker", "adopt", "main"},
+		{"worker", "list"},
+		{"worker", "status", "1"},
+		{"worker", "merge", "1"},
+		{"worker", "remove", "1"},
+		{"worker", "prune"},
+	} {
+		code, _, errs := apex(t, root, args...)
+		if code != 2 || !strings.Contains(errs, "worker tracking is not enabled") {
+			t.Errorf("apex %q without .apex/workers: exit %d (%s), want exit 2", args, code, strings.TrimSpace(errs))
+		}
 	}
 }

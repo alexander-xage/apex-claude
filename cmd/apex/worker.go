@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode"
 
+	"apex/internal/layout"
 	"apex/internal/repo"
 	"apex/internal/worker"
 )
@@ -101,6 +102,9 @@ func workerCmd(dir string, args []string, stdout io.Writer) error {
 	root, err := repo.Main(dir)
 	if err != nil {
 		return err
+	}
+	if !layout.WorkersEnabled(root) {
+		return errors.New("worker tracking is not enabled in this repo")
 	}
 	m := worker.New(root)
 	view := func(mf worker.Manifest) (workerView, error) {
