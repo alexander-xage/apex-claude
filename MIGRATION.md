@@ -7,12 +7,13 @@ overview, then follow the one part that matches your starting point.
 |---|---|
 | A repo with scattered prompts, personas, task lists or harness memory, and no Apex | [Part 1](#part-1-any-ad-hoc-or-foreign-ai-repo-to-apex-orchestration) |
 | A repo running paned Multi-Agent Collaboration under `.claude/` | [Part 2](#part-2-paned-multi-agent-collaboration-to-orchestration) |
-| A machine with an old `apex` install, or a team adopting T3 Code or several harnesses | [Part 3](#part-3-machine-installs-t3-code-and-multi-harness-setups) |
+| A machine with an old `apex` install, an already-adopted repo to refresh, or a team adopting T3 Code or several harnesses | [Part 3](#part-3-machine-installs-t3-code-and-multi-harness-setups) |
 | A legacy repo that stays under `.claude/` but still keeps notes next to its role cards | [Part 4](#part-4-legacy-reference-per-agent-private-folders-claude-layout) |
 | Anything, after the move | [Part 5](#part-5-post-migration-verification-and-troubleshooting) |
 
-`/apex-init` automates Parts 1, 2 and 4: it inspects the repo, shows one plan, and changes nothing before the operator
-approves it. Every part also lists the manual steps, which are what `/apex-init` does.
+`/apex-init` automates Parts 1, 2, 4, and per-repo drift refreshes (Part 3): it inspects the repo, shows one plan, and
+changes nothing before the operator approves it. Every part also lists the manual steps, which are what `/apex-init`
+does.
 
 ## Overview and decision matrix
 
@@ -20,7 +21,8 @@ approves it. Every part also lists the manual steps, which are what `/apex-init`
 
 | Target | What it is | Pick it when |
 |---|---|---|
-| **Orchestration-based Workflow** (recommended default) | one stateful Master Orchestrator (`orchestrator`, state in `.apex/`, role card in `.agents/skills/`) that coordinates stateless skill-based workers in temporary worktrees | a new adoption, or any repo where one ledger and many short-lived workers fit |
+| **Mono-Harness Orchestration** (recommended default) | one stateful Master Orchestrator (`orchestrator`, state in `.apex/`, airtight per-repo protocol skills in `.agents/skills/`) using harness-native subagents, native worktree isolation, standard `git`, and harness-native peer messaging (`agent-protocol`); no `.apex/workers/` | a single-harness repo, or any new adoption that does not need cross-harness worker tracking |
+| **Multi-Harness Orchestration** (opt-in) | the same Master Orchestrator, with centralized `apex worker` tracking under `.apex/workers/`, `apex channel` for cross-session A2A messaging, and multi-harness per-repo protocol skills | a repo shared across several harnesses or using T3 Code / `apex worker` / `apex channel` |
 | **Phased Coexistence** | legacy peer Agents keep working in `.claude/` while the Master Orchestrator is stood up in `.apex/` | Agents have work in progress that cannot stop; you move one Agent at a time |
 | **Multi-Agent Collaboration** (legacy) | named peer Agents, each with its own ledger, handoff and notes; optionally moved from `.claude/` to `.apex/` + `.agents/skills/` | the team wants to keep paned peers and only needs a layout any harness can read |
 
@@ -30,18 +32,20 @@ Apex names capability tiers and primitives, never a model or a harness tool. The
 
 | Harness | Install preset | User skill path | Framing file | Tier mapping in `.apex/tiers.md` | Worker worktree flow |
 |---|---|---|---|---|---|
-| Generic `.agents` | `agents` | `~/.agents/skills` | `AGENTS.md` | the `Other` column, or `default` | `apex worker spawn` |
-| T3 Code | `t3` | multi-root: the `agents`, `claude`, `codex` and `gemini` paths below | `AGENTS.md`, plus the adapter of each provider it routes to | T3 provider and model ids, from `orchestrator_capabilities` | T3 Code `isolation: "worktree"`, then `apex worker adopt` |
-| Claude Code | `claude` | `${CLAUDE_CONFIG_DIR:-~/.claude}/skills` | `CLAUDE.md` holding `@AGENTS.md` | model family aliases | `apex worker spawn` |
-| Codex | `codex` | `${CODEX_HOME:-~/.codex}/skills` | `AGENTS.md` | model ids, or `default` | `apex worker spawn` |
-| Gemini / Antigravity | `gemini` | `${GEMINI_CONFIG_DIR:-~/.gemini/config}/skills` | `GEMINI.md` holding `@AGENTS.md` | model ids, or `default` | `apex worker spawn` |
+| Generic `.agents` | `agents` | `~/.agents/skills` | `AGENTS.md` | the `Other` column, or concrete model ids | native (Mono) or `apex worker spawn` (Multi) |
+| T3 Code | `t3` | multi-root: the `agents`, `claude`, `codex` and `gemini` paths below | `AGENTS.md`, plus the adapter of each provider it routes to | T3 provider and model ids, from `orchestrator_capabilities` | T3 Code `isolation: "worktree"`, then `apex worker adopt` (Multi) |
+| Claude Code | `claude` | `${CLAUDE_CONFIG_DIR:-~/.claude}/skills` | `CLAUDE.md` holding `@AGENTS.md` | model family aliases + effort | native subagent worktrees (Mono) or `apex worker spawn` (Multi) |
+| Codex | `codex` | `${CODEX_HOME:-~/.codex}/skills` | `AGENTS.md` | model ids + effort | native (Mono) or `apex worker spawn` (Multi) |
+| Gemini / Antigravity | `gemini` | `${GEMINI_CONFIG_DIR:-~/.gemini/config}/skills` | `GEMINI.md` holding `@AGENTS.md` | model ids + effort | native (Mono) or `apex worker spawn` (Multi) |
 
-Two worktree models exist, and a repo may use both:
+Three worktree models exist:
 
-- **Apex-owned** (`apex worker spawn`): `apex` creates the branch `apex/<id>-<slug>` and the worktree
-  `.apex/workers/<id>/`, and the harness delegate is pointed at that path. This is the default everywhere.
-- **Harness-owned, adopted** (`apex worker adopt`): the harness creates the child worktree and branch itself, as T3
-  Code does with `isolation: "worktree"`. `apex worker adopt <worktree-or-branch>` then registers it under
+- **Harness-native (Mono-Harness default):** the harness's own subagent/worktree isolation and standard `git` manage
+  worker branches; `.apex/workers/` is never created and `apex worker` is not used.
+- **Apex-owned (Multi-Harness default, `apex worker spawn`):** `apex` creates the branch `apex/<id>-<slug>` and the
+  worktree `.apex/workers/<id>/`, and the harness delegate is pointed at that path.
+- **Harness-owned, adopted (Multi-Harness, `apex worker adopt`):** the harness creates the child worktree and branch
+  itself, as T3 Code does with `isolation: "worktree"`. `apex worker adopt <worktree-or-branch>` then registers it under
   `.apex/workers/<id>.json`, so verification, merge-back and cleanup are the same as for a spawned worker.
 
 ### Target layout
@@ -53,16 +57,18 @@ Every part ends at this layout, or at a subset of it:
   AGENTS.md                              framing every harness reads; CLAUDE.md / GEMINI.md import it
   .gitattributes                         /.apex/** text eol=lf
   .apex/
-    LIVE.md  git.md  tiers.md            shared notes, git conventions, tier to model map (tracked)
+    LIVE.md  git.md  tiers.md            shared notes, git conventions, tiers + Dev/Review models + effort (tracked)
     ledger/orchestrator/NNN.md           ledger items, written only through apex verbs (tracked)
     ledger/orchestrator/handoff.md       the Orchestrator's handoff (tracked)
     ledger/orchestrator/concurrent       marker: several items may be in progress (tracked)
     orchestrator/                        private to the main checkout; its .gitignore holds *
       LIVE.md  RULES.md  skills/<topic>.md
-    workers/                             git-ignored: <id>.json manifests, briefs, temporary worktrees
+    workers/                             Multi-Harness only (git-ignored): <id>.json manifests, briefs, worktrees
   .agents/skills/
     orchestrator/SKILL.md                metadata.kind: orchestrator
-    <name>/SKILL.md                      metadata.kind: worker-skill
+    orchestrator-protocol/SKILL.md       per-repo airtight protocol skills (plus worker-protocol, sign-off,
+                                         git-discipline, and agent-protocol in Mono-Harness)
+    <name>/SKILL.md                      metadata.kind: worker-skill (implement, review, research; + debug, draft in Mono)
     <domain>/<name>/SKILL.md             the same, grouped; addressed as domain/name
 ```
 
@@ -98,25 +104,30 @@ covers upgrading an old install.
 
 ### Step 2. Establish the Master Orchestrator
 
-Templates are in `skills/apex-init/templates/` of this repo, and in the installed `apex-init` skill.
+Templates are in `skills/apex-init/templates/` of this repo, and in the installed `apex-init` skill. Pick either
+**Mono-Harness** (default, from `templates/mono/`, no `.apex/workers/`) or **Multi-Harness** (opt-in, from
+`templates/multi/` + `templates/starters/`, with `.apex/workers/.gitignore`).
 
 ```bash
-mkdir -p .agents/skills/orchestrator .apex/orchestrator/skills .apex/ledger/orchestrator .apex/workers
+mkdir -p .agents/skills/orchestrator .apex/orchestrator/skills .apex/ledger/orchestrator
 printf '*\n' > .apex/orchestrator/.gitignore      # the private folder ignores itself
-printf '*\n' > .apex/workers/.gitignore           # manifests, briefs and worktrees never reach git
 : > .apex/ledger/orchestrator/concurrent          # several items may be in progress at once
+# Multi-Harness only (omit in Mono-Harness repos):
+mkdir -p .apex/workers && printf '*\n' > .apex/workers/.gitignore
 ```
 
 | Path | Content |
 |---|---|
-| `.agents/skills/orchestrator/SKILL.md` | `templates/orchestrator-SKILL.md`: `name: orchestrator`, `metadata.kind: orchestrator`, `metadata.tier: deep`, and a `## Role` in your words |
+| `.agents/skills/orchestrator/SKILL.md` | `templates/mono/orchestrator-SKILL.md` (Mono) or `templates/orchestrator-SKILL.md` (Multi): `name: orchestrator`, `metadata.kind: orchestrator`, `metadata.tier: deep`, and a `## Role` in your words |
+| `.agents/skills/{orchestrator-protocol,worker-protocol,sign-off,git-discipline}/SKILL.md` | copied as is from `templates/mono/` (Mono) or `templates/multi/` (Multi); Mono-Harness also copies `templates/mono/agent-protocol/SKILL.md` |
+| `.agents/skills/<starter>/SKILL.md` | `implement`, `review`, `research`, `debug`, `draft` from `templates/mono/starters/` (Mono), or `implement`, `review`, `research` from `templates/starters/` (Multi) |
 | `.apex/ledger/orchestrator/concurrent` | empty marker file |
 | `.apex/orchestrator/.gitignore` | one line, `*` |
 | `.apex/orchestrator/LIVE.md` | `templates/LIVE.md`; the Orchestrator's own live notes |
 | `.apex/orchestrator/RULES.md` | operator grants; created with the first grant (step 4) |
 | `.apex/orchestrator/skills/*.md` | reminder skills, one topic per file (step 4) |
 
-`.apex/orchestrator/` and `.apex/workers/` exist only in the main checkout and are never staged.
+`.apex/orchestrator/` (and `.apex/workers/` in Multi-Harness repos) exist only in the main checkout and are never staged.
 
 ### Step 3. Decompose personas and commands into stateless worker skills
 
@@ -294,8 +305,8 @@ move. Carry the newest foreign handoff's state, next step and open questions int
 |---|---|
 | `.apex/LIVE.md` | `templates/shared-LIVE.md`, plus the shared facts from step 4 |
 | `.apex/git.md` | `templates/git.md`: commit, push and worker-merge permissions, message format, branch naming, remotes, PR template |
-| `.apex/tiers.md` | `templates/tiers.md`: maps `fast`, `standard`, `deep`, `audit` and `security` to your harness's models or providers; keep only the harness columns you use |
-| `AGENTS.md` | `# <repo>` and the section from `templates/AGENTS-section.md`; keep your own project description, move procedure out of it into skills |
+| `.apex/tiers.md` | `templates/mono/tiers.md` (Mono-Harness) or `templates/tiers.md` (Multi-Harness): maps **Dev Model** (`medium`–`high` effort), **Review Model** (`medium` effort), and capability tiers (`fast`, `standard`, `deep`, `audit`, `security`) with explicit effort settings and the `PLAY WITH EFFORT SETTINGS` note; keep only the harness columns you use |
+| `AGENTS.md` | `# <repo>` and the section from `templates/mono/AGENTS-section.md` (Mono-Harness) or `templates/AGENTS-section.md` (Multi-Harness / Collaboration); keep your own project description, move procedure out of it into skills |
 | `.gitattributes` | the line `/.apex/** text eol=lf`, so CRLF cannot corrupt ledgers on Windows |
 
 ```bash
@@ -303,8 +314,9 @@ grep -qxF '/.apex/** text eol=lf' .gitattributes 2>/dev/null || printf '/.apex/*
 git config core.autocrlf false       # on Windows, in every clone and worktree
 ```
 
-In `tiers.md`, a cell left `default` runs on the harness's default model, and `none` means no model fits: a role that
-needs that tier stops and says so. `security` has no fallback, so map it or accept that security lenses stop.
+In `tiers.md`, map every tier and role model to a concrete available model rather than leaving `default` (omitting
+`model` on a delegate call inherits the Orchestrator's `deep` model). `none` means no model fits: a role that needs that
+tier stops and says so. `security` has no fallback, so map it or accept that security lenses stop.
 
 Harness adapters, only for the harnesses the repo uses:
 
@@ -493,6 +505,27 @@ the name of an Apex skill, the installer stops with exit `1` and asks you to mov
 
 `apex` must be on the `PATH` of the shell your harness runs commands in: every skill calls a bare `apex`.
 
+### Refreshing an already-adopted repo (drift & `tiers.md` upgrades)
+
+Because each Orchestrator repo keeps its own airtight copy of `orchestrator-protocol`, `worker-protocol`, `sign-off`,
+`git-discipline` (plus `agent-protocol` in Mono-Harness) and starter skills under `.agents/skills/`, upgrading the
+machine install (`make install` or `scripts/install.sh`) updates the templates inside `apex-init` without touching
+existing repos.
+
+To bring an already-adopted repo up to date, run `/apex-init` in that repo. It automatically compares the repo's
+per-repo protocol skills, starter skills, and `.apex/tiers.md` against the installed templates and routes to
+**8b. Refresh drifted files**:
+
+- **Per-repo protocol skills:** overwritten from the repo's matching template set (`templates/mono/` if `.apex/workers`
+  is absent, `templates/multi/` if present). Modes are never crossed without an explicit operator request.
+- **Starter worker skills:** shows what changed in the template and asks whether to overwrite or merge so repo-specific
+  customizations stay intact.
+- **`tiers.md` schema upgrade:** preserves existing model choices, fills any missing tier or role model from the model
+  scanner, and adds **Dev Model** (`medium`–`high` effort), **Review Model** (`medium` effort), the `Effort` column, and
+  the `PLAY WITH EFFORT SETTINGS` note.
+- **Untouched:** user-owned role cards (`orchestrator/SKILL.md`, `<agent>/SKILL.md`) and custom repo skills are never
+  overwritten.
+
 ### Adopting Apex on T3 Code
 
 T3 Code routes work to several providers and creates child worktrees itself, so two things differ from the default.
@@ -669,11 +702,12 @@ apex where --agent orchestrator                        # layout: apex; ledger, h
 apex list --status all --agent orchestrator            # every migrated item, with the planned statuses
 apex skill check                                       # every repo skill has valid frontmatter
 apex skill list --kind worker-skill                    # the skills you decomposed
-apex worker list                                       # no stale workers
 git check-ignore -q .apex/orchestrator/LIVE.md && echo private-ignored
-git check-ignore -q .apex/workers/x.json && echo workers-ignored
 git check-attr eol -- .apex/LIVE.md                    # eol: lf
 git status --porcelain                                 # only the files this migration wrote or moved
+# Multi-Harness repos only (in Mono-Harness, .apex/workers is absent and apex worker list exits 2):
+apex worker list                                       # no stale workers
+git check-ignore -q .apex/workers/x.json && echo workers-ignored
 ```
 
 Then, by eye:
@@ -701,6 +735,8 @@ Then, by eye:
 | exit `3` on `apex start` | another item is in progress and the ledger has no `concurrent` marker | create the empty file `.apex/ledger/orchestrator/concurrent` |
 | a worker edits the ledger, a handoff or `LIVE.md`, or runs `apex add` / `close` | its session never saw the `Workers` rule: `AGENTS.md` lacks the line, or the delegate prompt did not name `worker-protocol` | restore the `## Apex Agents` section from `templates/AGENTS-section.md`; name `worker-protocol` in every brief; before merging, `git -C <wt> diff --stat <base>...HEAD -- .apex` must print nothing, else have the worker revert those commits. State is written by the Orchestrator only |
 | a T3 Code child branch does not show in `apex worker list` | the harness created the worktree, so `apex` has no manifest for it | `apex worker adopt <worktree-or-branch>` |
+| `apex worker ...` exits `2` | the repo is in Mono-Harness mode (`.apex/workers/` does not exist) | use the harness's native subagents/worktrees and standard `git`; only create `.apex/workers/` if explicitly switching the repo to Multi-Harness |
+| per-repo protocol skills or `tiers.md` are out of date (missing `Dev Model`, `Review Model`, effort settings) | the repo was adopted before the latest `apex-init` templates were installed | run `/apex-init` in the repo; it detects the drift and runs `8b. Refresh drifted files` |
 | `apex worker merge` exits `5` | the worker branch conflicts with `<base>`; the merge was aborted cleanly | sync inside the worker's worktree (merge or rebase `<base>`, rerun Verify, commit), then retry; never resolve in the base checkout |
 | the harness does not list `/orchestrator` | it does not load `.agents/skills/`, or was not restarted after the install | restart it; else tell the session to read `.agents/skills/orchestrator/SKILL.md` and follow it |
 | the installer stops: `<dir>/<skill> exists and was not installed by apex` | a folder of yours has an Apex skill's name | move or rename your folder; the installer never overwrites an unmarked skill |

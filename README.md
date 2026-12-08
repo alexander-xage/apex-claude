@@ -7,9 +7,16 @@ harness that reads skills can load.
 Two workflows ship:
 
 - **Orchestration-based Workflow** (default). One stateful Master Orchestrator keeps the ledger, plans nothing it
-  cannot file as an item, and hands each item to a stateless worker. A worker is a skill-based agent that runs in a
-  temporary worktree of its own, reports back, and is merged or discarded. The Orchestrator is the only thing that
-  holds state between sessions.
+  cannot file as an item, and delegates work to stateless subagents and isolated workers. The Orchestrator is the only
+  thing that holds state between sessions, defaulting to subagent/worker delegation and a Builder-Verifier split
+  (independent read-only review before merge). Each repo picks one of two airtight per-repo modes via `/apex-init`:
+  - **Mono-Harness Orchestration** (default). Single-harness repos relying on harness-native subagents, native worktree
+    isolation, standard `git`, and harness-native peer messaging (`agent-protocol`). `/apex-init` installs airtight
+    per-repo protocol skills and five starter skills (`implement`, `review`, `research`, `debug`, `draft`) into
+    `.agents/skills/`. Never creates `.apex/workers/` (`apex worker` exits `2`).
+  - **Multi-Harness Orchestration** (opt-in). Repos moving across harnesses with centralized `apex worker` tracking
+    under `.apex/workers/` and `apex channel` for cross-session agent-to-agent messaging. `/apex-init` installs the
+    multi-harness per-repo protocol skills and three starter skills (`implement`, `review`, `research`).
 - **Multi-Agent Collaboration** (legacy). User-defined Agents, each with its own ledger, handoff and private notes,
   working one item at a time and messaging peers. It is kept for repos that already run it.
 
@@ -69,8 +76,11 @@ Optional, and only for Claude Code:
 - `output-styles/apex.md`: the `reply-style` skill as a Claude Code output style. Pick it with `/output-style Apex`.
 - `ponytail`: an optional plugin for the `lean` lens of `/pr-review`. Without it the lens walks its own checklist.
 
-Then adopt the protocol in a repo with one session that runs `/apex-init`. A repo that already holds prompts,
-personas, task lists, harness memory or a paned Multi-Agent Collaboration setup is moved over by
+Then adopt the protocol in a repo with one session that runs `/apex-init`. By default `/apex-init` sets up
+Mono-Harness Orchestration, installs the airtight per-repo protocol skills into `.agents/skills/`, and scans available
+harness models to populate `.apex/tiers.md` (pass "multi-harness" or "collaboration" to pick another mode). Re-running
+`/apex-init` later detects template or `tiers.md` drift and refreshes drifted files cleanly. A repo that already holds
+prompts, personas, task lists, harness memory or a paned Multi-Agent Collaboration setup is moved over by
 [MIGRATION.md](MIGRATION.md).
 
 ## Repository layout
@@ -83,13 +93,15 @@ An adopted repo holds its state under `.apex/` and its skills under `.agents/ski
   .apex/
     LIVE.md                     shared notes: facts true for everyone working in this repo
     git.md                      this repo's commit, push and PR conventions
-    tiers.md                    which model runs each capability tier
+    tiers.md                    capability tiers, Dev/Review role models, and effort settings
     ledger/orchestrator/        NNN.md items (never deleted), handoff.md, concurrent marker
     orchestrator/               private to the checkout: LIVE.md, RULES.md, reminder skills
-    workers/                    git-ignored: <id>.json manifests and <id>/ temporary worktrees
+    workers/                    Multi-Harness only (git-ignored): <id>.json manifests and <id>/ worktrees
   .agents/skills/
     orchestrator/SKILL.md       the Orchestrator's role card
-    <starter or domain>/        worker skills: one folder per kind of work
+    orchestrator-protocol/      per-repo airtight protocol skills (plus worker-protocol, sign-off,
+                                git-discipline, and agent-protocol in Mono-Harness)
+    <starter or domain>/        worker skills: implement, review, research (+ debug, draft in Mono-Harness)
 ```
 
 ### Legacy `.claude/` layout
@@ -126,7 +138,8 @@ All verbs run in the repo and resolve state paths through `apex where`. Every le
 
 ### Workers
 
-Repo-scoped verbs for managing stateless temporary worker worktrees (all accept `--json`):
+Repo-scoped verbs for managing stateless temporary worker worktrees in **Multi-Harness** repos (all accept `--json`).
+In Mono-Harness repos, `.apex/workers/` does not exist and `apex worker` exits `2`.
 
 | Verb | Does |
 |---|---|
@@ -149,6 +162,21 @@ Repo-scoped verbs for discovering and checking skills across repo, env, and user
 | `skill show <name\|domain/name> [--body]` | prints one skill's metadata and path (`--body` appends the markdown body) |
 | `skill check [<path-or-name>]` | validates skill frontmatter (`name`, `description`, `kind`, `tier`) |
 
+### Channel
+
+Cross-session agent-to-agent messaging over a local user-only bus (`~/.apex/channel`), used by Multi-Harness setups and
+CLI agents (see [docs/channel.md](docs/channel.md)):
+
+| Verb | Does |
+|---|---|
+| `channel join --name <n> [--pid p]` | registers a live member on the bus |
+| `channel list [--json]` | lists live members (name, pid, start folder) |
+| `channel send --from <a> --to <b\|all> [text]` | sends a message to one member or all (reads stdin if text is omitted) |
+| `channel recv --name <n> [--wait]` | consumes pending messages as JSON (`--wait` blocks until one arrives) |
+| `channel rename --name <old> --to <new>` | renames a live member and moves its pending messages |
+| `channel leave --name <n>` | unregisters a member |
+| `channel claude [args...]` | launches Claude Code wired into the `apex-channel` MCP server |
+
 ### Exit codes
 
 | Code | Means |
@@ -163,27 +191,42 @@ Repo-scoped verbs for discovering and checking skills across repo, env, and user
 
 ## Skills
 
-| Skill | Use |
-|---|---|
-| `orchestrator-protocol` | the Orchestrator's session: startup, the item loop, handing items to workers |
-| `worker-protocol` | a worker's session: take one item, work it in its worktree, report |
-| `state-protocol` | the shared rules for `.apex/`: ledger, handoff, notes |
-| `reply-style` | terse, answer-first replies, for any model |
-| `apex-init` | adopts the protocol in a repo: initialize, migrate, or report conformant |
-| `git-discipline` | commit, push and PR rules, and the repo's conventions from `git.md` |
-| `sign-off` | ends a session: log, notes, handoff, cleanup, unpushed commits |
-| `pr-review` | `/pr-review <pr> [general\|lean\|security\|mega]`: reviews one pull request through a one-off workflow and serves the draft review before posting; `ponytail` is an alias for `lean` |
-| `agent-protocol` | the Multi-Agent Collaboration (legacy) protocol every Agent pre-loads |
+The `orchestration` installer places the global skills in your harness's user skills directory; `/apex-init` installs
+the per-repo protocol skills (`orchestrator-protocol`, `worker-protocol`, `sign-off`, `git-discipline`, plus
+`agent-protocol` in Mono-Harness) into `<repo>/.agents/skills/` so each repo stays airtight to its chosen mode.
 
-## Capability tiers
+| Skill | Scope | Use |
+|---|---|---|
+| `orchestrator-protocol` | per-repo | the Orchestrator's session: startup, the item loop, subagent/worker delegation, review |
+| `worker-protocol` | per-repo | a worker's session: take one item, work it in its worktree, verify, report |
+| `git-discipline` | per-repo | commit, push and PR rules, and the repo's conventions from `git.md` |
+| `sign-off` | per-repo | ends a session: log, notes, handoff, cleanup, unpushed commits |
+| `state-protocol` | global | the shared rules for `.apex/`: ledger, handoff, notes |
+| `reply-style` | global | terse, answer-first replies, for any model |
+| `apex-init` | global | adopts or refreshes Apex in a repo: Mono-Harness (default), Multi-Harness, Collaboration, model discovery, drift refresh, or migration |
+| `pr-review` | global | `/pr-review <pr> [general\|lean\|security\|mega]`: reviews one pull request through a one-off workflow and serves the draft review before posting; `ponytail` is an alias for `lean` |
+| `agent-protocol` | per-repo (Mono) / global (legacy) | peer messaging and Collaboration Agent protocol |
 
-Skills and workflows name a capability tier, never a model. `tiers.md` maps each tier to the model your harness runs
-for it; a blank tier runs on the session's own model.
+## Capability tiers and effort settings
 
-| Tier | For |
-|---|---|
-| `fast` | cheap, mechanical work: search, formatting, small edits |
-| `standard` | everyday implementation and review |
-| `deep` | hard reasoning: judging, planning, editing |
-| `audit` | an independent second opinion on settled work |
-| `security` | security review; has no fallback, so it needs a model mapped |
+Skills and workflows name a capability tier or workflow role, never a model. `.apex/tiers.md` (populated by
+`/apex-init`'s model scanner) maps each one to a concrete model and effort/reasoning level. The Orchestrator always
+passes `model` (and effort where supported) explicitly on delegate calls—never omitting `model`, which would silently
+inherit its own `deep` model.
+
+### Workflow role models
+
+| Role | Effort | For |
+|---|---|---|
+| **Dev Model** (implementer) | `medium`–`high` | scoped implementation, bug fixes, refactors (`medium` routine, `high` complex) |
+| **Review Model** (reviewer) | `medium` (always) | independent read-only diff review; `medium` keeps reviews sharp and avoids scope creep |
+
+### Capability tiers
+
+| Tier | Effort | For |
+|---|---|---|
+| `fast` | `low`–`medium` | cheap, mechanical work: search, lookups, formatting, small edits |
+| `standard` | `medium`–`high` | everyday implementation, research, and debugging |
+| `deep` | `medium`–`high` | hard reasoning: architecture, planning, judging, complex debugging |
+| `audit` | `medium` | an independent second opinion on settled work |
+| `security` | `medium`–`high` | security review; has no fallback, so it needs a model mapped |

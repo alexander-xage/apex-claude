@@ -140,17 +140,22 @@ Worktree isolation has two modes, and a repo uses whichever its harness supports
 
 ## Capability tiers
 
-Roles and worker skills ask for a tier. `<state>/tiers.md` maps each tier to a model for each harness the repo uses,
-and the Orchestrator passes the mapped model to the delegate primitive. A tier with no mapping runs on the harness
-default model.
+Roles and worker skills ask for a tier or workflow role. `<state>/tiers.md` maps each one to a concrete model and
+effort/reasoning level for each harness the repo uses, and the Orchestrator always passes `model` (and effort where
+supported) explicitly on delegate calls—never omitting `model`, which would silently inherit its own `deep` model.
 
-| Tier | For |
-|---|---|
-| `fast` | search, lookups, mechanical edits, formatting |
-| `standard` | most implementation and review work |
-| `deep` | design, hard debugging, judging between answers |
-| `audit` | a second, independent check of another model's verdict |
-| `security` | security review; a lens that needs it stops when no model is mapped |
+| Workflow role | Effort | For |
+|---|---|---|
+| **Dev Model** (implementer) | `medium`–`high` | scoped implementation, bug fixes, refactors (`medium` routine, `high` complex) |
+| **Review Model** (reviewer) | `medium` (always) | independent read-only diff review; `medium` keeps reviews sharp and avoids scope creep |
+
+| Tier | Effort | For |
+|---|---|---|
+| `fast` | `low`–`medium` | search, lookups, mechanical edits, formatting |
+| `standard` | `medium`–`high` | most implementation, research, and debugging work |
+| `deep` | `medium`–`high` | design, hard debugging, judging between answers |
+| `audit` | `medium` | a second, independent check of another model's verdict |
+| `security` | `medium`–`high` | security review; a lens that needs it stops when no model is mapped |
 
 ## Skills
 
@@ -301,12 +306,14 @@ unpushed-commit report leaves out `apex/*` worker branches, which are temporary 
 ## Init
 
 `apex-init` sets the workflow up from a blank slate: per-repo airtight protocol skills (`orchestrator-protocol`,
-`worker-protocol`, `sign-off`, `git-discipline`), the Orchestrator skill, its private folder and ledger with the
-`concurrent` marker, `.apex/{LIVE.md,git.md,tiers.md}` (populating `tiers.md` via model discovery for the active
-harness), the starter worker skills (`implement`, `review`, `research`, `debug`, `draft` in Mono-Harness; `implement`,
-`review`, `research` in Multi-Harness), and the `AGENTS.md` section. `.apex/workers/.gitignore` is created only for
-Multi-Harness repos. A Claude Code adapter (`CLAUDE.md` holding `@AGENTS.md`, memory off) is added only for a repo that
-uses Claude Code.
+`worker-protocol`, `sign-off`, `git-discipline`, plus `agent-protocol` in Mono-Harness), the Orchestrator skill, its
+private folder and ledger with the `concurrent` marker, `.apex/{LIVE.md,git.md,tiers.md}` (populating `tiers.md` with
+Dev Model, Review Model, capability tiers, effort levels, and `PLAY WITH EFFORT SETTINGS` via model discovery for the
+active harness), the starter worker skills (`implement`, `review`, `research`, `debug`, `draft` in Mono-Harness;
+`implement`, `review`, `research` in Multi-Harness), and the `AGENTS.md` section. `.apex/workers/.gitignore` is created
+only for Multi-Harness repos. A Claude Code adapter (`CLAUDE.md` holding `@AGENTS.md`, memory off) is added only for a
+repo that uses Claude Code. Re-running `apex-init` on an adopted repo detects template or `tiers.md` drift and refreshes
+drifted files cleanly (`8b`) without crossing modes or overwriting user-owned role cards.
 
 ## PR review
 
