@@ -41,6 +41,7 @@ Collect these facts before routing. Read only; change nothing yet.
 | Other-home files | handoffs, ledgers or cards of an Agent whose home is another repo. Reported, never migrated, and not counted as foreign layout |
 | Harness | which harness(es) the repo uses: Claude Code (`CLAUDE.md`, `.claude/`), Codex (`~/.codex`), T3 Code (`orchestrator_capabilities` tool or `~/.t3`), and Gemini (`~/.gemini`); ask the operator when nothing shows it |
 | Available models | scan which models and effort/reasoning levels are available in the active harness (capability/model tool if available, harness settings/config files such as `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.gemini/settings.json`, or the session's known models) to map capability tiers (`fast`, `standard`, `deep`, `audit`, `security`) AND role defaults: **Dev Model** (implementers, effort `medium` to `high`) and **Review Model** (reviewers, effort always `medium`); confirm uncertain mappings with the operator before writing `.apex/tiers.md` |
+| Template & schema drift | for Orchestrator repos, `diff -q` each per-repo protocol skill (`orchestrator-protocol`, `worker-protocol`, `sign-off`, `git-discipline`, plus `agent-protocol` in Mono-Harness) and each present starter skill (`implement`, `review`, `research`, `debug`, `draft`) against the matching template set (`templates/mono/` if `.apex/workers` is absent, `templates/multi/` + `templates/starters/` if present); for every `apex` layout repo, check `<state>/tiers.md` for **Dev Model**, **Review Model**, effort guidance, and the `PLAY WITH EFFORT SETTINGS` callout |
 
 ### Claude Code facts
 
@@ -61,7 +62,7 @@ The Claude Code memory slug maps `/` and `-` alike, so a `<slug>-*` match counts
 | No Apex roles, and no foreign role cards, ledgers, handoffs or project memory | 3. Mono-Harness Orchestration (default), 3b. Multi-Harness Orchestration when the operator asks for multi-harness, or 4. Collaboration blank slate when the operator asks for named Agents |
 | Any foreign role card, ledger or handoff, or project memory with no Apex roles | 5. Migrate |
 | `layout: legacy` and the operator asks to move it | 6. Legacy layout move |
-| Apex roles present, no foreign layout, and operator asks to refresh protocol skills | overwrite only the repo's per-repo protocol skills (`orchestrator-protocol`, `worker-protocol`, `sign-off`, `git-discipline`, plus `agent-protocol` in Mono-Harness) from the matching template set (`templates/mono/` if `.apex/workers` is absent, `templates/multi/` if present); never cross modes without an explicit request |
+| Apex roles present, no foreign layout, and template/`tiers.md` drift detected (or operator asks to refresh) | 8b. Refresh drifted files (plus 9 / 7 if any other signal in 8 also fails), then 10 |
 | Apex roles present, no foreign layout, and only unmigrated notes or the shared signals in 8 fail | 9. Private folders for roles with unmigrated notes, 7. Shared setup for the failed signals, then 10 |
 | Apex roles present and every signal in 8 holds | 8. Conformant |
 
@@ -378,12 +379,35 @@ as a failed signal. Paths come from `apex where`.
 | Every stateful role has a ledger that reads cleanly | `apex list --status all --agent <a>` exits 0 |
 | No foreign layout remains | step 1 found no foreign ledgers, handoffs or role cards |
 | The framing file frames sessions | `<root>/<framing>` contains the `## Apex Agents` heading |
-| Shared files exist | `<state>/git.md` and `<state>/LIVE.md` exist, and `<state>/tiers.md` in the `apex` layout |
+| Shared files current | `<state>/git.md` and `<state>/LIVE.md` exist; in the `apex` layout, `<state>/tiers.md` exists and includes **Dev Model**, **Review Model**, effort settings, and the `PLAY WITH EFFORT SETTINGS` note |
 | Notes are private | every stateful role has `<private>/.gitignore` and no tracked `LIVE.md` next to its skill |
-| Orchestrator is set up | when one exists: `<ledger>/concurrent` and per-repo protocol skills (`orchestrator-protocol`, `worker-protocol`, `sign-off`, `git-discipline`, plus `agent-protocol` in Mono-Harness) exist under `<root>/.agents/skills/`; if `.apex/workers` exists (Multi-Harness), `<workers>/.gitignore` exists; if absent (Mono-Harness), no `apex worker` or `apex channel` references leak into `.agents/skills/` or `AGENTS.md` |
+| Orchestrator is set up | when one exists: `<ledger>/concurrent` and per-repo protocol skills (`orchestrator-protocol`, `worker-protocol`, `sign-off`, `git-discipline`, plus `agent-protocol` in Mono-Harness) exist under `<root>/.agents/skills/` and match the installed template set (`diff -q` exits 0); present starter skills have no unreviewed drift; if `.apex/workers` exists (Multi-Harness), `<workers>/.gitignore` exists; if absent (Mono-Harness), no `apex worker` or `apex channel` references leak into `.agents/skills/` or `AGENTS.md` |
 | Skills are valid | `apex skill check` exits 0 |
 | Line endings | in the `apex` layout, `.gitattributes` holds `/.apex/** text eol=lf` |
 | Claude Code adapter | when Claude Code is in use: `CLAUDE.md` holds `@AGENTS.md` (`apex` layout), and `.claude/settings.json` has `"autoMemoryEnabled": false` |
+
+## 8b. Refresh drifted files
+
+Updates an adopted repo whose per-repo protocol skills, starter worker skills, or `<state>/tiers.md` have drifted
+behind the installed `apex-init` templates. Never cross modes (Mono-Harness vs Multi-Harness) without an explicit
+operator request, and never overwrite user-owned role cards (`orchestrator/SKILL.md`, `<agent>/SKILL.md`) or custom
+repo skills.
+
+1. Report the drifted files grouped by category (protocol skills, starter skills, `tiers.md`) and summarize what
+   changed.
+2. **Per-repo protocol skills:** overwrite each drifted protocol skill (`orchestrator-protocol`, `worker-protocol`,
+   `sign-off`, `git-discipline`, plus `agent-protocol` in Mono-Harness) from the matching template set
+   (`templates/mono/` if `.apex/workers` is absent, `templates/multi/` if present).
+3. **Starter worker skills:** for each drifted starter skill (`implement`, `review`, `research`, `debug`, `draft`),
+   show what changed in the template and ask the operator whether to overwrite or merge so repo-specific customizations
+   are preserved.
+4. **`tiers.md` schema upgrade:** preserve the repo's existing model choices (filling any missing tier or role model
+   from Step 1's scanner), add any missing sections (**Dev Model** at `medium`–`high` effort, **Review Model** at
+   `medium` effort, `Effort` column, and the **PLAY WITH EFFORT SETTINGS** note), and confirm with the operator before
+   writing.
+5. Check: `apex skill check` exits 0; in Mono-Harness (`.apex/workers` absent), grep `<root>/.agents/skills/` and
+   `<root>/AGENTS.md` for `apex worker`, `apex channel`, `multi-harness`, and `mono-harness` and confirm zero matches.
+6. Commit as in 10.
 
 ## 9. Private folders
 
