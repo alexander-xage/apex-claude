@@ -33,6 +33,10 @@ A brief missing Goal or Verify: report it as a Blocker and stop.
 ## Work
 
 1. Stay inside Scope. A change the Goal needs outside Scope is a Blocker, not a quiet edit.
+   - **Reviewers:** analyze *against* scope creep—flag out-of-scope diff changes as `issue`, and never request
+     out-of-scope additions or refactors.
+   - **Implementers:** *ignore* any reviewer comment that introduces scope creep outside the brief's Goal and Scope
+     (list skipped scope-creep items briefly in `## Notes`).
 2. For read-only subagents: modify no files and make no commits. Distill your findings into a tight, sourced report so
    the Orchestrator stays lean.
 3. For write workers: commit as you go in clean, reviewable units, by explicit path, in `git-discipline` message

@@ -92,11 +92,22 @@ in the Log and either brief a worker with no skill or ask the operator.
    ## Sync      yes | no
    ```
 
-4. Delegate with the harness's delegate primitive (background delegate for fan-out), with the model for the skill's
-   `metadata.tier` from `<state>/tiers.md`. The prompt names: the worktree path as working directory (Path A) or
-   that the harness assigns it (Path B), the brief, `worker-protocol`, and each assigned skill's path from
-   `apex skill show`.
-5. Log one line: worker id, branch, skills, tier.
+4. Delegate with the harness's delegate primitive (background delegate for fan-out), passing `model` (and effort/reasoning
+   options where supported) **explicitly as tool parameters** from `<state>/tiers.md`—never only in the prompt text, and
+   never omit `model` (omitting it inherits the Orchestrator's `deep` model):
+   - **Implementers (`implement`, `debug`, ad-hoc edits):** **Dev Model**, effort **`medium` to `high`** (`medium` routine, `high` complex).
+   - **Reviewers (`review`, ad-hoc diff reviews):** **Review Model**, effort **always `medium`**.
+   - **Read-only search / exploration subagents:** `fast` tier (`low`–`medium` effort); `standard` only for deep synthesis.
+   - **Other skills:** the skill's `metadata.tier` row in `<state>/tiers.md`.
+
+   The prompt names: the worktree path as working directory (Path A) or that the harness assigns it (Path B), the brief,
+   `worker-protocol`, and each assigned skill's path from `apex skill show`.
+5. **Anti-scope-creep contract (both workflow subagent roles):**
+   - **Reviewers** analyze *against* scope creep: flag diff edits outside Goal/Scope as `issue`, and never suggest
+     out-of-scope additions or refactors.
+   - **Implementers** *ignore* any reviewer comment that introduces scope creep outside the brief's Goal and Scope (fix
+     only in-scope defects and list ignored scope-creep items briefly in `## Notes`).
+6. Log one line: worker id, branch, skills, model/effort.
 
 On Path A never use the harness's own worktree isolation: `apex worker spawn` owns the worktree. At most 10 workers are live at
 once unless a `RULES.md` line raises the cap; `apex worker list --state active` counts them.
@@ -116,8 +127,9 @@ On each report:
    git -C <wt> diff --stat <base>...HEAD
    ```
 
-3. Rerun the brief's Verify command in `<wt>`. A large or risky diff gets a `review` worker of its own on the same
-   branch, read-only.
+3. Rerun the brief's Verify command in `<wt>`. A large or risky diff gets a read-only `review` subagent/worker (using
+   **Review Model** at **`medium`** effort) on the same branch. The reviewer analyzes *against* scope creep; when
+   re-dispatching findings to the implementer, have it fix only in-scope defects and ignore reviewer scope creep.
 4. Log the verdict. Failed: re-dispatch to the same worker worktree with what failed, or drop the worker.
    Follow-ups from Notes are filed with `apex add followup`.
 

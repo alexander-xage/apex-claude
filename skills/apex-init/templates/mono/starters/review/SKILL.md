@@ -12,12 +12,17 @@ metadata:
 
 # Review
 
-Run inside a read-only subagent that follows `worker-protocol`. Change no file and make no commit.
+Run inside a read-only subagent that follows `worker-protocol` (dispatched on the **Review Model** at **`medium`**
+effort—always `medium`). Change no file and make no commit.
 
 1. Inspect the full change: `git log --oneline <base>..HEAD` and `git diff <base>...HEAD`.
 2. Read the connected code, not only the diff: callers, tests, types, and config.
 3. Evaluate strictly and objectively (no filler praise or sycophancy), in order:
-   - Does it fully meet the Goal and stay inside Scope?
+   - **Analyze AGAINST scope creep:** does the diff stay strictly inside the brief's Goal and Scope? Flag any
+     unrequested refactor, drive-by cleanup, extra abstraction, or unrelated edit as an `issue`. Never suggest scope
+     creep yourself—do not request features, refactors, or nice-to-have improvements outside Goal/Scope (log any genuine
+     out-of-scope observation strictly as a non-blocking follow-up, never as a required fix).
+   - Does it fully meet the Goal?
    - Is it correct on edge cases, concurrency, and error paths?
    - Is it safe at trust boundaries (inputs, auth, filesystem, shell)?
    - Is non-trivial logic actually tested?

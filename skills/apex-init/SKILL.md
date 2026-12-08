@@ -40,7 +40,7 @@ Collect these facts before routing. Read only; change nothing yet.
 | Foreign role cards | skills that describe an agent role but are not Apex roles, such as a `dev-agent/` skill |
 | Other-home files | handoffs, ledgers or cards of an Agent whose home is another repo. Reported, never migrated, and not counted as foreign layout |
 | Harness | which harness(es) the repo uses: Claude Code (`CLAUDE.md`, `.claude/`), Codex (`~/.codex`), T3 Code (`orchestrator_capabilities` tool or `~/.t3`), and Gemini (`~/.gemini`); ask the operator when nothing shows it |
-| Available models | discover which models are available in the active harness and their usage (capability/model tool if available, harness settings/config files such as `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.gemini/settings.json`, or the session's known models); confirm uncertain tier mappings with the operator before writing `.apex/tiers.md` |
+| Available models | scan which models and effort/reasoning levels are available in the active harness (capability/model tool if available, harness settings/config files such as `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.gemini/settings.json`, or the session's known models) to map capability tiers (`fast`, `standard`, `deep`, `audit`, `security`) AND role defaults: **Dev Model** (implementers, effort `medium` to `high`) and **Review Model** (reviewers, effort always `medium`); confirm uncertain mappings with the operator before writing `.apex/tiers.md` |
 
 ### Claude Code facts
 
@@ -338,13 +338,16 @@ Blank slate, migrate and the legacy move finish with these; the shared-setup rou
    | Remotes | `git remote -v` |
    | PR template | `.github/pull_request_template.md` or `.github/PULL_REQUEST_TEMPLATE/` |
 
-4. **tiers.md (with model discovery).** If `<root>/.apex/tiers.md` is missing:
-   - **Mono-Harness:** fill `templates/mono/tiers.md` using the models discovered in step 1 for the repo's single
-     harness (no other harness columns). Map each tier (`fast`, `standard`, `deep`, `audit`, `security`) to a real
-     available model (or `default` / `none`), include concise usage notes (aliases, effort flags, cost/speed tradeoffs),
-     and confirm the mapping with the operator before writing.
+4. **tiers.md (with model discovery scanner).** If `<root>/.apex/tiers.md` is missing:
+   - **Mono-Harness:** fill `templates/mono/tiers.md` using the models scanned in step 1 for the repo's single harness
+     (no other harness columns). Map every capability tier (`fast`, `standard`, `deep`, `audit`, `security`) AND the
+     role defaults (**Dev Model** at `medium`–`high` effort, **Review Model** at `medium` effort) to real available
+     models (avoid leaving `default` on `fast`/`standard`/role rows when the Orchestrator runs `deep`, since `default`
+     inherits the top-tier model). Keep the prominent **PLAY WITH EFFORT SETTINGS** note, add harness-specific usage
+     notes (aliases, effort flags, cost/speed tradeoffs), and confirm the mapping with the operator before writing.
    - **Multi-Harness / Collaboration:** create `<root>/.apex/tiers.md` from `templates/tiers.md`, keeping only the
-     harness columns the repo uses and updating cells from discovered models.
+     harness columns the repo uses, populating capability tiers plus **Dev Model** (`medium`–`high` effort) and
+     **Review Model** (`medium` effort) from the scanner, and preserving the **PLAY WITH EFFORT SETTINGS** note.
 5. **Line endings.** Add the line `/.apex/** text eol=lf` to `<root>/.gitattributes` if it is not there; create the
    file if missing.
 

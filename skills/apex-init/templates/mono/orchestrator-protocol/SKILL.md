@@ -65,11 +65,20 @@ in the Log and either brief a worker with no skill or ask the operator.
 ## Dispatch a subagent or worker
 
 1. `apex start <id> --agent <agent>`, unless it is already in progress.
-2. Pick the right isolation and model from `<state>/tiers.md` for the skill's `metadata.tier`:
-   - **Read-only `subagent`:** launch with read-only tools/permissions where the harness supports it, in the current
-     workspace (no worktree needed). Fan out multiple read-only subagents in parallel for independent questions.
-   - **Write `worker` / `fan-out`:** launch with the harness's native worktree or branch isolation so concurrent workers
-     never touch each other's files or the main checkout. Assign strictly disjoint `Scope` paths to parallel workers.
+2. Pick the right isolation, **model**, and **effort** from `<state>/tiers.md`:
+   - **Pass `model` (and effort/reasoning parameter when the harness supports it) explicitly as tool parameters on every
+     delegate call.** Never put the model only in the prompt text, and never omit `model` (omitting it inherits the
+     Orchestrator's `deep` model and burns top-tier quota).
+   - **Role & tier selection:**
+     - **Read-only search / exploration `subagent`:** `fast` tier (`low`–`medium` effort) for lookups/searches; `standard`
+       only when deep synthesis is required. Launch read-only in the current workspace (no worktree); fan out in parallel
+       for independent questions.
+     - **Implementer `worker` / `fan-out` (`implement`, `debug`, or ad-hoc code edits):** **Dev Model** from
+       `<state>/tiers.md`, effort **`medium` to `high`** (`medium` for routine scoped changes, `high` for complex logic
+       or hard debugging). Launch with native worktree or branch isolation and strictly disjoint `Scope` paths.
+     - **Reviewer `subagent` (`review`, or ad-hoc diff reviews):** **Review Model** from `<state>/tiers.md`, effort
+       **always `medium`**. Launch read-only in a fresh context against `<base>...<branch>`.
+     - **Planner / Architect (`draft`) and other skills:** use the skill's `metadata.tier` in `<state>/tiers.md`.
 3. Write a self-contained brief in the delegate prompt (delegates do not see your conversation history):
 
    ```
@@ -80,10 +89,15 @@ in the Log and either brief a worker with no skill or ask the operator.
    ## Sync      yes | no
    ```
 
-4. Include in the delegate prompt: `worker-protocol`, each assigned skill's path from `apex skill show`, the brief, and
-   the model for its tier from `<state>/tiers.md`. For `fan-out`, dispatch in the background and wait for completion
-   wakeups; never poll in a loop.
-5. Log one line in the item's `## Log`: delegate role/slug, isolation/branch, skills, tier.
+4. Include in the delegate prompt: `worker-protocol`, each assigned skill's path from `apex skill show`, and the brief.
+   Set the delegate tool's `model` (and effort/reasoning parameter where supported) to the resolved value from step 2.
+   For `fan-out`, dispatch in the background and wait for completion wakeups; never poll in a loop.
+5. **Anti-scope-creep contract (both workflow subagent roles):**
+   - **Reviewer subagents** analyze *against* scope creep: flag any diff edits outside Goal/Scope as `issue`, and never
+     suggest out-of-scope additions, refactors, or drive-by cleanups.
+   - **Implementer workers** *ignore* any reviewer comment that introduces scope creep outside the brief's Goal and
+     Scope (fix only in-scope defects and list ignored scope-creep items briefly in `## Notes`).
+6. Log one line in the item's `## Log`: delegate role/slug, isolation/branch, skills, model/effort.
 
 Keep at most 10 delegates live at once unless a `RULES.md` line raises the cap.
 
@@ -103,8 +117,10 @@ On each worker report:
 
 3. Rerun the brief's Verify command in the worker's worktree (or confirm raw command evidence).
 4. **Builder-Verifier split:** never let the worker that wrote non-trivial code be the only one to approve it. For any
-   non-trivial or risky diff, dispatch a separate read-only `review` subagent against `<base>...<branch>` in a fresh
-   context before merging.
+   non-trivial or risky diff, dispatch a separate read-only `review` subagent (using **Review Model** at **`medium`**
+   effort) against `<base>...<branch>` in a fresh context before merging. The reviewer analyzes *against* scope creep;
+   if you re-dispatch review findings to the implementer, instruct it to fix only in-scope defects and ignore any
+   reviewer scope creep.
 5. Log the verdict. Failed: re-dispatch to the same worker/worktree with what failed, or drop the branch. File
    follow-ups from Notes with `apex add followup`.
 

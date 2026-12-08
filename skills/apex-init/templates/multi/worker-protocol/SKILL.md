@@ -33,6 +33,10 @@ A brief missing Goal or Verify: report it as a Blocker and stop.
 ## Work
 
 1. Stay inside Scope. A change the Goal needs outside it is a Blocker, not a quiet edit.
+   - **Reviewers:** analyze *against* scope creep—flag out-of-scope diff changes as `issue`, and never request
+     out-of-scope additions or refactors.
+   - **Implementers:** *ignore* any reviewer comment that introduces scope creep outside the brief's Goal and Scope
+     (list skipped scope-creep items briefly in `## Notes`).
 2. Commit as you go in clean, reviewable units, by explicit path, in `git-discipline` message format. No approval is
    needed on your worker branch.
 3. Run the Verify command. Fix and rerun until it passes, or report why it cannot.

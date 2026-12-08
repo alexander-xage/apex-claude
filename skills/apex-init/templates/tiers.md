@@ -1,17 +1,38 @@
 # Capability tiers
 
-Read by the Orchestrator before it delegates. Roles and worker skills ask for a tier; this file maps it to a model per
-harness. A cell left `default` runs on the harness's default model. Keep only the harness columns this repo uses.
+Read by the Orchestrator before it delegates. Roles and worker skills ask for a tier or workflow role; this file maps
+each one to a model and effort level per harness. **Never omit `model` on a delegate tool call** (omitting it inherits
+the Orchestrator's `deep` model). Keep only the harness columns this repo uses.
 
-| Tier | For | Claude Code | T3 Code | Codex | Other |
+> [!IMPORTANT]
+> **PLAY WITH EFFORT SETTINGS.** Model choice alone is only half the lever—effort/reasoning level directly controls
+> latency, token burn, and over-thinking. Do not leave every subagent on `high`/`max`.
+>
+> - **Reviewers always run on `medium` effort.** Higher effort makes reviewers nitpick and invent scope creep; `medium`
+>   keeps reviews sharp, grounded, and fast.
+> - **Implementers run on `medium` to `high` effort.** Use `medium` for routine, well-scoped edits and `high` for
+>   complex logic, tricky concurrency, or hard debugging.
+> - **Read-only search / exploration subagents run on `fast` at `low` or `medium` effort.**
+> - Tune effort per repo and model family as you observe quality vs speed/cost.
+
+## Workflow role models
+
+| Role | Effort | Claude Code | T3 Code | Codex | Other |
 |---|---|---|---|---|---|
-| `fast` | search, lookups, mechanical edits | `haiku` | `claudeAgent/claude-haiku-5-5` | default | default |
-| `standard` | most implementation and review work | `sonnet` | `claudeAgent/claude-sonnet-5-5 (effort=high)` | default | default |
-| `deep` | design, hard debugging, judging | `opus` | `claudeAgent/claude-opus-5-5 (effort=high)` | default | default |
-| `audit` | an independent second check | `fable` | `claudeAgent/claude-fable-5-2 (effort=high)` | default | default |
-| `security` | security review | `mythos` | none | none | none |
+| **Dev Model** (implementer) | `medium`–`high` | `sonnet` | `claudeAgent/claude-sonnet-5-5 (effort=medium..high)` | default | default |
+| **Review Model** (reviewer) | `medium` (always) | `sonnet` | `claudeAgent/claude-sonnet-5-5 (effort=medium)` | default | default |
+
+## Capability tiers
+
+| Tier | Effort | For | Claude Code | T3 Code | Codex | Other |
+|---|---|---|---|---|---|---|
+| `fast` | `low`–`medium` | search, lookups, mechanical edits | `haiku` | `claudeAgent/claude-haiku-5-5 (effort=low)` | default | default |
+| `standard` | `medium`–`high` | most implementation and debugging | `sonnet` | `claudeAgent/claude-sonnet-5-5 (effort=medium)` | default | default |
+| `deep` | `medium`–`high` | design, hard debugging, judging | `opus` | `claudeAgent/claude-opus-5-5 (effort=high)` | default | default |
+| `audit` | `medium` | an independent second check | `fable` | `claudeAgent/claude-fable-5-2 (effort=medium)` | default | default |
+| `security` | `medium`–`high` | security review | `mythos` | none | none | none |
 
 Claude Code takes the alias as the delegate's model, so each tier follows the latest model of its family. T3 Code cells
 are `providerInstanceId/model (options)`; it also supports Codex and Gemini providers, so list the providers and
-models `orchestrator_capabilities` reports and remap a tier to any of them. `none` means no model fits (`security`
-stays `none` on T3 Code until configured): a role that needs the tier stops and says so.
+models `orchestrator_capabilities` reports and remap a tier or role model to any of them. `none` means no model fits
+(`security` stays `none` on T3 Code until configured): a role that needs the tier stops and says so.
