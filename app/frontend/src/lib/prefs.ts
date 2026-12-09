@@ -142,11 +142,14 @@ export function applyUIPrefsToDocument(prefs: UIPrefs, root?: HTMLElement | null
   }
   const normalized = normalizeUIPrefsValue(prefs);
   const scale = clampUIScale(normalized.uiScale);
-  // Keep macOS traffic-light inset and topbar centerline aligned in native OS points (38pt titlebar, center y=19pt).
-  const macInsetPx = Math.max(84, Math.ceil(84 / scale));
-  const topbarHeightPx = Math.max(28, Math.round(38 / scale));
+  // Freeze macOS traffic-light inset (84pt), topbar thickness (38pt), and topbar font size (12pt)
+  // in native OS points regardless of WebView zoom level (0.75x - 2.5x).
+  const macInsetPx = (84 / scale).toFixed(2);
+  const topbarHeightPx = (38 / scale).toFixed(2);
+  const topbarFontPx = (12 / scale).toFixed(2);
   target.dataset.theme = normalized.theme;
   target.style.setProperty('--tui-font-size', `${normalized.fontSize}px`);
   target.style.setProperty('--mac-traffic-inset', `${macInsetPx}px`);
   target.style.setProperty('--topbar-min-height', `${topbarHeightPx}px`);
+  target.style.setProperty('--topbar-font-size', `${topbarFontPx}px`);
 }

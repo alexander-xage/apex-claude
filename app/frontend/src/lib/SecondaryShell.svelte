@@ -227,6 +227,9 @@
     padding: 0 12px;
     height: var(--topbar-min-height, 38px);
     min-height: var(--topbar-min-height, 38px);
+    max-height: var(--topbar-min-height, 38px);
+    font-size: var(--topbar-font-size, 12px);
+    overflow: hidden;
     min-width: 280px;
     background: var(--bg-elevated);
     border-bottom: 1px solid var(--border);
