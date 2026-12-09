@@ -25,6 +25,7 @@ const title = "ApexCode"
 
 func init() {
 	application.RegisterEvent[[]shell.WindowInfo](shell.EventWindowsChanged)
+	application.RegisterEvent[shell.RedockEvent](shell.EventWindowRedocked)
 	application.RegisterEvent[shell.SessionEvent](shell.EventSession)
 	application.RegisterEvent[shell.ThreadRoster](shell.EventThreadsChanged)
 	application.RegisterEvent[[]shell.WorkspaceEntry](shell.EventWorkspacesChanged)
@@ -48,6 +49,11 @@ func main() {
 		log.Printf("apexcode: seeding workspaces: %v", err)
 	}
 	sessions := shell.NewSessionManager(host, workspaces)
+	// Windows follow threads (CloseThread closes a detached window, RenameThread retitles it); threads never follow
+	// windows, so closing or re-docking a window leaves the agent running.
+	windows.SetThreads(sessions)
+	windows.SetBoundsStore(shell.NewBoundsStore(shell.DefaultBoundsPath()))
+	sessions.SetObserver(windows)
 
 	app := application.New(application.Options{
 		Name:        title,
@@ -72,8 +78,13 @@ func main() {
 		URL:              "/",
 		BackgroundColour: background,
 	})
-	// Secondary windows are subscribers of the main window's app; closing main ends the app.
-	mainWindow.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { app.Quit() })
+	// Secondary and detached windows are subscribers of the main window's app; closing main quits the app (agents
+	// are stopped by SessionService.ServiceShutdown). Shutdown first, so tearing down detached windows does not
+	// re-dock them one by one.
+	mainWindow.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
+		windows.Shutdown()
+		app.Quit()
+	})
 
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

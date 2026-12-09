@@ -23,6 +23,13 @@ var (
 // maxThreads caps the roster, stopped threads included.
 const maxThreads = 32
 
+// ThreadObserver hears about roster changes that windows follow. WindowManager implements it. SessionManager calls
+// it with no lock of its own held (neither regMu nor any thread's locks), so it may call back into the manager.
+type ThreadObserver interface {
+	ThreadClosed(id string)
+	ThreadRenamed(id, title string)
+}
+
 // SessionManager owns every top-level ACP thread, keyed by an app-owned id ("t1", "t2", ...; never reused).
 //
 // Locking: each thread has its own locks (see thread), so threads never contend with each other. regMu guards only
@@ -47,6 +54,26 @@ type SessionManager struct {
 
 	rosterMu      sync.Mutex
 	rosterVersion int64
+
+	observer ThreadObserver // guarded by regMu; nil for none
+}
+
+// SetObserver registers the observer of closes and renames. Call it before the app runs.
+func (m *SessionManager) SetObserver(o ThreadObserver) {
+	m.regMu.Lock()
+	m.observer = o
+	m.regMu.Unlock()
+}
+
+// ThreadTitle returns a thread's current title; it makes SessionManager a ThreadLookup.
+func (m *SessionManager) ThreadTitle(id string) (string, error) {
+	t, err := m.get(id)
+	if err != nil {
+		return "", err
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.title, nil
 }
 
 // NewSessionManager makes an empty manager whose threads live in workspaces.
@@ -175,16 +202,20 @@ func (m *SessionManager) StopThread(id string) error {
 	return nil
 }
 
-// CloseThread stops a thread and removes it from the roster.
+// CloseThread stops a thread and removes it from the roster; the observer closes any window bound to it.
 func (m *SessionManager) CloseThread(id string) error {
 	m.regMu.Lock()
 	t := m.threads[id]
 	if t != nil {
 		m.removeLocked(t)
 	}
+	obs := m.observer
 	m.regMu.Unlock()
 	if t == nil {
 		return fmt.Errorf("%w: %q", ErrUnknownThread, id)
+	}
+	if obs != nil {
+		obs.ThreadClosed(id)
 	}
 	t.close()
 	m.emitRoster()
@@ -202,6 +233,12 @@ func (m *SessionManager) RenameThread(id, title string) error {
 		return err
 	}
 	t.setTitle(title)
+	m.regMu.RLock()
+	obs := m.observer
+	m.regMu.RUnlock()
+	if obs != nil {
+		obs.ThreadRenamed(id, title)
+	}
 	m.emitRoster()
 	return nil
 }
@@ -317,7 +354,11 @@ func (m *SessionManager) get(id string) (*thread, error) {
 func (m *SessionManager) drop(t *thread) {
 	m.regMu.Lock()
 	m.removeLocked(t)
+	obs := m.observer
 	m.regMu.Unlock()
+	if obs != nil {
+		obs.ThreadClosed(t.id)
+	}
 	t.close()
 	m.emitRoster()
 }

@@ -9,18 +9,28 @@ import (
 )
 
 // fakeHost records native calls. With reenter set, CloseWindow fires Closed synchronously, the way a native close
-// event could arrive while WindowManager.Close is still running.
+// event could arrive while WindowManager.Close is still running. openHook, when set, runs inside OpenWindow with no
+// lock held (to block an open while something races it).
 type fakeHost struct {
-	mu      sync.Mutex
-	opened  []WindowSpec
-	closed  []string
-	focused []string
-	events  [][]WindowInfo
-	openErr error
-	reenter *WindowManager
+	mu       sync.Mutex
+	opened   []WindowSpec
+	closed   []string
+	focused  []string
+	titles   []string // "id=title" per SetWindowTitle
+	events   [][]WindowInfo
+	redocks  []RedockEvent
+	openErr  error
+	reenter  *WindowManager
+	openHook func(spec WindowSpec)
 }
 
 func (h *fakeHost) OpenWindow(spec WindowSpec) error {
+	h.mu.Lock()
+	hook := h.openHook
+	h.mu.Unlock()
+	if hook != nil {
+		hook(spec)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.openErr != nil {
@@ -48,13 +58,24 @@ func (h *fakeHost) FocusWindow(id string) error {
 	return nil
 }
 
-func (h *fakeHost) Emit(event string, data any) {
-	if event != EventWindowsChanged {
-		panic("unexpected event " + event)
-	}
+func (h *fakeHost) SetWindowTitle(id, title string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.events = append(h.events, data.([]WindowInfo))
+	h.titles = append(h.titles, id+"="+title)
+	return nil
+}
+
+func (h *fakeHost) Emit(event string, data any) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch event {
+	case EventWindowsChanged:
+		h.events = append(h.events, data.([]WindowInfo))
+	case EventWindowRedocked:
+		h.redocks = append(h.redocks, data.(RedockEvent))
+	default:
+		panic("unexpected event " + event)
+	}
 }
 
 func (h *fakeHost) lastEvent() []WindowInfo {
