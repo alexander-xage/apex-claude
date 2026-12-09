@@ -1,0 +1,376 @@
+# Release workflow for ApexCode desktop installers and SHA-256 checksums.
+#
+# Verification status:
+# - Verified locally in CI/dev container: Go unit & -race tests (`GOWORK=off go test -race ./...` and
+#   `cd app && go vet -tags purego ./... && go test -race -tags purego ./...`), 8-thread streaming soak test
+#   (`make app-soak`), Svelte/TypeScript typechecks + Vitest + production bundle (`make app-frontend`), and Linux
+#   purego binary compilation (`make app-build`).
+# - Requires GitHub Actions native OS runners to execute end-to-end: macOS universal (`arm64`+`amd64`) `.app`/`.dmg`
+#   and optional Apple Developer ID codesign/notarization (`macos-latest`), Ubuntu 24.04 native cgo GTK4/WebKitGTK 6.0
+#   `.deb`/`.AppImage` (`ubuntu-24.04`), and Windows WebView2 NSIS installer (`windows-latest`).
+
+name: Release ApexCode
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version string for dry-run packaging (e.g. 0.4.0)'
+        required: false
+        default: '0.4.0'
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Test & Vet (Apex CLI + ApexCode)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: |
+            go.sum
+            app/go.sum
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - name: Test Apex CLI (GOWORK=off -race)
+        run: GOWORK=off go test -race ./...
+
+      - name: Vet & test ApexCode Go backend (purego -race)
+        run: cd app && go vet -tags purego ./... && go test -race -tags purego ./...
+
+      - name: Check, test & build Svelte frontend
+        run: cd app/frontend && npm ci && npm run check && npm test && npm run build
+
+  package-darwin:
+    name: Package macOS Universal (.app & .dmg)
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - name: Resolve release version
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW="${GITHUB_REF#refs/tags/v}"
+          else
+            RAW="${{ inputs.version || '0.4.0' }}"
+            RAW="${RAW#v}"
+          fi
+          BASE="${RAW%%-*}"
+          echo "version=${RAW}" >> "$GITHUB_OUTPUT"
+          echo "numeric_version=${BASE}" >> "$GITHUB_OUTPUT"
+
+      - name: Stamp bundle version
+        run: |
+          VER="${{ steps.meta.outputs.numeric_version }}"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VER}" app/build/darwin/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VER}" app/build/darwin/Info.plist
+
+      - name: Build frontend & universal macOS bundle
+        run: |
+          make app-frontend
+          cd app
+          mkdir -p bin
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=12.0 \
+            go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode-arm64 .
+          CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 MACOSX_DEPLOYMENT_TARGET=12.0 \
+            go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode-amd64 .
+          lipo -create -output bin/apexcode bin/apexcode-amd64 bin/apexcode-arm64
+          rm -f bin/apexcode-amd64 bin/apexcode-arm64
+          lipo -info bin/apexcode
+
+          rm -rf bin/ApexCode.app
+          mkdir -p bin/ApexCode.app/Contents/MacOS bin/ApexCode.app/Contents/Resources
+          cp bin/apexcode bin/ApexCode.app/Contents/MacOS/apexcode
+          cp build/darwin/Info.plist bin/ApexCode.app/Contents/Info.plist
+          cp build/darwin/icons.icns bin/ApexCode.app/Contents/Resources/icons.icns
+          if [ -f build/darwin/Assets.car ]; then
+            cp build/darwin/Assets.car bin/ApexCode.app/Contents/Resources/Assets.car
+          fi
+          xattr -cr bin/ApexCode.app
+
+      - name: Sign macOS app bundle (Developer ID when secrets present, ad-hoc fallback)
+        id: sign
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${MACOS_CERTIFICATE_P12:-}" ] && [ -n "${MACOS_CERTIFICATE_PASSWORD:-}" ] && [ -n "${MACOS_SIGNING_IDENTITY:-}" ]; then
+            KEYCHAIN_PATH="${RUNNER_TEMP}/apexcode-signing.keychain-db"
+            KEYCHAIN_PASS="$(uuidgen)"
+            CERT_PATH="${RUNNER_TEMP}/signing-cert.p12"
+            cleanup() {
+              security delete-keychain "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
+              rm -f "$CERT_PATH"
+            }
+            trap cleanup EXIT
+
+            echo "$MACOS_CERTIFICATE_P12" | base64 --decode > "$CERT_PATH"
+            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+            security import "$CERT_PATH" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+            security list-keychains -d user -s "$KEYCHAIN_PATH" login.keychain-db
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+
+            codesign --force --deep --options runtime --timestamp --sign "$MACOS_SIGNING_IDENTITY" app/bin/ApexCode.app
+            codesign --verify --deep --strict --verbose=2 app/bin/ApexCode.app
+            echo "developer_signed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Developer ID signing secrets not configured; applying ad-hoc signature."
+            codesign --force --deep --sign - app/bin/ApexCode.app
+            codesign --verify --deep --strict app/bin/ApexCode.app
+            echo "developer_signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Assemble DMG & optionally notarize
+        env:
+          DEVELOPER_SIGNED: ${{ steps.sign.outputs.developer_signed }}
+          APPLE_NOTARY_APPLE_ID: ${{ secrets.APPLE_NOTARY_APPLE_ID }}
+          APPLE_NOTARY_TEAM_ID: ${{ secrets.APPLE_NOTARY_TEAM_ID }}
+          APPLE_NOTARY_PASSWORD: ${{ secrets.APPLE_NOTARY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          VER="${{ steps.meta.outputs.version }}"
+          mkdir -p dist
+          DMG_OUT="dist/ApexCode-${VER}-darwin-universal.dmg"
+          TAR_OUT="dist/ApexCode-${VER}-darwin-universal.app.tar.gz"
+
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          cp -R app/bin/ApexCode.app "$STAGE/ApexCode.app"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "ApexCode" -srcfolder "$STAGE" -ov -format UDZO "$DMG_OUT"
+
+          if [ "${DEVELOPER_SIGNED}" = "true" ] && [ -n "${APPLE_NOTARY_APPLE_ID:-}" ] && [ -n "${APPLE_NOTARY_TEAM_ID:-}" ] && [ -n "${APPLE_NOTARY_PASSWORD:-}" ]; then
+            xcrun notarytool submit "$DMG_OUT" \
+              --apple-id "$APPLE_NOTARY_APPLE_ID" \
+              --team-id "$APPLE_NOTARY_TEAM_ID" \
+              --password "$APPLE_NOTARY_PASSWORD" \
+              --wait
+            xcrun stapler staple "$DMG_OUT"
+          else
+            echo "Skipping Apple notarization (Developer ID / notary credentials not configured)."
+          fi
+
+          tar -C app/bin -czf "$TAR_OUT" ApexCode.app
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: apexcode-darwin-universal
+          path: dist/*
+          if-no-files-found: error
+
+  package-linux:
+    name: Package Linux (.deb & .AppImage)
+    needs: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install GTK4, WebKitGTK 6.0 & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libgtk-4-dev \
+            libwebkitgtk-6.0-dev \
+            libx11-dev \
+            desktop-file-utils \
+            file \
+            libfuse2t64
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - name: Install Wails v3 CLI (pinned to app/go.mod)
+        run: |
+          WAILS_VER="$(cd app && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
+          cd /tmp && GOWORK=off go install "github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VER}"
+
+      - name: Resolve release version & stamp nfpm config
+        id: meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF#refs/tags/v}"
+          else
+            VER="${{ inputs.version || '0.4.0' }}"
+            VER="${VER#v}"
+          fi
+          sed -i -E "s/^version: .*/version: \"${VER}\"/" app/build/linux/nfpm/nfpm.yaml
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & package Linux .deb and .AppImage
+        run: |
+          set -euo pipefail
+          VER="${{ steps.meta.outputs.version }}"
+          GOARCH=amd64 make app-package-linux
+          mkdir -p dist
+          DEB_SRC="$(ls app/bin/*.deb | head -n 1)"
+          APPIMG_SRC="$(ls app/bin/*.AppImage | head -n 1)"
+          cp "$DEB_SRC" "dist/apexcode_${VER}_linux_amd64.deb"
+          cp "$APPIMG_SRC" "dist/ApexCode-${VER}-linux-x86_64.AppImage"
+          chmod +x "dist/ApexCode-${VER}-linux-x86_64.AppImage"
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: apexcode-linux-amd64
+          path: dist/*
+          if-no-files-found: error
+
+  package-windows:
+    name: Package Windows (NSIS Installer)
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Ensure NSIS is installed
+        shell: bash
+        run: |
+          if ! command -v makensis >/dev/null 2>&1; then
+            choco install nsis -y
+            echo "/c/Program Files (x86)/NSIS" >> "$GITHUB_PATH"
+          fi
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: app/go.mod
+          cache-dependency-path: app/go.sum
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/frontend/package-lock.json
+
+      - name: Install Wails v3 CLI (pinned to app/go.mod)
+        shell: bash
+        run: |
+          WAILS_VER="$(cd app && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
+          GOWORK=off go install "github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VER}"
+
+      - name: Resolve version & stamp Windows metadata
+        id: meta
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW="${GITHUB_REF#refs/tags/v}"
+          else
+            RAW="${{ inputs.version || '0.4.0' }}"
+            RAW="${RAW#v}"
+          fi
+          # NSIS VIProductVersion requires strict X.Y.Z numeric SemVer before appending .0.
+          NUM="${RAW%%-*}"
+          sed -i -E "s/\"0\\.4\\.0\"/\"${NUM}\"/g" app/build/windows/info.json
+          sed -i -E "s/INFO_PRODUCTVERSION \"[^\"]+\"/INFO_PRODUCTVERSION \"${NUM}\"/" app/build/windows/nsis/wails_tools.nsh
+          echo "version=${RAW}" >> "$GITHUB_OUTPUT"
+
+      - name: Build frontend & Windows NSIS installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ steps.meta.outputs.version }}"
+          cd app/frontend && npm ci && npm run build
+          cd ..
+          ARCH=amd64 wails3 task windows:package
+          mkdir -p ../dist
+          INST_SRC="$(ls bin/*installer*.exe | head -n 1)"
+          cp "$INST_SRC" "../dist/ApexCode-${VER}-windows-amd64-installer.exe"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: apexcode-windows-amd64
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    name: Checksums & GitHub Release
+    needs:
+      - package-darwin
+      - package-linux
+      - package-windows
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-raw
+
+      - name: Collect release files & generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          find release-raw -type f -exec cp {} release-assets/ \;
+          cd release-assets
+          sha256sum * | sort -k 2 > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload combined release bundle + SHA256SUMS
+        uses: actions/upload-artifact@v4
+        with:
+          name: apexcode-release-bundle
+          path: release-assets/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') || contains(github.ref_name, '-rc') }}

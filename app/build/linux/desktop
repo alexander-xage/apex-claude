@@ -7,7 +7,7 @@ Exec=/usr/local/bin/apexcode %u
 Terminal=false
 Type=Application
 Icon=apexcode
-Categories=Utility;
+Categories=Development;IDE;
 StartupWMClass=apexcode
 
  

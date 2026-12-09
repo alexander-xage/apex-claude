@@ -1,6 +1,9 @@
 package shell
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // Event names.
 const (
@@ -103,6 +106,8 @@ type SessionEvent struct {
 	Cwd            string   `json:"cwd,omitempty"`
 	PermissionMode string   `json:"permissionMode,omitempty"`
 	Error          string   `json:"error,omitempty"`
+	Recovering     bool     `json:"recovering,omitempty"`
+	CrashCount     int      `json:"crashCount,omitempty"`
 
 	// user_message, agent_chunk, thought_chunk
 	Text string `json:"text,omitempty"`
@@ -168,6 +173,8 @@ type SessionSnapshot struct {
 	Cwd                string              `json:"cwd"`
 	PermissionMode     string              `json:"permissionMode"`
 	Error              string              `json:"error"`
+	Recovering         bool                `json:"recovering,omitempty"`
+	CrashCount         int                 `json:"crashCount,omitempty"`
 	ParentThreadID     string              `json:"parentThreadId,omitempty"`
 	WorkerID           string              `json:"workerId,omitempty"`
 	WorkerRepoPath     string              `json:"workerRepoPath,omitempty"`
@@ -207,6 +214,8 @@ type ThreadInfo struct {
 	SessionID      string   `json:"sessionId"`
 	Model          string   `json:"model"`
 	Error          string   `json:"error"`
+	Recovering     bool     `json:"recovering,omitempty"`
+	CrashCount     int      `json:"crashCount,omitempty"`
 	CreatedAt      string   `json:"createdAt"`
 	ParentThreadID string   `json:"parentThreadId,omitempty"`
 	WorkerID       string   `json:"workerId,omitempty"`
@@ -259,24 +268,58 @@ type HarnessHealth struct {
 	Detail  string              `json:"detail"`
 }
 
-// ringCap bounds the compacted history.
-const ringCap = 4000
+// Ring buffer limits per thread.
+const (
+	// ringCap bounds the compacted event count per thread.
+	ringCap = 4000
+	// ringByteCap bounds the compacted in-memory payload footprint per thread (4 MiB).
+	ringByteCap = 4 << 20
+	// maxCoalescedChunkBytes splits long runs of agent_chunk / thought_chunk into <=32 KiB entries so multi-megabyte
+	// turns avoid O(N^2) string reallocations and evict smoothly while replaying identically through reduce().
+	maxCoalescedChunkBytes = 32 << 10
+	// eventBaseOverhead accounts for the fixed SessionEvent struct footprint alongside variable payload fields.
+	eventBaseOverhead = 256
+)
 
-// eventRing is the compacted event history. Adjacent agent_chunk or thought_chunk events coalesce, taking the later
-// seq. A tool_update merges into the tool_call (or orphan tool_update) block with the same id and keeps that
-// block's seq. So a reducer that appends text and merges tool updates gets the same result from the ring as from the
-// live stream. state and clear events are never stored.
+// eventRing is the compacted event history. Adjacent agent_chunk or thought_chunk events coalesce up to
+// maxCoalescedChunkBytes, taking the later seq. A tool_update merges into the tool_call (or orphan tool_update) block
+// with the same id and keeps that block's seq. So a reducer that appends text and merges tool updates gets the same
+// result from the ring as from the live stream. state and clear events are never stored.
 type eventRing struct {
 	cap       int
+	byteCap   int
+	bytes     int
 	events    []SessionEvent
 	truncated bool
 }
 
-func newEventRing(capacity int) *eventRing { return &eventRing{cap: capacity} }
+func newEventRing(capacity int) *eventRing {
+	return newEventRingWithCaps(capacity, ringByteCap)
+}
+
+func newEventRingWithCaps(countCap, byteCap int) *eventRing {
+	return &eventRing{cap: countCap, byteCap: byteCap}
+}
 
 func (r *eventRing) reset() {
 	r.events = nil
+	r.bytes = 0
 	r.truncated = false
+}
+
+// load populates the ring from a persisted transcript snapshot and enforces both count and byte caps.
+func (r *eventRing) load(events []SessionEvent, truncated bool) {
+	r.events = make([]SessionEvent, 0, len(events))
+	r.bytes = 0
+	r.truncated = truncated
+	for _, ev := range events {
+		if ev.Kind == EvState || ev.Kind == EvClear {
+			continue
+		}
+		r.events = append(r.events, ev)
+		r.bytes += eventBytes(ev)
+	}
+	r.enforceCaps()
 }
 
 func (r *eventRing) add(ev SessionEvent) {
@@ -286,9 +329,13 @@ func (r *eventRing) add(ev SessionEvent) {
 	case EvAgentChunk, EvThoughtChunk:
 		if n := len(r.events); n > 0 {
 			last := &r.events[n-1]
-			if last.Kind == ev.Kind && last.SessionID == ev.SessionID {
+			if last.Kind == ev.Kind && last.SessionID == ev.SessionID &&
+				len(last.Text)+len(ev.Text) <= maxCoalescedChunkBytes {
+				old := eventBytes(*last)
 				last.Text += ev.Text
 				last.Seq, last.Timestamp = ev.Seq, ev.Timestamp
+				r.bytes += eventBytes(*last) - old
+				r.enforceCaps()
 				return
 			}
 		}
@@ -296,17 +343,219 @@ func (r *eventRing) add(ev SessionEvent) {
 		for i := len(r.events) - 1; i >= 0; i-- {
 			b := &r.events[i]
 			if (b.Kind == EvToolCall || b.Kind == EvToolUpdate) && b.ToolCallID == ev.ToolCallID && b.SessionID == ev.SessionID {
+				old := eventBytes(*b)
 				mergeTool(b, ev)
+				r.bytes += eventBytes(*b) - old
+				r.enforceCaps()
 				return
 			}
 		}
 	}
 	r.events = append(r.events, ev)
+	r.bytes += eventBytes(ev)
+	r.enforceCaps()
+}
+
+func (r *eventRing) enforceCaps() {
+	if r.cap <= 0 || (r.byteCap > 0 && r.byteCap < eventBaseOverhead) {
+		if len(r.events) > 0 {
+			r.events = nil
+			r.bytes = 0
+			r.truncated = true
+		}
+		return
+	}
+
+	drop := 0
 	if over := len(r.events) - r.cap; over > 0 {
-		// Evict a tenth extra so a full ring does not copy itself on every add.
-		r.events = append(r.events[:0:0], r.events[over+r.cap/10:]...)
+		drop = over + r.cap/10
+		if drop >= len(r.events) {
+			drop = len(r.events) - 1
+		}
+	}
+
+	// Subtract bytes of events already marked for count-based eviction.
+	remainingBytes := r.bytes
+	for i := 0; i < drop; i++ {
+		remainingBytes -= eventBytes(r.events[i])
+	}
+
+	if r.byteCap > 0 && remainingBytes > r.byteCap {
+		// Evict ~10% extra headroom when multiple events exist so steady streaming does not copy on every add,
+		// but never evict the newest event just for hysteresis headroom.
+		target := r.byteCap - r.byteCap/10
+		for drop < len(r.events)-1 && remainingBytes > target {
+			remainingBytes -= eventBytes(r.events[drop])
+			drop++
+		}
+	}
+
+	if drop > 0 {
+		kept := len(r.events) - drop
+		next := make([]SessionEvent, kept, kept+max(16, min(kept/8, 256)))
+		copy(next, r.events[drop:])
+		r.events = next
+		r.bytes = remainingBytes
 		r.truncated = true
 	}
+
+	// If a single remaining event still exceeds byteCap on its own, clamp its payload on UTF-8 boundaries.
+	if r.byteCap > 0 && len(r.events) == 1 && r.bytes > r.byteCap {
+		if clampEventToBytes(&r.events[0], r.byteCap) {
+			r.truncated = true
+		}
+		r.bytes = eventBytes(r.events[0])
+		if r.bytes > r.byteCap {
+			r.events = nil
+			r.bytes = 0
+			r.truncated = true
+		}
+	}
+}
+
+// eventBytes returns the deterministic in-memory byte accounting of ev, covering fixed struct overhead plus all
+// variable-length strings, raw JSON payloads, and nested slices.
+func eventBytes(ev SessionEvent) int {
+	n := eventBaseOverhead +
+		len(ev.ThreadID) + len(ev.Timestamp) + len(ev.SessionID) + len(ev.Kind) +
+		len(ev.Harness) + len(ev.Model) + len(ev.Branch) + len(ev.Cwd) +
+		len(ev.PermissionMode) + len(ev.Error) + len(ev.Text) +
+		len(ev.ToolCallID) + len(ev.Title) + len(ev.ToolKind) + len(ev.Status) +
+		len(ev.RawInput) + len(ev.RawOutput) +
+		len(ev.RequestID) + len(ev.OptionID) + len(ev.Outcome) +
+		len(ev.StopReason) +
+		len(ev.A2AFrom) + len(ev.A2AFromThreadID) + len(ev.A2ATo) + len(ev.A2AToThreadID) +
+		len(ev.A2ADirection) + len(ev.A2ASummary) + len(ev.A2ABody) +
+		len(ev.Message)
+	if ev.Content != nil {
+		for _, c := range *ev.Content {
+			n += 64 + len(c.Type) + len(c.Text) + len(c.Path) + len(c.NewText) + len(c.TerminalID)
+			if c.OldText != nil {
+				n += len(*c.OldText)
+			}
+		}
+	}
+	if ev.Locations != nil {
+		for _, l := range *ev.Locations {
+			n += 32 + len(l.Path)
+		}
+	}
+	for _, e := range ev.Entries {
+		n += 32 + len(e.Content) + len(e.Priority) + len(e.Status)
+	}
+	for _, o := range ev.Options {
+		n += 32 + len(o.OptionID) + len(o.Name) + len(o.Kind)
+	}
+	return n
+}
+
+// clampEventToBytes trims variable payload fields of a single oversized event in-place so eventBytes(*ev) <= maxBytes,
+// preserving the tail of UTF-8 text fields. It reports whether any data was trimmed.
+func clampEventToBytes(ev *SessionEvent, maxBytes int) bool {
+	cur := eventBytes(*ev)
+	if cur <= maxBytes {
+		return false
+	}
+	trimmed := false
+
+	trimTailUTF8 := func(s *string) {
+		excess := eventBytes(*ev) - maxBytes
+		if excess <= 0 || len(*s) == 0 {
+			return
+		}
+		if excess >= len(*s) {
+			*s = ""
+			trimmed = true
+			return
+		}
+		keep := len(*s) - excess
+		sub := (*s)[len(*s)-keep:]
+		for len(sub) > 0 && (sub[0]&0xC0) == 0x80 {
+			sub = sub[1:]
+		}
+		// Copy into a fresh string so the oversized backing string can be collected.
+		*s = strings.Clone(sub)
+		trimmed = true
+	}
+
+	trimHeadUTF8 := func(s *string) {
+		excess := eventBytes(*ev) - maxBytes
+		if excess <= 0 || len(*s) == 0 {
+			return
+		}
+		if excess >= len(*s) {
+			*s = ""
+			trimmed = true
+			return
+		}
+		keep := len(*s) - excess
+		for keep > 0 && ((*s)[keep]&0xC0) == 0x80 {
+			keep--
+		}
+		*s = strings.Clone((*s)[:keep])
+		trimmed = true
+	}
+
+	// Trim large primary text fields (preserving tail for streaming text/messages).
+	trimTailUTF8(&ev.Text)
+	trimTailUTF8(&ev.Message)
+	trimTailUTF8(&ev.A2ABody)
+
+	if eventBytes(*ev) > maxBytes && ev.Content != nil {
+		items := make([]ToolContent, len(*ev.Content))
+		copy(items, *ev.Content)
+		for i := range items {
+			ev.Content = &items
+			trimHeadUTF8(&items[i].Text)
+			trimHeadUTF8(&items[i].NewText)
+			if items[i].OldText != nil {
+				old := *items[i].OldText
+				trimHeadUTF8(&old)
+				items[i].OldText = &old
+			}
+		}
+		if eventBytes(*ev) > maxBytes {
+			empty := []ToolContent{}
+			ev.Content = &empty
+			trimmed = true
+		}
+	}
+	if eventBytes(*ev) > maxBytes && len(ev.RawOutput) > 0 {
+		ev.RawOutput = nil
+		trimmed = true
+	}
+	if eventBytes(*ev) > maxBytes && len(ev.RawInput) > 0 {
+		ev.RawInput = nil
+		trimmed = true
+	}
+	return trimmed
+}
+
+// splitUTF8Chunks splits s into non-empty valid-UTF-8 slices each at most maxBytes long (assuming maxBytes >= 4).
+func splitUTF8Chunks(s string, maxBytes int) []string {
+	if s == "" {
+		return nil
+	}
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return []string{s}
+	}
+	out := make([]string, 0, (len(s)+maxBytes-1)/maxBytes)
+	for len(s) > maxBytes {
+		cut := maxBytes
+		// Back up if cut lands in the middle of a multi-byte UTF-8 rune (continuation byte 10xxxxxx).
+		for cut > 0 && (s[cut]&0xC0) == 0x80 {
+			cut--
+		}
+		if cut == 0 {
+			cut = maxBytes
+		}
+		out = append(out, s[:cut])
+		s = s[cut:]
+	}
+	if len(s) > 0 {
+		out = append(out, s)
+	}
+	return out
 }
 
 // mergeTool applies a tool_update's present fields to a block. Slices are replaced, never written through, so

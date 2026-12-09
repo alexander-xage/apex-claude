@@ -12,7 +12,7 @@ INSTALL_ARGS = $(COMMON) $(call flag,WORKFLOW,--workflow) $(call flag,HARNESS,--
   $(if $(CHECK_PONYTAIL),--check-ponytail) $(if $(YES),--yes) $(call flag,BIN,--bin)
 
 .PHONY: build test install install-custom install-orchestration install-multi-agent uninstall check
-.PHONY: app-frontend app-test app-build app-dev
+.PHONY: app-frontend app-test app-soak app-build app-dev app-package-darwin app-package-linux app-package-windows
 
 # The apex CLI builds and tests with GOWORK=off: it never resolves the app/ (Wails) module graph.
 build:
@@ -60,5 +60,44 @@ app-test:
 app-build: app-frontend
 	cd app && $(APP_CGO) go build -trimpath $(APP_GO_TAGS) -o ../bin/apexcode .
 
+app-soak:
+	cd app && APEXCODE_SOAK_DURATION="$${APEXCODE_SOAK_DURATION:-30s}" go test -v -race $(APP_GO_TAGS) -run TestEightThreadStreamingSoak ./internal/shell
+
 app-dev:
 	cd app && wails3 dev -config ./build/config.yml
+
+# Platform installer packaging targets. Native installers require OS-specific toolchains (see docs/apexcode.md):
+# - macOS: macOS host with Xcode Command Line Tools (lipo, codesign, hdiutil), plus optional wails3 CLI.
+# - Linux: wails3 CLI + libgtk-4-dev, libwebkitgtk-6.0-dev, libx11-dev (Ubuntu 24.04+ / Debian 13+).
+# - Windows: wails3 CLI + NSIS (makensis).
+app-package-darwin: app-frontend
+	@set -e; \
+	if command -v wails3 >/dev/null 2>&1 && [ "$$(uname -s)" = "Darwin" ]; then \
+		cd app && wails3 task darwin:package:universal:dmg; \
+	elif [ "$$(uname -s)" = "Darwin" ]; then \
+		cd app && mkdir -p bin && \
+		CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=12.0 go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode-arm64 . && \
+		CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 MACOSX_DEPLOYMENT_TARGET=12.0 go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode-amd64 . && \
+		lipo -create -output bin/apexcode bin/apexcode-amd64 bin/apexcode-arm64 && \
+		rm -f bin/apexcode-amd64 bin/apexcode-arm64 && \
+		rm -rf bin/ApexCode.app && mkdir -p bin/ApexCode.app/Contents/MacOS bin/ApexCode.app/Contents/Resources && \
+		cp bin/apexcode bin/ApexCode.app/Contents/MacOS/apexcode && \
+		cp build/darwin/Info.plist bin/ApexCode.app/Contents/Info.plist && \
+		cp build/darwin/icons.icns bin/ApexCode.app/Contents/Resources/icons.icns && \
+		if [ -f build/darwin/Assets.car ]; then cp build/darwin/Assets.car bin/ApexCode.app/Contents/Resources/Assets.car; fi && \
+		xattr -cr bin/ApexCode.app && codesign --force --deep --sign - bin/ApexCode.app && \
+		STAGE="$$(mktemp -d)" && cp -R bin/ApexCode.app "$$STAGE/ApexCode.app" && ln -s /Applications "$$STAGE/Applications" && \
+		hdiutil create -volname "ApexCode" -srcfolder "$$STAGE" -ov -format UDZO bin/ApexCode-darwin-universal.dmg && \
+		rm -rf "$$STAGE"; \
+	else \
+		echo "app-package-darwin requires a macOS host (lipo, codesign, hdiutil)" >&2; exit 1; \
+	fi
+
+app-package-linux: app-frontend
+	@command -v wails3 >/dev/null 2>&1 || { echo "app-package-linux requires wails3 on PATH (go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0)" >&2; exit 1; }
+	cd app && GOARCH="$${GOARCH:-$$(go env GOARCH)}" wails3 task linux:package:release
+
+app-package-windows: app-frontend
+	@command -v wails3 >/dev/null 2>&1 || { echo "app-package-windows requires wails3 on PATH (go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0)" >&2; exit 1; }
+	@command -v makensis >/dev/null 2>&1 || { echo "app-package-windows requires NSIS (makensis) on PATH" >&2; exit 1; }
+	cd app && ARCH="$${ARCH:-amd64}" wails3 task windows:package

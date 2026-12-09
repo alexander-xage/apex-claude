@@ -138,22 +138,42 @@ tasks:
     cmds:
       - task: create:dmg
 
+  package:universal:dmg:
+    summary: Packages darwin universal binary (arm64 + amd64) into a `.dmg`
+    deps:
+      - task: package:universal
+    cmds:
+      - task: create:dmg
+
   create:dmg:
     summary: Creates a configurable `.dmg` from the `.app` bundle
     platforms: [darwin]
     cmds:
-      - >-
-        wails3 tool package --format dmg --name "{{.APP_NAME}}" --out "{{.BIN_DIR}}"
-        --background "{{.DMG_BACKGROUND}}"
-        --volume-icon "{{.DMG_VOLUME_ICON}}"
-        --file-icon "{{.DMG_FILE_ICON}}"
-        --window-width "{{.DMG_WINDOW_WIDTH}}"
-        --window-height "{{.DMG_WINDOW_HEIGHT}}"
-        {{if .DMG_FILES}}--files "{{.DMG_FILES}}"{{end}}
+      - |
+        set -euo pipefail
+        BG_FLAG=""
+        if [ -n "{{.DMG_BACKGROUND}}" ] && [ -f "{{.DMG_BACKGROUND}}" ]; then
+          BG_FLAG="--background {{.DMG_BACKGROUND}}"
+        fi
+        if wails3 tool package --format dmg --name "{{.APP_NAME}}" --out "{{.BIN_DIR}}" \
+          $BG_FLAG \
+          --volume-icon "{{.DMG_VOLUME_ICON}}" \
+          --file-icon "{{.DMG_FILE_ICON}}" \
+          --window-width "{{.DMG_WINDOW_WIDTH}}" \
+          --window-height "{{.DMG_WINDOW_HEIGHT}}" \
+          {{if .DMG_FILES}}--files "{{.DMG_FILES}}"{{end}}; then
+          exit 0
+        fi
+        echo "Falling back to hdiutil for DMG assembly..."
+        STAGE_DIR="$(mktemp -d)"
+        trap 'rm -rf "$STAGE_DIR"' EXIT
+        cp -R "{{.BIN_DIR}}/{{.APP_NAME}}.app" "$STAGE_DIR/ApexCode.app"
+        ln -s /Applications "$STAGE_DIR/Applications"
+        hdiutil create -volname "ApexCode" -srcfolder "$STAGE_DIR" -ov -format UDZO "{{.BIN_DIR}}/ApexCode.dmg"
     vars:
       DMG_BACKGROUND: '{{.DMG_BACKGROUND | default "build/darwin/dmg-background.png"}}'
       DMG_VOLUME_ICON: '{{.DMG_VOLUME_ICON | default "build/darwin/icons.icns"}}'
-      DMG_FILE_ICON: '{{.DMG_FILE_ICON | default "build/darwin/dmg-file-icon.icns"}}'
+      DMG_FILE_ICON: '{{.DMG_FILE_ICON | default "build/darwin/icons.icns"}}'
       DMG_WINDOW_WIDTH: '{{.DMG_WINDOW_WIDTH | default "540"}}'
       DMG_WINDOW_HEIGHT: '{{.DMG_WINDOW_HEIGHT | default "380"}}'
       DMG_FILES: '{{.DMG_FILES | default ""}}'

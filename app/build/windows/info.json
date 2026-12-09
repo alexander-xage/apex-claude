@@ -1,12 +1,12 @@
 {
 	"fixed": {
-		"file_version": "0.0.1",
-		"product_version": "0.0.1"
+		"file_version": "0.4.0",
+		"product_version": "0.4.0"
 	},
 	"info": {
 		"0409": {
-			"FileVersion": "0.0.1",
-			"ProductVersion": "0.0.1",
+			"FileVersion": "0.4.0",
+			"ProductVersion": "0.4.0",
 			"CompanyName": "Apex",
 			"FileDescription": "Native desktop shell for Apex",
 			"LegalCopyright": "(c) 2026, Apex",

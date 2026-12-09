@@ -109,6 +109,14 @@ tasks:
       - task: create:rpm
       - task: create:aur
 
+  package:release:
+    summary: Packages .deb and .AppImage release artifacts for Linux
+    deps:
+      - task: build
+    cmds:
+      - task: create:deb
+      - task: create:appimage
+
   create:appimage:
     summary: Creates an AppImage
     dir: build/linux/appimage
@@ -175,7 +183,7 @@ tasks:
       APP_NAME: '{{.APP_NAME}}'
       EXEC: '{{.APP_NAME}}'
       ICON: '{{.APP_NAME}}'
-      CATEGORIES: 'Development;'
+      CATEGORIES: 'Development;IDE;'
       OUTPUTFILE: '{{.ROOT_DIR}}/build/linux/{{.APP_NAME}}.desktop'
 
   run:

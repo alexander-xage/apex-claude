@@ -10,13 +10,13 @@
   <Identity 
     Name="dev.apex.apexcode"
     Publisher="CN=Apex"
-    Version="0.1.0.0"
+    Version="0.4.0.0"
     ProcessorArchitecture="x64" />
   
   <Properties>
     <DisplayName>ApexCode</DisplayName>
     <PublisherDisplayName>Apex</PublisherDisplayName>
-    <Description>A apexcode application</Description>
+    <Description>Native desktop shell for Apex</Description>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   
