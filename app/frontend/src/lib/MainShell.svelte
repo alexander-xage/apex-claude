@@ -887,6 +887,13 @@
       case 'cycle_tab':
         tabStrip = cycleWorkspaceTab(tabStrip, shortcut.delta);
         return;
+      case 'select_tab_index': {
+        const target = tabStrip.tabs[shortcut.index];
+        if (target) {
+          tabStrip = selectWorkspaceTab(tabStrip, target.id);
+        }
+        return;
+      }
       case 'close_tab':
         tabStrip = closeActiveInTabStrip(tabStrip);
         return;
@@ -906,7 +913,76 @@
 
 <div class="shell">
   <header class="topbar" class:mac-inset={isMac}>
-    <div class="topbar-left"></div>
+    <div class="ghostty-tab-track" role="tablist" aria-label="Open tabs">
+      {#each tabStrip.tabs as tab, idx (tab.id)}
+        {@const pageSelected = tab.id === tabStrip.activeTabId}
+        {@const nextTabSelected =
+          idx < tabStrip.tabs.length - 1 && tabStrip.tabs[idx + 1].id === tabStrip.activeTabId}
+        {@const showDivider = idx < tabStrip.tabs.length - 1 && !pageSelected && !nextTabSelected}
+        {@const leaves = listLeaves(tab.layout.root)}
+        {@const singleLeaf = leaves[0]}
+        {@const singleLabel = singleLeaf ? leafTabLabel(tab.layout, singleLeaf) : 'New Tab'}
+        <div
+          class="ghostty-tab"
+          class:selected={pageSelected}
+          class:has-divider={showDivider}
+          role="tab"
+          aria-selected={pageSelected}
+          tabindex={pageSelected ? 0 : -1}
+          onclick={() => (tabStrip = selectWorkspaceTab(tabStrip, tab.id))}
+          onkeydown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              tabStrip = selectWorkspaceTab(tabStrip, tab.id);
+            }
+          }}
+        >
+          <button
+            type="button"
+            class="ghostty-tab-close"
+            title="Close tab (Cmd/Ctrl+W)"
+            aria-label={`Close ${singleLabel}`}
+            onclick={(e) => {
+              e.stopPropagation();
+              tabStrip = closeWorkspaceTab(tabStrip, tab.id);
+            }}
+          >
+            ×
+          </button>
+
+          {#if leaves.length > 1}
+            <div class="ghostty-tab-splits">
+              {#each leaves as leaf, leafIdx (leaf.id)}
+                {@const paneSelected = pageSelected && tab.layout.activePaneId === leaf.id}
+                {#if leafIdx > 0}
+                  <span class="ghostty-split-sep" aria-hidden="true">│</span>
+                {/if}
+                <button
+                  type="button"
+                  class="ghostty-split-seg"
+                  class:pane-selected={paneSelected}
+                  onclick={(e) => {
+                    e.stopPropagation();
+                    handleSelectPagePane(tab.id, leaf.id);
+                  }}
+                >
+                  <span class="truncate">{leafTabLabel(tab.layout, leaf)}</span>
+                </button>
+              {/each}
+            </div>
+          {:else}
+            <span class="ghostty-tab-label truncate">{singleLabel}</span>
+          {/if}
+
+          <span class="ghostty-tab-shortcut" aria-hidden="true">
+            {#if idx < 9}
+              {isMac ? `⌘${idx + 1}` : `^${idx + 1}`}
+            {/if}
+          </span>
+        </div>
+      {/each}
+    </div>
+
     <div class="topbar-right">
       {#if layout.zoomedPaneId}
         <button
@@ -918,6 +994,15 @@
           ZOOMED ⤡
         </button>
       {/if}
+      <button
+        type="button"
+        class="ghostty-add-btn"
+        title="New Tab (Cmd/Ctrl+T)"
+        aria-label="New Tab"
+        onclick={() => (tabStrip = addWorkspaceTab(tabStrip))}
+      >
+        +
+      </button>
       {#if isLinux}
         <button
           type="button"
@@ -978,82 +1063,6 @@
     />
 
     <main class="stage">
-      <div class="pane-tabbar" role="tablist" aria-label="Open tabs">
-        {#each tabStrip.tabs as tab (tab.id)}
-          {@const pageSelected = tab.id === tabStrip.activeTabId}
-          {@const leaves = listLeaves(tab.layout.root)}
-          {#if leaves.length > 1}
-            <div class="tab-group" class:selected={pageSelected}>
-              {#each leaves as leaf (leaf.id)}
-                {@const paneSelected = pageSelected && tab.layout.activePaneId === leaf.id}
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={paneSelected}
-                  class="group-tab"
-                  class:pane-selected={paneSelected}
-                  onclick={() => handleSelectPagePane(tab.id, leaf.id)}
-                >
-                  <span class="ws-tab-label truncate">{leafTabLabel(tab.layout, leaf)}</span>
-                </button>
-              {/each}
-              <button
-                type="button"
-                class="ws-tab-close group-close"
-                title="Close split group"
-                aria-label="Close split group"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  tabStrip = closeWorkspaceTab(tabStrip, tab.id);
-                }}
-              >
-                ×
-              </button>
-            </div>
-          {:else}
-            {@const singleLeaf = leaves[0]}
-            {@const singleLabel = singleLeaf ? leafTabLabel(tab.layout, singleLeaf) : 'New Tab'}
-            <div
-              class="ws-tab"
-              class:selected={pageSelected}
-              role="tab"
-              aria-selected={pageSelected}
-              tabindex={pageSelected ? 0 : -1}
-              onclick={() => (tabStrip = selectWorkspaceTab(tabStrip, tab.id))}
-              onkeydown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  tabStrip = selectWorkspaceTab(tabStrip, tab.id);
-                }
-              }}
-            >
-              <span class="ws-tab-label truncate">{singleLabel}</span>
-              <button
-                type="button"
-                class="ws-tab-close"
-                title="Close tab (Cmd/Ctrl+W)"
-                aria-label={`Close ${singleLabel}`}
-                onclick={(e) => {
-                  e.stopPropagation();
-                  tabStrip = closeWorkspaceTab(tabStrip, tab.id);
-                }}
-              >
-                ×
-              </button>
-            </div>
-          {/if}
-        {/each}
-        <button
-          type="button"
-          class="ws-tab-add"
-          title="New Tab (Cmd/Ctrl+T)"
-          aria-label="New Tab"
-          onclick={() => (tabStrip = addWorkspaceTab(tabStrip))}
-        >
-          +
-        </button>
-      </div>
-
       {#if globalError}
         <div class="error-bar" role="alert">
           <span class="truncate">[err] {globalError}</span>
@@ -1228,137 +1237,223 @@
   .topbar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 0 10px;
-    height: var(--topbar-min-height, 38px);
-    min-height: var(--topbar-min-height, 38px);
-    max-height: var(--topbar-min-height, 38px);
-    font-size: var(--topbar-font-size, 12px);
+    gap: var(--topbar-gap, 8px);
+    padding: 0 var(--topbar-gap, 8px);
+    height: var(--topbar-min-height, 34px);
+    min-height: var(--topbar-min-height, 34px);
+    max-height: var(--topbar-min-height, 34px);
+    font-size: var(--topbar-font-size, 11.5px);
     overflow: hidden;
     min-width: 320px;
-    background: var(--bg-elevated);
+    background: var(--bg);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
     --wails-draggable: drag;
   }
 
   .topbar.mac-inset {
-    padding-left: var(--mac-traffic-inset, 84px);
+    padding-left: var(--mac-traffic-inset, 74px);
   }
 
-  .topbar-left,
   .topbar-right {
     display: flex;
     align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  .topbar-left {
-    flex: 1 1 auto;
-    overflow: hidden;
-  }
-
-  .topbar-right {
+    gap: var(--topbar-gap, 6px);
     flex-shrink: 0;
   }
 
-  .topbar button {
+  .topbar button,
+  .ghostty-tab-track,
+  .ghostty-tab {
     --wails-draggable: no-drag;
   }
 
-  .pane-tabbar {
+  .ghostty-tab-track {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: var(--topbar-pill-height, 24px);
+    display: flex;
+    align-items: stretch;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    padding: 1px;
+    overflow: hidden;
+  }
+
+  :global([data-theme='light-tui']) .ghostty-tab-track {
+    background: rgba(0, 0, 0, 0.04);
+    border-color: rgba(0, 0, 0, 0.12);
+  }
+
+  .ghostty-tab {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 0;
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 2px 2px 4px;
-    min-width: 0;
-    overflow-x: auto;
-    scrollbar-width: none;
-    flex-shrink: 0;
-  }
-
-  .tab-group {
-    display: inline-flex;
-    align-items: center;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    flex-shrink: 0;
-  }
-
-  .tab-group.selected {
-    border-color: var(--accent);
-    background: rgba(88, 166, 255, 0.08);
-  }
-
-  .group-tab {
-    display: inline-flex;
-    align-items: center;
-    max-width: 160px;
-    padding: 3px 8px;
-    border: none;
-    border-right: 1px solid var(--border);
-    background: transparent;
-    color: var(--fg-muted);
-    font-size: 12px;
-    cursor: pointer;
-  }
-
-  .group-tab.pane-selected {
-    color: var(--fg);
-    background: rgba(88, 166, 255, 0.14);
-  }
-
-  .group-close {
-    padding: 2px 6px;
-  }
-
-  .ws-tab {
-    display: inline-flex;
-    align-items: center;
+    justify-content: space-between;
     gap: 6px;
-    max-width: 190px;
-    padding: 3px 8px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
+    padding: 0 10px;
+    border-radius: 999px;
     color: var(--fg-muted);
-    font-size: 12px;
+    font-size: inherit;
     cursor: pointer;
-    flex-shrink: 0;
+    user-select: none;
+    transition: background 100ms ease, color 100ms ease;
   }
 
-  .ws-tab.selected {
+  .ghostty-tab:hover:not(.selected) {
     color: var(--fg);
-    border-color: var(--accent);
-    background: rgba(88, 166, 255, 0.12);
+    background: rgba(255, 255, 255, 0.04);
   }
 
-  .ws-tab-label {
+  :global([data-theme='light-tui']) .ghostty-tab:hover:not(.selected) {
+    background: rgba(0, 0, 0, 0.04);
+  }
+
+  .ghostty-tab.selected {
+    color: var(--fg);
+    font-weight: 500;
+    background: rgba(255, 255, 255, 0.11);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+  }
+
+  :global([data-theme='light-tui']) .ghostty-tab.selected {
+    background: #ffffff;
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+  }
+
+  .ghostty-tab.has-divider::after {
+    content: '';
+    position: absolute;
+    right: 0;
+    top: 22%;
+    bottom: 22%;
+    width: 1px;
+    background: rgba(255, 255, 255, 0.14);
+    pointer-events: none;
+  }
+
+  :global([data-theme='light-tui']) .ghostty-tab.has-divider::after {
+    background: rgba(0, 0, 0, 0.14);
+  }
+
+  .ghostty-tab-label {
+    flex: 1 1 auto;
     min-width: 0;
+    text-align: center;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .ws-tab-close {
+  .ghostty-tab-splits {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    overflow: hidden;
+  }
+
+  .ghostty-split-seg {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    max-width: 140px;
+    padding: 0 3px;
     border: none;
     background: transparent;
-    padding: 0 2px;
+    color: inherit;
+    font-size: inherit;
+    font-weight: inherit;
+    cursor: pointer;
+    opacity: 0.72;
+  }
+
+  .ghostty-split-seg.pane-selected,
+  .ghostty-split-seg:hover {
+    opacity: 1;
+  }
+
+  .ghostty-split-sep {
     color: var(--fg-dim);
-    font-size: 12px;
-    line-height: 1;
-  }
-
-  .ws-tab-close:hover {
-    color: var(--err);
-  }
-
-  .ws-tab-add {
-    padding: 2px 7px;
-    font-size: 13px;
-    color: var(--fg-muted);
     flex-shrink: 0;
+    font-size: 0.9em;
+  }
+
+  .ghostty-tab-close {
+    flex-shrink: 0;
+    width: 16px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border: none;
+    border-radius: 50%;
+    background: transparent;
+    padding: 0;
+    color: var(--fg-dim);
+    font-size: inherit;
+    line-height: 1;
+    opacity: 0;
+    cursor: pointer;
+    transition: opacity 100ms ease, color 100ms ease, background 100ms ease;
+  }
+
+  .ghostty-tab:hover .ghostty-tab-close,
+  .ghostty-tab-close:focus-visible {
+    opacity: 1;
+  }
+
+  .ghostty-tab-close:hover {
+    color: var(--fg);
+    background: rgba(255, 255, 255, 0.12);
+  }
+
+  .ghostty-tab-shortcut {
+    flex-shrink: 0;
+    min-width: 16px;
+    text-align: right;
+    color: var(--fg-dim);
+    font-size: 0.92em;
+    font-weight: 400;
+    letter-spacing: -0.02em;
+    pointer-events: none;
+  }
+
+  .ghostty-tab.selected .ghostty-tab-shortcut {
+    color: var(--fg-muted);
+  }
+
+  .ghostty-add-btn {
+    width: var(--topbar-pill-height, 24px);
+    height: var(--topbar-pill-height, 24px);
+    padding: 0;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    color: var(--fg-muted);
+    font-size: 1.25em;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  :global([data-theme='light-tui']) .ghostty-add-btn {
+    background: rgba(0, 0, 0, 0.04);
+    border-color: rgba(0, 0, 0, 0.12);
+  }
+
+  .ghostty-add-btn:hover {
+    color: var(--fg);
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.2);
   }
 
   .win-close-btn:hover {

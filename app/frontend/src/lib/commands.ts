@@ -19,6 +19,7 @@ export type LayoutShortcut =
   | { kind: 'split'; direction: SplitDirection }
   | { kind: 'toggle_zoom' }
   | { kind: 'cycle_tab'; delta: 1 | -1 }
+  | { kind: 'select_tab_index'; index: number }
   | { kind: 'close_tab' }
   | { kind: 'new_tab' }
   | { kind: 'new_window' }
@@ -268,6 +269,10 @@ export function resolveLayoutShortcut(event: ShortcutKeyEvent): LayoutShortcut |
 
   if (!event.shiftKey && event.key === '0') {
     return { kind: 'zoom_reset' };
+  }
+
+  if (!event.shiftKey && event.key >= '1' && event.key <= '9') {
+    return { kind: 'select_tab_index', index: Number(event.key) - 1 };
   }
 
   return null;

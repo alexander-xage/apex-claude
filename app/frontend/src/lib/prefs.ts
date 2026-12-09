@@ -142,14 +142,19 @@ export function applyUIPrefsToDocument(prefs: UIPrefs, root?: HTMLElement | null
   }
   const normalized = normalizeUIPrefsValue(prefs);
   const scale = clampUIScale(normalized.uiScale);
-  // Freeze macOS traffic-light inset (76pt), compact topbar thickness (28pt, matching MacTitleBarHidden),
-  // and topbar font size (12pt) in native OS points regardless of WebView zoom level (0.75x - 2.5x).
-  const macInsetPx = (76 / scale).toFixed(2);
-  const topbarHeightPx = (28 / scale).toFixed(2);
-  const topbarFontPx = (12 / scale).toFixed(2);
+  // Freeze macOS traffic-light inset (74pt), Ghostty-style topbar thickness (34pt),
+  // pill height (24pt), and topbar font size (11.5pt) in native OS points regardless of
+  // WebView zoom level (0.75x - 2.5x).
+  const macInsetPx = (74 / scale).toFixed(2);
+  const topbarHeightPx = (34 / scale).toFixed(2);
+  const topbarPillPx = (24 / scale).toFixed(2);
+  const topbarFontPx = (11.5 / scale).toFixed(2);
+  const topbarGapPx = (8 / scale).toFixed(2);
   target.dataset.theme = normalized.theme;
   target.style.setProperty('--tui-font-size', `${normalized.fontSize}px`);
   target.style.setProperty('--mac-traffic-inset', `${macInsetPx}px`);
   target.style.setProperty('--topbar-min-height', `${topbarHeightPx}px`);
+  target.style.setProperty('--topbar-pill-height', `${topbarPillPx}px`);
   target.style.setProperty('--topbar-font-size', `${topbarFontPx}px`);
+  target.style.setProperty('--topbar-gap', `${topbarGapPx}px`);
 }
