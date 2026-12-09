@@ -228,6 +228,17 @@ func (r *WorkspaceRegistry) roots(id string) ([]string, error) {
 	return slices.Clone(r.list[i].roots), nil
 }
 
+// allRoots returns every workspace's roots, without touching git.
+func (r *WorkspaceRegistry) allRoots() [][]string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([][]string, 0, len(r.list))
+	for _, w := range r.list {
+		out = append(out, slices.Clone(w.roots))
+	}
+	return out
+}
+
 func (r *WorkspaceRegistry) has(id string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

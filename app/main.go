@@ -29,6 +29,7 @@ func init() {
 	application.RegisterEvent[shell.SessionEvent](shell.EventSession)
 	application.RegisterEvent[shell.ThreadRoster](shell.EventThreadsChanged)
 	application.RegisterEvent[[]shell.WorkspaceEntry](shell.EventWorkspacesChanged)
+	application.RegisterEvent[shell.ApexChangedEvent](shell.EventApexChanged)
 }
 
 func main() {
@@ -62,6 +63,7 @@ func main() {
 			application.NewService(shell.NewAppService(windows, dir)),
 			application.NewService(shell.NewSessionService(sessions)),
 			application.NewService(shell.NewWorkspaceService(workspaces, sessions)),
+			application.NewService(shell.NewApexService(host, workspaces)),
 		},
 		Assets: application.AssetOptions{Handler: application.AssetFileServerFS(dist)},
 		Mac:    application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
