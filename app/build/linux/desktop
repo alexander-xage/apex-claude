@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=ApexCode
+Comment=Native desktop shell for Apex
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/apexcode %u
+Terminal=false
+Type=Application
+Icon=apexcode
+Categories=Utility;
+StartupWMClass=apexcode
+
+ 

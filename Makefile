@@ -12,9 +12,11 @@ INSTALL_ARGS = $(COMMON) $(call flag,WORKFLOW,--workflow) $(call flag,HARNESS,--
   $(if $(CHECK_PONYTAIL),--check-ponytail) $(if $(YES),--yes) $(call flag,BIN,--bin)
 
 .PHONY: build test install install-custom install-orchestration install-multi-agent uninstall check
+.PHONY: app-frontend app-test app-build app-dev
 
+# The apex CLI builds and tests with GOWORK=off: it never resolves the app/ (Wails) module graph.
 build:
-	go build -trimpath -o bin/apex ./cmd/apex
+	GOWORK=off go build -trimpath -o bin/apex ./cmd/apex
 
 install:
 	sh scripts/install.sh $(INSTALL_ARGS)
@@ -35,6 +37,28 @@ check:
 	sh scripts/install.sh $(INSTALL_ARGS) --check
 
 test:
-	go test ./...
+	GOWORK=off go test ./...
 	@if command -v node >/dev/null; then node scripts/check-pr-review.mjs; else echo "skipped scripts/check-pr-review.mjs: node is not on PATH"; fi
 	@if [ -f scripts/check-terms.mjs ] && command -v node >/dev/null; then node scripts/check-terms.mjs; else echo "skipped scripts/check-terms.mjs: missing or node is not on PATH"; fi
+
+# ApexCode (app/, Wails v3 + Svelte). Native Linux builds use cgo GTK4 + WebKitGTK 6.0, which needs
+# libgtk-4-dev and libwebkitgtk-6.0-dev (Debian/Ubuntu). Without those headers APP_TAGS defaults to purego, which
+# compiles and tests with no headers; running the app then needs only the libwebkitgtk-6.0-4 runtime.
+# Override with APP_TAGS= (cgo) or APP_TAGS=gtk3 (WebKit2GTK 4.1).
+APP_TAGS ?= $(shell [ "$$(uname -s)" = Linux ] && ! pkg-config --exists gtk4 webkitgtk-6.0 2>/dev/null && echo purego)
+APP_GO_TAGS = $(if $(APP_TAGS),-tags $(APP_TAGS))
+APP_CGO = $(if $(filter purego,$(subst $(comma), ,$(APP_TAGS))),CGO_ENABLED=0)
+comma := ,
+
+app-frontend:
+	cd app/frontend && if [ -f package-lock.json ]; then npm ci; else npm install; fi && npm run build
+
+app-test:
+	cd app && go vet $(APP_GO_TAGS) ./... && go test -race $(APP_GO_TAGS) ./...
+	@if [ -f app/frontend/package.json ]; then cd app/frontend && npm run check && npm test; else echo "skipped frontend checks: app/frontend/package.json missing"; fi
+
+app-build: app-frontend
+	cd app && $(APP_CGO) go build -trimpath $(APP_GO_TAGS) -o ../bin/apexcode .
+
+app-dev:
+	cd app && wails3 dev -config ./build/config.yml

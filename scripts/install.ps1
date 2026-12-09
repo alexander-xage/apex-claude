@@ -217,10 +217,12 @@ if ($Bin) { $src = $Bin }
 else {
   Push-Location $repo
   $ErrorActionPreference = 'Continue'  # native stderr must not abort us
+  $oldGowork = $env:GOWORK
+  $env:GOWORK = 'off'  # the CLI never resolves the app/ workspace module graph
   try {
     go build -trimpath -o "bin/$($ctx.BinName)" ./cmd/apex
     $rc = $LASTEXITCODE
-  } finally { $ErrorActionPreference = 'Stop'; Pop-Location }
+  } finally { $env:GOWORK = $oldGowork; $ErrorActionPreference = 'Stop'; Pop-Location }
   if ($rc -ne 0) { Fail 1 "go build failed ($rc)" }
   $src = Join-Path (Join-Path $repo 'bin') $ctx.BinName
 }

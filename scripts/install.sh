@@ -205,7 +205,7 @@ if [ "$CHECK" = 1 ]; then echo "[ok] preflight passed; nothing written"; exit 0;
 mkdir -p "$PREFIX" || die 1 "cannot create $PREFIX"
 if [ -n "$BIN" ]; then SRC=$BIN
 else
-  (cd "$REPO" && go build -trimpath -o "bin/apex$EXE" ./cmd/apex) || die 1 "go build failed"
+  (cd "$REPO" && GOWORK=off go build -trimpath -o "bin/apex$EXE" ./cmd/apex) || die 1 "go build failed"
   SRC=$REPO/bin/apex$EXE
 fi
 # copy then rename: overwriting a binary in place on macOS keeps a stale code signature and the kernel kills it (137)
