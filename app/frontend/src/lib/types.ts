@@ -26,7 +26,31 @@ export type WindowRoute =
   | { kind: 'main'; id: 'main' }
   | { kind: 'secondary'; id: string };
 
-// --- CP1: Single-session ACP types ---
+// --- CP2: Workspaces ---
+
+export type WorkspaceKind = 'single-repo' | 'multi-repo' | 'directory';
+
+export interface WorkspaceRepoInfo {
+  path: string;
+  name: string;
+  branch: string;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  roots: string[];
+  kind: WorkspaceKind;
+  pinned: boolean;
+  repos: WorkspaceRepoInfo[];
+}
+
+export interface AddWorkspaceRequest {
+  name?: string;
+  roots: string[];
+}
+
+// --- CP1 + CP2: Multi-thread ACP types ---
 
 export type RunState =
   | 'stopped'
@@ -53,15 +77,38 @@ export type StopReason =
   | 'refusal'
   | 'cancelled';
 
-export interface StartSessionRequest {
-  harness?: string;
-  cwd?: string;
-}
-
 export interface AgentInfo {
   id: string;
   name: string;
+  badge: string;
   available: boolean;
+  detail?: string;
+}
+
+export interface CreateThreadRequest {
+  workspaceId: string;
+  harness?: string;
+  title?: string;
+  cwd?: string;
+}
+
+export interface ThreadInfo {
+  threadId: string;
+  title: string;
+  workspaceId: string;
+  harness: string;
+  cwd: string;
+  branch: string;
+  state: RunState;
+  sessionId: string;
+  model: string;
+  error: string;
+  createdAt: string;
+}
+
+export interface ThreadRoster {
+  version: number;
+  threads: ThreadInfo[];
 }
 
 export interface ToolLocation {
@@ -129,6 +176,7 @@ export type SessionEventKind =
 export interface SessionEvent {
   seq: number;
   timestamp: string;
+  threadId: string;
   sessionId?: string;
   kind: SessionEventKind;
 
@@ -171,6 +219,9 @@ export interface SessionEvent {
 }
 
 export interface SessionSnapshot {
+  threadId: string;
+  workspaceId: string;
+  title: string;
   sessionId: string;
   state: RunState;
   harness: string;

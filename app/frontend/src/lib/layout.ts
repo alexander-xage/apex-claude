@@ -1,0 +1,643 @@
+export type SplitDirection = 'horizontal' | 'vertical';
+export type FocusDirection = 'left' | 'right' | 'up' | 'down';
+export type DropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
+
+export interface LeafNode {
+  kind: 'leaf';
+  id: string;
+  tabs: string[];
+  activeTabId: string | null;
+}
+
+export interface SplitNode {
+  kind: 'split';
+  id: string;
+  direction: SplitDirection;
+  ratio: number;
+  first: LayoutNode;
+  second: LayoutNode;
+}
+
+export type LayoutNode = LeafNode | SplitNode;
+
+export interface LayoutState {
+  root: LayoutNode;
+  activePaneId: string;
+  zoomedPaneId: string | null;
+  nextId: number;
+}
+
+export interface Rect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export const MIN_SPLIT_RATIO = 0.15;
+export const MAX_SPLIT_RATIO = 0.85;
+export const DEFAULT_SPLIT_RATIO = 0.5;
+export const THREAD_DRAG_MIME = 'application/x-apex-thread';
+
+const EPS = 1e-6;
+
+export function clampRatio(ratio: number): number {
+  if (!Number.isFinite(ratio)) {
+    return DEFAULT_SPLIT_RATIO;
+  }
+  return Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, ratio));
+}
+
+export function createInitialLayout(initialThreadId?: string): LayoutState {
+  const leaf: LeafNode = {
+    kind: 'leaf',
+    id: 'p1',
+    tabs: initialThreadId ? [initialThreadId] : [],
+    activeTabId: initialThreadId ?? null,
+  };
+  return {
+    root: leaf,
+    activePaneId: leaf.id,
+    zoomedPaneId: null,
+    nextId: 2,
+  };
+}
+
+export function findLeaf(node: LayoutNode, paneId: string): LeafNode | null {
+  if (node.kind === 'leaf') {
+    return node.id === paneId ? node : null;
+  }
+  return findLeaf(node.first, paneId) ?? findLeaf(node.second, paneId);
+}
+
+export function listLeaves(node: LayoutNode): LeafNode[] {
+  if (node.kind === 'leaf') {
+    return [node];
+  }
+  return [...listLeaves(node.first), ...listLeaves(node.second)];
+}
+
+export function findPaneContainingThread(node: LayoutNode, threadId: string): LeafNode | null {
+  if (node.kind === 'leaf') {
+    return node.tabs.includes(threadId) ? node : null;
+  }
+  return (
+    findPaneContainingThread(node.first, threadId) ??
+    findPaneContainingThread(node.second, threadId)
+  );
+}
+
+export function getActivePane(state: LayoutState): LeafNode {
+  return findLeaf(state.root, state.activePaneId) ?? listLeaves(state.root)[0];
+}
+
+export function getActiveThreadId(state: LayoutState): string | null {
+  return getActivePane(state).activeTabId;
+}
+
+/**
+ * Returns the set of threadIds currently displayed on screen.
+ * When zoomed, only the zoomed pane's active tab is visible; otherwise every leaf's active tab is visible.
+ */
+export function getVisibleThreadIds(state: LayoutState): Set<string> {
+  const visible = new Set<string>();
+  if (state.zoomedPaneId) {
+    const zoomed = findLeaf(state.root, state.zoomedPaneId);
+    if (zoomed) {
+      if (zoomed.activeTabId) {
+        visible.add(zoomed.activeTabId);
+      }
+      return visible;
+    }
+  }
+  for (const leaf of listLeaves(state.root)) {
+    if (leaf.activeTabId) {
+      visible.add(leaf.activeTabId);
+    }
+  }
+  return visible;
+}
+
+export function computeLeafRects(
+  node: LayoutNode,
+  bounds: Rect = { x: 0, y: 0, w: 1, h: 1 },
+  out: Map<string, Rect> = new Map(),
+): Map<string, Rect> {
+  if (node.kind === 'leaf') {
+    out.set(node.id, bounds);
+    return out;
+  }
+  const r = clampRatio(node.ratio);
+  if (node.direction === 'horizontal') {
+    const w1 = bounds.w * r;
+    computeLeafRects(node.first, { x: bounds.x, y: bounds.y, w: w1, h: bounds.h }, out);
+    computeLeafRects(
+      node.second,
+      { x: bounds.x + w1, y: bounds.y, w: bounds.w - w1, h: bounds.h },
+      out,
+    );
+  } else {
+    const h1 = bounds.h * r;
+    computeLeafRects(node.first, { x: bounds.x, y: bounds.y, w: bounds.w, h: h1 }, out);
+    computeLeafRects(
+      node.second,
+      { x: bounds.x, y: bounds.y + h1, w: bounds.w, h: bounds.h - h1 },
+      out,
+    );
+  }
+  return out;
+}
+
+function mapLeaves(node: LayoutNode, fn: (leaf: LeafNode) => LeafNode): LayoutNode {
+  if (node.kind === 'leaf') {
+    return fn(node);
+  }
+  const nextFirst = mapLeaves(node.first, fn);
+  const nextSecond = mapLeaves(node.second, fn);
+  if (nextFirst === node.first && nextSecond === node.second) {
+    return node;
+  }
+  return { ...node, first: nextFirst, second: nextSecond };
+}
+
+function replaceLeaf(node: LayoutNode, paneId: string, replacement: LayoutNode): LayoutNode {
+  if (node.kind === 'leaf') {
+    return node.id === paneId ? replacement : node;
+  }
+  const nextFirst = replaceLeaf(node.first, paneId, replacement);
+  const nextSecond = replaceLeaf(node.second, paneId, replacement);
+  if (nextFirst === node.first && nextSecond === node.second) {
+    return node;
+  }
+  return { ...node, first: nextFirst, second: nextSecond };
+}
+
+function updateSplit(node: LayoutNode, splitId: string, ratio: number): LayoutNode {
+  if (node.kind === 'leaf') {
+    return node;
+  }
+  if (node.id === splitId) {
+    const clamped = clampRatio(ratio);
+    return clamped === node.ratio ? node : { ...node, ratio: clamped };
+  }
+  const nextFirst = updateSplit(node.first, splitId, ratio);
+  const nextSecond = updateSplit(node.second, splitId, ratio);
+  if (nextFirst === node.first && nextSecond === node.second) {
+    return node;
+  }
+  return { ...node, first: nextFirst, second: nextSecond };
+}
+
+interface RemoveLeafResult {
+  node: LayoutNode | null;
+  removed: boolean;
+  promotedSibling: LayoutNode | null;
+}
+
+function removeLeafNode(node: LayoutNode, paneId: string): RemoveLeafResult {
+  if (node.kind === 'leaf') {
+    if (node.id === paneId) {
+      return { node: null, removed: true, promotedSibling: null };
+    }
+    return { node, removed: false, promotedSibling: null };
+  }
+
+  const left = removeLeafNode(node.first, paneId);
+  if (left.removed) {
+    if (left.node === null) {
+      return { node: node.second, removed: true, promotedSibling: node.second };
+    }
+    return {
+      node: { ...node, first: left.node },
+      removed: true,
+      promotedSibling: left.promotedSibling,
+    };
+  }
+
+  const right = removeLeafNode(node.second, paneId);
+  if (right.removed) {
+    if (right.node === null) {
+      return { node: node.first, removed: true, promotedSibling: node.first };
+    }
+    return {
+      node: { ...node, second: right.node },
+      removed: true,
+      promotedSibling: right.promotedSibling,
+    };
+  }
+
+  return { node, removed: false, promotedSibling: null };
+}
+
+export function setActivePane(state: LayoutState, paneId: string): LayoutState {
+  if (!findLeaf(state.root, paneId)) {
+    return state;
+  }
+  const nextZoom =
+    state.zoomedPaneId && state.zoomedPaneId !== paneId ? null : state.zoomedPaneId;
+  if (state.activePaneId === paneId && state.zoomedPaneId === nextZoom) {
+    return state;
+  }
+  return {
+    ...state,
+    activePaneId: paneId,
+    zoomedPaneId: nextZoom,
+  };
+}
+
+export interface SplitOptions {
+  threadId?: string;
+  place?: 'first' | 'second';
+  ratio?: number;
+}
+
+export function splitPane(
+  state: LayoutState,
+  paneId: string,
+  direction: SplitDirection,
+  options: SplitOptions = {},
+): LayoutState {
+  const target = findLeaf(state.root, paneId);
+  if (!target) {
+    return state;
+  }
+
+  const newLeaf: LeafNode = {
+    kind: 'leaf',
+    id: `p${state.nextId}`,
+    tabs: options.threadId ? [options.threadId] : [],
+    activeTabId: options.threadId ?? null,
+  };
+
+  const splitNode: SplitNode = {
+    kind: 'split',
+    id: `s${state.nextId + 1}`,
+    direction,
+    ratio: clampRatio(options.ratio ?? DEFAULT_SPLIT_RATIO),
+    first: options.place === 'first' ? newLeaf : target,
+    second: options.place === 'first' ? target : newLeaf,
+  };
+
+  return {
+    root: replaceLeaf(state.root, paneId, splitNode),
+    activePaneId: newLeaf.id,
+    zoomedPaneId: null,
+    nextId: state.nextId + 2,
+  };
+}
+
+export function setSplitRatio(state: LayoutState, splitId: string, ratio: number): LayoutState {
+  const nextRoot = updateSplit(state.root, splitId, ratio);
+  if (nextRoot === state.root) {
+    return state;
+  }
+  return { ...state, root: nextRoot };
+}
+
+export function openThreadInPane(
+  state: LayoutState,
+  paneId: string,
+  threadId: string,
+): LayoutState {
+  const target = findLeaf(state.root, paneId);
+  if (!target) {
+    return state;
+  }
+
+  const nextRoot = mapLeaves(state.root, (leaf) => {
+    if (leaf.id !== paneId) {
+      return leaf;
+    }
+    const tabs = leaf.tabs.includes(threadId) ? leaf.tabs : [...leaf.tabs, threadId];
+    if (tabs === leaf.tabs && leaf.activeTabId === threadId) {
+      return leaf;
+    }
+    return { ...leaf, tabs, activeTabId: threadId };
+  });
+
+  const nextZoom =
+    state.zoomedPaneId && state.zoomedPaneId !== paneId ? null : state.zoomedPaneId;
+
+  return {
+    ...state,
+    root: nextRoot,
+    activePaneId: paneId,
+    zoomedPaneId: nextZoom,
+  };
+}
+
+/**
+ * Focuses the pane/tab if `threadId` is already open anywhere in the tree;
+ * otherwise opens it as a tab in the currently active pane.
+ */
+export function focusOrOpenThread(state: LayoutState, threadId: string): LayoutState {
+  const existing = findPaneContainingThread(state.root, threadId);
+  if (existing) {
+    return openThreadInPane(state, existing.id, threadId);
+  }
+  return openThreadInPane(state, state.activePaneId, threadId);
+}
+
+export function activateTab(
+  state: LayoutState,
+  paneId: string,
+  threadId: string,
+): LayoutState {
+  const target = findLeaf(state.root, paneId);
+  if (!target || !target.tabs.includes(threadId)) {
+    return state;
+  }
+  return openThreadInPane(state, paneId, threadId);
+}
+
+export function cycleTab(state: LayoutState, paneId: string, delta: 1 | -1): LayoutState {
+  const target = findLeaf(state.root, paneId);
+  if (!target || target.tabs.length <= 1) {
+    return state;
+  }
+  const currentIdx = target.activeTabId ? target.tabs.indexOf(target.activeTabId) : 0;
+  const baseIdx = currentIdx >= 0 ? currentIdx : 0;
+  const nextIdx = (baseIdx + delta + target.tabs.length) % target.tabs.length;
+  return activateTab(state, paneId, target.tabs[nextIdx]);
+}
+
+export function closePane(state: LayoutState, paneId: string): LayoutState {
+  if (!findLeaf(state.root, paneId)) {
+    return state;
+  }
+
+  if (state.root.kind === 'leaf') {
+    if (state.root.tabs.length === 0 && state.root.activeTabId === null && !state.zoomedPaneId) {
+      return state;
+    }
+    return {
+      ...state,
+      root: { ...state.root, tabs: [], activeTabId: null },
+      activePaneId: state.root.id,
+      zoomedPaneId: null,
+    };
+  }
+
+  const res = removeLeafNode(state.root, paneId);
+  if (!res.removed || !res.node) {
+    return state;
+  }
+
+  const remainingLeaves = listLeaves(res.node);
+  let nextActive = state.activePaneId;
+  if (nextActive === paneId || !findLeaf(res.node, nextActive)) {
+    const promoted = res.promotedSibling ? listLeaves(res.promotedSibling)[0] : undefined;
+    nextActive = promoted?.id ?? remainingLeaves[0].id;
+  }
+
+  let nextZoom = state.zoomedPaneId;
+  if (nextZoom === paneId || remainingLeaves.length <= 1 || (nextZoom && !findLeaf(res.node, nextZoom))) {
+    nextZoom = null;
+  }
+
+  return {
+    ...state,
+    root: res.node,
+    activePaneId: nextActive,
+    zoomedPaneId: nextZoom,
+  };
+}
+
+export function closeTab(state: LayoutState, paneId: string, threadId: string): LayoutState {
+  const target = findLeaf(state.root, paneId);
+  if (!target || !target.tabs.includes(threadId)) {
+    return state;
+  }
+
+  const idx = target.tabs.indexOf(threadId);
+  const nextTabs = target.tabs.filter((id) => id !== threadId);
+
+  if (nextTabs.length === 0) {
+    if (state.root.kind === 'leaf') {
+      return {
+        ...state,
+        root: { ...target, tabs: [], activeTabId: null },
+        zoomedPaneId: null,
+      };
+    }
+    return closePane(state, paneId);
+  }
+
+  const nextActiveTab =
+    target.activeTabId === threadId
+      ? nextTabs[Math.min(idx, nextTabs.length - 1)]
+      : target.activeTabId;
+
+  const nextRoot = mapLeaves(state.root, (leaf) =>
+    leaf.id === paneId ? { ...leaf, tabs: nextTabs, activeTabId: nextActiveTab } : leaf,
+  );
+
+  return { ...state, root: nextRoot };
+}
+
+/**
+ * Swaps tab stacks between two leaf panes while preserving split tree geometry.
+ * Unzooms if zoom is active so both swapped panes are visible, and follows active focus.
+ */
+export function swapPanes(
+  state: LayoutState,
+  paneAId: string,
+  paneBId: string,
+): LayoutState {
+  if (paneAId === paneBId) {
+    return state;
+  }
+  const leafA = findLeaf(state.root, paneAId);
+  const leafB = findLeaf(state.root, paneBId);
+  if (!leafA || !leafB) {
+    return state;
+  }
+
+  const nextRoot = mapLeaves(state.root, (leaf) => {
+    if (leaf.id === paneAId) {
+      return { ...leaf, tabs: [...leafB.tabs], activeTabId: leafB.activeTabId };
+    }
+    if (leaf.id === paneBId) {
+      return { ...leaf, tabs: [...leafA.tabs], activeTabId: leafA.activeTabId };
+    }
+    return leaf;
+  });
+
+  let nextActive = state.activePaneId;
+  if (state.activePaneId === paneAId) {
+    nextActive = paneBId;
+  } else if (state.activePaneId === paneBId) {
+    nextActive = paneAId;
+  }
+
+  return {
+    ...state,
+    root: nextRoot,
+    activePaneId: nextActive,
+    zoomedPaneId: null,
+  };
+}
+
+export function swapActiveWithNext(state: LayoutState): LayoutState {
+  const leaves = listLeaves(state.root);
+  if (leaves.length < 2) {
+    return state;
+  }
+  const idx = leaves.findIndex((leaf) => leaf.id === state.activePaneId);
+  if (idx < 0) {
+    return state;
+  }
+  const nextLeaf = leaves[(idx + 1) % leaves.length];
+  return swapPanes(state, state.activePaneId, nextLeaf.id);
+}
+
+export function toggleZoom(
+  state: LayoutState,
+  paneId: string = state.activePaneId,
+): LayoutState {
+  if (!findLeaf(state.root, paneId)) {
+    return state;
+  }
+  if (state.zoomedPaneId === paneId) {
+    return { ...state, zoomedPaneId: null };
+  }
+  if (listLeaves(state.root).length <= 1) {
+    return state.zoomedPaneId === null ? state : { ...state, zoomedPaneId: null };
+  }
+  return {
+    ...state,
+    activePaneId: paneId,
+    zoomedPaneId: paneId,
+  };
+}
+
+export function focusDirection(state: LayoutState, direction: FocusDirection): LayoutState {
+  const rects = computeLeafRects(state.root);
+  const current = rects.get(state.activePaneId);
+  if (!current) {
+    return state;
+  }
+
+  const curCx = current.x + current.w / 2;
+  const curCy = current.y + current.h / 2;
+
+  interface Candidate {
+    id: string;
+    hasOverlap: boolean;
+    primaryGap: number;
+    perpDist: number;
+  }
+
+  const candidates: Candidate[] = [];
+
+  for (const [id, rect] of rects.entries()) {
+    if (id === state.activePaneId) continue;
+
+    let valid = false;
+    let primaryGap = 0;
+    let overlap = 0;
+    let perpDist = 0;
+
+    const candCx = rect.x + rect.w / 2;
+    const candCy = rect.y + rect.h / 2;
+
+    switch (direction) {
+      case 'right':
+        valid = rect.x >= current.x + current.w - EPS;
+        primaryGap = Math.max(0, rect.x - (current.x + current.w));
+        overlap = Math.max(
+          0,
+          Math.min(current.y + current.h, rect.y + rect.h) - Math.max(current.y, rect.y),
+        );
+        perpDist = Math.abs(candCy - curCy);
+        break;
+      case 'left':
+        valid = rect.x + rect.w <= current.x + EPS;
+        primaryGap = Math.max(0, current.x - (rect.x + rect.w));
+        overlap = Math.max(
+          0,
+          Math.min(current.y + current.h, rect.y + rect.h) - Math.max(current.y, rect.y),
+        );
+        perpDist = Math.abs(candCy - curCy);
+        break;
+      case 'down':
+        valid = rect.y >= current.y + current.h - EPS;
+        primaryGap = Math.max(0, rect.y - (current.y + current.h));
+        overlap = Math.max(
+          0,
+          Math.min(current.x + current.w, rect.x + rect.w) - Math.max(current.x, rect.x),
+        );
+        perpDist = Math.abs(candCx - curCx);
+        break;
+      case 'up':
+        valid = rect.y + rect.h <= current.y + EPS;
+        primaryGap = Math.max(0, current.y - (rect.y + rect.h));
+        overlap = Math.max(
+          0,
+          Math.min(current.x + current.w, rect.x + rect.w) - Math.max(current.x, rect.x),
+        );
+        perpDist = Math.abs(candCx - curCx);
+        break;
+    }
+
+    if (valid) {
+      candidates.push({
+        id,
+        hasOverlap: overlap > EPS,
+        primaryGap,
+        perpDist,
+      });
+    }
+  }
+
+  if (candidates.length === 0) {
+    return state;
+  }
+
+  candidates.sort((a, b) => {
+    if (a.hasOverlap !== b.hasOverlap) {
+      return a.hasOverlap ? -1 : 1;
+    }
+    if (Math.abs(a.primaryGap - b.primaryGap) > EPS) {
+      return a.primaryGap - b.primaryGap;
+    }
+    return a.perpDist - b.perpDist;
+  });
+
+  return setActivePane(state, candidates[0].id);
+}
+
+export function dropThreadOnPane(
+  state: LayoutState,
+  targetPaneId: string,
+  threadId: string,
+  zone: DropZone,
+): LayoutState {
+  switch (zone) {
+    case 'center':
+      return openThreadInPane(state, targetPaneId, threadId);
+    case 'left':
+      return splitPane(state, targetPaneId, 'horizontal', { threadId, place: 'first' });
+    case 'right':
+      return splitPane(state, targetPaneId, 'horizontal', { threadId, place: 'second' });
+    case 'top':
+      return splitPane(state, targetPaneId, 'vertical', { threadId, place: 'first' });
+    case 'bottom':
+      return splitPane(state, targetPaneId, 'vertical', { threadId, place: 'second' });
+  }
+}
+
+/**
+ * Removes all tabs referencing `threadId` across the tree, collapsing any non-root leaves
+ * that become empty so no orphan/empty split panes remain.
+ */
+export function pruneThread(state: LayoutState, threadId: string): LayoutState {
+  let next = state;
+  const leaves = listLeaves(next.root);
+  for (const leaf of leaves) {
+    if (leaf.tabs.includes(threadId)) {
+      next = closeTab(next, leaf.id, threadId);
+    }
+  }
+  return next;
+}

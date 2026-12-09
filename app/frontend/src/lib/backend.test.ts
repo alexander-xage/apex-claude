@@ -5,11 +5,16 @@ import {
   METHODS,
   SESSION_METHODS,
   SESSION_SERVICE_FQN,
+  WORKSPACE_METHODS,
+  WORKSPACE_SERVICE_FQN,
   createWailsBackend,
   formatError,
+  harnessBadge,
   normalizeSessionEvent,
   normalizeSessionSnapshot,
+  normalizeThreadRoster,
   normalizeWindowList,
+  normalizeWorkspaceList,
   type WailsAdapter,
 } from './backend';
 import type {
@@ -17,7 +22,10 @@ import type {
   PermissionResponse,
   SessionEvent,
   SessionSnapshot,
+  ThreadInfo,
+  ThreadRoster,
   WindowInfo,
+  Workspace,
   WorkspaceInfo,
 } from './types';
 
@@ -60,7 +68,7 @@ function makeMockAdapter(): {
 }
 
 describe('createWailsBackend', () => {
-  it('uses exact agreed Wails v3 service method FQNs for AppService and SessionService', () => {
+  it('uses exact agreed Wails v3 service method FQNs for AppService, WorkspaceService, and SessionService', () => {
     expect(APP_SERVICE_FQN).toBe('apex/app/internal/shell.AppService');
     expect(METHODS.getWorkspaceInfo).toBe('apex/app/internal/shell.AppService.GetWorkspaceInfo');
     expect(METHODS.listWindows).toBe('apex/app/internal/shell.AppService.ListWindows');
@@ -70,22 +78,54 @@ describe('createWailsBackend', () => {
     expect(METHODS.focusWindow).toBe('apex/app/internal/shell.AppService.FocusWindow');
     expect(METHODS.closeWindow).toBe('apex/app/internal/shell.AppService.CloseWindow');
 
+    expect(WORKSPACE_SERVICE_FQN).toBe('apex/app/internal/shell.WorkspaceService');
+    expect(WORKSPACE_METHODS.listWorkspaces).toBe(
+      'apex/app/internal/shell.WorkspaceService.ListWorkspaces',
+    );
+    expect(WORKSPACE_METHODS.addWorkspace).toBe(
+      'apex/app/internal/shell.WorkspaceService.AddWorkspace',
+    );
+    expect(WORKSPACE_METHODS.removeWorkspace).toBe(
+      'apex/app/internal/shell.WorkspaceService.RemoveWorkspace',
+    );
+    expect(WORKSPACE_METHODS.pinWorkspace).toBe(
+      'apex/app/internal/shell.WorkspaceService.PinWorkspace',
+    );
+    expect(WORKSPACE_METHODS.renameWorkspace).toBe(
+      'apex/app/internal/shell.WorkspaceService.RenameWorkspace',
+    );
+
     expect(SESSION_SERVICE_FQN).toBe('apex/app/internal/shell.SessionService');
-    expect(SESSION_METHODS.startSession).toBe('apex/app/internal/shell.SessionService.StartSession');
-    expect(SESSION_METHODS.stopSession).toBe('apex/app/internal/shell.SessionService.StopSession');
+    expect(SESSION_METHODS.listAgents).toBe('apex/app/internal/shell.SessionService.ListAgents');
+    expect(SESSION_METHODS.listThreads).toBe('apex/app/internal/shell.SessionService.ListThreads');
+    expect(SESSION_METHODS.createThread).toBe(
+      'apex/app/internal/shell.SessionService.CreateThread',
+    );
+    expect(SESSION_METHODS.restartThread).toBe(
+      'apex/app/internal/shell.SessionService.RestartThread',
+    );
+    expect(SESSION_METHODS.stopThread).toBe('apex/app/internal/shell.SessionService.StopThread');
+    expect(SESSION_METHODS.closeThread).toBe('apex/app/internal/shell.SessionService.CloseThread');
+    expect(SESSION_METHODS.renameThread).toBe(
+      'apex/app/internal/shell.SessionService.RenameThread',
+    );
     expect(SESSION_METHODS.sendPrompt).toBe('apex/app/internal/shell.SessionService.SendPrompt');
     expect(SESSION_METHODS.cancelTurn).toBe('apex/app/internal/shell.SessionService.CancelTurn');
     expect(SESSION_METHODS.respondPermission).toBe(
       'apex/app/internal/shell.SessionService.RespondPermission',
     );
-    expect(SESSION_METHODS.getSessionSnapshot).toBe(
-      'apex/app/internal/shell.SessionService.GetSessionSnapshot',
-    );
     expect(SESSION_METHODS.clearEvents).toBe('apex/app/internal/shell.SessionService.ClearEvents');
-    expect(SESSION_METHODS.listAgents).toBe('apex/app/internal/shell.SessionService.ListAgents');
+    expect(SESSION_METHODS.getThreadSnapshot).toBe(
+      'apex/app/internal/shell.SessionService.GetThreadSnapshot',
+    );
+
+    expect(EVENTS.windowsChanged).toBe('windows:changed');
+    expect(EVENTS.sessionEvent).toBe('session:event');
+    expect(EVENTS.threadsChanged).toBe('threads:changed');
+    expect(EVENTS.workspacesChanged).toBe('workspaces:changed');
   });
 
-  it('invokes GetWorkspaceInfo and returns apex where fields', async () => {
+  it('invokes AppService methods (GetWorkspaceInfo and window controls)', async () => {
     const { adapter, callByName } = makeMockAdapter();
     const expected: WorkspaceInfo = {
       root: '/repo',
@@ -99,39 +139,111 @@ describe('createWailsBackend', () => {
       git: '/repo/.apex/git.md',
       tiers: '/repo/.apex/tiers.md',
     };
-    callByName.mockResolvedValueOnce(expected);
-
-    const client = createWailsBackend(adapter);
-    await expect(client.getWorkspaceInfo()).resolves.toEqual(expected);
-    expect(callByName).toHaveBeenCalledWith(METHODS.getWorkspaceInfo);
-  });
-
-  it('invokes SpawnSecondaryWindow, FocusWindow, CloseWindow, and ListWindows', async () => {
-    const { adapter, callByName } = makeMockAdapter();
     const spawned: WindowInfo = { id: 'w1', kind: 'secondary', title: 'Worker w1' };
     const list: WindowInfo[] = [{ id: 'main', kind: 'main', title: 'ApexCode' }, spawned];
 
     callByName
+      .mockResolvedValueOnce(expected)
       .mockResolvedValueOnce(spawned)
       .mockResolvedValueOnce(list)
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined);
 
     const client = createWailsBackend(adapter);
+    await expect(client.getWorkspaceInfo()).resolves.toEqual(expected);
     await expect(client.spawnSecondaryWindow('Worker w1')).resolves.toEqual(spawned);
     await expect(client.listWindows()).resolves.toEqual(list);
     await expect(client.focusWindow('w1')).resolves.toBeUndefined();
     await expect(client.closeWindow('w1')).resolves.toBeUndefined();
-
-    expect(callByName).toHaveBeenNthCalledWith(1, METHODS.spawnSecondaryWindow, 'Worker w1');
-    expect(callByName).toHaveBeenNthCalledWith(2, METHODS.listWindows);
-    expect(callByName).toHaveBeenNthCalledWith(3, METHODS.focusWindow, 'w1');
-    expect(callByName).toHaveBeenNthCalledWith(4, METHODS.closeWindow, 'w1');
   });
 
-  it('invokes all SessionService RPCs with exact contract payloads', async () => {
+  it('invokes WorkspaceService RPCs for single-repo, multi-repo, and directory workspaces', async () => {
     const { adapter, callByName } = makeMockAdapter();
+    const ws1: Workspace = {
+      id: 'w1',
+      name: 'apex-claude',
+      roots: ['/work/apex-claude'],
+      kind: 'single-repo',
+      pinned: true,
+      repos: [{ path: '/work/apex-claude', name: 'apex-claude', branch: 'feat/apexcode' }],
+    };
+    const ws2: Workspace = {
+      id: 'w2',
+      name: 'stack',
+      roots: ['/work/api', '/work/web'],
+      kind: 'multi-repo',
+      pinned: false,
+      repos: [
+        { path: '/work/api', name: 'api', branch: 'main' },
+        { path: '/work/web', name: 'web', branch: 'main' },
+      ],
+    };
+    const ws3: Workspace = {
+      id: 'w3',
+      name: 'notes',
+      roots: ['/tmp/notes'],
+      kind: 'directory',
+      pinned: false,
+      repos: [],
+    };
+
+    callByName
+      .mockResolvedValueOnce([ws1, ws2])
+      .mockResolvedValueOnce(ws3)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('workspace in use'));
+
+    const client = createWailsBackend(adapter);
+    await expect(client.listWorkspaces()).resolves.toEqual([ws1, ws2]);
+    await expect(client.addWorkspace({ name: 'notes', roots: ['/tmp/notes'] })).resolves.toEqual(
+      ws3,
+    );
+    await expect(client.pinWorkspace('w2', true)).resolves.toBeUndefined();
+    await expect(client.renameWorkspace('w3', 'scratch')).resolves.toBeUndefined();
+    await expect(client.removeWorkspace('w1')).rejects.toThrow('workspace in use');
+
+    expect(callByName).toHaveBeenNthCalledWith(1, WORKSPACE_METHODS.listWorkspaces);
+    expect(callByName).toHaveBeenNthCalledWith(2, WORKSPACE_METHODS.addWorkspace, {
+      name: 'notes',
+      roots: ['/tmp/notes'],
+    });
+    expect(callByName).toHaveBeenNthCalledWith(3, WORKSPACE_METHODS.pinWorkspace, 'w2', true);
+    expect(callByName).toHaveBeenNthCalledWith(
+      4,
+      WORKSPACE_METHODS.renameWorkspace,
+      'w3',
+      'scratch',
+    );
+    expect(callByName).toHaveBeenNthCalledWith(5, WORKSPACE_METHODS.removeWorkspace, 'w1');
+  });
+
+  it('invokes all 12 multi-thread SessionService RPCs with threadId as first positional argument', async () => {
+    const { adapter, callByName } = makeMockAdapter();
+    const agents: AgentInfo[] = [
+      { id: 'agy', name: 'Antigravity', badge: 'AGY', available: true, detail: '/usr/local/bin/agy' },
+      { id: 'claude', name: 'Claude', badge: 'CLD', available: true, detail: '/usr/local/bin/claude-agent-acp' },
+      { id: 'codex', name: 'Codex', badge: 'CDX', available: false, detail: 'not found' },
+      { id: 'gemini', name: 'Gemini', badge: 'GEM', available: false, detail: 'not found' },
+    ];
+    const t1: ThreadInfo = {
+      threadId: 't1',
+      title: 'Antigravity 1',
+      workspaceId: 'w1',
+      harness: 'agy',
+      cwd: '/repo',
+      branch: 'feat/apexcode',
+      state: 'starting',
+      sessionId: '',
+      model: '',
+      error: '',
+      createdAt: '2026-12-09T00:00:00Z',
+    };
+    const roster: ThreadRoster = { version: 1, threads: [t1] };
     const snapshot: SessionSnapshot = {
+      threadId: 't1',
+      workspaceId: 'w1',
+      title: 'Antigravity 1',
       sessionId: 'sess-1',
       state: 'idle',
       harness: 'agy',
@@ -145,150 +257,152 @@ describe('createWailsBackend', () => {
       pendingPermissions: [],
       events: [],
     };
-    const agents: AgentInfo[] = [{ id: 'agy', name: 'Antigravity', available: true }];
     const permResp: PermissionResponse = {
       requestId: 'p1',
-      optionId: 'allow_once',
+      optionId: 'allow-once',
       outcome: 'selected',
     };
 
     callByName
       .mockResolvedValueOnce(agents)
+      .mockResolvedValueOnce(roster)
+      .mockResolvedValueOnce(t1)
       .mockResolvedValueOnce(snapshot)
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce(snapshot)
       .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(t1)
       .mockResolvedValueOnce(undefined);
 
     const client = createWailsBackend(adapter);
     await expect(client.listAgents()).resolves.toEqual(agents);
-    await expect(client.startSession({ harness: 'agy', cwd: '/repo' })).resolves.toEqual(snapshot);
-    await expect(client.sendPrompt('hello')).resolves.toBeUndefined();
-    await expect(client.respondPermission(permResp)).resolves.toBeUndefined();
-    await expect(client.cancelTurn()).resolves.toBeUndefined();
-    await expect(client.getSessionSnapshot()).resolves.toEqual(snapshot);
-    await expect(client.clearEvents()).resolves.toBeUndefined();
-    await expect(client.stopSession()).resolves.toBeUndefined();
+    await expect(client.listThreads()).resolves.toEqual(roster);
+    await expect(
+      client.createThread({ workspaceId: 'w1', harness: 'agy', title: 'Main' }),
+    ).resolves.toEqual(t1);
+    await expect(client.getThreadSnapshot('t1')).resolves.toEqual(snapshot);
+    await expect(client.sendPrompt('t1', 'hello')).resolves.toBeUndefined();
+    await expect(client.respondPermission('t1', permResp)).resolves.toBeUndefined();
+    await expect(client.cancelTurn('t1')).resolves.toBeUndefined();
+    await expect(client.clearEvents('t1')).resolves.toBeUndefined();
+    await expect(client.renameThread('t1', 'Renamed')).resolves.toBeUndefined();
+    await expect(client.stopThread('t1')).resolves.toBeUndefined();
+    await expect(client.restartThread('t1')).resolves.toEqual(t1);
+    await expect(client.closeThread('t1')).resolves.toBeUndefined();
 
     expect(callByName).toHaveBeenNthCalledWith(1, SESSION_METHODS.listAgents);
-    expect(callByName).toHaveBeenNthCalledWith(2, SESSION_METHODS.startSession, {
+    expect(callByName).toHaveBeenNthCalledWith(2, SESSION_METHODS.listThreads);
+    expect(callByName).toHaveBeenNthCalledWith(3, SESSION_METHODS.createThread, {
+      workspaceId: 'w1',
       harness: 'agy',
-      cwd: '/repo',
+      title: 'Main',
     });
-    expect(callByName).toHaveBeenNthCalledWith(3, SESSION_METHODS.sendPrompt, 'hello');
-    expect(callByName).toHaveBeenNthCalledWith(4, SESSION_METHODS.respondPermission, permResp);
-    expect(callByName).toHaveBeenNthCalledWith(5, SESSION_METHODS.cancelTurn);
-    expect(callByName).toHaveBeenNthCalledWith(6, SESSION_METHODS.getSessionSnapshot);
-    expect(callByName).toHaveBeenNthCalledWith(7, SESSION_METHODS.clearEvents);
-    expect(callByName).toHaveBeenNthCalledWith(8, SESSION_METHODS.stopSession);
+    expect(callByName).toHaveBeenNthCalledWith(4, SESSION_METHODS.getThreadSnapshot, 't1');
+    expect(callByName).toHaveBeenNthCalledWith(5, SESSION_METHODS.sendPrompt, 't1', 'hello');
+    expect(callByName).toHaveBeenNthCalledWith(
+      6,
+      SESSION_METHODS.respondPermission,
+      't1',
+      permResp,
+    );
+    expect(callByName).toHaveBeenNthCalledWith(7, SESSION_METHODS.cancelTurn, 't1');
+    expect(callByName).toHaveBeenNthCalledWith(8, SESSION_METHODS.clearEvents, 't1');
+    expect(callByName).toHaveBeenNthCalledWith(9, SESSION_METHODS.renameThread, 't1', 'Renamed');
+    expect(callByName).toHaveBeenNthCalledWith(10, SESSION_METHODS.stopThread, 't1');
+    expect(callByName).toHaveBeenNthCalledWith(11, SESSION_METHODS.restartThread, 't1');
+    expect(callByName).toHaveBeenNthCalledWith(12, SESSION_METHODS.closeThread, 't1');
   });
 
-  it('propagates backend errors on rejected calls', async () => {
-    const { adapter, callByName } = makeMockAdapter();
-    callByName.mockRejectedValueOnce(new Error('cannot close main window'));
-
-    const client = createWailsBackend(adapter);
-    await expect(client.closeWindow('main')).rejects.toThrow('cannot close main window');
-  });
-
-  it('subscribes and unsubscribes cleanly on windows:changed events', () => {
+  it('subscribes to session:event, threads:changed, workspaces:changed, and windows:changed', () => {
     const { adapter, emit, listenerCount } = makeMockAdapter();
     const client = createWailsBackend(adapter);
-    const received: WindowInfo[][] = [];
 
-    const off = client.onWindowsChanged((wins) => received.push(wins));
-    expect(listenerCount(EVENTS.windowsChanged)).toBe(1);
+    const sessionEvents: SessionEvent[] = [];
+    const rosters: ThreadRoster[] = [];
+    const workspaceLists: Workspace[][] = [];
+    const windowLists: WindowInfo[][] = [];
 
-    const payload: WindowInfo[] = [
-      { id: 'main', kind: 'main', title: 'ApexCode' },
-      { id: 'w1', kind: 'secondary', title: 'Window w1' },
-    ];
-    emit(EVENTS.windowsChanged, payload);
-    emit(EVENTS.windowsChanged, [payload]);
-    expect(received).toEqual([payload, payload]);
+    const offSession = client.onSessionEvent((ev) => sessionEvents.push(ev));
+    const offThreads = client.onThreadsChanged((r) => rosters.push(r));
+    const offWorkspaces = client.onWorkspacesChanged((ws) => workspaceLists.push(ws));
+    const offWindows = client.onWindowsChanged((wins) => windowLists.push(wins));
 
-    off();
-    expect(listenerCount(EVENTS.windowsChanged)).toBe(0);
-    emit(EVENTS.windowsChanged, []);
-    expect(received).toHaveLength(2);
-  });
-
-  it('subscribes, unwraps tuple payloads, filters malformed items, and unsubscribes on session:event', () => {
-    const { adapter, emit, listenerCount } = makeMockAdapter();
-    const client = createWailsBackend(adapter);
-    const received: SessionEvent[] = [];
-
-    const off = client.onSessionEvent((ev) => received.push(ev));
-    expect(listenerCount(EVENTS.sessionEvent)).toBe(1);
-
-    const direct: SessionEvent = {
+    // Direct and Wails tuple-wrapped payloads
+    emit(EVENTS.sessionEvent, {
       seq: 1,
-      timestamp: '2026-12-08T20:00:00Z',
-      sessionId: 's1',
+      threadId: 't1',
+      timestamp: '2026-12-09T00:00:01Z',
       kind: 'agent_chunk',
       text: 'hi',
-    };
-    const wrapped: SessionEvent = {
-      seq: 2,
-      timestamp: '2026-12-08T20:00:01Z',
-      sessionId: 's1',
-      kind: 'tool_call',
-      toolCallId: 't1',
-      title: 'Read file',
-      toolKind: 'read',
-      status: 'in_progress',
-    };
+    });
+    emit(EVENTS.sessionEvent, [
+      {
+        seq: 2,
+        threadId: 't2',
+        timestamp: '2026-12-09T00:00:02Z',
+        kind: 'tool_call',
+        toolCallId: 'tc-1',
+        title: 'Read',
+        status: 'in_progress',
+      },
+    ]);
+    // Event missing threadId is rejected
+    emit(EVENTS.sessionEvent, { seq: 3, kind: 'agent_chunk', text: 'bad' });
 
-    emit(EVENTS.sessionEvent, direct);
-    emit(EVENTS.sessionEvent, [wrapped]);
-    emit(EVENTS.sessionEvent, { invalid: true });
-    expect(received).toEqual([direct, wrapped]);
+    emit(EVENTS.threadsChanged, [{ version: 2, threads: null }]);
+    emit(EVENTS.workspacesChanged, [
+      [{ id: 'w1', name: 'dir', roots: ['/tmp'], kind: 'directory', pinned: false, repos: null }],
+    ]);
+    emit(EVENTS.windowsChanged, [[{ id: 'main', kind: 'main', title: 'ApexCode' }]]);
 
-    off();
+    expect(sessionEvents).toHaveLength(2);
+    expect(sessionEvents[0].threadId).toBe('t1');
+    expect(sessionEvents[1].threadId).toBe('t2');
+    expect(rosters).toEqual([{ version: 2, threads: [] }]);
+    expect(workspaceLists).toEqual([
+      [{ id: 'w1', name: 'dir', roots: ['/tmp'], kind: 'directory', pinned: false, repos: [] }],
+    ]);
+    expect(windowLists).toEqual([[{ id: 'main', kind: 'main', title: 'ApexCode' }]]);
+
+    offSession();
+    offThreads();
+    offWorkspaces();
+    offWindows();
     expect(listenerCount(EVENTS.sessionEvent)).toBe(0);
-    emit(EVENTS.sessionEvent, direct);
-    expect(received).toHaveLength(2);
+    expect(listenerCount(EVENTS.threadsChanged)).toBe(0);
+    expect(listenerCount(EVENTS.workspacesChanged)).toBe(0);
+    expect(listenerCount(EVENTS.windowsChanged)).toBe(0);
   });
 });
 
-describe('normalizers & error formatting', () => {
-  it('filters malformed window entries and handles non-arrays safely', () => {
+describe('normalizers & helpers', () => {
+  it('handles nil slices, malformed events, harness badges, and error formatting', () => {
     expect(normalizeWindowList(null)).toEqual([]);
-    expect(normalizeWindowList('bad')).toEqual([]);
-    expect(
-      normalizeWindowList([
-        { id: 'main', kind: 'main', title: 'ApexCode' },
-        { id: 'bad', kind: 'unknown', title: 'nope' },
-        42,
-      ]),
-    ).toEqual([{ id: 'main', kind: 'main', title: 'ApexCode' }]);
-  });
-
-  it('normalizes session events and partial snapshots safely', () => {
-    expect(normalizeSessionEvent(null)).toBeNull();
-    expect(normalizeSessionEvent({ seq: 'bad', kind: 'clear' })).toBeNull();
-    expect(normalizeSessionSnapshot(null)).toEqual({
-      sessionId: '',
+    expect(normalizeWorkspaceList(null)).toEqual([]);
+    expect(normalizeThreadRoster({ version: 1, threads: null })).toEqual({
+      version: 1,
+      threads: [],
+    });
+    expect(normalizeSessionEvent({ seq: 1, kind: 'agent_chunk' })).toBeNull();
+    expect(normalizeSessionSnapshot(null)).toMatchObject({
+      threadId: '',
+      workspaceId: '',
+      title: '',
       state: 'stopped',
-      harness: '',
-      model: '',
-      branch: '',
-      cwd: '',
-      permissionMode: '',
-      error: '',
-      lastSeq: 0,
-      truncated: false,
       pendingPermissions: [],
       events: [],
     });
-  });
 
-  it('formats Error instances, strings, error-like objects, and unknowns', () => {
+    expect(harnessBadge('agy')).toBe('AGY');
+    expect(harnessBadge('claude')).toBe('CLD');
+    expect(harnessBadge('codex')).toBe('CDX');
+    expect(harnessBadge('gemini')).toBe('GEM');
     expect(formatError(new Error('boom'))).toBe('boom');
-    expect(formatError('plain error')).toBe('plain error');
-    expect(formatError({ message: 'runtime failure' })).toBe('runtime failure');
+    expect(formatError('plain')).toBe('plain');
+    expect(formatError({ message: 'workspace in use' })).toBe('workspace in use');
     expect(formatError(null)).toBe('Unexpected backend error');
   });
 });

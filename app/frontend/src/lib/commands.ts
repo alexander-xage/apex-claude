@@ -1,3 +1,4 @@
+import type { FocusDirection, SplitDirection } from './layout';
 import type { PermissionOption, PermissionRequest, PermissionResponse } from './types';
 
 export type SlashCommand =
@@ -7,6 +8,14 @@ export type SlashCommand =
   | { kind: 'clear' }
   | { kind: 'help' }
   | { kind: 'unknown'; name: string; raw: string };
+
+export type LayoutShortcut =
+  | { kind: 'focus'; direction: FocusDirection }
+  | { kind: 'split'; direction: SplitDirection }
+  | { kind: 'toggle_zoom' }
+  | { kind: 'cycle_tab'; delta: 1 | -1 }
+  | { kind: 'close_tab' }
+  | { kind: 'swap_next' };
 
 export type PermissionKeyAction =
   | { action: 'respond'; response: PermissionResponse }
@@ -23,6 +32,7 @@ export function parseSlashCommand(input: string): SlashCommand | null {
 
   switch (name) {
     case '/start':
+    case '/restart':
       return arg ? { kind: 'start', harness: arg } : { kind: 'start' };
     case '/stop':
       return { kind: 'stop' };
@@ -135,9 +145,73 @@ export function shouldSubmitPrompt(event: {
   return event.key === 'Enter' && !event.shiftKey && !event.isComposing;
 }
 
+export interface ShortcutKeyEvent {
+  key: string;
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+}
+
+export function resolveLayoutShortcut(event: ShortcutKeyEvent): LayoutShortcut | null {
+  const mod = event.metaKey || event.ctrlKey;
+
+  // Directional focus: Alt+Arrow or Cmd+Opt+Arrow
+  if (event.altKey && !event.ctrlKey && !event.shiftKey) {
+    switch (event.key) {
+      case 'ArrowLeft':
+        return { kind: 'focus', direction: 'left' };
+      case 'ArrowRight':
+        return { kind: 'focus', direction: 'right' };
+      case 'ArrowUp':
+        return { kind: 'focus', direction: 'up' };
+      case 'ArrowDown':
+        return { kind: 'focus', direction: 'down' };
+    }
+  }
+
+  // Ctrl+Tab / Ctrl+Shift+Tab tab cycling
+  if (event.ctrlKey && !event.metaKey && !event.altKey && event.key === 'Tab') {
+    return { kind: 'cycle_tab', delta: event.shiftKey ? -1 : 1 };
+  }
+
+  if (!mod || event.altKey) {
+    return null;
+  }
+
+  const lower = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+
+  if (lower === 'd') {
+    return { kind: 'split', direction: event.shiftKey ? 'vertical' : 'horizontal' };
+  }
+
+  if (event.key === 'Enter' && event.shiftKey) {
+    return { kind: 'toggle_zoom' };
+  }
+
+  if (!event.shiftKey && event.key === ']') {
+    return { kind: 'cycle_tab', delta: 1 };
+  }
+
+  if (!event.shiftKey && event.key === '[') {
+    return { kind: 'cycle_tab', delta: -1 };
+  }
+
+  if (!event.shiftKey && lower === 'w') {
+    return { kind: 'close_tab' };
+  }
+
+  if (event.shiftKey && lower === 's') {
+    return { kind: 'swap_next' };
+  }
+
+  return null;
+}
+
 export const HELP_TEXT = [
-  'commands: /start [agy] · /stop · /cancel · /clear · /help',
+  'commands: /start (restart stopped) · /stop · /cancel · /clear · /help',
   'prompt: Enter send · Shift+Enter newline · Esc/Ctrl+C cancel turn',
+  'panes: Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom · Cmd/Ctrl+[ ] cycle tabs · Cmd/Ctrl+W close tab · Cmd/Ctrl+Shift+S swap',
   'stream: j/k or ↑/↓ focus block · Space/Enter toggle block · i or / focus prompt',
   'permission: y allow once · a allow session · n/Esc deny',
 ].join('\n');

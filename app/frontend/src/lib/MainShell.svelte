@@ -1,8 +1,52 @@
 <script lang="ts">
-  import { formatError, type BackendClient } from './backend';
-  import ChatCanvas from './ChatCanvas.svelte';
-  import { createInitialSessionState, type SessionState } from './stream';
-  import type { WindowInfo, WorkspaceInfo } from './types';
+  import { formatError, harnessBadge, type BackendClient } from './backend';
+  import { resolveLayoutShortcut } from './commands';
+  import {
+    activateTab,
+    closePane,
+    closeTab,
+    createInitialLayout,
+    cycleTab,
+    dropThreadOnPane,
+    focusDirection,
+    focusOrOpenThread,
+    getActivePane,
+    getActiveThreadId,
+    getVisibleThreadIds,
+    listLeaves,
+    openThreadInPane,
+    pruneThread,
+    setActivePane,
+    setSplitRatio,
+    splitPane,
+    swapActiveWithNext,
+    swapPanes,
+    toggleZoom,
+    type DropZone,
+    type LayoutState,
+    type SplitDirection,
+  } from './layout';
+  import PaneTree from './PaneTree.svelte';
+  import Sidebar from './Sidebar.svelte';
+  import type { SessionState } from './stream';
+  import {
+    applyThreadRoster,
+    applyThreadSnapshot,
+    clearUnreadForVisible,
+    createInitialThreadsState,
+    removeThread,
+    routeSessionEvent,
+    updateThreadSession,
+    upsertThreadInfo,
+    type ThreadsState,
+  } from './threads';
+  import type {
+    AddWorkspaceRequest,
+    AgentInfo,
+    CreateThreadRequest,
+    WindowInfo,
+    Workspace,
+  } from './types';
 
   interface Props {
     client: BackendClient;
@@ -10,100 +54,360 @@
 
   let { client }: Props = $props();
 
-  let workspace = $state<WorkspaceInfo | null>(null);
+  let workspaces = $state<Workspace[]>([]);
+  let activeWorkspaceId = $state('');
+  let workspaceError = $state<string | null>(null);
+  let agents = $state<AgentInfo[]>([]);
   let windows = $state<WindowInfo[]>([]);
-  let sessionState = $state<SessionState>(createInitialSessionState());
-  let workspaceExpanded = $state(false);
+  let threads = $state<ThreadsState>(createInitialThreadsState());
+  let layout = $state<LayoutState>(createInitialLayout());
+
   let newWindowTitle = $state('');
   let loading = $state(true);
-  let busy = $state(false);
-  let error = $state<string | null>(null);
+  let windowBusy = $state(false);
+  let globalError = $state<string | null>(null);
 
-  let workspaceName = $derived.by(() => {
-    const dir = sessionState.cwd || workspace?.root;
-    if (!dir) return '—';
-    const parts = dir.split(/[\\/]/).filter(Boolean);
-    return parts.at(-1) ?? dir;
-  });
+  const hydratingIds = new Set<string>();
 
-  let activeCwd = $derived(sessionState.cwd || workspace?.root || '');
+  let visibleThreadIds = $derived(getVisibleThreadIds(layout));
+  let activeThreadId = $derived(getActiveThreadId(layout));
+  let activeThread = $derived(activeThreadId ? (threads.byId[activeThreadId] ?? null) : null);
+  let activeWorkspace = $derived(
+    workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
+  );
+  let paneCount = $derived(listLeaves(layout.root).length);
 
-  let workspaceRows = $derived.by(() => {
-    if (!workspace) return [];
-    const rows: Array<{ key: string; value: string }> = [
-      { key: 'root', value: workspace.root },
-      { key: 'layout', value: workspace.layout },
-      { key: 'state', value: workspace.state },
-      { key: 'skills', value: workspace.skills },
-      { key: 'framing', value: workspace.framing },
-    ];
-    if (workspace.workersEnabled && workspace.workers) {
-      rows.push({ key: 'workers', value: workspace.workers });
+  function syncActiveWorkspace(nextList: Workspace[]): void {
+    if (nextList.length === 0) {
+      activeWorkspaceId = '';
+      return;
     }
-    rows.push(
-      { key: 'live', value: workspace.live },
-      { key: 'git', value: workspace.git },
-      { key: 'tiers', value: workspace.tiers },
-    );
-    return rows;
-  });
+    if (!nextList.some((w) => w.id === activeWorkspaceId)) {
+      activeWorkspaceId = nextList[0].id;
+    }
+  }
 
-  async function refresh(): Promise<void> {
-    loading = true;
-    error = null;
+  async function ensureHydrated(threadId: string): Promise<void> {
+    if (!threadId || hydratingIds.has(threadId)) return;
+    const rec = threads.byId[threadId];
+    if (rec?.hydrated) return;
+
+    hydratingIds.add(threadId);
     try {
-      const [ws, wins] = await Promise.all([client.getWorkspaceInfo(), client.listWindows()]);
-      workspace = ws;
-      windows = wins;
+      const snapshot = await client.getThreadSnapshot(threadId);
+      threads = applyThreadSnapshot(threads, snapshot, getVisibleThreadIds(layout));
     } catch (err) {
-      error = formatError(err);
+      globalError = formatError(err);
+    } finally {
+      hydratingIds.delete(threadId);
+    }
+  }
+
+  async function refreshAll(): Promise<void> {
+    loading = true;
+    globalError = null;
+    try {
+      const [wsList, agentList, roster, winList] = await Promise.all([
+        client.listWorkspaces(),
+        client.listAgents().catch(() => [] as AgentInfo[]),
+        client.listThreads(),
+        client.listWindows().catch(() => [] as WindowInfo[]),
+      ]);
+      workspaces = wsList;
+      syncActiveWorkspace(wsList);
+      agents = agentList;
+      windows = winList;
+
+      const applied = applyThreadRoster(threads, roster);
+      threads = applied.state;
+      for (const droppedId of applied.droppedIds) {
+        layout = pruneThread(layout, droppedId);
+      }
+
+      // If starting with an empty single pane and existing roster threads, open the first thread.
+      const leaves = listLeaves(layout.root);
+      if (leaves.length === 1 && leaves[0].tabs.length === 0 && threads.order.length > 0) {
+        layout = openThreadInPane(layout, leaves[0].id, threads.order[0]);
+      }
+    } catch (err) {
+      globalError = formatError(err);
     } finally {
       loading = false;
     }
   }
 
-  async function handleSpawn(event: SubmitEvent): Promise<void> {
+  // Subscribe first, then hydrate baseline (race-free ordering).
+  $effect(() => {
+    const offSession = client.onSessionEvent((ev) => {
+      threads = routeSessionEvent(threads, ev, getVisibleThreadIds(layout));
+    });
+    const offThreads = client.onThreadsChanged((roster) => {
+      const applied = applyThreadRoster(threads, roster);
+      threads = applied.state;
+      for (const droppedId of applied.droppedIds) {
+        layout = pruneThread(layout, droppedId);
+      }
+    });
+    const offWorkspaces = client.onWorkspacesChanged((wsList) => {
+      workspaces = wsList;
+      syncActiveWorkspace(wsList);
+    });
+    const offWindows = client.onWindowsChanged((winList) => {
+      windows = winList;
+    });
+
+    void refreshAll();
+
+    return () => {
+      offSession();
+      offThreads();
+      offWorkspaces();
+      offWindows();
+    };
+  });
+
+  // Clear unread indicators and hydrate snapshots for all currently visible threads.
+  $effect(() => {
+    const visible = visibleThreadIds;
+    const cleared = clearUnreadForVisible(threads, visible);
+    if (cleared !== threads) {
+      threads = cleared;
+    }
+    for (const tid of visible) {
+      const rec = threads.byId[tid];
+      if (rec && !rec.hydrated && !hydratingIds.has(tid)) {
+        void ensureHydrated(tid);
+      }
+    }
+  });
+
+  // --- Workspace handlers ---
+
+  async function handleAddWorkspace(req: AddWorkspaceRequest): Promise<boolean> {
+    workspaceError = null;
+    try {
+      const created = await client.addWorkspace(req);
+      activeWorkspaceId = created.id;
+      if (!workspaces.some((w) => w.id === created.id)) {
+        workspaces = [...workspaces, created];
+      }
+      return true;
+    } catch (err) {
+      workspaceError = formatError(err);
+      return false;
+    }
+  }
+
+  async function handleRemoveWorkspace(id: string): Promise<void> {
+    workspaceError = null;
+    try {
+      await client.removeWorkspace(id);
+    } catch (err) {
+      workspaceError = formatError(err);
+    }
+  }
+
+  async function handlePinWorkspace(id: string, pinned: boolean): Promise<void> {
+    workspaceError = null;
+    try {
+      await client.pinWorkspace(id, pinned);
+    } catch (err) {
+      workspaceError = formatError(err);
+    }
+  }
+
+  // --- Thread handlers ---
+
+  async function handleLaunchThread(
+    req: CreateThreadRequest,
+    mode: 'active' | 'split',
+  ): Promise<boolean> {
+    globalError = null;
+    try {
+      const info = await client.createThread(req);
+      threads = upsertThreadInfo(threads, info);
+      if (mode === 'split') {
+        layout = splitPane(layout, layout.activePaneId, 'horizontal', {
+          threadId: info.threadId,
+        });
+      } else {
+        layout = openThreadInPane(layout, layout.activePaneId, info.threadId);
+      }
+      void ensureHydrated(info.threadId);
+      return true;
+    } catch (err) {
+      globalError = formatError(err);
+      throw err;
+    }
+  }
+
+  async function handleQuickLaunchInPane(
+    paneId: string,
+    harness: string,
+    workspaceId: string,
+  ): Promise<void> {
+    globalError = null;
+    try {
+      const info = await client.createThread({ workspaceId, harness });
+      threads = upsertThreadInfo(threads, info);
+      layout = openThreadInPane(layout, paneId, info.threadId);
+      void ensureHydrated(info.threadId);
+    } catch (err) {
+      globalError = formatError(err);
+    }
+  }
+
+  async function handleRestartThread(threadId: string): Promise<void> {
+    globalError = null;
+    const info = await client.restartThread(threadId);
+    threads = upsertThreadInfo(threads, info);
+    if (!threads.byId[threadId]?.hydrated) {
+      void ensureHydrated(threadId);
+    }
+  }
+
+  async function handleCloseThread(threadId: string): Promise<void> {
+    globalError = null;
+    try {
+      await client.closeThread(threadId);
+      threads = removeThread(threads, threadId);
+      layout = pruneThread(layout, threadId);
+    } catch (err) {
+      globalError = formatError(err);
+    }
+  }
+
+  function handleUpdateSession(
+    threadId: string,
+    updater: (session: SessionState) => SessionState,
+  ): void {
+    threads = updateThreadSession(threads, threadId, updater);
+  }
+
+  // --- Pane layout handlers ---
+
+  function handleFocusPane(paneId: string): void {
+    layout = setActivePane(layout, paneId);
+  }
+
+  function handleFocusThread(threadId: string): void {
+    layout = focusOrOpenThread(layout, threadId);
+  }
+
+  function handleSplitOpenThread(threadId: string): void {
+    layout = splitPane(layout, layout.activePaneId, 'horizontal', { threadId });
+  }
+
+  function handleActivateTab(paneId: string, threadId: string): void {
+    layout = activateTab(layout, paneId, threadId);
+  }
+
+  function handleCloseTab(paneId: string, threadId: string): void {
+    layout = closeTab(layout, paneId, threadId);
+  }
+
+  function handleClosePane(paneId: string): void {
+    layout = closePane(layout, paneId);
+  }
+
+  function handleSplitPane(paneId: string, direction: SplitDirection): void {
+    layout = splitPane(layout, paneId, direction);
+  }
+
+  function handleResizeSplit(splitId: string, ratio: number): void {
+    layout = setSplitRatio(layout, splitId, ratio);
+  }
+
+  function handleSwapPane(paneId: string): void {
+    const leaves = listLeaves(layout.root);
+    if (leaves.length < 2) return;
+    const idx = leaves.findIndex((leaf) => leaf.id === paneId);
+    if (idx < 0) return;
+    const target = leaves[(idx + 1) % leaves.length];
+    layout = swapPanes(layout, paneId, target.id);
+  }
+
+  function handleToggleZoom(paneId: string): void {
+    layout = toggleZoom(layout, paneId);
+  }
+
+  function handleDropThread(paneId: string, threadId: string, zone: DropZone): void {
+    layout = dropThreadOnPane(layout, paneId, threadId, zone);
+  }
+
+  // --- Window handlers (CP0/CP1) ---
+
+  async function handleSpawnWindow(event: SubmitEvent): Promise<void> {
     event.preventDefault();
-    if (busy) return;
-    busy = true;
-    error = null;
+    if (windowBusy) return;
+    windowBusy = true;
+    globalError = null;
     try {
       await client.spawnSecondaryWindow(newWindowTitle.trim());
       newWindowTitle = '';
       windows = await client.listWindows();
     } catch (err) {
-      error = formatError(err);
+      globalError = formatError(err);
     } finally {
-      busy = false;
+      windowBusy = false;
     }
   }
 
-  async function handleFocus(id: string): Promise<void> {
-    error = null;
+  async function handleFocusWindow(id: string): Promise<void> {
+    globalError = null;
     try {
       await client.focusWindow(id);
     } catch (err) {
-      error = formatError(err);
+      globalError = formatError(err);
     }
   }
 
-  async function handleClose(id: string): Promise<void> {
-    error = null;
+  async function handleCloseWindow(id: string): Promise<void> {
+    globalError = null;
     try {
       await client.closeWindow(id);
     } catch (err) {
-      error = formatError(err);
+      globalError = formatError(err);
     }
   }
 
-  $effect(() => {
-    const off = client.onWindowsChanged((next) => {
-      windows = next;
-    });
-    void refresh();
-    return off;
-  });
+  // --- Global pane keyboard shortcuts ---
+
+  function handleShellKeydown(event: KeyboardEvent): void {
+    const shortcut = resolveLayoutShortcut(event);
+    if (!shortcut) return;
+
+    event.preventDefault();
+    switch (shortcut.kind) {
+      case 'focus':
+        layout = focusDirection(layout, shortcut.direction);
+        return;
+      case 'split':
+        layout = splitPane(layout, layout.activePaneId, shortcut.direction);
+        return;
+      case 'toggle_zoom':
+        layout = toggleZoom(layout);
+        return;
+      case 'cycle_tab':
+        layout = cycleTab(layout, layout.activePaneId, shortcut.delta);
+        return;
+      case 'close_tab': {
+        const active = getActivePane(layout);
+        if (active.activeTabId) {
+          layout = closeTab(layout, active.id, active.activeTabId);
+        } else if (paneCount > 1) {
+          layout = closePane(layout, active.id);
+        }
+        return;
+      }
+      case 'swap_next':
+        layout = swapActiveWithNext(layout);
+        return;
+    }
+  }
 </script>
+
+<svelte:window onkeydown={handleShellKeydown} />
 
 <div class="shell">
   <header class="topbar">
@@ -111,159 +415,127 @@
       <span class="dot ok" aria-hidden="true"></span>
       <span class="title">ApexCode</span>
       <span class="badge">[main]</span>
+      {#if layout.zoomedPaneId}
+        <button
+          type="button"
+          class="zoom-pill"
+          onclick={() => (layout = toggleZoom(layout, layout.zoomedPaneId ?? undefined))}
+          title="Click or press Cmd/Ctrl+Shift+Enter to unzoom"
+        >
+          ZOOMED ({layout.zoomedPaneId}) ⤡
+        </button>
+      {/if}
     </div>
 
-    <form class="spawn-form" onsubmit={handleSpawn}>
+    <form class="spawn-form" onsubmit={handleSpawnWindow}>
       <input
         type="text"
         bind:value={newWindowTitle}
-        placeholder="secondary window title (optional)"
+        placeholder="secondary window title"
         aria-label="Secondary window title"
-        disabled={busy}
+        disabled={windowBusy}
       />
-      <button type="submit" disabled={busy}>+ New Window</button>
-      <button type="button" onclick={() => void refresh()} disabled={loading}>↻ Refresh</button>
+      <button type="submit" disabled={windowBusy}>+ Window</button>
+      <button type="button" onclick={() => void refreshAll()} disabled={loading}>↻ Refresh</button>
     </form>
   </header>
 
   <div class="body">
-    <aside class="sidebar">
-      <section class="panel">
-        <div class="section-head">▾ WORKSPACES</div>
-        {#if workspace}
-          <div class="ws-entry">
-            <span class="dot ok" aria-hidden="true"></span>
-            <span class="ws-name" title={workspace.root}>{workspaceName}</span>
-            <span class="meta">{workspace.layout}</span>
-          </div>
-          <div class="ws-sub">
-            workers: {workspace.workersEnabled ? 'enabled' : 'disabled'}
-          </div>
-        {:else if loading}
-          <div class="muted">resolving workspace…</div>
-        {:else}
-          <div class="muted">no workspace resolved</div>
-        {/if}
-      </section>
-
-      <section class="panel">
-        <div class="section-head">▾ SESSION</div>
-        <div class="session-summary">
-          <div class="ws-entry">
-            <span class="dot state-{sessionState.runState}" aria-hidden="true"></span>
-            <span class="ws-name">{sessionState.harness || 'agy'}</span>
-            <span class="meta">{sessionState.runState}</span>
-          </div>
-          {#if sessionState.model}
-            <div class="ws-sub truncate" title={sessionState.model}>model: {sessionState.model}</div>
-          {/if}
-          {#if sessionState.branch}
-            <div class="ws-sub truncate" title={sessionState.branch}>
-              branch: {sessionState.branch}
-            </div>
-          {/if}
-        </div>
-      </section>
-
-      <section class="panel">
-        <div class="section-head">▾ WINDOWS ({windows.length})</div>
-        {#if windows.length === 0}
-          <div class="muted">none</div>
-        {:else}
-          <ul class="window-list">
-            {#each windows as win (win.id)}
-              <li class="window-item">
-                <div class="window-label">
-                  <span class="glyph" aria-hidden="true">{win.kind === 'secondary' ? '↗' : '●'}</span>
-                  <span class="win-title" title={win.title}>{win.title}</span>
-                  <span class="meta">{win.id}</span>
-                </div>
-                <div class="window-actions">
-                  <button type="button" onclick={() => void handleFocus(win.id)}>focus</button>
-                  {#if win.kind === 'secondary'}
-                    <button type="button" class="danger" onclick={() => void handleClose(win.id)}>
-                      close
-                    </button>
-                  {/if}
-                </div>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </section>
-    </aside>
+    <Sidebar
+      {workspaces}
+      {activeWorkspaceId}
+      {workspaceError}
+      {threads}
+      {visibleThreadIds}
+      {activeThreadId}
+      {agents}
+      {windows}
+      onSelectWorkspace={(id) => (activeWorkspaceId = id)}
+      onAddWorkspace={handleAddWorkspace}
+      onRemoveWorkspace={handleRemoveWorkspace}
+      onPinWorkspace={handlePinWorkspace}
+      onDismissWorkspaceError={() => (workspaceError = null)}
+      onLaunchThread={handleLaunchThread}
+      onFocusThread={handleFocusThread}
+      onSplitOpenThread={handleSplitOpenThread}
+      onCloseThread={handleCloseThread}
+      onFocusWindow={handleFocusWindow}
+      onCloseWindow={handleCloseWindow}
+    />
 
     <main class="stage">
-      {#if error}
+      {#if globalError}
         <div class="error-bar" role="alert">
-          <span>[err] {error}</span>
-          <button type="button" onclick={() => (error = null)}>dismiss</button>
+          <span class="truncate">[err] {globalError}</span>
+          <button type="button" onclick={() => (globalError = null)}>dismiss</button>
         </div>
       {/if}
 
-      <section class="card ws-strip">
-        <button
-          type="button"
-          class="card-head toggle-head"
-          aria-expanded={workspaceExpanded}
-          onclick={() => (workspaceExpanded = !workspaceExpanded)}
-        >
-          <span class="head-label">
-            <span aria-hidden="true">{workspaceExpanded ? '▾' : '▸'}</span>
-            <span>WORKSPACE // apex where</span>
-            {#if workspace}
-              <span class="meta truncate" title={workspace.root}>{workspace.root}</span>
-            {/if}
-          </span>
-          {#if workspace}
-            <span class="meta">layout={workspace.layout}</span>
-          {:else if loading}
-            <span class="meta">loading…</span>
-          {:else}
-            <span class="meta">disconnected</span>
-          {/if}
-        </button>
-
-        {#if workspaceExpanded}
-          {#if workspace}
-            <dl class="kv">
-              {#each workspaceRows as row (row.key)}
-                <dt>{row.key}</dt>
-                <dd>{row.value}</dd>
-              {/each}
-            </dl>
-          {:else if loading}
-            <div class="muted pad">loading workspace info from Go backend…</div>
-          {:else}
-            <div class="muted pad">backend unavailable (run via Wails v3 shell)</div>
-          {/if}
-        {/if}
-      </section>
-
-      <ChatCanvas {client} {workspace} onStateChange={(next) => (sessionState = next)} />
+      <div class="pane-stage">
+        <PaneTree
+          node={layout.root}
+          activePaneId={layout.activePaneId}
+          zoomedPaneId={layout.zoomedPaneId}
+          {threads}
+          {workspaces}
+          {activeWorkspaceId}
+          {agents}
+          {client}
+          onFocusPane={handleFocusPane}
+          onActivateTab={handleActivateTab}
+          onCloseTab={handleCloseTab}
+          onClosePane={handleClosePane}
+          onSplitPane={handleSplitPane}
+          onResizeSplit={handleResizeSplit}
+          onSwapPane={handleSwapPane}
+          onToggleZoom={handleToggleZoom}
+          onDropThread={handleDropThread}
+          onUpdateSession={handleUpdateSession}
+          onRestartThread={handleRestartThread}
+          onQuickLaunchInPane={handleQuickLaunchInPane}
+        />
+      </div>
     </main>
   </div>
 
   <footer class="statusline">
     <div class="status-left">
-      <span class="status-harness">
-        [{sessionState.harness || 'agy'}{#if sessionState.model}{' '}· {sessionState.model}{/if}]
-      </span>
-      {#if sessionState.branch}
+      {#if activeThread}
+        <span class="status-harness">
+          [{harnessBadge(activeThread.session.harness || activeThread.info.harness, agents)}{#if activeThread.session.model}{' '}· {activeThread.session.model}{/if}]
+        </span>
+        {#if activeThread.session.branch}
+          <span>·</span>
+          <span>{activeThread.session.branch}</span>
+        {/if}
         <span>·</span>
-        <span>{sessionState.branch}</span>
+        <span class="truncate" title={activeThread.session.cwd || activeThread.info.cwd}>
+          {activeThread.session.cwd || activeThread.info.cwd || '—'}
+        </span>
+        <span>·</span>
+        <span class="status-state state-text-{activeThread.session.runState}">
+          {activeThread.session.runState}
+        </span>
+        <span>·</span>
+        <span>perm: {activeThread.session.permissionMode || 'ask'}</span>
+      {:else if activeWorkspace}
+        <span class="status-harness">[{activeWorkspace.name}]</span>
+        <span>·</span>
+        <span class="truncate" title={activeWorkspace.roots[0] ?? ''}>
+          {activeWorkspace.roots[0] ?? '—'}
+        </span>
+      {:else}
+        <span>{loading ? 'connecting…' : 'no workspace'}</span>
       {/if}
-      <span>·</span>
-      <span class="truncate" title={activeCwd}>{activeCwd || 'disconnected'}</span>
-      <span>·</span>
-      <span class="status-state state-text-{sessionState.runState}">{sessionState.runState}</span>
-      <span>·</span>
-      <span>perm: {sessionState.permissionMode || 'ask'}</span>
     </div>
     <div class="status-right">
+      <span>{paneCount} {paneCount === 1 ? 'pane' : 'panes'}</span>
+      <span>·</span>
+      <span>{threads.order.length} {threads.order.length === 1 ? 'thread' : 'threads'}</span>
+      <span>·</span>
       <span>{windows.length} {windows.length === 1 ? 'window' : 'windows'}</span>
       <span>·</span>
-      <span>CP1</span>
+      <span>CP2</span>
     </div>
   </footer>
 </div>
@@ -281,7 +553,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 6px 12px;
+    padding: 5px 10px;
     background: var(--bg-elevated);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
@@ -303,6 +575,14 @@
     font-weight: 400;
   }
 
+  .zoom-pill {
+    font-size: 11px;
+    padding: 1px 7px;
+    color: var(--accent);
+    border-color: var(--accent);
+    background: rgba(88, 166, 255, 0.12);
+  }
+
   .spawn-form {
     display: flex;
     align-items: center;
@@ -310,125 +590,32 @@
   }
 
   .spawn-form input {
-    width: 240px;
+    width: 190px;
+    font-size: 12px;
   }
 
   .body {
     display: grid;
-    grid-template-columns: 260px minmax(0, 1fr);
+    grid-template-columns: 268px minmax(0, 1fr);
     flex: 1;
     min-height: 0;
-  }
-
-  .sidebar {
-    border-right: 1px solid var(--border);
-    background: var(--bg-elevated);
-    overflow-y: auto;
-    padding: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-  }
-
-  .panel {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .section-head {
-    color: var(--fg-muted);
-    font-size: 11px;
-    letter-spacing: 0.06em;
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 4px;
-  }
-
-  .session-summary {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .ws-entry {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .ws-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    flex: 1;
-  }
-
-  .ws-sub {
-    color: var(--fg-dim);
-    font-size: 12px;
-    padding-left: 14px;
-  }
-
-  .window-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .window-item {
-    border: 1px solid var(--border);
-    background: var(--bg);
-    padding: 6px 8px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .window-label {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  .glyph {
-    color: var(--accent);
-    flex-shrink: 0;
-  }
-
-  .win-title {
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .window-actions {
-    display: flex;
-    gap: 6px;
-  }
-
-  .window-actions button {
-    padding: 1px 6px;
-    font-size: 11px;
-  }
-
-  .danger:hover:not(:disabled) {
-    border-color: var(--err);
-    color: var(--err);
   }
 
   .stage {
-    padding: 10px;
+    padding: 6px;
     overflow: hidden;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
     min-width: 0;
     min-height: 0;
+  }
+
+  .pane-stage {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
   }
 
   .error-bar {
@@ -438,66 +625,10 @@
     gap: 8px;
     border: 1px solid var(--err);
     color: var(--err);
-    padding: 6px 10px;
+    padding: 4px 10px;
     background: rgba(248, 81, 73, 0.08);
     flex-shrink: 0;
-  }
-
-  .card {
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-  }
-
-  .ws-strip {
-    flex-shrink: 0;
-  }
-
-  .card-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 5px 10px;
-    color: var(--fg-muted);
-    font-size: 11px;
-    letter-spacing: 0.05em;
-  }
-
-  .toggle-head {
-    width: 100%;
-    border: 0;
-    background: transparent;
-    text-align: left;
-  }
-
-  .toggle-head:hover {
-    background: var(--bg-hover);
-  }
-
-  .head-label {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-width: 0;
-    flex: 1;
-  }
-
-  .kv {
-    display: grid;
-    grid-template-columns: 96px minmax(0, 1fr);
-    gap: 4px 12px;
-    margin: 0;
-    padding: 8px 10px;
-    border-top: 1px solid var(--border);
-  }
-
-  .kv dt {
-    color: var(--fg-muted);
-  }
-
-  .kv dd {
-    margin: 0;
-    word-break: break-all;
+    font-size: 12px;
   }
 
   .statusline {
@@ -505,7 +636,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 4px 12px;
+    padding: 4px 10px;
     background: var(--bg-elevated);
     border-top: 1px solid var(--border);
     color: var(--fg-muted);
@@ -517,8 +648,12 @@
   .status-right {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     min-width: 0;
+  }
+
+  .status-right {
+    flex-shrink: 0;
   }
 
   .status-harness {
@@ -566,35 +701,7 @@
     background: var(--fg-dim);
   }
 
-  .dot.ok,
-  .dot.state-idle {
+  .dot.ok {
     background: var(--ok);
-  }
-
-  .dot.state-running,
-  .dot.state-starting {
-    background: var(--accent);
-  }
-
-  .dot.state-waiting-permission {
-    background: var(--warn);
-  }
-
-  .dot.state-error {
-    background: var(--err);
-  }
-
-  .meta {
-    color: var(--fg-dim);
-    font-size: 11px;
-    flex-shrink: 0;
-  }
-
-  .muted {
-    color: var(--fg-muted);
-  }
-
-  .pad {
-    padding: 10px;
   }
 </style>

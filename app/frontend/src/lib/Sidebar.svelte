@@ -1,0 +1,883 @@
+<script lang="ts">
+  import { harnessBadge } from './backend';
+  import { THREAD_DRAG_MIME } from './layout';
+  import type { ThreadsState } from './threads';
+  import type {
+    AddWorkspaceRequest,
+    AgentInfo,
+    CreateThreadRequest,
+    WindowInfo,
+    Workspace,
+  } from './types';
+
+  interface Props {
+    workspaces: Workspace[];
+    activeWorkspaceId: string;
+    workspaceError: string | null;
+    threads: ThreadsState;
+    visibleThreadIds: ReadonlySet<string>;
+    activeThreadId: string | null;
+    agents: AgentInfo[];
+    windows: WindowInfo[];
+    onSelectWorkspace: (id: string) => void;
+    onAddWorkspace: (req: AddWorkspaceRequest) => Promise<boolean>;
+    onRemoveWorkspace: (id: string) => Promise<void>;
+    onPinWorkspace: (id: string, pinned: boolean) => Promise<void>;
+    onDismissWorkspaceError: () => void;
+    onLaunchThread: (req: CreateThreadRequest, mode: 'active' | 'split') => Promise<boolean>;
+    onFocusThread: (threadId: string) => void;
+    onSplitOpenThread: (threadId: string) => void;
+    onCloseThread: (threadId: string) => Promise<void>;
+    onFocusWindow: (id: string) => Promise<void>;
+    onCloseWindow: (id: string) => Promise<void>;
+  }
+
+  let {
+    workspaces,
+    activeWorkspaceId,
+    workspaceError,
+    threads,
+    visibleThreadIds,
+    activeThreadId,
+    agents,
+    windows,
+    onSelectWorkspace,
+    onAddWorkspace,
+    onRemoveWorkspace,
+    onPinWorkspace,
+    onDismissWorkspaceError,
+    onLaunchThread,
+    onFocusThread,
+    onSplitOpenThread,
+    onCloseThread,
+    onFocusWindow,
+    onCloseWindow,
+  }: Props = $props();
+
+  // Add workspace form state
+  let showAddWorkspace = $state(false);
+  let newWsName = $state('');
+  let newWsRoots = $state('');
+  let addingWs = $state(false);
+
+  // Quick-launch thread form state
+  let launchWorkspaceId = $state('');
+  let launchHarness = $state('agy');
+  let launchTitle = $state('');
+  let launching = $state(false);
+  let launchError = $state<string | null>(null);
+
+  // Thread filter: 'all' shows threads across all workspaces; 'workspace' filters to active workspace.
+  let threadFilter = $state<'all' | 'workspace'>('all');
+  let windowsExpanded = $state(false);
+
+  // Keep launchWorkspaceId synced with activeWorkspaceId when valid.
+  $effect(() => {
+    if (activeWorkspaceId && workspaces.some((w) => w.id === activeWorkspaceId)) {
+      launchWorkspaceId = activeWorkspaceId;
+    } else if (!workspaces.some((w) => w.id === launchWorkspaceId)) {
+      launchWorkspaceId = workspaces[0]?.id ?? '';
+    }
+  });
+
+  // Default launchHarness to first available agent if current selection isn't listed.
+  $effect(() => {
+    if (agents.length === 0) return;
+    if (!agents.some((a) => a.id === launchHarness)) {
+      const firstAvail = agents.find((a) => a.available) ?? agents[0];
+      launchHarness = firstAvail.id;
+    }
+  });
+
+  let workspaceNameById = $derived.by(() => {
+    const map = new Map<string, string>();
+    for (const ws of workspaces) {
+      map.set(ws.id, ws.name);
+    }
+    return map;
+  });
+
+  let rosterThreads = $derived.by(() => {
+    const all = threads.order
+      .map((id) => threads.byId[id])
+      .filter((rec): rec is NonNullable<typeof rec> => Boolean(rec));
+    if (threadFilter === 'workspace' && activeWorkspaceId) {
+      return all.filter((rec) => rec.info.workspaceId === activeWorkspaceId);
+    }
+    return all;
+  });
+
+  function workspaceKindBadge(ws: Workspace): string {
+    switch (ws.kind) {
+      case 'single-repo':
+        return 'repo';
+      case 'multi-repo':
+        return `${ws.repos.length || ws.roots.length} repos`;
+      case 'directory':
+        return 'dir';
+    }
+  }
+
+  async function handleAddWorkspaceSubmit(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    if (addingWs) return;
+    const roots = newWsRoots
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (roots.length === 0) return;
+
+    addingWs = true;
+    try {
+      const ok = await onAddWorkspace({
+        name: newWsName.trim() || undefined,
+        roots,
+      });
+      if (ok) {
+        newWsName = '';
+        newWsRoots = '';
+        showAddWorkspace = false;
+      }
+    } finally {
+      addingWs = false;
+    }
+  }
+
+  async function handleLaunch(mode: 'active' | 'split'): Promise<void> {
+    if (launching) return;
+    const wsId = launchWorkspaceId || activeWorkspaceId || workspaces[0]?.id;
+    if (!wsId) {
+      launchError = 'Add or select a workspace first.';
+      return;
+    }
+    launching = true;
+    launchError = null;
+    try {
+      const ok = await onLaunchThread(
+        {
+          workspaceId: wsId,
+          harness: launchHarness,
+          title: launchTitle.trim() || undefined,
+        },
+        mode,
+      );
+      if (ok) {
+        launchTitle = '';
+      }
+    } catch (err) {
+      launchError = err instanceof Error ? err.message : String(err);
+    } finally {
+      launching = false;
+    }
+  }
+
+  function handleThreadDragStart(event: DragEvent, threadId: string): void {
+    if (!event.dataTransfer) return;
+    event.dataTransfer.setData(THREAD_DRAG_MIME, threadId);
+    event.dataTransfer.setData('text/plain', threadId);
+    event.dataTransfer.effectAllowed = 'move';
+  }
+</script>
+
+<aside class="sidebar" aria-label="Workspace and thread sidebar">
+  <!-- WORKSPACES -->
+  <section class="panel">
+    <div class="section-head">
+      <span>▾ WORKSPACES ({workspaces.length})</span>
+      <button
+        type="button"
+        class="head-btn"
+        title="Add workspace"
+        aria-expanded={showAddWorkspace}
+        onclick={() => (showAddWorkspace = !showAddWorkspace)}
+      >
+        {showAddWorkspace ? '−' : '+'}
+      </button>
+    </div>
+
+    {#if workspaceError}
+      <div class="inline-err" role="alert">
+        <span>[err] {workspaceError}</span>
+        <button type="button" class="icon-btn" onclick={onDismissWorkspaceError} aria-label="Dismiss">
+          ×
+        </button>
+      </div>
+    {/if}
+
+    {#if showAddWorkspace}
+      <form class="mini-form" onsubmit={handleAddWorkspaceSubmit}>
+        <input
+          type="text"
+          bind:value={newWsRoots}
+          placeholder="/abs/path (comma-sep for multi-repo)"
+          aria-label="Workspace root path or paths"
+          disabled={addingWs}
+          required
+        />
+        <input
+          type="text"
+          bind:value={newWsName}
+          placeholder="name (optional)"
+          aria-label="Workspace name"
+          disabled={addingWs}
+        />
+        <div class="form-row">
+          <button type="submit" class="mini accent" disabled={addingWs || !newWsRoots.trim()}>
+            {addingWs ? 'adding…' : 'add workspace'}
+          </button>
+          <button type="button" class="mini" onclick={() => (showAddWorkspace = false)}>
+            cancel
+          </button>
+        </div>
+      </form>
+    {/if}
+
+    {#if workspaces.length === 0}
+      <div class="muted">no workspaces</div>
+    {:else}
+      <ul class="list">
+        {#each workspaces as ws (ws.id)}
+          {@const active = ws.id === activeWorkspaceId}
+          <li class="ws-item" class:active>
+            <button
+              type="button"
+              class="ws-main"
+              onclick={() => onSelectWorkspace(ws.id)}
+              title={ws.roots.join('\n')}
+            >
+              <span class="glyph" class:active-glyph={active} aria-hidden="true">
+                {active ? '●' : '○'}
+              </span>
+              <span class="name truncate">{ws.name}</span>
+              <span class="kind-badge kind-{ws.kind}">{workspaceKindBadge(ws)}</span>
+            </button>
+            <div class="row-actions">
+              <button
+                type="button"
+                class="icon-btn"
+                class:pinned={ws.pinned}
+                title={ws.pinned ? 'Unpin workspace' : 'Pin workspace'}
+                aria-label={ws.pinned ? `Unpin ${ws.name}` : `Pin ${ws.name}`}
+                onclick={() => void onPinWorkspace(ws.id, !ws.pinned)}
+              >
+                {ws.pinned ? '★' : '☆'}
+              </button>
+              <button
+                type="button"
+                class="icon-btn danger"
+                title="Remove workspace"
+                aria-label={`Remove ${ws.name}`}
+                onclick={() => void onRemoveWorkspace(ws.id)}
+              >
+                ×
+              </button>
+            </div>
+          </li>
+          {#if active && ws.repos.length > 0}
+            <li class="ws-repos">
+              {#each ws.repos as repo (repo.path)}
+                <div class="repo-line truncate" title={repo.path}>
+                  <span>{repo.name}</span>
+                  {#if repo.branch}
+                    <span class="meta">({repo.branch})</span>
+                  {/if}
+                </div>
+              {/each}
+            </li>
+          {:else if active && ws.roots[0]}
+            <li class="ws-repos">
+              <div class="repo-line truncate" title={ws.roots[0]}>{ws.roots[0]}</div>
+            </li>
+          {/if}
+        {/each}
+      </ul>
+    {/if}
+  </section>
+
+  <!-- QUICK LAUNCH NEW THREAD -->
+  <section class="panel">
+    <div class="section-head">
+      <span>▾ NEW THREAD</span>
+    </div>
+
+    <form
+      class="mini-form"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void handleLaunch('active');
+      }}
+    >
+      <select
+        bind:value={launchWorkspaceId}
+        aria-label="Target workspace"
+        disabled={launching || workspaces.length === 0}
+      >
+        {#each workspaces as ws (ws.id)}
+          <option value={ws.id}>{ws.name} ({workspaceKindBadge(ws)})</option>
+        {/each}
+      </select>
+
+      <div class="harness-picker" role="radiogroup" aria-label="Harness">
+        {#each agents as agent (agent.id)}
+          <button
+            type="button"
+            class="harness-btn"
+            class:selected={launchHarness === agent.id}
+            class:unavail={!agent.available}
+            title={agent.available
+              ? `${agent.name} (${agent.detail || 'ready'})`
+              : `${agent.name} — unavailable: ${agent.detail || 'binary not found'}`}
+            onclick={() => (launchHarness = agent.id)}
+          >
+            <span class="avail-dot" class:ok={agent.available} aria-hidden="true"></span>
+            <span>{agent.badge}</span>
+          </button>
+        {/each}
+      </div>
+
+      <input
+        type="text"
+        bind:value={launchTitle}
+        placeholder="thread title (optional)"
+        aria-label="New thread title"
+        disabled={launching}
+      />
+
+      {#if launchError}
+        <div class="inline-err" role="alert">
+          <span>[err] {launchError}</span>
+          <button type="button" class="icon-btn" onclick={() => (launchError = null)}>×</button>
+        </div>
+      {/if}
+
+      <div class="form-row">
+        <button
+          type="submit"
+          class="mini accent grow"
+          disabled={launching || !launchWorkspaceId}
+          title="Launch new thread in active pane"
+        >
+          {launching ? 'launching…' : '+ Launch'}
+        </button>
+        <button
+          type="button"
+          class="mini"
+          disabled={launching || !launchWorkspaceId}
+          title="Launch new thread in a split pane"
+          onclick={() => void handleLaunch('split')}
+        >
+          ◫ Split
+        </button>
+      </div>
+    </form>
+  </section>
+
+  <!-- LIVE THREAD ROSTER -->
+  <section class="panel threads-panel">
+    <div class="section-head">
+      <span>▾ LIVE THREADS ({rosterThreads.length})</span>
+      <div class="filter-toggle" role="group" aria-label="Filter threads">
+        <button
+          type="button"
+          class="filter-btn"
+          class:active-filter={threadFilter === 'all'}
+          onclick={() => (threadFilter = 'all')}
+        >
+          all
+        </button>
+        <button
+          type="button"
+          class="filter-btn"
+          class:active-filter={threadFilter === 'workspace'}
+          onclick={() => (threadFilter = 'workspace')}
+        >
+          ws
+        </button>
+      </div>
+    </div>
+
+    {#if rosterThreads.length === 0}
+      <div class="muted">no threads yet — launch one above</div>
+    {:else}
+      <ul class="list thread-list">
+        {#each rosterThreads as rec (rec.info.threadId)}
+          {@const tid = rec.info.threadId}
+          {@const runState = rec.session.runState}
+          {@const isVisible = visibleThreadIds.has(tid)}
+          {@const isActive = activeThreadId === tid}
+          {@const wsName = workspaceNameById.get(rec.info.workspaceId)}
+          <li
+            class="thread-item"
+            class:active={isActive}
+            class:visible={isVisible && !isActive}
+            draggable="true"
+            ondragstart={(e) => handleThreadDragStart(e, tid)}
+          >
+            <button
+              type="button"
+              class="thread-main"
+              onclick={() => onFocusThread(tid)}
+              title={`${rec.info.title} [${rec.info.harness}] (${runState}) — click to focus, drag onto pane to open/split`}
+            >
+              <span class="dot state-{runState}" aria-hidden="true"></span>
+              <span class="thread-badge">{harnessBadge(rec.info.harness, agents)}</span>
+              <span class="thread-meta">
+                <span class="thread-title truncate">{rec.info.title}</span>
+                {#if threadFilter === 'all' && wsName}
+                  <span class="thread-sub truncate">{wsName}</span>
+                {/if}
+              </span>
+              {#if runState === 'waiting-permission'}
+                <span class="perm-flag" title="Waiting for permission">!</span>
+              {/if}
+              {#if rec.unread}
+                <span class="unread-dot" title="Unread activity" aria-label="Unread"></span>
+              {/if}
+            </button>
+
+            <div class="row-actions">
+              <button
+                type="button"
+                class="icon-btn"
+                title="Open in split pane"
+                aria-label={`Split open ${rec.info.title}`}
+                onclick={() => onSplitOpenThread(tid)}
+              >
+                ◫
+              </button>
+              <button
+                type="button"
+                class="icon-btn danger"
+                title="Close and remove thread"
+                aria-label={`Close ${rec.info.title}`}
+                onclick={() => void onCloseThread(tid)}
+              >
+                ×
+              </button>
+            </div>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </section>
+
+  <!-- WINDOWS (preserved from CP0/CP1) -->
+  <section class="panel">
+    <button
+      type="button"
+      class="section-head section-toggle"
+      aria-expanded={windowsExpanded}
+      onclick={() => (windowsExpanded = !windowsExpanded)}
+    >
+      <span>{windowsExpanded ? '▾' : '▸'} WINDOWS ({windows.length})</span>
+    </button>
+
+    {#if windowsExpanded}
+      {#if windows.length === 0}
+        <div class="muted">none</div>
+      {:else}
+        <ul class="list">
+          {#each windows as win (win.id)}
+            <li class="win-item">
+              <span class="glyph" aria-hidden="true">{win.kind === 'secondary' ? '↗' : '●'}</span>
+              <span class="truncate name" title={win.title}>{win.title}</span>
+              <div class="row-actions">
+                <button type="button" class="icon-btn" onclick={() => void onFocusWindow(win.id)}>
+                  ↗
+                </button>
+                {#if win.kind === 'secondary'}
+                  <button
+                    type="button"
+                    class="icon-btn danger"
+                    onclick={() => void onCloseWindow(win.id)}
+                  >
+                    ×
+                  </button>
+                {/if}
+              </div>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    {/if}
+  </section>
+</aside>
+
+<style>
+  .sidebar {
+    border-right: 1px solid var(--border);
+    background: var(--bg-elevated);
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    min-height: 0;
+  }
+
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .threads-panel {
+    flex: 1;
+    min-height: 0;
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    color: var(--fg-muted);
+    font-size: 11px;
+    letter-spacing: 0.06em;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 3px;
+  }
+
+  .section-toggle {
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    background: transparent;
+    padding: 0 0 3px;
+    width: 100%;
+    text-align: left;
+  }
+
+  .section-toggle:hover {
+    background: transparent;
+    color: var(--fg);
+  }
+
+  .head-btn {
+    padding: 0 5px;
+    font-size: 12px;
+    line-height: 1.2;
+  }
+
+  .filter-toggle {
+    display: flex;
+    gap: 2px;
+  }
+
+  .filter-btn {
+    padding: 0 5px;
+    font-size: 10px;
+    color: var(--fg-dim);
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .filter-btn.active-filter {
+    color: var(--accent);
+    border-color: var(--border);
+    background: var(--bg);
+  }
+
+  .mini-form {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .mini-form input,
+  .mini-form select {
+    width: 100%;
+    font-family: inherit;
+    font-size: 12px;
+    background: var(--bg);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    padding: 3px 6px;
+  }
+
+  .form-row {
+    display: flex;
+    gap: 4px;
+  }
+
+  .grow {
+    flex: 1;
+  }
+
+  .mini {
+    padding: 2px 7px;
+    font-size: 11px;
+  }
+
+  .mini.accent {
+    border-color: var(--border-strong);
+  }
+
+  .mini.accent:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .harness-picker {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 3px;
+  }
+
+  .harness-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 2px 4px;
+    font-size: 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--fg-muted);
+  }
+
+  .harness-btn.selected {
+    border-color: var(--accent);
+    color: var(--fg);
+    background: var(--bg-hover);
+  }
+
+  .harness-btn.unavail {
+    opacity: 0.6;
+  }
+
+  .avail-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--fg-dim);
+    flex-shrink: 0;
+  }
+
+  .avail-dot.ok {
+    background: var(--ok);
+  }
+
+  .list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .thread-list {
+    overflow-y: auto;
+    min-height: 0;
+  }
+
+  .ws-item,
+  .thread-item,
+  .win-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid transparent;
+    background: var(--bg);
+    padding: 2px 4px;
+    min-width: 0;
+  }
+
+  .ws-item.active,
+  .thread-item.active {
+    border-color: var(--accent);
+    background: var(--bg-hover);
+  }
+
+  .thread-item.visible {
+    border-color: var(--border-strong);
+  }
+
+  .ws-main,
+  .thread-main {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    padding: 2px;
+    text-align: left;
+  }
+
+  .ws-main:hover,
+  .thread-main:hover {
+    background: transparent;
+  }
+
+  .ws-repos {
+    padding: 0 6px 2px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .repo-line {
+    font-size: 11px;
+    color: var(--fg-dim);
+  }
+
+  .glyph {
+    color: var(--fg-dim);
+    font-size: 10px;
+    flex-shrink: 0;
+  }
+
+  .glyph.active-glyph {
+    color: var(--accent);
+  }
+
+  .name {
+    flex: 1;
+    font-size: 12px;
+  }
+
+  .kind-badge {
+    font-size: 10px;
+    padding: 0 4px;
+    border: 1px solid var(--border);
+    color: var(--fg-muted);
+    flex-shrink: 0;
+  }
+
+  .kind-badge.kind-single-repo {
+    color: var(--ok);
+  }
+
+  .kind-badge.kind-multi-repo {
+    color: var(--accent);
+  }
+
+  .kind-badge.kind-directory {
+    color: var(--fg-dim);
+  }
+
+  .thread-badge {
+    font-size: 10px;
+    color: var(--accent);
+    border: 1px solid var(--border);
+    padding: 0 3px;
+    flex-shrink: 0;
+  }
+
+  .thread-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .thread-title {
+    font-size: 12px;
+    line-height: 1.25;
+  }
+
+  .thread-sub {
+    font-size: 10px;
+    color: var(--fg-dim);
+    line-height: 1.2;
+  }
+
+  .perm-flag {
+    color: var(--warn);
+    font-weight: 700;
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+
+  .unread-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+
+  .row-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .icon-btn {
+    border: 0;
+    background: transparent;
+    color: var(--fg-dim);
+    padding: 1px 4px;
+    font-size: 11px;
+    line-height: 1;
+  }
+
+  .icon-btn:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+
+  .icon-btn.pinned {
+    color: var(--warn);
+  }
+
+  .icon-btn.danger:hover {
+    color: var(--err);
+  }
+
+  .inline-err {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 4px;
+    font-size: 11px;
+    color: var(--err);
+    border: 1px solid var(--err);
+    background: rgba(248, 81, 73, 0.08);
+    padding: 4px 6px;
+    word-break: break-word;
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--fg-dim);
+  }
+
+  .dot.state-idle {
+    background: var(--ok);
+  }
+
+  .dot.state-running,
+  .dot.state-starting {
+    background: var(--accent);
+  }
+
+  .dot.state-waiting-permission {
+    background: var(--warn);
+  }
+
+  .dot.state-error {
+    background: var(--err);
+  }
+
+  .truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .meta {
+    color: var(--fg-dim);
+    font-size: 10px;
+  }
+
+  .muted {
+    color: var(--fg-muted);
+    font-size: 12px;
+  }
+</style>

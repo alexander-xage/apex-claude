@@ -1,0 +1,336 @@
+<script lang="ts">
+  import type { BackendClient } from './backend';
+  import {
+    DEFAULT_SPLIT_RATIO,
+    findLeaf,
+    listLeaves,
+    type DropZone,
+    type LayoutNode,
+    type SplitDirection,
+  } from './layout';
+  import Pane from './Pane.svelte';
+  import PaneTree from './PaneTree.svelte';
+  import type { SessionState } from './stream';
+  import type { ThreadsState } from './threads';
+  import type { AgentInfo, Workspace } from './types';
+
+  interface Props {
+    node: LayoutNode;
+    activePaneId: string;
+    zoomedPaneId: string | null;
+    totalLeafCount?: number;
+    threads: ThreadsState;
+    workspaces: Workspace[];
+    activeWorkspaceId: string;
+    agents: AgentInfo[];
+    client: BackendClient;
+    onFocusPane: (paneId: string) => void;
+    onActivateTab: (paneId: string, threadId: string) => void;
+    onCloseTab: (paneId: string, threadId: string) => void;
+    onClosePane: (paneId: string) => void;
+    onSplitPane: (paneId: string, direction: SplitDirection) => void;
+    onResizeSplit: (splitId: string, ratio: number) => void;
+    onSwapPane: (paneId: string) => void;
+    onToggleZoom: (paneId: string) => void;
+    onDropThread: (paneId: string, threadId: string, zone: DropZone) => void;
+    onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
+    onRestartThread: (threadId: string) => Promise<void>;
+    onQuickLaunchInPane: (paneId: string, harness: string, workspaceId: string) => Promise<void>;
+  }
+
+  let {
+    node,
+    activePaneId,
+    zoomedPaneId,
+    totalLeafCount,
+    threads,
+    workspaces,
+    activeWorkspaceId,
+    agents,
+    client,
+    onFocusPane,
+    onActivateTab,
+    onCloseTab,
+    onClosePane,
+    onSplitPane,
+    onResizeSplit,
+    onSwapPane,
+    onToggleZoom,
+    onDropThread,
+    onUpdateSession,
+    onRestartThread,
+    onQuickLaunchInPane,
+  }: Props = $props();
+
+  let splitEl: HTMLDivElement | undefined = $state();
+  let dragging = $state(false);
+
+  let leafCount = $derived(totalLeafCount ?? listLeaves(node).length);
+  let zoomedLeaf = $derived(
+    totalLeafCount === undefined && zoomedPaneId ? findLeaf(node, zoomedPaneId) : null,
+  );
+
+  function startDividerDrag(
+    event: PointerEvent,
+    splitId: string,
+    direction: SplitDirection,
+  ): void {
+    if (!splitEl) return;
+    event.preventDefault();
+    dragging = true;
+    const container = splitEl;
+
+    const updateFromClient = (clientX: number, clientY: number): void => {
+      const rect = container.getBoundingClientRect();
+      if (direction === 'horizontal' && rect.width > 0) {
+        onResizeSplit(splitId, (clientX - rect.left) / rect.width);
+      } else if (direction === 'vertical' && rect.height > 0) {
+        onResizeSplit(splitId, (clientY - rect.top) / rect.height);
+      }
+    };
+
+    const onMove = (e: PointerEvent): void => {
+      updateFromClient(e.clientX, e.clientY);
+    };
+
+    const onUp = (): void => {
+      dragging = false;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  function handleDividerKeydown(
+    event: KeyboardEvent,
+    splitId: string,
+    direction: SplitDirection,
+    currentRatio: number,
+  ): void {
+    const step = 0.05;
+    if (direction === 'horizontal') {
+      if (event.key === 'ArrowLeft') {
+        event.preventDefault();
+        onResizeSplit(splitId, currentRatio - step);
+      } else if (event.key === 'ArrowRight') {
+        event.preventDefault();
+        onResizeSplit(splitId, currentRatio + step);
+      }
+    } else {
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        onResizeSplit(splitId, currentRatio - step);
+      } else if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        onResizeSplit(splitId, currentRatio + step);
+      }
+    }
+  }
+</script>
+
+{#if zoomedLeaf}
+  <Pane
+    pane={zoomedLeaf}
+    isActive={zoomedLeaf.id === activePaneId}
+    isZoomed={true}
+    canClose={leafCount > 1 || zoomedLeaf.tabs.length > 0}
+    canSwap={leafCount > 1}
+    canZoom={true}
+    {threads}
+    {workspaces}
+    {activeWorkspaceId}
+    {agents}
+    {client}
+    onFocus={onFocusPane}
+    {onActivateTab}
+    {onCloseTab}
+    {onClosePane}
+    onSplit={onSplitPane}
+    onSwap={onSwapPane}
+    {onToggleZoom}
+    {onDropThread}
+    {onUpdateSession}
+    {onRestartThread}
+    {onQuickLaunchInPane}
+  />
+{:else if node.kind === 'leaf'}
+  <Pane
+    pane={node}
+    isActive={node.id === activePaneId}
+    isZoomed={zoomedPaneId === node.id}
+    canClose={leafCount > 1 || node.tabs.length > 0}
+    canSwap={leafCount > 1}
+    canZoom={leafCount > 1}
+    {threads}
+    {workspaces}
+    {activeWorkspaceId}
+    {agents}
+    {client}
+    onFocus={onFocusPane}
+    {onActivateTab}
+    {onCloseTab}
+    {onClosePane}
+    onSplit={onSplitPane}
+    onSwap={onSwapPane}
+    {onToggleZoom}
+    {onDropThread}
+    {onUpdateSession}
+    {onRestartThread}
+    {onQuickLaunchInPane}
+  />
+{:else}
+  <div
+    class="split split-{node.direction}"
+    class:dragging
+    bind:this={splitEl}
+    data-split-id={node.id}
+  >
+    <div class="slot" style="flex: 0 0 calc({node.ratio * 100}% - 3px);">
+      <PaneTree
+        node={node.first}
+        {activePaneId}
+        zoomedPaneId={null}
+        totalLeafCount={leafCount}
+        {threads}
+        {workspaces}
+        {activeWorkspaceId}
+        {agents}
+        {client}
+        {onFocusPane}
+        {onActivateTab}
+        {onCloseTab}
+        {onClosePane}
+        {onSplitPane}
+        {onResizeSplit}
+        {onSwapPane}
+        {onToggleZoom}
+        {onDropThread}
+        {onUpdateSession}
+        {onRestartThread}
+        {onQuickLaunchInPane}
+      />
+    </div>
+
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <div
+      class="divider divider-{node.direction}"
+      role="separator"
+      aria-orientation={node.direction === 'horizontal' ? 'vertical' : 'horizontal'}
+      aria-label="Resize split pane"
+      aria-valuenow={Math.round(node.ratio * 100)}
+      aria-valuemin={15}
+      aria-valuemax={85}
+      tabindex="0"
+      title="Drag to resize · Double-click to reset"
+      onpointerdown={(e) => startDividerDrag(e, node.id, node.direction)}
+      ondblclick={() => onResizeSplit(node.id, DEFAULT_SPLIT_RATIO)}
+      onkeydown={(e) => handleDividerKeydown(e, node.id, node.direction, node.ratio)}
+    ></div>
+
+    <div class="slot slot-second">
+      <PaneTree
+        node={node.second}
+        {activePaneId}
+        zoomedPaneId={null}
+        totalLeafCount={leafCount}
+        {threads}
+        {workspaces}
+        {activeWorkspaceId}
+        {agents}
+        {client}
+        {onFocusPane}
+        {onActivateTab}
+        {onCloseTab}
+        {onClosePane}
+        {onSplitPane}
+        {onResizeSplit}
+        {onSwapPane}
+        {onToggleZoom}
+        {onDropThread}
+        {onUpdateSession}
+        {onRestartThread}
+        {onQuickLaunchInPane}
+      />
+    </div>
+  </div>
+{/if}
+
+<style>
+  .split {
+    display: flex;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .split-horizontal {
+    flex-direction: row;
+  }
+
+  .split-vertical {
+    flex-direction: column;
+  }
+
+  .split.dragging {
+    user-select: none;
+  }
+
+  .slot {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+  }
+
+  .slot-second {
+    flex: 1 1 0;
+  }
+
+  .divider {
+    flex-shrink: 0;
+    background: var(--bg);
+    position: relative;
+    transition: background-color 80ms ease;
+  }
+
+  .divider::after {
+    content: '';
+    position: absolute;
+    background: var(--border);
+  }
+
+  .divider-horizontal {
+    width: 6px;
+    cursor: col-resize;
+  }
+
+  .divider-horizontal::after {
+    top: 0;
+    bottom: 0;
+    left: 2px;
+    width: 2px;
+  }
+
+  .divider-vertical {
+    height: 6px;
+    cursor: row-resize;
+  }
+
+  .divider-vertical::after {
+    left: 0;
+    right: 0;
+    top: 2px;
+    height: 2px;
+  }
+
+  .divider:hover::after,
+  .divider:focus-visible::after,
+  .split.dragging .divider::after {
+    background: var(--accent);
+  }
+</style>

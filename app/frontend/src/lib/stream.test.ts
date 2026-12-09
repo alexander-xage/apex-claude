@@ -20,6 +20,7 @@ import type { SessionEvent, SessionSnapshot } from './types';
 
 function ev(partial: Partial<SessionEvent> & Pick<SessionEvent, 'seq' | 'kind'>): SessionEvent {
   return {
+    threadId: 't1',
     timestamp: `2026-12-08T20:00:0${partial.seq % 10}Z`,
     ...partial,
   };
@@ -123,6 +124,9 @@ describe('stream reducer', () => {
 
   it('hydrates snapshot with merged tool_call keeping original seq and applies live tool_update', () => {
     const snapshot: SessionSnapshot = {
+      threadId: 't1',
+      workspaceId: 'w1',
+      title: 'Thread 1',
       sessionId: 'sess-1',
       state: 'running',
       harness: 'agy',
@@ -216,6 +220,9 @@ describe('stream reducer', () => {
     }
 
     const foldedSnapshot: SessionSnapshot = {
+      threadId: 't1',
+      workspaceId: 'w1',
+      title: 'Thread 1',
       sessionId: 's1',
       state: 'idle',
       harness: 'agy',

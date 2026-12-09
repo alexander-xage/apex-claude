@@ -1,0 +1,296 @@
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_SPLIT_RATIO,
+  MAX_SPLIT_RATIO,
+  MIN_SPLIT_RATIO,
+  activateTab,
+  clampRatio,
+  closePane,
+  closeTab,
+  computeLeafRects,
+  createInitialLayout,
+  cycleTab,
+  dropThreadOnPane,
+  findLeaf,
+  focusDirection,
+  focusOrOpenThread,
+  getActivePane,
+  getActiveThreadId,
+  getVisibleThreadIds,
+  listLeaves,
+  openThreadInPane,
+  pruneThread,
+  setActivePane,
+  setSplitRatio,
+  splitPane,
+  swapActiveWithNext,
+  swapPanes,
+  toggleZoom,
+  type LayoutNode,
+  type LayoutState,
+} from './layout';
+
+function assertTreeInvariants(state: LayoutState): void {
+  const walk = (node: LayoutNode): void => {
+    if (node.kind === 'leaf') {
+      expect(node.id.length).toBeGreaterThan(0);
+      expect(new Set(node.tabs).size).toBe(node.tabs.length);
+      if (node.tabs.length === 0) {
+        expect(node.activeTabId).toBeNull();
+      } else {
+        expect(node.activeTabId).not.toBeNull();
+        expect(node.tabs).toContain(node.activeTabId);
+      }
+      return;
+    }
+    expect(node.ratio).toBeGreaterThanOrEqual(MIN_SPLIT_RATIO);
+    expect(node.ratio).toBeLessThanOrEqual(MAX_SPLIT_RATIO);
+    expect(node.first).toBeTruthy();
+    expect(node.second).toBeTruthy();
+    walk(node.first);
+    walk(node.second);
+  };
+
+  walk(state.root);
+  expect(findLeaf(state.root, state.activePaneId)).not.toBeNull();
+  if (state.zoomedPaneId !== null) {
+    expect(findLeaf(state.root, state.zoomedPaneId)).not.toBeNull();
+    expect(listLeaves(state.root).length).toBeGreaterThan(1);
+  }
+}
+
+describe('layout binary split-pane tree', () => {
+  it('initializes with a single leaf pane and supports splitting H/V with clamped ratios', () => {
+    let state = createInitialLayout('t1');
+    assertTreeInvariants(state);
+    expect(listLeaves(state.root)).toHaveLength(1);
+    expect(getActiveThreadId(state)).toBe('t1');
+
+    // Split horizontal (left/right)
+    state = splitPane(state, 'p1', 'horizontal', { threadId: 't2', ratio: 0.6 });
+    assertTreeInvariants(state);
+    expect(state.root.kind).toBe('split');
+    expect(listLeaves(state.root).map((l) => l.id)).toEqual(['p1', 'p2']);
+    expect(state.activePaneId).toBe('p2');
+    expect(getActiveThreadId(state)).toBe('t2');
+
+    // Resize split with clamping
+    const splitId = state.root.kind === 'split' ? state.root.id : '';
+    state = setSplitRatio(state, splitId, 0.02);
+    expect(state.root.kind === 'split' && state.root.ratio).toBe(MIN_SPLIT_RATIO);
+    state = setSplitRatio(state, splitId, 0.99);
+    expect(state.root.kind === 'split' && state.root.ratio).toBe(MAX_SPLIT_RATIO);
+    expect(clampRatio(Number.NaN)).toBe(DEFAULT_SPLIT_RATIO);
+
+    // Split vertical with place:'first'
+    state = splitPane(state, 'p2', 'vertical', { threadId: 't3', place: 'first' });
+    assertTreeInvariants(state);
+    expect(listLeaves(state.root)).toHaveLength(3);
+    expect(getActiveThreadId(state)).toBe('t3');
+  });
+
+  it('manages tabs per pane, cycles tabs, and collapses non-root panes when last tab closes', () => {
+    let state = createInitialLayout('t1');
+    state = openThreadInPane(state, 'p1', 't2');
+    state = openThreadInPane(state, 'p1', 't3');
+    assertTreeInvariants(state);
+    expect(getActivePane(state).tabs).toEqual(['t1', 't2', 't3']);
+    expect(getActiveThreadId(state)).toBe('t3');
+
+    // Cycle forward wraps to t1
+    state = cycleTab(state, 'p1', 1);
+    expect(getActiveThreadId(state)).toBe('t1');
+    // Cycle backward wraps to t3
+    state = cycleTab(state, 'p1', -1);
+    expect(getActiveThreadId(state)).toBe('t3');
+
+    // Activate specific tab
+    state = activateTab(state, 'p1', 't2');
+    expect(getActiveThreadId(state)).toBe('t2');
+
+    // Split into second pane with t4, then close t4 tab -> collapses p2 cleanly
+    state = splitPane(state, 'p1', 'horizontal', { threadId: 't4' });
+    expect(listLeaves(state.root)).toHaveLength(2);
+    state = closeTab(state, state.activePaneId, 't4');
+    assertTreeInvariants(state);
+    expect(listLeaves(state.root)).toHaveLength(1);
+    expect(state.root.kind).toBe('leaf');
+    expect(state.activePaneId).toBe('p1');
+
+    // Closing all tabs on the sole root leaf leaves an empty root leaf (never null)
+    state = closeTab(state, 'p1', 't1');
+    state = closeTab(state, 'p1', 't2');
+    state = closeTab(state, 'p1', 't3');
+    assertTreeInvariants(state);
+    expect(state.root.kind).toBe('leaf');
+    expect(getActivePane(state).tabs).toEqual([]);
+    expect(getActiveThreadId(state)).toBeNull();
+  });
+
+  it('focusOrOpenThread focuses existing pane/tab without duplicating and unzooms if needed', () => {
+    let state = createInitialLayout('t1');
+    state = openThreadInPane(state, 'p1', 't2');
+    state = splitPane(state, 'p1', 'horizontal', { threadId: 't3' });
+    const p2 = state.activePaneId;
+
+    // Zoom p2 while t1 is inactive in p1
+    state = toggleZoom(state, p2);
+    expect(state.zoomedPaneId).toBe(p2);
+
+    // focusOrOpenThread('t1') should focus p1, activate t1, clear zoom, and not duplicate t1
+    state = focusOrOpenThread(state, 't1');
+    assertTreeInvariants(state);
+    expect(state.activePaneId).toBe('p1');
+    expect(getActiveThreadId(state)).toBe('t1');
+    expect(state.zoomedPaneId).toBeNull();
+    expect(findLeaf(state.root, 'p1')?.tabs).toEqual(['t1', 't2']);
+    expect(findLeaf(state.root, p2)?.tabs).toEqual(['t3']);
+
+    // focusOrOpenThread for an unopened thread opens in active pane (p1)
+    state = focusOrOpenThread(state, 't4');
+    assertTreeInvariants(state);
+    expect(state.activePaneId).toBe('p1');
+    expect(findLeaf(state.root, 'p1')?.tabs).toEqual(['t1', 't2', 't4']);
+    expect(getActiveThreadId(state)).toBe('t4');
+  });
+
+  it('closePane on the active pane and on the zoomed pane preserves tree invariants', () => {
+    let state = createInitialLayout('t1');
+    state = splitPane(state, 'p1', 'horizontal', { threadId: 't2' });
+    const p2 = state.activePaneId;
+    state = splitPane(state, p2, 'vertical', { threadId: 't3' });
+    const p3 = state.activePaneId;
+    assertTreeInvariants(state);
+
+    // Close currently active pane (p3) -> sibling p2 promoted, focus moves to surviving sibling
+    state = closePane(state, p3);
+    assertTreeInvariants(state);
+    expect(listLeaves(state.root).map((l) => l.id)).toEqual(['p1', p2]);
+    expect(state.activePaneId).toBe(p2);
+
+    // Zoom p2, then close the zoomed pane (p2) -> p1 promoted to root, zoom cleared, focus moves to p1
+    state = toggleZoom(state, p2);
+    expect(state.zoomedPaneId).toBe(p2);
+    state = closePane(state, p2);
+    assertTreeInvariants(state);
+    expect(state.root.kind).toBe('leaf');
+    expect(state.activePaneId).toBe('p1');
+    expect(state.zoomedPaneId).toBeNull();
+
+    // Closing the sole remaining leaf clears its tabs
+    state = closePane(state, 'p1');
+    assertTreeInvariants(state);
+    expect(getActivePane(state).tabs).toEqual([]);
+  });
+
+  it('swapPanes swaps contents cleanly including when zoom is active', () => {
+    let state = createInitialLayout('t1');
+    state = openThreadInPane(state, 'p1', 't1b');
+    state = splitPane(state, 'p1', 'horizontal', { threadId: 't2', ratio: 0.35 });
+    const p2 = state.activePaneId;
+
+    // Activate zoom on p2, then swap p1 and p2
+    state = toggleZoom(state, p2);
+    expect(state.zoomedPaneId).toBe(p2);
+
+    state = swapPanes(state, 'p1', p2);
+    assertTreeInvariants(state);
+    // Zoom clears so swapped panes are visible
+    expect(state.zoomedPaneId).toBeNull();
+    // Geometry & ratio stay intact
+    expect(state.root.kind === 'split' && state.root.ratio).toBe(0.35);
+    // Contents swapped
+    expect(findLeaf(state.root, 'p1')?.tabs).toEqual(['t2']);
+    expect(findLeaf(state.root, 'p1')?.activeTabId).toBe('t2');
+    expect(findLeaf(state.root, p2)?.tabs).toEqual(['t1', 't1b']);
+    expect(findLeaf(state.root, p2)?.activeTabId).toBe('t1b');
+    // Active focus followed t2 into p1
+    expect(state.activePaneId).toBe('p1');
+
+    // swapActiveWithNext swaps them back
+    state = swapActiveWithNext(state);
+    assertTreeInvariants(state);
+    expect(findLeaf(state.root, 'p1')?.tabs).toEqual(['t1', 't1b']);
+    expect(findLeaf(state.root, p2)?.tabs).toEqual(['t2']);
+    expect(state.activePaneId).toBe(p2);
+  });
+
+  it('focusDirection navigates 2x2 and L-shaped grids and is a no-op at edges', () => {
+    // Build a 2x2 grid:
+    //   p1 (top-left)    | p2 (top-right)
+    //   p3 (bottom-left) | p4 (bottom-right)
+    let state = createInitialLayout('t1');
+    state = splitPane(state, 'p1', 'horizontal', { threadId: 't2' });
+    const p2 = state.activePaneId;
+    state = splitPane(state, 'p1', 'vertical', { threadId: 't3' });
+    const p3 = state.activePaneId;
+    state = splitPane(state, p2, 'vertical', { threadId: 't4' });
+    const p4 = state.activePaneId;
+    assertTreeInvariants(state);
+
+    const rects = computeLeafRects(state.root);
+    expect(rects.size).toBe(4);
+
+    // Start at top-left (p1)
+    state = setActivePane(state, 'p1');
+    // No leaf left or up -> exact no-op
+    expect(focusDirection(state, 'left')).toBe(state);
+    expect(focusDirection(state, 'up')).toBe(state);
+
+    // Right -> p2
+    state = focusDirection(state, 'right');
+    expect(state.activePaneId).toBe(p2);
+    // No leaf right of p2 -> no-op
+    expect(focusDirection(state, 'right')).toBe(state);
+
+    // Down -> p4
+    state = focusDirection(state, 'down');
+    expect(state.activePaneId).toBe(p4);
+    expect(focusDirection(state, 'down')).toBe(state);
+
+    // Left -> p3
+    state = focusDirection(state, 'left');
+    expect(state.activePaneId).toBe(p3);
+
+    // Up -> p1
+    state = focusDirection(state, 'up');
+    expect(state.activePaneId).toBe('p1');
+
+    // Focusing away while zoomed unzooms automatically
+    state = toggleZoom(state, 'p1');
+    expect(state.zoomedPaneId).toBe('p1');
+    state = focusDirection(state, 'right');
+    expect(state.activePaneId).toBe(p2);
+    expect(state.zoomedPaneId).toBeNull();
+  });
+
+  it('supports drag-and-drop zones, visible thread sets, and thread pruning', () => {
+    let state = createInitialLayout('t1');
+    state = dropThreadOnPane(state, 'p1', 't2', 'right');
+    const p2 = state.activePaneId;
+    state = dropThreadOnPane(state, p2, 't3', 'bottom');
+    const p3 = state.activePaneId;
+    state = dropThreadOnPane(state, 'p1', 't4', 'center');
+    assertTreeInvariants(state);
+
+    // Visible threads unzoomed: active tab of each leaf (p1:t4, p2:t2, p3:t3)
+    expect(getVisibleThreadIds(state)).toEqual(new Set(['t4', 't2', 't3']));
+
+    // Visible threads when zoomed on p2: only t2
+    state = toggleZoom(state, p2);
+    expect(getVisibleThreadIds(state)).toEqual(new Set(['t2']));
+
+    // Prune t2 (the zoomed pane's sole tab) -> p2 collapses, zoom clears, t4 & t3 remain
+    state = pruneThread(state, 't2');
+    assertTreeInvariants(state);
+    expect(state.zoomedPaneId).toBeNull();
+    expect(listLeaves(state.root).map((l) => l.id)).toEqual(['p1', p3]);
+    expect(getVisibleThreadIds(state)).toEqual(new Set(['t4', 't3']));
+
+    // Drop left & top edge splits
+    state = dropThreadOnPane(state, 'p1', 't5', 'left');
+    state = dropThreadOnPane(state, p3, 't6', 'top');
+    assertTreeInvariants(state);
+    expect(listLeaves(state.root)).toHaveLength(4);
+  });
+});

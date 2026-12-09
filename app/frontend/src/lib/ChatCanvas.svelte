@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { formatError, type BackendClient } from './backend';
+  import { formatError, harnessBadge, type BackendClient } from './backend';
   import CollapsibleBlock from './CollapsibleBlock.svelte';
   import {
     HELP_TEXT,
@@ -11,93 +11,72 @@
   import PermissionPrompt from './PermissionPrompt.svelte';
   import {
     appendLocalSystemMessage,
-    applySessionEvent,
-    createInitialSessionState,
-    hydrateSnapshot,
     isCollapsibleBlock,
     moveBlockFocus,
     setAllCollapsible,
     toggleBlock,
     type SessionState,
   } from './stream';
-  import type { AgentInfo, PermissionResponse, SessionEvent, WorkspaceInfo } from './types';
+  import type { ThreadRecord } from './threads';
+  import type { AgentInfo, PermissionResponse } from './types';
 
   interface Props {
     client: BackendClient;
-    workspace: WorkspaceInfo | null;
-    onStateChange?: (state: SessionState) => void;
+    threadId: string;
+    thread: ThreadRecord;
+    agents: AgentInfo[];
+    focused: boolean;
+    onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
+    onRestartThread: (threadId: string) => Promise<void>;
+    onFocusPane?: () => void;
   }
 
-  let { client, workspace, onStateChange }: Props = $props();
+  let {
+    client,
+    threadId,
+    thread,
+    agents,
+    focused,
+    onUpdateSession,
+    onRestartThread,
+    onFocusPane,
+  }: Props = $props();
 
-  let session = $state<SessionState>(createInitialSessionState());
-  let agents = $state<AgentInfo[]>([]);
   let promptText = $state('');
   let actionBusy = $state(false);
   let respondingPermissionId = $state<string | null>(null);
   let localError = $state<string | null>(null);
   let pinnedToBottom = $state(true);
+  let lastThreadId = $state('');
 
   let streamEl: HTMLDivElement | undefined = $state();
   let promptEl: HTMLTextAreaElement | undefined = $state();
 
+  let session = $derived(thread.session);
   let activePermission = $derived(session.pendingPermissions[0] ?? null);
   let isTurnActive = $derived(
     session.runState === 'running' || session.runState === 'waiting-permission',
   );
-  let canStart = $derived(session.runState === 'stopped' || session.runState === 'error');
+  let canRestart = $derived(session.runState === 'stopped' || session.runState === 'error');
   let canStop = $derived(session.runState !== 'stopped');
   let hasCollapsible = $derived(session.blocks.some(isCollapsibleBlock));
   let allCollapsed = $derived(
     session.blocks.filter(isCollapsibleBlock).every((block) => block.collapsed),
   );
+  let badge = $derived(harnessBadge(session.harness || thread.info.harness || 'agy', agents));
 
+  // Clear local error and re-pin scroll when switching to a different thread in the same canvas.
   $effect(() => {
-    onStateChange?.(session);
-  });
-
-  // Race-free hydration: subscribe first -> buffer -> GetSessionSnapshot -> replay seq > lastSeq.
-  $effect(() => {
-    let cancelled = false;
-    let hydrated = false;
-    const buffered: SessionEvent[] = [];
-
-    const off = client.onSessionEvent((ev) => {
-      if (cancelled) return;
-      if (!hydrated) {
-        buffered.push(ev);
-        return;
-      }
-      session = applySessionEvent(session, ev);
-    });
-
-    void (async () => {
-      try {
-        const [snapshot, agentList] = await Promise.all([
-          client.getSessionSnapshot(),
-          client.listAgents().catch(() => [] as AgentInfo[]),
-        ]);
-        if (cancelled) return;
-        agents = agentList;
-        session = hydrateSnapshot(snapshot, buffered);
-        hydrated = true;
-        buffered.length = 0;
-      } catch (err) {
-        if (cancelled) return;
-        hydrated = true;
-        buffered.length = 0;
-        localError = formatError(err);
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-      off();
-    };
+    if (threadId !== lastThreadId) {
+      lastThreadId = threadId;
+      localError = null;
+      pinnedToBottom = true;
+    }
   });
 
   // Sticky auto-scroll to bottom while streaming.
   $effect(() => {
+    void threadId;
     void session.blocks.length;
     void session.blocks.at(-1);
     void activePermission?.requestId;
@@ -131,7 +110,7 @@
   function isEditableTarget(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
     const tag = target.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
   }
 
   async function focusBlockElement(blockId: string | null): Promise<void> {
@@ -143,19 +122,12 @@
     button?.focus();
   }
 
-  async function handleStartSession(harness?: string): Promise<void> {
+  async function handleRestart(): Promise<void> {
     if (actionBusy) return;
-    const chosen = harness?.trim() || session.harness || agents[0]?.id || 'agy';
     actionBusy = true;
     localError = null;
     try {
-      const snapshot = await client.startSession({
-        harness: chosen,
-        cwd: workspace?.root || undefined,
-      });
-      if (snapshot.lastSeq > session.lastSeq) {
-        session = hydrateSnapshot(snapshot);
-      }
+      await onRestartThread(threadId);
       promptEl?.focus();
     } catch (err) {
       localError = formatError(err);
@@ -164,12 +136,12 @@
     }
   }
 
-  async function handleStopSession(): Promise<void> {
+  async function handleStop(): Promise<void> {
     if (actionBusy) return;
     actionBusy = true;
     localError = null;
     try {
-      await client.stopSession();
+      await client.stopThread(threadId);
     } catch (err) {
       localError = formatError(err);
     } finally {
@@ -180,7 +152,7 @@
   async function handleCancelTurn(): Promise<void> {
     localError = null;
     try {
-      await client.cancelTurn();
+      await client.cancelTurn(threadId);
     } catch (err) {
       localError = formatError(err);
     }
@@ -189,7 +161,7 @@
   async function handleClearEvents(): Promise<void> {
     localError = null;
     try {
-      await client.clearEvents();
+      await client.clearEvents(threadId);
     } catch (err) {
       localError = formatError(err);
     }
@@ -200,7 +172,7 @@
     respondingPermissionId = response.requestId;
     localError = null;
     try {
-      await client.respondPermission(response);
+      await client.respondPermission(threadId, response);
     } catch (err) {
       localError = formatError(err);
     } finally {
@@ -220,10 +192,10 @@
 
       switch (cmd.kind) {
         case 'start':
-          await handleStartSession(cmd.harness);
+          await handleRestart();
           return;
         case 'stop':
-          await handleStopSession();
+          await handleStop();
           return;
         case 'cancel':
           await handleCancelTurn();
@@ -232,24 +204,22 @@
           await handleClearEvents();
           return;
         case 'help':
-          session = appendLocalSystemMessage(session, HELP_TEXT, 'info');
+          onUpdateSession(threadId, (s) => appendLocalSystemMessage(s, HELP_TEXT, 'info'));
           return;
         case 'unknown':
-          session = appendLocalSystemMessage(
-            session,
-            `unknown command ${cmd.name} — try /help`,
-            'warn',
+          onUpdateSession(threadId, (s) =>
+            appendLocalSystemMessage(s, `unknown command ${cmd.name} — try /help`, 'warn'),
           );
           return;
       }
     }
 
     if (session.runState === 'stopped' || session.runState === 'error') {
-      localError = 'No active session. Run /start or click Start first.';
+      localError = 'Thread is stopped. Run /start or click Restart first.';
       return;
     }
     if (session.runState !== 'idle') {
-      localError = `Session is ${session.runState}. Press Esc or Ctrl+C to cancel.`;
+      localError = `Thread is ${session.runState}. Press Esc or Ctrl+C to cancel.`;
       return;
     }
 
@@ -259,7 +229,7 @@
     pinnedToBottom = true;
 
     try {
-      await client.sendPrompt(trimmed);
+      await client.sendPrompt(threadId, trimmed);
     } catch (err) {
       promptText = raw;
       void tick().then(resizePrompt);
@@ -285,6 +255,11 @@
   }
 
   function handleGlobalKeydown(event: KeyboardEvent): void {
+    // Only the focused pane's active canvas consumes global hotkeys.
+    if (!focused) {
+      return;
+    }
+
     // Ctrl+C cancels an active turn when nothing is selected for copy.
     if (event.ctrlKey && !event.metaKey && !event.altKey && event.key.toLowerCase() === 'c') {
       const hasSelection = Boolean(window.getSelection()?.toString());
@@ -326,8 +301,13 @@
     if (event.key === 'j' || event.key === 'ArrowDown') {
       if (hasCollapsible) {
         event.preventDefault();
-        session = moveBlockFocus(session, 1);
-        void focusBlockElement(session.focusedBlockId);
+        let nextFocus: string | null = null;
+        onUpdateSession(threadId, (s) => {
+          const updated = moveBlockFocus(s, 1);
+          nextFocus = updated.focusedBlockId;
+          return updated;
+        });
+        void focusBlockElement(nextFocus);
       }
       return;
     }
@@ -335,8 +315,13 @@
     if (event.key === 'k' || event.key === 'ArrowUp') {
       if (hasCollapsible) {
         event.preventDefault();
-        session = moveBlockFocus(session, -1);
-        void focusBlockElement(session.focusedBlockId);
+        let nextFocus: string | null = null;
+        onUpdateSession(threadId, (s) => {
+          const updated = moveBlockFocus(s, -1);
+          nextFocus = updated.focusedBlockId;
+          return updated;
+        });
+        void focusBlockElement(nextFocus);
       }
       return;
     }
@@ -363,28 +348,29 @@
   }
 
   function handleToggleBlock(id: string): void {
-    session = toggleBlock(session, id);
+    onUpdateSession(threadId, (s) => toggleBlock(s, id));
   }
 
   function handleFocusBlock(id: string): void {
-    session = { ...session, focusedBlockId: id };
+    onUpdateSession(threadId, (s) => ({ ...s, focusedBlockId: id }));
   }
 
   function handleToggleAll(): void {
-    session = setAllCollapsible(session, !allCollapsed);
+    onUpdateSession(threadId, (s) => setAllCollapsible(s, !allCollapsed));
   }
 </script>
 
 <svelte:window onkeydown={handleGlobalKeydown} />
 
-<section class="canvas" aria-label="TUI Chat Canvas">
+<section class="canvas" aria-label={`Thread ${thread.info.title}`}>
   <header class="canvas-head">
     <div class="head-left">
       <span class="dot state-{session.runState}" aria-hidden="true"></span>
-      <span class="head-title">TUI STREAM</span>
-      <span class="pill">{session.harness || 'agy'}</span>
-      {#if session.sessionId}
-        <span class="meta" title={session.sessionId}>{session.sessionId}</span>
+      <span class="pill">{badge}</span>
+      <span class="head-title truncate" title={thread.info.title}>{thread.info.title}</span>
+      <span class="meta">{threadId}</span>
+      {#if session.branch}
+        <span class="meta truncate" title={session.branch}>({session.branch})</span>
       {/if}
       <span class="state-label state-text-{session.runState}">{session.runState}</span>
     </div>
@@ -397,17 +383,18 @@
           onclick={handleToggleAll}
           title={allCollapsed ? 'Expand all blocks' : 'Collapse all blocks'}
         >
-          {allCollapsed ? '▾ expand all' : '▸ collapse all'}
+          {allCollapsed ? '▾ all' : '▸ all'}
         </button>
       {/if}
-      {#if canStart}
+      {#if canRestart}
         <button
           type="button"
           class="mini accent"
           disabled={actionBusy}
-          onclick={() => void handleStartSession()}
+          onclick={() => void handleRestart()}
+          title="Restart thread session"
         >
-          ▶ Start
+          ▶ Restart
         </button>
       {/if}
       {#if isTurnActive}
@@ -420,7 +407,8 @@
           type="button"
           class="mini danger"
           disabled={actionBusy}
-          onclick={() => void handleStopSession()}
+          onclick={() => void handleStop()}
+          title="Stop agent process (keeps scrollback)"
         >
           ✕ Stop
         </button>
@@ -433,7 +421,7 @@
 
   {#if localError || session.error}
     <div class="banner error" role="alert">
-      <span>[err] {localError || session.error}</span>
+      <span class="truncate">[err] {localError || session.error}</span>
       {#if localError}
         <button type="button" class="mini" onclick={() => (localError = null)}>dismiss</button>
       {/if}
@@ -448,65 +436,68 @@
       role="log"
       aria-live="polite"
     >
-      {#if session.truncated}
-        <div class="sys-line warn">[sys] earlier events truncated (ring buffer cap reached)</div>
-      {/if}
-
-      {#if session.blocks.length === 0}
+      {#if !thread.hydrated}
         <div class="empty">
-          <div class="muted">&gt; Ready. Run <code>/start</code> or click <strong>Start</strong> to launch <code>{session.harness || 'agy'}</code> ACP session.</div>
-          <div class="dim">
-            Enter send · Shift+Enter newline · Esc/Ctrl+C cancel · j/k + Space/Enter blocks · y/a/n permissions · /help
-          </div>
-          {#if agents.length > 0}
-            <div class="dim">
-              agents:
-              {#each agents as agent, idx (agent.id)}
-                {#if idx > 0}, {/if}
-                <span class:ok-text={agent.available} class:err-text={!agent.available}>
-                  {agent.id} ({agent.available ? 'ready' : 'unavailable'})
-                </span>
-              {/each}
-            </div>
-          {/if}
+          <div class="muted">&gt; Connecting to thread <code>{threadId}</code>…</div>
         </div>
       {:else}
-        {#each session.blocks as block (block.id)}
-          {#if block.kind === 'user'}
-            <div class="user-line">
-              <span class="prompt-glyph" aria-hidden="true">&gt;</span>
-              <pre class="text-body user-text">{block.text}</pre>
+        {#if session.truncated}
+          <div class="sys-line warn">[sys] earlier events truncated (ring buffer cap reached)</div>
+        {/if}
+
+        {#if session.blocks.length === 0}
+          <div class="empty">
+            <div class="muted">
+              {#if session.runState === 'starting'}
+                &gt; Starting <code>{session.harness || thread.info.harness}</code> in <code>{session.cwd || thread.info.cwd || 'workspace'}</code>…
+              {:else if session.runState === 'stopped' || session.runState === 'error'}
+                &gt; Thread <code>{threadId}</code> is {session.runState}. Click <strong>Restart</strong> or run <code>/start</code>.
+              {:else}
+                &gt; Ready ({badge} · <code>{session.cwd || thread.info.cwd}</code>). Send a prompt or run <code>/help</code>.
+              {/if}
             </div>
-          {:else if block.kind === 'assistant'}
-            <div class="assistant-block">
-              <pre class="text-body">{block.text}</pre>
+            <div class="dim">
+              Enter send · Shift+Enter newline · Esc/Ctrl+C cancel · j/k blocks · y/a/n permissions
             </div>
-          {:else if block.kind === 'plan'}
-            <div class="plan-block">
-              <div class="plan-head">[plan]</div>
-              <ul class="plan-list">
-                {#each block.entries as entry, idx (idx)}
-                  <li class="plan-item">
-                    <span class="plan-status">[{entry.status}]</span>
-                    <span>{entry.content}</span>
-                  </li>
-                {/each}
-              </ul>
-            </div>
-          {:else if block.kind === 'system'}
-            <div class="sys-line {block.level}">
-              <span class="sys-tag">[{block.level === 'error' ? 'err' : 'sys'}]</span>
-              <pre class="text-body">{block.message}</pre>
-            </div>
-          {:else}
-            <CollapsibleBlock
-              {block}
-              focused={session.focusedBlockId === block.id}
-              onToggle={handleToggleBlock}
-              onFocus={handleFocusBlock}
-            />
-          {/if}
-        {/each}
+          </div>
+        {:else}
+          {#each session.blocks as block (block.id)}
+            {#if block.kind === 'user'}
+              <div class="user-line">
+                <span class="prompt-glyph" aria-hidden="true">&gt;</span>
+                <pre class="text-body user-text">{block.text}</pre>
+              </div>
+            {:else if block.kind === 'assistant'}
+              <div class="assistant-block">
+                <pre class="text-body">{block.text}</pre>
+              </div>
+            {:else if block.kind === 'plan'}
+              <div class="plan-block">
+                <div class="plan-head">[plan]</div>
+                <ul class="plan-list">
+                  {#each block.entries as entry, idx (idx)}
+                    <li class="plan-item">
+                      <span class="plan-status">[{entry.status}]</span>
+                      <span>{entry.content}</span>
+                    </li>
+                  {/each}
+                </ul>
+              </div>
+            {:else if block.kind === 'system'}
+              <div class="sys-line {block.level}">
+                <span class="sys-tag">[{block.level === 'error' ? 'err' : 'sys'}]</span>
+                <pre class="text-body">{block.message}</pre>
+              </div>
+            {:else}
+              <CollapsibleBlock
+                {block}
+                focused={focused && session.focusedBlockId === block.id}
+                onToggle={handleToggleBlock}
+                onFocus={handleFocusBlock}
+              />
+            {/if}
+          {/each}
+        {/if}
       {/if}
     </div>
 
@@ -539,12 +530,15 @@
       rows="1"
       placeholder={session.runState === 'idle'
         ? 'prompt or /command (Enter send, Shift+Enter newline)'
-        : session.runState === 'running'
-          ? 'running… (Esc or Ctrl+C to cancel)'
-          : session.runState === 'waiting-permission'
-            ? 'permission pending — press y / a / n (or Esc)'
-            : '/start to launch session, /help for commands'}
-      aria-label="Prompt or command"
+        : session.runState === 'starting'
+          ? 'starting agent…'
+          : session.runState === 'running'
+            ? 'running… (Esc or Ctrl+C to cancel)'
+            : session.runState === 'waiting-permission'
+              ? 'permission pending — press y / a / n (or Esc)'
+              : '/start to restart thread, /help for commands'}
+      aria-label={`Prompt for ${thread.info.title}`}
+      onfocus={() => onFocusPane?.()}
       oninput={resizePrompt}
       onkeydown={handlePromptKeydown}
     ></textarea>
@@ -562,9 +556,9 @@
   .canvas {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--border);
     background: var(--bg);
   }
 
@@ -572,11 +566,12 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    padding: 5px 10px;
+    gap: 8px;
+    padding: 4px 8px;
     background: var(--bg-elevated);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
+    min-width: 0;
   }
 
   .head-left,
@@ -587,22 +582,34 @@
     min-width: 0;
   }
 
+  .head-left {
+    flex: 1;
+    overflow: hidden;
+  }
+
+  .head-actions {
+    flex-shrink: 0;
+  }
+
   .head-title {
-    color: var(--fg-muted);
-    font-size: 11px;
-    letter-spacing: 0.05em;
+    color: var(--fg);
+    font-size: 12px;
+    font-weight: 600;
   }
 
   .pill {
     color: var(--accent);
-    font-size: 11px;
+    font-size: 10px;
     border: 1px solid var(--border);
-    padding: 0 5px;
+    padding: 0 4px;
     background: var(--bg);
+    flex-shrink: 0;
+    letter-spacing: 0.04em;
   }
 
   .state-label {
     font-size: 11px;
+    flex-shrink: 0;
   }
 
   .state-text-idle {
@@ -652,7 +659,7 @@
   }
 
   .mini {
-    padding: 1px 7px;
+    padding: 1px 6px;
     font-size: 11px;
   }
 
@@ -676,7 +683,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 5px 10px;
+    padding: 4px 8px;
     font-size: 12px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
@@ -700,7 +707,7 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 10px 12px;
+    padding: 8px 10px;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -709,7 +716,7 @@
   .empty {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 5px;
     padding: 4px 0;
   }
 
@@ -813,17 +820,17 @@
     font-size: 11px;
     padding: 2px 8px;
     background: var(--bg-elevated);
-    border-color: var(--accent);
+    border: 1px solid var(--accent);
     color: var(--accent);
   }
 
   .prompt-bar {
     display: flex;
     align-items: flex-end;
-    gap: 8px;
-    padding: 6px 10px;
-    background: var(--bg-elevated);
+    gap: 6px;
+    padding: 6px 8px;
     border-top: 1px solid var(--border);
+    background: var(--bg-elevated);
     flex-shrink: 0;
   }
 
@@ -846,18 +853,20 @@
   }
 
   .send-btn {
-    padding: 4px 10px;
-    font-size: 12px;
     flex-shrink: 0;
+    padding: 4px 10px;
+  }
+
+  .truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .meta {
     color: var(--fg-dim);
     font-size: 11px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    max-width: 180px;
+    flex-shrink: 0;
   }
 
   .muted {
@@ -867,13 +876,5 @@
   .dim {
     color: var(--fg-dim);
     font-size: 12px;
-  }
-
-  .ok-text {
-    color: var(--ok);
-  }
-
-  .err-text {
-    color: var(--err);
   }
 </style>

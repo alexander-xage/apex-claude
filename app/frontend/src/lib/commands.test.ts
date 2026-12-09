@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   parseSlashCommand,
   permissionOptionHotkey,
+  resolveLayoutShortcut,
   resolvePermissionKey,
   shouldSubmitPrompt,
 } from './commands';
@@ -20,6 +21,7 @@ function makePerm(options: PermissionOption[]): PermissionRequest {
 describe('parseSlashCommand', () => {
   it('parses known session and stream slash commands', () => {
     expect(parseSlashCommand('/start')).toEqual({ kind: 'start' });
+    expect(parseSlashCommand('/restart')).toEqual({ kind: 'start' });
     expect(parseSlashCommand('  /start   agy  ')).toEqual({ kind: 'start', harness: 'agy' });
     expect(parseSlashCommand('/STOP')).toEqual({ kind: 'stop' });
     expect(parseSlashCommand('/cancel')).toEqual({ kind: 'cancel' });
@@ -105,5 +107,71 @@ describe('shouldSubmitPrompt', () => {
     expect(shouldSubmitPrompt({ key: 'Enter', shiftKey: true })).toBe(false);
     expect(shouldSubmitPrompt({ key: 'Enter', shiftKey: false, isComposing: true })).toBe(false);
     expect(shouldSubmitPrompt({ key: 'a', shiftKey: false })).toBe(false);
+  });
+});
+
+describe('resolveLayoutShortcut', () => {
+  const base = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+
+  it('maps Alt+Arrow and Cmd+Opt+Arrow to directional pane focus', () => {
+    expect(resolveLayoutShortcut({ ...base, altKey: true, key: 'ArrowLeft' })).toEqual({
+      kind: 'focus',
+      direction: 'left',
+    });
+    expect(
+      resolveLayoutShortcut({ ...base, metaKey: true, altKey: true, key: 'ArrowRight' }),
+    ).toEqual({
+      kind: 'focus',
+      direction: 'right',
+    });
+    expect(resolveLayoutShortcut({ ...base, altKey: true, key: 'ArrowUp' })).toEqual({
+      kind: 'focus',
+      direction: 'up',
+    });
+    expect(resolveLayoutShortcut({ ...base, altKey: true, key: 'ArrowDown' })).toEqual({
+      kind: 'focus',
+      direction: 'down',
+    });
+  });
+
+  it('maps split, zoom, tab cycling, swap, and close shortcuts', () => {
+    expect(resolveLayoutShortcut({ ...base, metaKey: true, key: 'd' })).toEqual({
+      kind: 'split',
+      direction: 'horizontal',
+    });
+    expect(
+      resolveLayoutShortcut({ ...base, ctrlKey: true, shiftKey: true, key: 'D' }),
+    ).toEqual({
+      kind: 'split',
+      direction: 'vertical',
+    });
+    expect(
+      resolveLayoutShortcut({ ...base, metaKey: true, shiftKey: true, key: 'Enter' }),
+    ).toEqual({
+      kind: 'toggle_zoom',
+    });
+    expect(resolveLayoutShortcut({ ...base, metaKey: true, key: ']' })).toEqual({
+      kind: 'cycle_tab',
+      delta: 1,
+    });
+    expect(resolveLayoutShortcut({ ...base, ctrlKey: true, key: '[' })).toEqual({
+      kind: 'cycle_tab',
+      delta: -1,
+    });
+    expect(resolveLayoutShortcut({ ...base, ctrlKey: true, key: 'Tab' })).toEqual({
+      kind: 'cycle_tab',
+      delta: 1,
+    });
+    expect(resolveLayoutShortcut({ ...base, ctrlKey: true, shiftKey: true, key: 'Tab' })).toEqual({
+      kind: 'cycle_tab',
+      delta: -1,
+    });
+    expect(resolveLayoutShortcut({ ...base, metaKey: true, key: 'w' })).toEqual({
+      kind: 'close_tab',
+    });
+    expect(resolveLayoutShortcut({ ...base, metaKey: true, shiftKey: true, key: 'S' })).toEqual({
+      kind: 'swap_next',
+    });
+    expect(resolveLayoutShortcut({ ...base, key: 'j' })).toBeNull();
   });
 });
