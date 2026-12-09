@@ -36,6 +36,7 @@
     onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
     onRestartThread: (threadId: string) => Promise<void>;
     onQuickLaunchInPane: (paneId: string, harness: string, workspaceId: string) => Promise<void>;
+    onDetachThread: (threadId: string) => void;
   }
 
   let {
@@ -60,6 +61,7 @@
     onUpdateSession,
     onRestartThread,
     onQuickLaunchInPane,
+    onDetachThread,
   }: Props = $props();
 
   let splitEl: HTMLDivElement | undefined = $state();
@@ -156,6 +158,7 @@
     {onUpdateSession}
     {onRestartThread}
     {onQuickLaunchInPane}
+    {onDetachThread}
   />
 {:else if node.kind === 'leaf'}
   <Pane
@@ -181,6 +184,7 @@
     {onUpdateSession}
     {onRestartThread}
     {onQuickLaunchInPane}
+    {onDetachThread}
   />
 {:else}
   <div
@@ -212,6 +216,7 @@
         {onUpdateSession}
         {onRestartThread}
         {onQuickLaunchInPane}
+        {onDetachThread}
       />
     </div>
 
@@ -255,6 +260,7 @@
         {onUpdateSession}
         {onRestartThread}
         {onQuickLaunchInPane}
+        {onDetachThread}
       />
     </div>
   </div>

@@ -16,6 +16,7 @@
     workspaceError: string | null;
     threads: ThreadsState;
     visibleThreadIds: ReadonlySet<string>;
+    detachedWindows: ReadonlyMap<string, WindowInfo>;
     activeThreadId: string | null;
     agents: AgentInfo[];
     windows: WindowInfo[];
@@ -27,6 +28,9 @@
     onLaunchThread: (req: CreateThreadRequest, mode: 'active' | 'split') => Promise<boolean>;
     onFocusThread: (threadId: string) => void;
     onSplitOpenThread: (threadId: string) => void;
+    onDetachThread: (threadId: string) => Promise<void>;
+    onRedockThread: (threadId: string) => Promise<void>;
+    onFocusDetachedThread: (threadId: string) => Promise<void>;
     onCloseThread: (threadId: string) => Promise<void>;
     onFocusWindow: (id: string) => Promise<void>;
     onCloseWindow: (id: string) => Promise<void>;
@@ -38,6 +42,7 @@
     workspaceError,
     threads,
     visibleThreadIds,
+    detachedWindows,
     activeThreadId,
     agents,
     windows,
@@ -49,6 +54,9 @@
     onLaunchThread,
     onFocusThread,
     onSplitOpenThread,
+    onDetachThread,
+    onRedockThread,
+    onFocusDetachedThread,
     onCloseThread,
     onFocusWindow,
     onCloseWindow,
@@ -405,19 +413,32 @@
           {@const runState = rec.session.runState}
           {@const isVisible = visibleThreadIds.has(tid)}
           {@const isActive = activeThreadId === tid}
+          {@const detachedWin = detachedWindows.get(tid) ?? null}
+          {@const isDetached = detachedWin !== null}
           {@const wsName = workspaceNameById.get(rec.info.workspaceId)}
           <li
             class="thread-item"
             class:active={isActive}
             class:visible={isVisible && !isActive}
-            draggable="true"
-            ondragstart={(e) => handleThreadDragStart(e, tid)}
+            class:detached={isDetached}
+            draggable={!isDetached}
+            ondragstart={(e) => {
+              if (!isDetached) handleThreadDragStart(e, tid);
+            }}
           >
             <button
               type="button"
               class="thread-main"
-              onclick={() => onFocusThread(tid)}
-              title={`${rec.info.title} [${rec.info.harness}] (${runState}) — click to focus, drag onto pane to open/split`}
+              onclick={() => {
+                if (isDetached) {
+                  void onFocusDetachedThread(tid);
+                } else {
+                  onFocusThread(tid);
+                }
+              }}
+              title={isDetached
+                ? `${rec.info.title} [${rec.info.harness}] (${runState}) — detached in ${detachedWin.id}; click to focus floating window`
+                : `${rec.info.title} [${rec.info.harness}] (${runState}) — click to focus, drag onto pane to open/split`}
             >
               <span class="dot state-{runState}" aria-hidden="true"></span>
               <span class="thread-badge">{harnessBadge(rec.info.harness, agents)}</span>
@@ -427,28 +448,58 @@
                   <span class="thread-sub truncate">{wsName}</span>
                 {/if}
               </span>
+              {#if isDetached}
+                <span
+                  class="detached-badge"
+                  title={`Detached in ${detachedWin.id} — click to focus`}
+                  aria-label="Detached window"
+                >
+                  ↗
+                </span>
+              {/if}
               {#if runState === 'waiting-permission'}
                 <span class="perm-flag" title="Waiting for permission">!</span>
               {/if}
-              {#if rec.unread}
+              {#if rec.unread && !isDetached}
                 <span class="unread-dot" title="Unread activity" aria-label="Unread"></span>
               {/if}
             </button>
 
             <div class="row-actions">
-              <button
-                type="button"
-                class="icon-btn"
-                title="Open in split pane"
-                aria-label={`Split open ${rec.info.title}`}
-                onclick={() => onSplitOpenThread(tid)}
-              >
-                ◫
-              </button>
+              {#if isDetached}
+                <button
+                  type="button"
+                  class="icon-btn redock"
+                  title="Re-dock into active main pane"
+                  aria-label={`Re-dock ${rec.info.title}`}
+                  onclick={() => void onRedockThread(tid)}
+                >
+                  ↙
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  class="icon-btn"
+                  title="Pop out / Detach into floating window"
+                  aria-label={`Detach ${rec.info.title}`}
+                  onclick={() => void onDetachThread(tid)}
+                >
+                  ↗
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  title="Open in split pane"
+                  aria-label={`Split open ${rec.info.title}`}
+                  onclick={() => onSplitOpenThread(tid)}
+                >
+                  ◫
+                </button>
+              {/if}
               <button
                 type="button"
                 class="icon-btn danger"
-                title="Close and remove thread"
+                title="Terminate and remove thread"
                 aria-label={`Close ${rec.info.title}`}
                 onclick={() => void onCloseThread(tid)}
               >
@@ -479,16 +530,34 @@
         <ul class="list">
           {#each windows as win (win.id)}
             <li class="win-item">
-              <span class="glyph" aria-hidden="true">{win.kind === 'secondary' ? '↗' : '●'}</span>
+              <span class="glyph" class:active-glyph={win.kind === 'detached'} aria-hidden="true">
+                {win.kind === 'main' ? '●' : '↗'}
+              </span>
               <span class="truncate name" title={win.title}>{win.title}</span>
               <div class="row-actions">
-                <button type="button" class="icon-btn" onclick={() => void onFocusWindow(win.id)}>
+                <button
+                  type="button"
+                  class="icon-btn"
+                  title={`Focus ${win.title}`}
+                  onclick={() => void onFocusWindow(win.id)}
+                >
                   ↗
                 </button>
-                {#if win.kind === 'secondary'}
+                {#if win.kind === 'detached'}
+                  <button
+                    type="button"
+                    class="icon-btn redock"
+                    title="Re-dock window into Main"
+                    aria-label={`Re-dock ${win.title}`}
+                    onclick={() => void onCloseWindow(win.id)}
+                  >
+                    ↙
+                  </button>
+                {:else if win.kind === 'secondary'}
                   <button
                     type="button"
                     class="icon-btn danger"
+                    title="Close secondary window"
                     onclick={() => void onCloseWindow(win.id)}
                   >
                     ×
@@ -692,6 +761,11 @@
     border-color: var(--border-strong);
   }
 
+  .thread-item.detached {
+    border-color: rgba(88, 166, 255, 0.45);
+    border-style: dashed;
+  }
+
   .ws-main,
   .thread-main {
     display: flex;
@@ -790,6 +864,17 @@
     flex-shrink: 0;
   }
 
+  .detached-badge {
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 600;
+    padding: 0 3px;
+    border: 1px solid rgba(88, 166, 255, 0.45);
+    background: rgba(88, 166, 255, 0.1);
+    line-height: 1.25;
+    flex-shrink: 0;
+  }
+
   .unread-dot {
     width: 7px;
     height: 7px;
@@ -821,6 +906,14 @@
 
   .icon-btn.pinned {
     color: var(--warn);
+  }
+
+  .icon-btn.redock {
+    color: var(--accent);
+  }
+
+  .icon-btn.redock:hover {
+    color: var(--fg);
   }
 
   .icon-btn.danger:hover {

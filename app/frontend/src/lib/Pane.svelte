@@ -29,6 +29,7 @@
     onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
     onRestartThread: (threadId: string) => Promise<void>;
     onQuickLaunchInPane: (paneId: string, harness: string, workspaceId: string) => Promise<void>;
+    onDetachThread: (threadId: string) => void;
   }
 
   let {
@@ -54,6 +55,7 @@
     onUpdateSession,
     onRestartThread,
     onQuickLaunchInPane,
+    onDetachThread,
   }: Props = $props();
 
   let paneEl: HTMLElement | undefined = $state();
@@ -218,6 +220,22 @@
     </div>
 
     <div class="pane-actions">
+      {#if pane.activeTabId}
+        <button
+          type="button"
+          class="pane-btn"
+          title="Pop out / Detach thread into floating window (Cmd/Ctrl+Shift+O)"
+          aria-label="Detach thread"
+          onclick={(e) => {
+            e.stopPropagation();
+            if (pane.activeTabId) {
+              onDetachThread(pane.activeTabId);
+            }
+          }}
+        >
+          ↗
+        </button>
+      {/if}
       <button
         type="button"
         class="pane-btn"
@@ -325,7 +343,7 @@
           <div class="empty-hint">Select or add a workspace in the sidebar to launch a thread.</div>
         {/if}
         <div class="shortcut-hint">
-          Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom
+          Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom · Cmd/Ctrl+Shift+O detach
         </div>
       </div>
     {/if}

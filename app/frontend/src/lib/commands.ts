@@ -15,7 +15,10 @@ export type LayoutShortcut =
   | { kind: 'toggle_zoom' }
   | { kind: 'cycle_tab'; delta: 1 | -1 }
   | { kind: 'close_tab' }
-  | { kind: 'swap_next' };
+  | { kind: 'swap_next' }
+  | { kind: 'detach_active' };
+
+export type DetachedShortcut = { kind: 'redock' } | { kind: 'terminate' };
 
 export type PermissionKeyAction =
   | { action: 'respond'; response: PermissionResponse }
@@ -205,6 +208,31 @@ export function resolveLayoutShortcut(event: ShortcutKeyEvent): LayoutShortcut |
     return { kind: 'swap_next' };
   }
 
+  if (event.shiftKey && lower === 'o') {
+    return { kind: 'detach_active' };
+  }
+
+  return null;
+}
+
+/**
+ * Keyboard shortcuts active inside a free-floating detached thread window.
+ * - Cmd/Ctrl+Shift+O: re-dock thread back into the main window (keeps ACP session alive).
+ * - Cmd/Ctrl+Shift+W: explicitly terminate the thread (closes ACP process + window).
+ * Plain Cmd/Ctrl+W never terminates the session.
+ */
+export function resolveDetachedShortcut(event: ShortcutKeyEvent): DetachedShortcut | null {
+  const mod = event.metaKey || event.ctrlKey;
+  if (!mod || event.altKey || !event.shiftKey) {
+    return null;
+  }
+  const lower = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+  if (lower === 'o') {
+    return { kind: 'redock' };
+  }
+  if (lower === 'w') {
+    return { kind: 'terminate' };
+  }
   return null;
 }
 
@@ -212,6 +240,7 @@ export const HELP_TEXT = [
   'commands: /start (restart stopped) · /stop · /cancel · /clear · /help',
   'prompt: Enter send · Shift+Enter newline · Esc/Ctrl+C cancel turn',
   'panes: Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom · Cmd/Ctrl+[ ] cycle tabs · Cmd/Ctrl+W close tab · Cmd/Ctrl+Shift+S swap',
+  'windows: Cmd/Ctrl+Shift+O pop out / re-dock · Cmd/Ctrl+Shift+W terminate (detached)',
   'stream: j/k or ↑/↓ focus block · Space/Enter toggle block · i or / focus prompt',
   'permission: y allow once · a allow session · n/Esc deny',
 ].join('\n');

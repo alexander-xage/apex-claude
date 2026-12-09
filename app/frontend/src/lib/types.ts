@@ -1,9 +1,18 @@
-export type WindowKind = 'main' | 'secondary';
+export type WindowKind = 'main' | 'secondary' | 'detached';
 
 export interface WindowInfo {
   id: string;
   kind: WindowKind;
   title: string;
+  threadId?: string;
+}
+
+export type RedockReason = 'redock' | 'closed' | 'terminated';
+
+export interface RedockEvent {
+  threadId: string;
+  windowId: string;
+  reason: RedockReason;
 }
 
 /**
@@ -24,7 +33,8 @@ export interface WorkspaceInfo {
 
 export type WindowRoute =
   | { kind: 'main'; id: 'main' }
-  | { kind: 'secondary'; id: string };
+  | { kind: 'secondary'; id: string }
+  | { kind: 'detached'; id: string; threadId: string };
 
 // --- CP2: Workspaces ---
 

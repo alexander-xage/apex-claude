@@ -10,9 +10,11 @@ import {
   createWailsBackend,
   formatError,
   harnessBadge,
+  normalizeRedockEvent,
   normalizeSessionEvent,
   normalizeSessionSnapshot,
   normalizeThreadRoster,
+  normalizeWindowInfo,
   normalizeWindowList,
   normalizeWorkspaceList,
   type WailsAdapter,
@@ -20,6 +22,7 @@ import {
 import type {
   AgentInfo,
   PermissionResponse,
+  RedockEvent,
   SessionEvent,
   SessionSnapshot,
   ThreadInfo,
@@ -77,6 +80,9 @@ describe('createWailsBackend', () => {
     );
     expect(METHODS.focusWindow).toBe('apex/app/internal/shell.AppService.FocusWindow');
     expect(METHODS.closeWindow).toBe('apex/app/internal/shell.AppService.CloseWindow');
+    expect(METHODS.detachThread).toBe('apex/app/internal/shell.AppService.DetachThread');
+    expect(METHODS.redockThread).toBe('apex/app/internal/shell.AppService.RedockThread');
+    expect(METHODS.focusThreadWindow).toBe('apex/app/internal/shell.AppService.FocusThreadWindow');
 
     expect(WORKSPACE_SERVICE_FQN).toBe('apex/app/internal/shell.WorkspaceService');
     expect(WORKSPACE_METHODS.listWorkspaces).toBe(
@@ -120,6 +126,7 @@ describe('createWailsBackend', () => {
     );
 
     expect(EVENTS.windowsChanged).toBe('windows:changed');
+    expect(EVENTS.windowRedocked).toBe('window:redocked');
     expect(EVENTS.sessionEvent).toBe('session:event');
     expect(EVENTS.threadsChanged).toBe('threads:changed');
     expect(EVENTS.workspacesChanged).toBe('workspaces:changed');
@@ -155,6 +162,33 @@ describe('createWailsBackend', () => {
     await expect(client.listWindows()).resolves.toEqual(list);
     await expect(client.focusWindow('w1')).resolves.toBeUndefined();
     await expect(client.closeWindow('w1')).resolves.toBeUndefined();
+  });
+
+  it('invokes CP3 AppService detached window RPCs (DetachThread, RedockThread, FocusThreadWindow)', async () => {
+    const { adapter, callByName } = makeMockAdapter();
+    const detached: WindowInfo = {
+      id: 'w2',
+      kind: 'detached',
+      title: 'Worker w1 — ApexCode',
+      threadId: 't1',
+    };
+
+    callByName
+      .mockResolvedValueOnce(detached)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('thread not detached'));
+
+    const client = createWailsBackend(adapter);
+    await expect(client.detachThread('t1')).resolves.toEqual(detached);
+    await expect(client.focusThreadWindow('t1')).resolves.toBeUndefined();
+    await expect(client.redockThread('t1')).resolves.toBeUndefined();
+    await expect(client.focusThreadWindow('t9')).rejects.toThrow('thread not detached');
+
+    expect(callByName).toHaveBeenNthCalledWith(1, METHODS.detachThread, 't1');
+    expect(callByName).toHaveBeenNthCalledWith(2, METHODS.focusThreadWindow, 't1');
+    expect(callByName).toHaveBeenNthCalledWith(3, METHODS.redockThread, 't1');
+    expect(callByName).toHaveBeenNthCalledWith(4, METHODS.focusThreadWindow, 't9');
   });
 
   it('invokes WorkspaceService RPCs for single-repo, multi-repo, and directory workspaces', async () => {
@@ -324,11 +358,13 @@ describe('createWailsBackend', () => {
     const rosters: ThreadRoster[] = [];
     const workspaceLists: Workspace[][] = [];
     const windowLists: WindowInfo[][] = [];
+    const redockedEvents: RedockEvent[] = [];
 
     const offSession = client.onSessionEvent((ev) => sessionEvents.push(ev));
     const offThreads = client.onThreadsChanged((r) => rosters.push(r));
     const offWorkspaces = client.onWorkspacesChanged((ws) => workspaceLists.push(ws));
     const offWindows = client.onWindowsChanged((wins) => windowLists.push(wins));
+    const offRedocked = client.onWindowRedocked((ev) => redockedEvents.push(ev));
 
     // Direct and Wails tuple-wrapped payloads
     emit(EVENTS.sessionEvent, {
@@ -356,7 +392,18 @@ describe('createWailsBackend', () => {
     emit(EVENTS.workspacesChanged, [
       [{ id: 'w1', name: 'dir', roots: ['/tmp'], kind: 'directory', pinned: false, repos: null }],
     ]);
-    emit(EVENTS.windowsChanged, [[{ id: 'main', kind: 'main', title: 'ApexCode' }]]);
+    emit(EVENTS.windowsChanged, [
+      [
+        { id: 'main', kind: 'main', title: 'ApexCode' },
+        { id: 'w2', kind: 'detached', title: 'Thread 1 — ApexCode', threadId: 't1' },
+      ],
+    ]);
+    emit(EVENTS.windowRedocked, { threadId: 't1', windowId: 'w2', reason: 'redock' });
+    emit(EVENTS.windowRedocked, [{ threadId: 't2', windowId: 'w3', reason: 'closed' }]);
+    emit(EVENTS.windowRedocked, { threadId: 't3', windowId: 'w4', reason: 'terminated' });
+    // Malformed redock events are ignored
+    emit(EVENTS.windowRedocked, { threadId: 't1', windowId: 'w2', reason: 'close' });
+    emit(EVENTS.windowRedocked, { threadId: '', windowId: 'w2', reason: 'redock' });
 
     expect(sessionEvents).toHaveLength(2);
     expect(sessionEvents[0].threadId).toBe('t1');
@@ -365,22 +412,49 @@ describe('createWailsBackend', () => {
     expect(workspaceLists).toEqual([
       [{ id: 'w1', name: 'dir', roots: ['/tmp'], kind: 'directory', pinned: false, repos: [] }],
     ]);
-    expect(windowLists).toEqual([[{ id: 'main', kind: 'main', title: 'ApexCode' }]]);
+    expect(windowLists).toEqual([
+      [
+        { id: 'main', kind: 'main', title: 'ApexCode' },
+        { id: 'w2', kind: 'detached', title: 'Thread 1 — ApexCode', threadId: 't1' },
+      ],
+    ]);
+    expect(redockedEvents).toEqual([
+      { threadId: 't1', windowId: 'w2', reason: 'redock' },
+      { threadId: 't2', windowId: 'w3', reason: 'closed' },
+      { threadId: 't3', windowId: 'w4', reason: 'terminated' },
+    ]);
 
     offSession();
     offThreads();
     offWorkspaces();
     offWindows();
+    offRedocked();
     expect(listenerCount(EVENTS.sessionEvent)).toBe(0);
     expect(listenerCount(EVENTS.threadsChanged)).toBe(0);
     expect(listenerCount(EVENTS.workspacesChanged)).toBe(0);
     expect(listenerCount(EVENTS.windowsChanged)).toBe(0);
+    expect(listenerCount(EVENTS.windowRedocked)).toBe(0);
   });
 });
 
 describe('normalizers & helpers', () => {
   it('handles nil slices, malformed events, harness badges, and error formatting', () => {
     expect(normalizeWindowList(null)).toEqual([]);
+    expect(normalizeWindowInfo({ id: 'w1', kind: 'secondary', title: 'Sec', threadId: '' })).toEqual({
+      id: 'w1',
+      kind: 'secondary',
+      title: 'Sec',
+    });
+    expect(
+      normalizeWindowInfo({ id: 'w2', kind: 'detached', title: 'Det', threadId: 't1' }),
+    ).toEqual({
+      id: 'w2',
+      kind: 'detached',
+      title: 'Det',
+      threadId: 't1',
+    });
+    expect(normalizeWindowInfo({ id: 'w3', kind: 'popup', title: 'Bad' })).toBeNull();
+    expect(normalizeRedockEvent({ threadId: 't1', windowId: 'w2', reason: 'unknown' })).toBeNull();
     expect(normalizeWorkspaceList(null)).toEqual([]);
     expect(normalizeThreadRoster({ version: 1, threads: null })).toEqual({
       version: 1,

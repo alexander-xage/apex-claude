@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   parseSlashCommand,
   permissionOptionHotkey,
+  resolveDetachedShortcut,
   resolveLayoutShortcut,
   resolvePermissionKey,
   shouldSubmitPrompt,
@@ -172,6 +173,42 @@ describe('resolveLayoutShortcut', () => {
     expect(resolveLayoutShortcut({ ...base, metaKey: true, shiftKey: true, key: 'S' })).toEqual({
       kind: 'swap_next',
     });
+    expect(resolveLayoutShortcut({ ...base, metaKey: true, shiftKey: true, key: 'O' })).toEqual({
+      kind: 'detach_active',
+    });
+    expect(resolveLayoutShortcut({ ...base, ctrlKey: true, shiftKey: true, key: 'o' })).toEqual({
+      kind: 'detach_active',
+    });
+    expect(resolveLayoutShortcut({ ...base, metaKey: true, key: 'o' })).toBeNull();
     expect(resolveLayoutShortcut({ ...base, key: 'j' })).toBeNull();
+  });
+});
+
+describe('resolveDetachedShortcut', () => {
+  const base = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
+
+  it('maps Cmd/Ctrl+Shift+O to re-dock and Cmd/Ctrl+Shift+W to terminate', () => {
+    expect(resolveDetachedShortcut({ ...base, metaKey: true, shiftKey: true, key: 'O' })).toEqual({
+      kind: 'redock',
+    });
+    expect(resolveDetachedShortcut({ ...base, ctrlKey: true, shiftKey: true, key: 'o' })).toEqual({
+      kind: 'redock',
+    });
+    expect(resolveDetachedShortcut({ ...base, metaKey: true, shiftKey: true, key: 'W' })).toEqual({
+      kind: 'terminate',
+    });
+    expect(resolveDetachedShortcut({ ...base, ctrlKey: true, shiftKey: true, key: 'w' })).toEqual({
+      kind: 'terminate',
+    });
+  });
+
+  it('never maps plain Cmd/Ctrl+W or unmodified keys to terminate', () => {
+    expect(resolveDetachedShortcut({ ...base, metaKey: true, key: 'w' })).toBeNull();
+    expect(resolveDetachedShortcut({ ...base, ctrlKey: true, key: 'w' })).toBeNull();
+    expect(resolveDetachedShortcut({ ...base, metaKey: true, key: 'o' })).toBeNull();
+    expect(
+      resolveDetachedShortcut({ ...base, metaKey: true, shiftKey: true, altKey: true, key: 'W' }),
+    ).toBeNull();
+    expect(resolveDetachedShortcut({ ...base, shiftKey: true, key: 'W' })).toBeNull();
   });
 });

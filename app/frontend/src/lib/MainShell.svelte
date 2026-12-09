@@ -2,6 +2,11 @@
   import { formatError, harnessBadge, type BackendClient } from './backend';
   import { resolveLayoutShortcut } from './commands';
   import {
+    applyRedockEvent,
+    detachedWindowByThreadId,
+    pruneDetachedFromLayout,
+  } from './detached';
+  import {
     activateTab,
     closePane,
     closeTab,
@@ -68,14 +73,26 @@
   let globalError = $state<string | null>(null);
 
   const hydratingIds = new Set<string>();
+  const detachingIds = new Set<string>();
 
   let visibleThreadIds = $derived(getVisibleThreadIds(layout));
+  let detachedWindows = $derived(detachedWindowByThreadId(windows));
   let activeThreadId = $derived(getActiveThreadId(layout));
   let activeThread = $derived(activeThreadId ? (threads.byId[activeThreadId] ?? null) : null);
   let activeWorkspace = $derived(
     workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
   );
   let paneCount = $derived(listLeaves(layout.root).length);
+
+  function getSuppressedUnreadIds(): Set<string> {
+    const ids = getVisibleThreadIds(layout);
+    for (const win of windows) {
+      if (win.kind === 'detached' && win.threadId) {
+        ids.add(win.threadId);
+      }
+    }
+    return ids;
+  }
 
   function syncActiveWorkspace(nextList: Workspace[]): void {
     if (nextList.length === 0) {
@@ -95,7 +112,7 @@
     hydratingIds.add(threadId);
     try {
       const snapshot = await client.getThreadSnapshot(threadId);
-      threads = applyThreadSnapshot(threads, snapshot, getVisibleThreadIds(layout));
+      threads = applyThreadSnapshot(threads, snapshot, getSuppressedUnreadIds());
     } catch (err) {
       globalError = formatError(err);
     } finally {
@@ -123,11 +140,16 @@
       for (const droppedId of applied.droppedIds) {
         layout = pruneThread(layout, droppedId);
       }
+      layout = pruneDetachedFromLayout(layout, winList);
 
-      // If starting with an empty single pane and existing roster threads, open the first thread.
+      // If starting with an empty single pane and existing roster threads, open the first docked thread.
       const leaves = listLeaves(layout.root);
+      const detachedMap = detachedWindowByThreadId(winList);
       if (leaves.length === 1 && leaves[0].tabs.length === 0 && threads.order.length > 0) {
-        layout = openThreadInPane(layout, leaves[0].id, threads.order[0]);
+        const firstDocked = threads.order.find((id) => !detachedMap.has(id));
+        if (firstDocked) {
+          layout = openThreadInPane(layout, leaves[0].id, firstDocked);
+        }
       }
     } catch (err) {
       globalError = formatError(err);
@@ -139,7 +161,7 @@
   // Subscribe first, then hydrate baseline (race-free ordering).
   $effect(() => {
     const offSession = client.onSessionEvent((ev) => {
-      threads = routeSessionEvent(threads, ev, getVisibleThreadIds(layout));
+      threads = routeSessionEvent(threads, ev, getSuppressedUnreadIds());
     });
     const offThreads = client.onThreadsChanged((roster) => {
       const applied = applyThreadRoster(threads, roster);
@@ -154,6 +176,10 @@
     });
     const offWindows = client.onWindowsChanged((winList) => {
       windows = winList;
+      layout = pruneDetachedFromLayout(layout, winList);
+    });
+    const offRedocked = client.onWindowRedocked((ev) => {
+      layout = applyRedockEvent(layout, threads, ev);
     });
 
     void refreshAll();
@@ -163,13 +189,18 @@
       offThreads();
       offWorkspaces();
       offWindows();
+      offRedocked();
     };
   });
 
-  // Clear unread indicators and hydrate snapshots for all currently visible threads.
+  // Clear unread indicators (visible panes + detached windows) and hydrate snapshots for visible panes.
   $effect(() => {
     const visible = visibleThreadIds;
-    const cleared = clearUnreadForVisible(threads, visible);
+    const suppressed = new Set(visible);
+    for (const tid of detachedWindows.keys()) {
+      suppressed.add(tid);
+    }
+    const cleared = clearUnreadForVisible(threads, suppressed);
     if (cleared !== threads) {
       threads = cleared;
     }
@@ -291,11 +322,57 @@
   }
 
   function handleFocusThread(threadId: string): void {
+    if (detachedWindows.has(threadId)) {
+      void handleFocusDetachedThread(threadId);
+      return;
+    }
     layout = focusOrOpenThread(layout, threadId);
   }
 
   function handleSplitOpenThread(threadId: string): void {
+    if (detachedWindows.has(threadId)) {
+      void handleFocusDetachedThread(threadId);
+      return;
+    }
     layout = splitPane(layout, layout.activePaneId, 'horizontal', { threadId });
+  }
+
+  async function handleDetachThread(threadId: string): Promise<void> {
+    if (!threadId || detachingIds.has(threadId)) return;
+    detachingIds.add(threadId);
+    globalError = null;
+    try {
+      await client.detachThread(threadId);
+      // Prune only after DetachThread succeeds so a failed detach never drops the tab.
+      layout = pruneThread(layout, threadId);
+    } catch (err) {
+      globalError = formatError(err);
+    } finally {
+      detachingIds.delete(threadId);
+    }
+  }
+
+  async function handleRedockThread(threadId: string): Promise<void> {
+    if (!threadId) return;
+    globalError = null;
+    try {
+      await client.redockThread(threadId);
+      if (threadId in threads.byId) {
+        layout = focusOrOpenThread(layout, threadId);
+      }
+    } catch (err) {
+      globalError = formatError(err);
+    }
+  }
+
+  async function handleFocusDetachedThread(threadId: string): Promise<void> {
+    if (!threadId) return;
+    globalError = null;
+    try {
+      await client.focusThreadWindow(threadId);
+    } catch (err) {
+      globalError = formatError(err);
+    }
   }
 
   function handleActivateTab(paneId: string, threadId: string): void {
@@ -332,6 +409,7 @@
   }
 
   function handleDropThread(paneId: string, threadId: string, zone: DropZone): void {
+    if (detachedWindows.has(threadId)) return;
     layout = dropThreadOnPane(layout, paneId, threadId, zone);
   }
 
@@ -403,6 +481,11 @@
       case 'swap_next':
         layout = swapActiveWithNext(layout);
         return;
+      case 'detach_active':
+        if (activeThreadId) {
+          void handleDetachThread(activeThreadId);
+        }
+        return;
     }
   }
 </script>
@@ -447,6 +530,7 @@
       {workspaceError}
       {threads}
       {visibleThreadIds}
+      {detachedWindows}
       {activeThreadId}
       {agents}
       {windows}
@@ -458,6 +542,9 @@
       onLaunchThread={handleLaunchThread}
       onFocusThread={handleFocusThread}
       onSplitOpenThread={handleSplitOpenThread}
+      onDetachThread={handleDetachThread}
+      onRedockThread={handleRedockThread}
+      onFocusDetachedThread={handleFocusDetachedThread}
       onCloseThread={handleCloseThread}
       onFocusWindow={handleFocusWindow}
       onCloseWindow={handleCloseWindow}
@@ -493,6 +580,7 @@
           onUpdateSession={handleUpdateSession}
           onRestartThread={handleRestartThread}
           onQuickLaunchInPane={handleQuickLaunchInPane}
+          onDetachThread={(tid) => void handleDetachThread(tid)}
         />
       </div>
     </main>
@@ -534,8 +622,12 @@
       <span>{threads.order.length} {threads.order.length === 1 ? 'thread' : 'threads'}</span>
       <span>·</span>
       <span>{windows.length} {windows.length === 1 ? 'window' : 'windows'}</span>
+      {#if detachedWindows.size > 0}
+        <span>·</span>
+        <span class="status-detached">↗ {detachedWindows.size} detached</span>
+      {/if}
       <span>·</span>
-      <span>CP2</span>
+      <span>CP3</span>
     </div>
   </footer>
 </div>
@@ -658,6 +750,11 @@
 
   .status-harness {
     color: var(--fg);
+    flex-shrink: 0;
+  }
+
+  .status-detached {
+    color: var(--accent);
     flex-shrink: 0;
   }
 

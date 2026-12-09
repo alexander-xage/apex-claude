@@ -1,0 +1,326 @@
+import { focusOrOpenThread, pruneThread, type LayoutState } from './layout';
+import {
+  applySessionEvent,
+  createInitialSessionState,
+  hydrateSnapshot,
+  type SessionState,
+} from './stream';
+import type { ThreadRecord, ThreadsState } from './threads';
+import type {
+  RedockEvent,
+  SessionEvent,
+  SessionSnapshot,
+  ThreadInfo,
+  ThreadRoster,
+  WindowInfo,
+} from './types';
+
+/**
+ * Returns a map from threadId -> detached WindowInfo for all open detached OS windows.
+ * `windows:changed` / `ListWindows()` is the single source of truth for the detached set.
+ */
+export function detachedWindowByThreadId(windows: WindowInfo[]): Map<string, WindowInfo> {
+  const map = new Map<string, WindowInfo>();
+  for (const win of windows) {
+    if (win.kind === 'detached' && win.threadId) {
+      map.set(win.threadId, win);
+    }
+  }
+  return map;
+}
+
+/**
+ * Removes any currently detached thread tabs from the main window's pane layout
+ * so a thread is never duplicated across main panes and a floating OS window.
+ */
+export function pruneDetachedFromLayout(layout: LayoutState, windows: WindowInfo[]): LayoutState {
+  let next = layout;
+  for (const win of windows) {
+    if (win.kind === 'detached' && win.threadId) {
+      next = pruneThread(next, win.threadId);
+    }
+  }
+  return next;
+}
+
+/**
+ * Applies a backend `window:redocked` event to the main window's pane layout:
+ * - `redock`: explicit re-dock (button / Cmd+Shift+O / CloseWindow) -> focus or open in active pane
+ *   if the thread still exists in the roster.
+ * - `closed`: OS window close button -> silently re-dock to sidebar without opening a pane.
+ * - `terminated`: CloseThread -> no-op (roster prune removes the thread).
+ */
+export function applyRedockEvent(
+  layout: LayoutState,
+  threads: ThreadsState,
+  ev: RedockEvent,
+): LayoutState {
+  if (ev.reason !== 'redock') {
+    return layout;
+  }
+  if (!ev.threadId || !(ev.threadId in threads.byId)) {
+    return layout;
+  }
+  return focusOrOpenThread(layout, ev.threadId);
+}
+
+/**
+ * Formats the detached window document title to match the Go backend's SetWindowTitle format.
+ */
+export function formatDetachedDocumentTitle(title: string): string {
+  const clean = title.trim();
+  return clean ? `${clean} — ApexCode` : 'ApexCode';
+}
+
+export interface DetachedThreadModel {
+  windowId: string;
+  threadId: string;
+  record: ThreadRecord;
+  rosterVersion: number;
+  windowConfirmed: boolean;
+  closed: boolean;
+  terminated: boolean;
+}
+
+function initialThreadInfo(threadId: string): ThreadInfo {
+  return {
+    threadId,
+    title: threadId,
+    workspaceId: '',
+    harness: 'agy',
+    cwd: '',
+    branch: '',
+    state: 'starting',
+    sessionId: '',
+    model: '',
+    error: '',
+    createdAt: '',
+  };
+}
+
+export function createDetachedThreadModel(
+  windowId: string,
+  threadId: string,
+): DetachedThreadModel {
+  return {
+    windowId,
+    threadId,
+    record: {
+      info: initialThreadInfo(threadId),
+      session: createInitialSessionState(),
+      hydrated: false,
+      seenInRoster: false,
+      bufferedEvents: [],
+      unread: false,
+    },
+    rosterVersion: -1,
+    windowConfirmed: false,
+    closed: false,
+    terminated: false,
+  };
+}
+
+/**
+ * Routes a live `session:event` into the detached thread model.
+ * Before hydration completes, matching events are buffered in arrival order for lossless replay
+ * once `GetThreadSnapshot` resolves.
+ */
+export function applyDetachedSessionEvent(
+  model: DetachedThreadModel,
+  ev: SessionEvent,
+): DetachedThreadModel {
+  if (ev.threadId !== model.threadId) {
+    return model;
+  }
+
+  if (!model.record.hydrated) {
+    return {
+      ...model,
+      record: {
+        ...model.record,
+        bufferedEvents: [...model.record.bufferedEvents, ev],
+      },
+    };
+  }
+
+  const nextSession = applySessionEvent(model.record.session, ev);
+  if (nextSession === model.record.session) {
+    return model;
+  }
+
+  const nextInfo: ThreadInfo =
+    ev.kind === 'state'
+      ? {
+          ...model.record.info,
+          state: nextSession.runState,
+          harness: nextSession.harness || model.record.info.harness,
+          model: nextSession.model,
+          branch: nextSession.branch,
+          cwd: nextSession.cwd || model.record.info.cwd,
+          error: nextSession.error,
+          sessionId: nextSession.sessionId,
+        }
+      : model.record.info;
+
+  return {
+    ...model,
+    record: {
+      ...model.record,
+      info: nextInfo,
+      session: nextSession,
+    },
+  };
+}
+
+/**
+ * Hydrates the detached thread model from `GetThreadSnapshot(threadId)` and replays all buffered
+ * events with `seq > snapshot.lastSeq`, guaranteeing zero dropped tokens mid-turn.
+ */
+export function applyDetachedSnapshot(
+  model: DetachedThreadModel,
+  snapshot: SessionSnapshot,
+): DetachedThreadModel {
+  if (snapshot.threadId !== model.threadId) {
+    return model;
+  }
+
+  const nextSession = hydrateSnapshot(snapshot, model.record.bufferedEvents);
+  const nextInfo: ThreadInfo = {
+    threadId: model.threadId,
+    title: snapshot.title || model.record.info.title || model.threadId,
+    workspaceId: snapshot.workspaceId || model.record.info.workspaceId || '',
+    harness: nextSession.harness || model.record.info.harness || 'agy',
+    cwd: nextSession.cwd || model.record.info.cwd || '',
+    branch: nextSession.branch || model.record.info.branch || '',
+    state: nextSession.runState,
+    sessionId: nextSession.sessionId,
+    model: nextSession.model,
+    error: nextSession.error,
+    createdAt: model.record.info.createdAt,
+  };
+
+  return {
+    ...model,
+    record: {
+      info: nextInfo,
+      session: nextSession,
+      hydrated: true,
+      seenInRoster: model.record.seenInRoster,
+      bufferedEvents: [],
+      unread: false,
+    },
+  };
+}
+
+/**
+ * Syncs the detached thread's metadata (e.g. title after `RenameThread`) and detects external
+ * termination (`CloseThread`) from `threads:changed` / `ListThreads` using monotonic version gating.
+ */
+export function applyDetachedRoster(
+  model: DetachedThreadModel,
+  roster: ThreadRoster,
+): DetachedThreadModel {
+  if (roster.version <= model.rosterVersion) {
+    return model;
+  }
+
+  const info = roster.threads.find((t) => t.threadId === model.threadId);
+  if (!info) {
+    return {
+      ...model,
+      rosterVersion: roster.version,
+      terminated: true,
+    };
+  }
+
+  const nextSession = model.record.hydrated
+    ? model.record.session
+    : {
+        ...model.record.session,
+        sessionId: info.sessionId,
+        runState: info.state,
+        harness: info.harness,
+        model: info.model,
+        branch: info.branch,
+        cwd: info.cwd,
+        error: info.error,
+      };
+
+  return {
+    ...model,
+    rosterVersion: roster.version,
+    terminated: false,
+    record: {
+      ...model.record,
+      info,
+      session: nextSession,
+      seenInRoster: true,
+    },
+  };
+}
+
+/**
+ * Tracks whether this detached window is still open in the backend window roster (`ListWindows`
+ * and `windows:changed`), catching a re-dock or close that occurred before mount.
+ * `closed` is monotonic because detached window IDs are never reused.
+ */
+export function applyDetachedWindows(
+  model: DetachedThreadModel,
+  windows: WindowInfo[],
+): DetachedThreadModel {
+  if (model.closed) {
+    return model;
+  }
+  const present = windows.some((w) => w.id === model.windowId && w.kind === 'detached');
+  if (present) {
+    return model.windowConfirmed ? model : { ...model, windowConfirmed: true };
+  }
+  return { ...model, closed: true };
+}
+
+export function updateDetachedSession(
+  model: DetachedThreadModel,
+  updater: (session: SessionState) => SessionState,
+): DetachedThreadModel {
+  const nextSession = updater(model.record.session);
+  if (nextSession === model.record.session) {
+    return model;
+  }
+  return {
+    ...model,
+    record: {
+      ...model.record,
+      session: nextSession,
+    },
+  };
+}
+
+export function applyDetachedRestartInfo(
+  model: DetachedThreadModel,
+  info: ThreadInfo,
+): DetachedThreadModel {
+  if (info.threadId !== model.threadId) {
+    return model;
+  }
+  const nextSession = model.record.hydrated
+    ? model.record.session
+    : {
+        ...model.record.session,
+        sessionId: info.sessionId,
+        runState: info.state,
+        harness: info.harness,
+        model: info.model,
+        branch: info.branch,
+        cwd: info.cwd,
+        error: info.error,
+      };
+  return {
+    ...model,
+    terminated: false,
+    record: {
+      ...model.record,
+      info,
+      session: nextSession,
+    },
+  };
+}

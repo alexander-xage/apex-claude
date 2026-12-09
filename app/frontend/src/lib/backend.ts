@@ -4,12 +4,15 @@ import type {
   AgentInfo,
   CreateThreadRequest,
   PermissionResponse,
+  RedockEvent,
+  RedockReason,
   RunState,
   SessionEvent,
   SessionSnapshot,
   ThreadInfo,
   ThreadRoster,
   WindowInfo,
+  WindowKind,
   Workspace,
   WorkspaceInfo,
   WorkspaceKind,
@@ -26,6 +29,9 @@ export const METHODS = {
   spawnSecondaryWindow: `${APP_SERVICE_FQN}.SpawnSecondaryWindow`,
   focusWindow: `${APP_SERVICE_FQN}.FocusWindow`,
   closeWindow: `${APP_SERVICE_FQN}.CloseWindow`,
+  detachThread: `${APP_SERVICE_FQN}.DetachThread`,
+  redockThread: `${APP_SERVICE_FQN}.RedockThread`,
+  focusThreadWindow: `${APP_SERVICE_FQN}.FocusThreadWindow`,
 } as const;
 
 export const SESSION_METHODS = {
@@ -53,6 +59,7 @@ export const WORKSPACE_METHODS = {
 
 export const EVENTS = {
   windowsChanged: 'windows:changed',
+  windowRedocked: 'window:redocked',
   sessionEvent: 'session:event',
   threadsChanged: 'threads:changed',
   workspacesChanged: 'workspaces:changed',
@@ -64,13 +71,17 @@ export interface WailsAdapter {
 }
 
 export interface BackendClient {
-  // AppService (CP0)
+  // AppService (CP0 + CP3)
   getWorkspaceInfo(): Promise<WorkspaceInfo>;
   listWindows(): Promise<WindowInfo[]>;
   spawnSecondaryWindow(title: string): Promise<WindowInfo>;
   focusWindow(id: string): Promise<void>;
   closeWindow(id: string): Promise<void>;
+  detachThread(threadId: string): Promise<WindowInfo>;
+  redockThread(threadId: string): Promise<void>;
+  focusThreadWindow(threadId: string): Promise<void>;
   onWindowsChanged(handler: (windows: WindowInfo[]) => void): () => void;
+  onWindowRedocked(handler: (event: RedockEvent) => void): () => void;
 
   // WorkspaceService (CP2)
   listWorkspaces(): Promise<Workspace[]>;
@@ -120,15 +131,56 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function isWindowInfo(value: unknown): value is WindowInfo {
-  if (!isRecord(value)) {
-    return false;
+function isWindowKind(value: unknown): value is WindowKind {
+  return value === 'main' || value === 'secondary' || value === 'detached';
+}
+
+function isRedockReason(value: unknown): value is RedockReason {
+  return value === 'redock' || value === 'closed' || value === 'terminated';
+}
+
+export function normalizeWindowInfo(raw: unknown): WindowInfo | null {
+  const candidate = unwrapEventData(raw);
+  if (!isRecord(candidate)) {
+    return null;
   }
-  return (
-    typeof value.id === 'string' &&
-    (value.kind === 'main' || value.kind === 'secondary') &&
-    typeof value.title === 'string'
-  );
+  if (
+    typeof candidate.id !== 'string' ||
+    !isWindowKind(candidate.kind) ||
+    typeof candidate.title !== 'string'
+  ) {
+    return null;
+  }
+  const win: WindowInfo = {
+    id: candidate.id,
+    kind: candidate.kind,
+    title: candidate.title,
+  };
+  if (typeof candidate.threadId === 'string' && candidate.threadId.length > 0) {
+    win.threadId = candidate.threadId;
+  }
+  return win;
+}
+
+export function normalizeRedockEvent(raw: unknown): RedockEvent | null {
+  const candidate = unwrapEventData(raw);
+  if (!isRecord(candidate)) {
+    return null;
+  }
+  if (
+    typeof candidate.threadId !== 'string' ||
+    candidate.threadId.length === 0 ||
+    typeof candidate.windowId !== 'string' ||
+    candidate.windowId.length === 0 ||
+    !isRedockReason(candidate.reason)
+  ) {
+    return null;
+  }
+  return {
+    threadId: candidate.threadId,
+    windowId: candidate.windowId,
+    reason: candidate.reason,
+  };
 }
 
 function isRunState(value: unknown): value is RunState {
@@ -165,7 +217,7 @@ export function normalizeWindowList(raw: unknown): WindowInfo[] {
     return [];
   }
   const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
-  return candidate.filter(isWindowInfo);
+  return candidate.map(normalizeWindowInfo).filter((w): w is WindowInfo => w !== null);
 }
 
 export function normalizeAgentList(raw: unknown): AgentInfo[] {
@@ -350,9 +402,35 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
       await adapter.callByName(METHODS.closeWindow, id);
     },
 
+    async detachThread(threadId: string): Promise<WindowInfo> {
+      const result = await adapter.callByName(METHODS.detachThread, threadId);
+      const win = normalizeWindowInfo(result);
+      if (!win) {
+        throw new Error('Invalid window response from backend');
+      }
+      return win;
+    },
+
+    async redockThread(threadId: string): Promise<void> {
+      await adapter.callByName(METHODS.redockThread, threadId);
+    },
+
+    async focusThreadWindow(threadId: string): Promise<void> {
+      await adapter.callByName(METHODS.focusThreadWindow, threadId);
+    },
+
     onWindowsChanged(handler: (windows: WindowInfo[]) => void): () => void {
       return adapter.onEvent(EVENTS.windowsChanged, (event) => {
         handler(normalizeWindowList(event.data));
+      });
+    },
+
+    onWindowRedocked(handler: (event: RedockEvent) => void): () => void {
+      return adapter.onEvent(EVENTS.windowRedocked, (event) => {
+        const parsed = normalizeRedockEvent(event.data);
+        if (parsed) {
+          handler(parsed);
+        }
       });
     },
 
