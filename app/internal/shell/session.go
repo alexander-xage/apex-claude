@@ -47,11 +47,15 @@ type ThreadObserver interface {
 type SessionManager struct {
 	emitter    Emitter
 	workspaces *WorkspaceRegistry
-	lookup     func(id string) (acp.AgentConfig, error)
-	agents     func() []acp.AgentConfig
-	health     func(ctx context.Context) []acp.HarnessHealth
-	branch     func(dir string) string
-	now        func() time.Time
+	lookup          func(id string) (acp.AgentConfig, error)
+	agents          func() []acp.AgentConfig
+	health          func(ctx context.Context) []acp.HarnessHealth
+	branch          func(dir string) string
+	now             func() time.Time
+	backoff         func(attempt int) time.Duration
+	after           func(d time.Duration) <-chan time.Time
+	maxCrashRetries int
+	crashWindow     time.Duration
 
 	regMu   sync.RWMutex
 	threads map[string]*thread
@@ -93,15 +97,19 @@ func (m *SessionManager) ThreadTitle(id string) (string, error) {
 // NewSessionManager makes an empty manager whose threads live in workspaces.
 func NewSessionManager(emitter Emitter, workspaces *WorkspaceRegistry) *SessionManager {
 	return &SessionManager{
-		emitter:    emitter,
-		workspaces: workspaces,
-		lookup:     acp.Lookup,
-		agents:     acp.Agents,
-		health:     func(ctx context.Context) []acp.HarnessHealth { return acp.CheckHealth(ctx) },
-		branch:     gitBranch,
-		now:        time.Now,
-		threads:    map[string]*thread{},
-		repoLocks:  map[string]*sync.Mutex{},
+		emitter:         emitter,
+		workspaces:      workspaces,
+		lookup:          acp.Lookup,
+		agents:          acp.Agents,
+		health:          func(ctx context.Context) []acp.HarnessHealth { return acp.CheckHealth(ctx) },
+		branch:          gitBranch,
+		now:             time.Now,
+		backoff:         defaultBackoffDuration,
+		after:           time.After,
+		maxCrashRetries: defaultMaxCrashRetries,
+		crashWindow:     defaultCrashWindow,
+		threads:         map[string]*thread{},
+		repoLocks:       map[string]*sync.Mutex{},
 	}
 }
 
@@ -154,8 +162,7 @@ func (m *SessionManager) AttachStore(s *StateStore) {
 			t.workerSlug = lt.Meta.WorkerSlug
 			t.role = lt.Meta.Role
 			t.seq = lt.Meta.LastSeq
-			t.ring.events = append([]SessionEvent(nil), lt.Events...)
-			t.ring.truncated = lt.Truncated
+			t.ring.load(lt.Events, lt.Truncated)
 			restored = append(restored, readyThread{t: t})
 		}
 	}
@@ -494,6 +501,8 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 	t.id, t.workspaceID, t.title = id, workspaceID, title
 	t.createdAt = m.now().UTC().Format(time.RFC3339)
 	t.lookup, t.branch, t.now = m.lookup, m.branch, m.now
+	t.backoff, t.after = m.backoff, m.after
+	t.maxCrashRetries, t.crashWindow = m.maxCrashRetries, m.crashWindow
 	t.onState = m.emitRoster
 	t.onPersist = func(transcriptChanged bool) {
 		m.regMu.RLock()

@@ -574,7 +574,7 @@ func (m *SessionManager) liveWorkerCountLocked(parentID string) int {
 	for _, t := range m.order {
 		t.mu.Lock()
 		isLiveChild := t.parentThreadID == parentID && !t.closed &&
-			t.state != StateStopped && t.state != StateError
+			(t.recovering || (t.state != StateStopped && t.state != StateError))
 		t.mu.Unlock()
 		if isLiveChild {
 			n++

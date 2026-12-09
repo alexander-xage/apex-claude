@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,11 @@ const (
 	maxA2AInbox = 64
 	// maxOutputBytes caps per-turn captured assistant output used by worker_status and completion reports.
 	maxOutputBytes = 8 << 10
+
+	// Crash recovery supervisor defaults.
+	defaultMaxCrashRetries = 3
+	defaultCrashWindow     = 60 * time.Second
+	defaultCrashBackoff    = 1 * time.Second
 )
 
 type queuedTurn struct {
@@ -57,7 +63,7 @@ type Emitter interface {
 }
 
 // ClientInfo is what ApexCode tells agents in initialize.
-var ClientInfo = acp.Implementation{Name: "apexcode", Title: "ApexCode", Version: "0.1.0-dev"}
+var ClientInfo = acp.Implementation{Name: "apexcode", Title: "ApexCode", Version: "0.4.0"}
 
 // handshakeTimeout bounds initialize plus session/new.
 var handshakeTimeout = 2 * time.Minute
@@ -76,10 +82,14 @@ type thread struct {
 	createdAt   string
 	emitter     Emitter
 	dir         string // default cwd
-	lookup      func(id string) (acp.AgentConfig, error)
-	branch      func(dir string) string
-	now         func() time.Time
-	onState     func()                                        // called after any update that emitted a state event; nil for none
+	lookup          func(id string) (acp.AgentConfig, error)
+	branch          func(dir string) string
+	now             func() time.Time
+	backoff         func(attempt int) time.Duration
+	after           func(d time.Duration) <-chan time.Time
+	maxCrashRetries int
+	crashWindow     time.Duration
+	onState         func()                                        // called after any update that emitted a state event; nil for none
 	onPersist   func(transcriptChanged bool)                  // called after any update that changed state or history; nil for none
 	mcpServer   func(threadID string) (*acp.McpServer, error) // issues per-thread HTTP MCP server descriptor; nil for none
 	revokeMCP   func(threadID string)                         // revokes thread's MCP bearer token; nil for none
@@ -118,6 +128,30 @@ type thread struct {
 	turnOutput   string
 	lastOutput   string
 	sentToParent bool // worker called send_message to parentThreadID during the active turn
+
+	// Crash recovery supervisor state (guarded by mu).
+	hadLiveSession bool
+	recovering     bool
+	crashCount     int
+	recoveryTimes  []time.Time
+	recoverCancel  context.CancelFunc
+	recoverDones   []chan struct{}
+}
+
+type recoveryPlan struct {
+	gen     uint64
+	attempt int
+	delay   time.Duration
+	ctx     context.Context
+	done    chan struct{}
+}
+
+func defaultBackoffDuration(attempt int) time.Duration {
+	if attempt <= 1 {
+		return defaultCrashBackoff
+	}
+	shift := min(attempt-1, 6)
+	return defaultCrashBackoff << shift
 }
 
 type pendingPermission struct {
@@ -128,13 +162,17 @@ type pendingPermission struct {
 // newThread makes a stopped, standalone thread whose sessions default to dir.
 func newThread(emitter Emitter, dir string) *thread {
 	return &thread{
-		emitter: emitter,
-		dir:     dir,
-		lookup:  acp.Lookup,
-		branch:  gitBranch,
-		now:     time.Now,
-		ring:    newEventRing(ringCap),
-		state:   StateStopped,
+		emitter:         emitter,
+		dir:             dir,
+		lookup:          acp.Lookup,
+		branch:          gitBranch,
+		now:             time.Now,
+		backoff:         defaultBackoffDuration,
+		after:           time.After,
+		maxCrashRetries: defaultMaxCrashRetries,
+		crashWindow:     defaultCrashWindow,
+		ring:            newEventRing(ringCap),
+		state:           StateStopped,
 	}
 }
 
@@ -174,7 +212,7 @@ func (t *thread) update(fn func() []SessionEvent) {
 func (t *thread) stateEventLocked() SessionEvent {
 	return SessionEvent{
 		Kind: EvState, State: t.state, Harness: t.harness, Model: t.model, Branch: t.branchName, Cwd: t.cwd,
-		PermissionMode: t.mode, Error: t.errMsg,
+		PermissionMode: t.mode, Error: t.errMsg, Recovering: t.recovering, CrashCount: t.crashCount,
 	}
 }
 
@@ -188,9 +226,9 @@ func (t *thread) Snapshot() SessionSnapshot {
 	}
 	return SessionSnapshot{
 		ThreadID: t.id, WorkspaceID: t.workspaceID, Title: t.title, SessionID: t.sessionID, State: t.state, Harness: t.harness, Model: t.model, Branch: t.branchName, Cwd: t.cwd,
-		PermissionMode: t.mode, Error: t.errMsg, ParentThreadID: t.parentThreadID, WorkerID: t.workerID,
-		WorkerRepoPath: t.workerRepoPath, Role: t.role, LastSeq: t.seq, Truncated: t.ring.truncated,
-		PendingPermissions: perms, Events: t.ring.snapshot(),
+		PermissionMode: t.mode, Error: t.errMsg, Recovering: t.recovering, CrashCount: t.crashCount,
+		ParentThreadID: t.parentThreadID, WorkerID: t.workerID, WorkerRepoPath: t.workerRepoPath, Role: t.role,
+		LastSeq: t.seq, Truncated: t.ring.truncated, PendingPermissions: perms, Events: t.ring.snapshot(),
 	}
 }
 
@@ -201,6 +239,7 @@ func (t *thread) info() ThreadInfo {
 	return ThreadInfo{
 		ThreadID: t.id, Title: t.title, WorkspaceID: t.workspaceID, Harness: t.harness, Cwd: t.cwd,
 		Branch: t.branchName, State: t.state, SessionID: t.sessionID, Model: t.model, Error: t.errMsg,
+		Recovering: t.recovering, CrashCount: t.crashCount,
 		CreatedAt: t.createdAt, ParentThreadID: t.parentThreadID, WorkerID: t.workerID,
 		WorkerRepoPath: t.workerRepoPath, Role: t.role,
 	}
@@ -213,7 +252,7 @@ func (t *thread) setTitle(title string) {
 	t.mu.Unlock()
 }
 
-// startPlan is a start or resume that begin/beginResume has committed to and finish carries out.
+// startPlan is a start or resume that begin/beginResume/beginAutoResume has committed to and finish carries out.
 type startPlan struct {
 	cfg            acp.AgentConfig
 	cwd            string
@@ -222,12 +261,15 @@ type startPlan struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	resume         bool
+	autoRecover    bool
+	attempt        int
 	priorSessionID string
 	hadHistory     bool
 }
 
-// Start launches the harness and completes initialize and session/new. It is allowed from stopped or error, empties
-// the history, and blocks until the session is idle or has failed. Stop aborts it.
+// Start launches the harness and completes initialize and session/new. It is allowed from stopped or error (or while
+// auto-recovery is active, which it supersedes), empties the history, and blocks until the session is idle or has
+// failed. Stop aborts it.
 func (t *thread) Start(req StartSessionRequest) (SessionSnapshot, error) {
 	p, err := t.begin(req)
 	if err != nil {
@@ -236,9 +278,10 @@ func (t *thread) Start(req StartSessionRequest) (SessionSnapshot, error) {
 	return t.finish(p)
 }
 
-// Resume launches the harness from stopped or error while preserving the compacted event history. When the thread has
-// a prior sessionId and the agent advertises loadSession, it calls session/load; otherwise it falls back cleanly to
-// session/new with an explanatory system notice.
+// Resume launches the harness from stopped or error (or supersedes an in-flight auto-recovery) while preserving the
+// compacted event history and any queued A2A inbox turns. When the thread has a prior sessionId and the agent
+// advertises loadSession, it calls session/load; otherwise it falls back cleanly to session/new with an explanatory
+// system notice.
 func (t *thread) Resume() (SessionSnapshot, error) {
 	p, err := t.beginResume()
 	if err != nil {
@@ -265,33 +308,53 @@ func (t *thread) begin(req StartSessionRequest) (*startPlan, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	p := &startPlan{cfg: cfg, cwd: cwd, harness: harness, ctx: ctx, cancel: cancel}
+	var (
+		oldClient        *acp.Client
+		oldCancelStart   context.CancelFunc
+		oldCancelRecover context.CancelFunc
+	)
 	t.update(func() []SessionEvent {
 		switch {
 		case t.closed:
 			err = ErrThreadClosed
 			return nil
-		case t.state != StateStopped && t.state != StateError:
+		case t.state != StateStopped && t.state != StateError && !(t.state == StateStarting && t.recovering):
 			err = ErrSessionActive
 			return nil
 		}
 		hadHistory := len(t.ring.events) > 0 || t.ring.truncated
+		oldClient, oldCancelStart, oldCancelRecover = t.client, t.startCancel, t.recoverCancel
+		t.client, t.recoverCancel = nil, nil
+		t.hadLiveSession = false
+		t.recovering, t.crashCount, t.recoveryTimes = false, 0, nil
 		t.gen++
 		p.gen = t.gen
+		dropEvs := t.dropInboxLocked("session restarted fresh")
 		t.ring.reset()
-		t.inbox = nil
 		t.suppressReplay = false
 		t.turnOutput, t.lastOutput, t.sentToParent = "", "", false
 		t.state, t.harness, t.cwd, t.branchName = StateStarting, harness, cwd, branch
 		t.sessionID, t.lastSessionID, t.model, t.mode, t.errMsg = "", "", "", "", ""
 		t.startCancel = cancel
+		var evs []SessionEvent
 		if hadHistory {
-			return []SessionEvent{{Kind: EvClear}, t.stateEventLocked()}
+			evs = append(evs, SessionEvent{Kind: EvClear})
 		}
-		return []SessionEvent{t.stateEventLocked()}
+		evs = append(evs, dropEvs...)
+		return append(evs, t.stateEventLocked())
 	})
 	if err != nil {
 		cancel()
 		return nil, err
+	}
+	if oldCancelRecover != nil {
+		oldCancelRecover()
+	}
+	if oldCancelStart != nil {
+		oldCancelStart()
+	}
+	if oldClient != nil {
+		oldClient.Close()
 	}
 	if t.revokeMCP != nil {
 		t.revokeMCP(t.id)
@@ -299,8 +362,8 @@ func (t *thread) begin(req StartSessionRequest) (*startPlan, error) {
 	return p, nil
 }
 
-// beginResume resolves the thread's existing harness and cwd and moves it to starting while preserving eventRing and
-// lastSessionID. finish must follow.
+// beginResume resolves the thread's existing harness and cwd and moves it to starting while preserving eventRing,
+// lastSessionID, and any queued A2A inbox turns. finish must follow.
 func (t *thread) beginResume() (*startPlan, error) {
 	t.mu.Lock()
 	rawHarness, rawCwd := t.harness, t.cwd
@@ -322,20 +385,27 @@ func (t *thread) beginResume() (*startPlan, error) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	p := &startPlan{cfg: cfg, cwd: cwd, harness: harness, ctx: ctx, cancel: cancel, resume: true}
+	var (
+		oldClient        *acp.Client
+		oldCancelStart   context.CancelFunc
+		oldCancelRecover context.CancelFunc
+	)
 	t.update(func() []SessionEvent {
 		switch {
 		case t.closed:
 			err = ErrThreadClosed
 			return nil
-		case t.state != StateStopped && t.state != StateError:
+		case t.state != StateStopped && t.state != StateError && !(t.state == StateStarting && t.recovering):
 			err = ErrSessionActive
 			return nil
 		}
+		oldClient, oldCancelStart, oldCancelRecover = t.client, t.startCancel, t.recoverCancel
+		t.client, t.recoverCancel = nil, nil
+		t.recovering, t.crashCount, t.recoveryTimes = false, 0, nil
 		p.priorSessionID = t.lastSessionID
 		p.hadHistory = len(t.ring.events) > 0 || t.ring.truncated
 		t.gen++
 		p.gen = t.gen
-		t.inbox = nil
 		t.suppressReplay = p.hadHistory
 		t.turnOutput, t.sentToParent = "", false
 		t.state, t.harness, t.cwd, t.branchName = StateStarting, harness, cwd, branch
@@ -347,13 +417,85 @@ func (t *thread) beginResume() (*startPlan, error) {
 		cancel()
 		return nil, err
 	}
+	if oldCancelRecover != nil {
+		oldCancelRecover()
+	}
+	if oldCancelStart != nil {
+		oldCancelStart()
+	}
+	if oldClient != nil {
+		oldClient.Close()
+	}
 	if t.revokeMCP != nil {
 		t.revokeMCP(t.id)
 	}
 	return p, nil
 }
 
-// finish runs the start or resume that begin/beginResume committed to.
+// beginAutoResume transitions a recovering thread from backoff wait into its active recovery handshake, preserving
+// eventRing, lastSessionID, recovering=true, crashCount=attempt, and queued A2A turns.
+func (t *thread) beginAutoResume(expectedGen uint64, attempt int) (*startPlan, error) {
+	t.mu.Lock()
+	if t.closed || t.gen != expectedGen || !t.recovering {
+		t.mu.Unlock()
+		return nil, ErrStartAborted
+	}
+	rawHarness, rawCwd := t.harness, t.cwd
+	t.mu.Unlock()
+
+	cfg, err := t.lookup(rawHarness)
+	if err != nil {
+		return nil, t.failStart(&startPlan{gen: expectedGen, autoRecover: true, attempt: attempt}, nil, err)
+	}
+	cwd, err := t.resolveCwd(rawCwd)
+	if err != nil {
+		return nil, t.failStart(&startPlan{gen: expectedGen, autoRecover: true, attempt: attempt}, nil, err)
+	}
+	branch := t.branch(cwd)
+	harness := cfg.ID
+	if harness == "" {
+		harness = rawHarness
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
+	p := &startPlan{
+		cfg: cfg, cwd: cwd, harness: harness, ctx: ctx, cancel: cancel,
+		resume: true, autoRecover: true, attempt: attempt,
+	}
+	var aborted bool
+	t.update(func() []SessionEvent {
+		if t.closed || t.gen != expectedGen || !t.recovering {
+			aborted = true
+			return nil
+		}
+		p.priorSessionID = t.lastSessionID
+		p.hadHistory = len(t.ring.events) > 0 || t.ring.truncated
+		t.gen++
+		p.gen = t.gen
+		t.recoverCancel = nil
+		t.recovering = true
+		t.crashCount = attempt
+		t.suppressReplay = p.hadHistory
+		t.turnOutput, t.sentToParent = "", false
+		t.state, t.harness, t.cwd, t.branchName = StateStarting, harness, cwd, branch
+		t.sessionID, t.model, t.mode, t.errMsg = "", "", "", ""
+		t.startCancel = cancel
+		return []SessionEvent{
+			{Kind: EvSystem, Message: fmt.Sprintf("recovering session (attempt %d/%d)", attempt, t.maxRetriesLocked())},
+			t.stateEventLocked(),
+		}
+	})
+	if aborted {
+		cancel()
+		return nil, ErrStartAborted
+	}
+	if t.revokeMCP != nil {
+		t.revokeMCP(t.id)
+	}
+	return p, nil
+}
+
+// finish runs the start or resume that begin/beginResume/beginAutoResume committed to.
 func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 	defer p.cancel()
 	gen, cwd, harness, ctx := p.gen, p.cwd, p.harness, p.ctx
@@ -367,7 +509,7 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 
 	client, err := acp.Start(p.cfg, cwd, &sessionHandler{t: t, gen: gen})
 	if err != nil {
-		return SessionSnapshot{}, t.failStart(gen, nil, err)
+		return SessionSnapshot{}, t.failStart(p, nil, err)
 	}
 	t.mu.Lock()
 	attached := t.gen == gen
@@ -379,11 +521,10 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		client.Close()
 		return SessionSnapshot{}, ErrStartAborted
 	}
-	go t.watch(gen, client)
 
 	init, err := client.Initialize(ctx, ClientInfo)
 	if err != nil {
-		return SessionSnapshot{}, t.failStart(gen, client, err)
+		return SessionSnapshot{}, t.failStart(p, client, err)
 	}
 
 	var mcpServers []acp.McpServer
@@ -392,7 +533,7 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		if init.SupportsHTTPMCP() {
 			srv, tokErr := t.mcpServer(t.id)
 			if tokErr != nil {
-				return SessionSnapshot{}, t.failStart(gen, client, tokErr)
+				return SessionSnapshot{}, t.failStart(p, client, tokErr)
 			}
 			if srv != nil {
 				mcpServers = []acp.McpServer{*srv}
@@ -421,9 +562,13 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 			loaded, loadErr := client.LoadSession(ctx, p.priorSessionID, cwd, mcpServers...)
 			if loadErr == nil {
 				sessID, sessModes, sessModels = loaded.SessionID, loaded.Modes, loaded.Models
-				startMsg = fmt.Sprintf("session resumed: %s in %s", agent, cwd)
+				if p.autoRecover {
+					startMsg = fmt.Sprintf("session recovered via session/load: %s in %s", agent, cwd)
+				} else {
+					startMsg = fmt.Sprintf("session resumed: %s in %s", agent, cwd)
+				}
 			} else if isFatalHandshakeError(ctx, loadErr) {
-				return SessionSnapshot{}, t.failStart(gen, client, loadErr)
+				return SessionSnapshot{}, t.failStart(p, client, loadErr)
 			} else {
 				// Partial replay may have updated t.mode before session/load failed; scrub it before falling back.
 				t.mu.Lock()
@@ -433,7 +578,7 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 				t.mu.Unlock()
 				sess, newErr := client.NewSession(ctx, cwd, mcpServers...)
 				if newErr != nil {
-					return SessionSnapshot{}, t.failStart(gen, client, newErr)
+					return SessionSnapshot{}, t.failStart(p, client, newErr)
 				}
 				sessID, sessModes, sessModels = sess.SessionID, sess.Modes, sess.Models
 				startMsg = fmt.Sprintf("prior session %s could not be loaded (%v); started new session in %s with scrollback preserved",
@@ -442,7 +587,7 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		} else {
 			sess, newErr := client.NewSession(ctx, cwd, mcpServers...)
 			if newErr != nil {
-				return SessionSnapshot{}, t.failStart(gen, client, newErr)
+				return SessionSnapshot{}, t.failStart(p, client, newErr)
 			}
 			sessID, sessModes, sessModels = sess.SessionID, sess.Modes, sess.Models
 			if p.priorSessionID == "" {
@@ -454,7 +599,7 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 	} else {
 		sess, newErr := client.NewSession(ctx, cwd, mcpServers...)
 		if newErr != nil {
-			return SessionSnapshot{}, t.failStart(gen, client, newErr)
+			return SessionSnapshot{}, t.failStart(p, client, newErr)
 		}
 		sessID, sessModes, sessModels = sess.SessionID, sess.Modes, sess.Models
 		startMsg = fmt.Sprintf("session started: %s in %s", agent, cwd)
@@ -469,6 +614,10 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		}
 		t.suppressReplay = false
 		t.startCancel = nil
+		t.hadLiveSession = true
+		t.recovering = false
+		t.crashCount = 0
+		t.recoverCancel = nil
 		t.sessionID = sessID
 		t.lastSessionID = sessID
 		sid = sessID
@@ -499,27 +648,35 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		if t.revokeMCP != nil {
 			t.revokeMCP(t.id)
 		}
+		client.Close()
 		return SessionSnapshot{}, err
 	}
+	go t.watch(gen, client)
 	if firstTurn != nil {
 		go t.runTurn(gen, client, sid, *firstTurn)
 	}
 	return t.Snapshot(), nil
 }
 
-func isFatalHandshakeError(ctx context.Context, err error) bool {
-	if ctx.Err() != nil || errors.Is(err, acp.ErrClosed) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return true
-	}
+func isAuthRequiredError(err error) bool {
 	var rpcErr *acp.Error
 	return errors.As(err, &rpcErr) && rpcErr.Code == acp.CodeAuthRequired
 }
 
-// failStart reports a start failure, then ends the client. If the start was already abandoned, by Stop or by the
-// exit watcher (which has reported the crash), it only returns the reason.
-func (t *thread) failStart(gen uint64, client *acp.Client, cause error) error {
+func isFatalHandshakeError(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, acp.ErrClosed) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	return isAuthRequiredError(err)
+}
+
+// failStart reports a start or auto-recovery handshake failure, then ends the client. If the start was already
+// abandoned by Stop or by superseding Start/Resume, it only returns the reason.
+func (t *thread) failStart(p *startPlan, client *acp.Client, cause error) error {
+	gen := p.gen
 	err := cause
 	revoked := false
+	var recPlan *recoveryPlan
 	t.update(func() []SessionEvent {
 		if t.gen != gen {
 			if t.state == StateStopped {
@@ -530,10 +687,32 @@ func (t *thread) failStart(gen uint64, client *acp.Client, cause error) error {
 		t.gen++
 		t.client, t.startCancel = nil, nil
 		t.suppressReplay = false
-		t.inbox = nil
 		revoked = true
 		t.state, t.errMsg = StateError, cause.Error()
-		return []SessionEvent{{Kind: EvError, Message: "start failed: " + cause.Error()}, t.stateEventLocked()}
+
+		if p.autoRecover {
+			if isAuthRequiredError(cause) {
+				t.recovering = false
+				t.crashCount = p.attempt
+				t.hadLiveSession = false
+				t.recoverCancel = nil
+				evs := []SessionEvent{
+					{Kind: EvError, Message: "recovery failed: " + cause.Error()},
+					{Kind: EvSystem, Message: "auto-recovery aborted: harness requires authentication"},
+				}
+				evs = append(evs, t.dropInboxLocked("session recovery aborted (authentication required)")...)
+				return append(evs, t.stateEventLocked())
+			}
+			evs := []SessionEvent{{Kind: EvError, Message: fmt.Sprintf("recovery attempt %d/%d failed: %v",
+				p.attempt, t.maxRetriesLocked(), cause)}}
+			evs, recPlan = t.scheduleAutoRecoveryLocked(fmt.Sprintf("recovery attempt %d failed", p.attempt), evs)
+			return append(evs, t.stateEventLocked())
+		}
+
+		t.recovering, t.crashCount = false, 0
+		evs := []SessionEvent{{Kind: EvError, Message: "start failed: " + cause.Error()}}
+		evs = append(evs, t.dropInboxLocked("session start failed")...)
+		return append(evs, t.stateEventLocked())
 	})
 	if revoked && t.revokeMCP != nil {
 		t.revokeMCP(t.id)
@@ -541,55 +720,226 @@ func (t *thread) failStart(gen uint64, client *acp.Client, cause error) error {
 	if client != nil {
 		client.Close()
 	}
+	if recPlan != nil {
+		go t.runRecovery(recPlan)
+	}
 	return err
 }
 
-// watch turns an unexpected agent exit into the error state.
+func (t *thread) maxRetriesLocked() int {
+	if t.maxCrashRetries < 0 {
+		return 0
+	}
+	return t.maxCrashRetries
+}
+
+func (t *thread) backoffDurationLocked(attempt int) time.Duration {
+	if t.backoff != nil {
+		return t.backoff(attempt)
+	}
+	return defaultBackoffDuration(attempt)
+}
+
+func (t *thread) afterTimer(d time.Duration) <-chan time.Time {
+	if t.after != nil {
+		return t.after(d)
+	}
+	return time.After(d)
+}
+
+func (t *thread) dropInboxLocked(reason string) []SessionEvent {
+	n := len(t.inbox)
+	if n == 0 {
+		return nil
+	}
+	t.inbox = nil
+	return []SessionEvent{{
+		Kind:    EvSystem,
+		Message: fmt.Sprintf("dropped %d queued A2A message(s): %s", n, reason),
+	}}
+}
+
+// scheduleAutoRecoveryLocked evaluates the rolling crash window and either schedules the next exponential-backoff
+// recovery attempt (preserving scrollback and queued A2A messages) or marks auto-recovery exhausted.
+func (t *thread) scheduleAutoRecoveryLocked(prefix string, evs []SessionEvent) ([]SessionEvent, *recoveryPlan) {
+	maxRetries := t.maxRetriesLocked()
+	if t.closed || maxRetries == 0 {
+		t.recovering = false
+		t.crashCount = 0
+		t.hadLiveSession = false
+		evs = append(evs, t.dropInboxLocked("session exited")...)
+		return evs, nil
+	}
+
+	now := t.now()
+	window := t.crashWindow
+	if window <= 0 {
+		window = defaultCrashWindow
+	}
+	cutoff := now.Add(-window)
+	kept := t.recoveryTimes[:0]
+	for _, ts := range t.recoveryTimes {
+		if !ts.Before(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	t.recoveryTimes = kept
+
+	if len(t.recoveryTimes) >= maxRetries {
+		t.recovering = false
+		t.crashCount = maxRetries
+		t.hadLiveSession = false
+		t.recoverCancel = nil
+		evs = append(evs, t.dropInboxLocked("auto-recovery exhausted")...)
+		evs = append(evs, SessionEvent{
+			Kind:    EvSystem,
+			Message: fmt.Sprintf("auto-recovery exhausted after %d attempts; use Resume or Restart", maxRetries),
+		})
+		return evs, nil
+	}
+
+	t.recoveryTimes = append(t.recoveryTimes, now)
+	attempt := len(t.recoveryTimes)
+	delay := t.backoffDurationLocked(attempt)
+
+	if t.recoverCancel != nil {
+		t.recoverCancel()
+	}
+	recCtx, recCancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	t.recoverCancel = recCancel
+
+	keptDones := t.recoverDones[:0]
+	for _, ch := range t.recoverDones {
+		select {
+		case <-ch:
+		default:
+			keptDones = append(keptDones, ch)
+		}
+	}
+	t.recoverDones = append(keptDones, done)
+
+	t.recovering = true
+	t.crashCount = attempt
+	if n := len(t.inbox); n > 0 {
+		evs = append(evs, SessionEvent{
+			Kind:    EvSystem,
+			Message: fmt.Sprintf("preserving %d queued A2A message(s) across recovery", n),
+		})
+	}
+	evs = append(evs, SessionEvent{
+		Kind:    EvSystem,
+		Message: fmt.Sprintf("%s; auto-recovery attempt %d/%d in %s", prefix, attempt, maxRetries, delay),
+	})
+	return evs, &recoveryPlan{
+		gen:     t.gen,
+		attempt: attempt,
+		delay:   delay,
+		ctx:     recCtx,
+		done:    done,
+	}
+}
+
+func (t *thread) runRecovery(rp *recoveryPlan) {
+	defer close(rp.done)
+	select {
+	case <-rp.ctx.Done():
+		return
+	case <-t.afterTimer(rp.delay):
+	}
+	if rp.ctx.Err() != nil {
+		return
+	}
+	p, err := t.beginAutoResume(rp.gen, rp.attempt)
+	if err != nil || p == nil {
+		return
+	}
+	_, _ = t.finish(p)
+}
+
+func (t *thread) onUnexpectedExitLocked(c *acp.Client, fallbackErr string, resolved *[]*pendingPermission) ([]SessionEvent, *recoveryPlan) {
+	t.gen++
+	t.client, t.startCancel = nil, nil
+	t.suppressReplay = false
+	evs := t.dropPendingLocked(resolved)
+
+	errMsg := fallbackErr
+	select {
+	case <-c.Done():
+		errMsg = "agent exited (" + c.ExitReason() + ")"
+	default:
+	}
+	t.state, t.errMsg = StateError, errMsg
+	t.sessionID, t.model, t.mode, t.cancelling = "", "", "", false
+	evs = append(evs, SessionEvent{Kind: EvError, Message: t.errMsg})
+
+	if !t.closed && (t.hadLiveSession || t.recovering) {
+		var recPlan *recoveryPlan
+		evs, recPlan = t.scheduleAutoRecoveryLocked("agent exited unexpectedly", evs)
+		return append(evs, t.stateEventLocked()), recPlan
+	}
+	t.recovering, t.crashCount = false, 0
+	evs = append(evs, t.dropInboxLocked("session exited")...)
+	return append(evs, t.stateEventLocked()), nil
+}
+
+// watch turns an unexpected agent exit into the error state and triggers bounded auto-recovery when eligible.
 func (t *thread) watch(gen uint64, c *acp.Client) {
 	<-c.Done()
 	if c.Closing() {
 		return
 	}
-	reason := c.ExitReason()
-	var resolved []*pendingPermission
-	revoked := false
+	var (
+		resolved []*pendingPermission
+		revoked  bool
+		recPlan  *recoveryPlan
+	)
 	t.update(func() []SessionEvent {
 		if t.gen != gen {
 			return nil
 		}
-		t.gen++
-		t.client, t.startCancel = nil, nil
-		t.suppressReplay = false
-		t.inbox = nil
 		revoked = true
-		evs := t.dropPendingLocked(&resolved)
-		t.state, t.errMsg = StateError, "agent exited ("+reason+")"
-		t.sessionID, t.model, t.mode, t.cancelling = "", "", "", false
-		return append(evs, SessionEvent{Kind: EvError, Message: t.errMsg}, t.stateEventLocked())
+		var evs []SessionEvent
+		evs, recPlan = t.onUnexpectedExitLocked(c, "agent exited ("+c.ExitReason()+")", &resolved)
+		return evs
 	})
 	if revoked && t.revokeMCP != nil {
 		t.revokeMCP(t.id)
 	}
 	replyCancelled(resolved)
+	if recPlan != nil {
+		go t.runRecovery(recPlan)
+	}
 }
 
-// Stop ends the session: it aborts a start, answers pending permissions as cancelled and ends the agent process.
-// The history stays until the next Start or ClearEvents. Stopping a stopped session does nothing.
+// Stop ends the session: it aborts any start or recovery backoff, answers pending permissions as cancelled and ends
+// the agent process. The history stays until the next Start or ClearEvents. Stopping a stopped session does nothing.
 func (t *thread) Stop() { t.stop(false) }
 
 // close stops the thread for good: it never starts again.
 func (t *thread) close() { t.stop(true) }
 
 func (t *thread) stop(closing bool) {
-	var client *acp.Client
-	var cancelStart context.CancelFunc
-	var resolved []*pendingPermission
+	var (
+		client        *acp.Client
+		cancelStart   context.CancelFunc
+		cancelRecover context.CancelFunc
+		waitDones     []chan struct{}
+		resolved      []*pendingPermission
+	)
 	t.update(func() []SessionEvent {
 		if closing {
 			t.closed = true
 		}
-		t.inbox = nil
+		cancelRecover = t.recoverCancel
+		t.recoverCancel = nil
+		waitDones = slices.Clone(t.recoverDones)
+		t.recoverDones = nil
+		t.hadLiveSession = false
+		t.recovering, t.crashCount, t.recoveryTimes = false, 0, nil
+
 		if t.state == StateStopped {
+			t.inbox = nil
 			return nil
 		}
 		t.gen++
@@ -597,10 +947,14 @@ func (t *thread) stop(closing bool) {
 		t.client, t.startCancel = nil, nil
 		t.suppressReplay = false
 		evs := t.dropPendingLocked(&resolved)
+		evs = append(evs, t.dropInboxLocked("session stopped")...)
 		t.state = StateStopped
 		t.sessionID, t.model, t.mode, t.errMsg, t.cancelling = "", "", "", "", false
 		return append(evs, SessionEvent{Kind: EvSystem, Message: "session stopped"}, t.stateEventLocked())
 	})
+	if cancelRecover != nil {
+		cancelRecover()
+	}
 	if t.revokeMCP != nil {
 		t.revokeMCP(t.id)
 	}
@@ -610,6 +964,9 @@ func (t *thread) stop(closing bool) {
 	replyCancelled(resolved)
 	if client != nil {
 		client.Close()
+	}
+	for _, done := range waitDones {
+		<-done
 	}
 }
 
@@ -687,6 +1044,21 @@ func (t *thread) deliverIncoming(ev SessionEvent, qt queuedTurn) (string, int, e
 			ev.Kind = EvA2AMessage
 			ev.A2ADirection = A2AIncoming
 			return []SessionEvent{ev}
+		case StateError:
+			if !t.recovering {
+				err = fmt.Errorf("%w (thread %s is %s)", ErrNoSession, t.id, t.state)
+				return nil
+			}
+			if len(t.inbox) >= maxA2AInbox {
+				err = fmt.Errorf("%w (limit %d)", ErrA2AInboxFull, maxA2AInbox)
+				return nil
+			}
+			t.inbox = append(t.inbox, qt)
+			depth = len(t.inbox)
+			delivery = "queued"
+			ev.Kind = EvA2AMessage
+			ev.A2ADirection = A2AIncoming
+			return []SessionEvent{ev}
 		default:
 			err = fmt.Errorf("%w (thread %s is %s)", ErrNoSession, t.id, t.state)
 			return nil
@@ -735,12 +1107,12 @@ func (t *thread) runTurn(gen uint64, client *acp.Client, sid string, current que
 			report   bool
 			outcome  turnOutcome
 			nextTurn *queuedTurn
+			recPlan  *recoveryPlan
 		)
 		t.update(func() []SessionEvent {
 			if t.gen != gen {
 				return nil
 			}
-			evs := t.dropPendingLocked(&resolved)
 			t.cancelling = false
 			outText := t.turnOutput
 			if outText != "" {
@@ -755,14 +1127,14 @@ func (t *thread) runTurn(gen uint64, client *acp.Client, sid string, current que
 				output:       outText,
 			}
 			report = !t.closed && t.state != StateStopped
+			if dead {
+				abandon = true
+				var evs []SessionEvent
+				evs, recPlan = t.onUnexpectedExitLocked(client, err.Error(), &resolved)
+				return evs
+			}
+			evs := t.dropPendingLocked(&resolved)
 			switch {
-			case dead:
-				t.gen++
-				t.client, abandon = nil, true
-				t.inbox = nil
-				t.state, t.errMsg = StateError, err.Error()
-				t.sessionID, t.model, t.mode = "", "", ""
-				evs = append(evs, SessionEvent{Kind: EvError, Message: err.Error()})
 			case err != nil:
 				evs = append(evs, SessionEvent{Kind: EvError, Message: err.Error()})
 				if len(t.inbox) > 0 {
@@ -794,6 +1166,9 @@ func (t *thread) runTurn(gen uint64, client *acp.Client, sid string, current que
 				t.revokeMCP(t.id)
 			}
 			client.Close()
+		}
+		if recPlan != nil {
+			go t.runRecovery(recPlan)
 		}
 		if report && t.onTurnDone != nil {
 			t.onTurnDone(t, outcome)
@@ -953,7 +1328,12 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 				t.turnOutput = appendTail(t.turnOutput, text, maxOutputBytes)
 				t.lastOutput = t.turnOutput
 			}
-			return []SessionEvent{{Kind: kind, Text: text}}
+			parts := splitUTF8Chunks(text, maxCoalescedChunkBytes)
+			evs := make([]SessionEvent, 0, len(parts))
+			for _, part := range parts {
+				evs = append(evs, SessionEvent{Kind: kind, Text: part})
+			}
+			return evs
 		case acp.UpdateToolCall, acp.UpdateToolCallUpdate:
 			ev := toolEvent(u.ToolCall)
 			ev.Kind = EvToolCall

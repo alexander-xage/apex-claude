@@ -52,6 +52,7 @@ const (
 	PromptNoop            = "noop"             // emits no output and ends turn immediately
 	PrefixMCPCall         = "mcp-call:"        // mcp-call:{"name":"...","arguments":{...}} over real HTTP MCP
 	PrefixWaitFile        = "wait-file:"       // wait-file:<path>:<reply> waits for <path> to exist, then chunks <reply>
+	PrefixSoak            = "soak:"            // soak:<chunks>:<bytes>:<tag> streams high-rate chunks + tool updates
 )
 
 // SessionID is the id the fake agent hands out.
@@ -420,6 +421,54 @@ func (a *agent) prompt(id json.RawMessage, reqSessionID, text string, cancel cha
 				case <-ticker.C:
 				}
 			}
+		case strings.HasPrefix(text, PrefixSoak):
+			// Format: soak:<chunks>:<bytes>:<tag>
+			rest := strings.TrimPrefix(text, PrefixSoak)
+			parts := strings.SplitN(rest, ":", 3)
+			chunks := 16
+			chunkBytes := 4096
+			tag := "soak"
+			if len(parts) >= 1 {
+				if n, err := strconv.Atoi(parts[0]); err == nil && n > 0 {
+					chunks = n
+				}
+			}
+			if len(parts) >= 2 {
+				if sz, err := strconv.Atoi(parts[1]); err == nil && sz > 0 {
+					chunkBytes = sz
+				}
+			}
+			if len(parts) == 3 && parts[2] != "" {
+				tag = parts[2]
+			}
+			a.thought("soak-thought:" + tag)
+			tcID := "tc-" + tag
+			a.update(map[string]any{
+				"sessionUpdate": "tool_call",
+				"toolCallId":    tcID,
+				"title":         "Soak tool " + tag,
+				"kind":          "edit",
+				"status":        "in_progress",
+			})
+			payload := strings.Repeat("s", chunkBytes)
+			for i := 0; i < chunks; i++ {
+				select {
+				case <-cancel:
+					end("cancelled")
+					return
+				default:
+				}
+				a.chunk(payload)
+			}
+			a.update(map[string]any{
+				"sessionUpdate": "tool_call_update",
+				"toolCallId":    tcID,
+				"status":        "completed",
+				"content": []any{
+					map[string]any{"type": "diff", "path": "/soak/" + tag + ".go", "oldText": "old\n", "newText": "new\n"},
+				},
+			})
+			end("end_turn")
 		default:
 			a.chunk("echo: " + text)
 			end("end_turn")
