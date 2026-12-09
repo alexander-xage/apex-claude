@@ -323,7 +323,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 6px 10px;
+    padding: 0 10px;
+    height: var(--topbar-min-height, 38px);
     min-height: var(--topbar-min-height, 38px);
     min-width: 280px;
     background: var(--bg-elevated);
