@@ -26,7 +26,29 @@ var (
 	ErrCancelReserved    = errors.New("the cancelled outcome is reserved for CancelTurn")
 	ErrStartAborted      = errors.New("session stopped while starting")
 	ErrThreadClosed      = errors.New("thread closed")
+	ErrA2AInboxFull      = errors.New("recipient A2A inbox is full")
 )
+
+const (
+	// maxA2AInbox bounds per-thread queued A2A messages waiting for an active turn or handshake to finish.
+	maxA2AInbox = 64
+	// maxOutputBytes caps per-turn captured assistant output used by worker_status and completion reports.
+	maxOutputBytes = 8 << 10
+)
+
+type queuedTurn struct {
+	prompt     string
+	autoReport bool // true only for the initial brief turn dispatched by delegate_worker
+}
+
+type turnOutcome struct {
+	autoReport   bool
+	sentToParent bool
+	stopReason   acp.StopReason
+	turnErr      error
+	dead         bool
+	output       string
+}
 
 // Emitter delivers an event to the frontend. It must not block for long and must not call back into the manager.
 // Host satisfies it.
@@ -57,29 +79,42 @@ type thread struct {
 	lookup      func(id string) (acp.AgentConfig, error)
 	branch      func(dir string) string
 	now         func() time.Time
-	onState     func() // called after any update that emitted a state event; nil for none
+	onState     func()                                        // called after any update that emitted a state event; nil for none
+	mcpServer   func(threadID string) (*acp.McpServer, error) // issues per-thread HTTP MCP server descriptor; nil for none
+	revokeMCP   func(threadID string)                         // revokes thread's MCP bearer token; nil for none
+	onTurnDone  func(t *thread, outcome turnOutcome)          // called after an active turn completes; nil for none
 
 	emitMu sync.Mutex
 	mu     sync.Mutex
 
-	title       string
-	closed      bool // CloseThread or shutdown ran; the thread never starts again
-	seq         int64
-	ring        *eventRing
-	gen         uint64
-	state       RunState
-	harness     string
-	cwd         string
-	branchName  string
-	sessionID   string
-	model       string
-	mode        string
-	errMsg      string
-	client      *acp.Client
-	startCancel context.CancelFunc
-	pending     []*pendingPermission // FIFO
-	permSeq     int
-	cancelling  bool // CancelTurn ran during the current turn
+	title          string
+	parentThreadID string
+	workerID       string
+	workerRepoPath string
+	workerSlug     string
+	role           string
+
+	closed       bool // CloseThread or shutdown ran; the thread never starts again
+	seq          int64
+	ring         *eventRing
+	gen          uint64
+	state        RunState
+	harness      string
+	cwd          string
+	branchName   string
+	sessionID    string
+	model        string
+	mode         string
+	errMsg       string
+	client       *acp.Client
+	startCancel  context.CancelFunc
+	pending      []*pendingPermission // FIFO
+	permSeq      int
+	cancelling   bool         // CancelTurn ran during the current turn
+	inbox        []queuedTurn // bounded FIFO of A2A turns queued while starting/running/waiting-permission
+	turnOutput   string
+	lastOutput   string
+	sentToParent bool // worker called send_message to parentThreadID during the active turn
 }
 
 type pendingPermission struct {
@@ -145,7 +180,8 @@ func (t *thread) Snapshot() SessionSnapshot {
 	}
 	return SessionSnapshot{
 		ThreadID: t.id, WorkspaceID: t.workspaceID, Title: t.title, SessionID: t.sessionID, State: t.state, Harness: t.harness, Model: t.model, Branch: t.branchName, Cwd: t.cwd,
-		PermissionMode: t.mode, Error: t.errMsg, LastSeq: t.seq, Truncated: t.ring.truncated,
+		PermissionMode: t.mode, Error: t.errMsg, ParentThreadID: t.parentThreadID, WorkerID: t.workerID,
+		WorkerRepoPath: t.workerRepoPath, Role: t.role, LastSeq: t.seq, Truncated: t.ring.truncated,
 		PendingPermissions: perms, Events: t.ring.snapshot(),
 	}
 }
@@ -157,7 +193,8 @@ func (t *thread) info() ThreadInfo {
 	return ThreadInfo{
 		ThreadID: t.id, Title: t.title, WorkspaceID: t.workspaceID, Harness: t.harness, Cwd: t.cwd,
 		Branch: t.branchName, State: t.state, SessionID: t.sessionID, Model: t.model, Error: t.errMsg,
-		CreatedAt: t.createdAt,
+		CreatedAt: t.createdAt, ParentThreadID: t.parentThreadID, WorkerID: t.workerID,
+		WorkerRepoPath: t.workerRepoPath, Role: t.role,
 	}
 }
 
@@ -218,6 +255,8 @@ func (t *thread) begin(req StartSessionRequest) (*startPlan, error) {
 		t.gen++
 		p.gen = t.gen
 		t.ring.reset()
+		t.inbox = nil
+		t.turnOutput, t.lastOutput, t.sentToParent = "", "", false
 		t.state, t.harness, t.cwd, t.branchName = StateStarting, harness, cwd, branch
 		t.sessionID, t.model, t.mode, t.errMsg = "", "", "", ""
 		t.startCancel = cancel
@@ -226,6 +265,9 @@ func (t *thread) begin(req StartSessionRequest) (*startPlan, error) {
 	if err != nil {
 		cancel()
 		return nil, err
+	}
+	if t.revokeMCP != nil {
+		t.revokeMCP(t.id)
 	}
 	return p, nil
 }
@@ -254,7 +296,27 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 	if err != nil {
 		return SessionSnapshot{}, t.failStart(gen, client, err)
 	}
-	sess, err := client.NewSession(ctx, cwd)
+
+	var mcpServers []acp.McpServer
+	var mcpNotice string
+	if t.mcpServer != nil {
+		if init.SupportsHTTPMCP() {
+			srv, tokErr := t.mcpServer(t.id)
+			if tokErr != nil {
+				return SessionSnapshot{}, t.failStart(gen, client, tokErr)
+			}
+			if srv != nil {
+				mcpServers = []acp.McpServer{*srv}
+			}
+		} else {
+			if t.revokeMCP != nil {
+				t.revokeMCP(t.id)
+			}
+			mcpNotice = "mcp broker not injected: agent did not advertise mcpCapabilities.http"
+		}
+	}
+
+	sess, err := client.NewSession(ctx, cwd, mcpServers...)
 	if err != nil {
 		return SessionSnapshot{}, t.failStart(gen, client, err)
 	}
@@ -263,26 +325,47 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 	if init.AgentInfo != nil {
 		agent = strings.TrimSpace(init.AgentInfo.Name + " " + init.AgentInfo.Version)
 	}
+	var firstTurn *queuedTurn
+	var sid string
 	t.update(func() []SessionEvent {
 		if t.gen != gen {
 			err = ErrStartAborted
 			return nil
 		}
 		t.startCancel = nil
-		t.state, t.sessionID = StateIdle, sess.SessionID
+		t.sessionID = sess.SessionID
+		sid = sess.SessionID
 		if sess.Models != nil {
 			t.model = sess.Models.CurrentModelID
 		}
 		if sess.Modes != nil {
 			t.mode = sess.Modes.CurrentModeID
 		}
-		return []SessionEvent{
+		evs := []SessionEvent{
 			{Kind: EvSystem, Message: fmt.Sprintf("session started: %s in %s", agent, cwd)},
-			t.stateEventLocked(),
 		}
+		if mcpNotice != "" {
+			evs = append(evs, SessionEvent{Kind: EvSystem, Message: mcpNotice})
+		}
+		if len(t.inbox) > 0 {
+			qt := t.inbox[0]
+			t.inbox = t.inbox[1:]
+			firstTurn = &qt
+			t.state, t.cancelling = StateRunning, false
+			t.resetTurnTrackingLocked()
+		} else {
+			t.state = StateIdle
+		}
+		return append(evs, t.stateEventLocked())
 	})
 	if err != nil {
+		if t.revokeMCP != nil {
+			t.revokeMCP(t.id)
+		}
 		return SessionSnapshot{}, err
+	}
+	if firstTurn != nil {
+		go t.runTurn(gen, client, sid, *firstTurn)
 	}
 	return t.Snapshot(), nil
 }
@@ -291,6 +374,7 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 // exit watcher (which has reported the crash), it only returns the reason.
 func (t *thread) failStart(gen uint64, client *acp.Client, cause error) error {
 	err := cause
+	revoked := false
 	t.update(func() []SessionEvent {
 		if t.gen != gen {
 			if t.state == StateStopped {
@@ -300,9 +384,14 @@ func (t *thread) failStart(gen uint64, client *acp.Client, cause error) error {
 		}
 		t.gen++
 		t.client, t.startCancel = nil, nil
+		t.inbox = nil
+		revoked = true
 		t.state, t.errMsg = StateError, cause.Error()
 		return []SessionEvent{{Kind: EvError, Message: "start failed: " + cause.Error()}, t.stateEventLocked()}
 	})
+	if revoked && t.revokeMCP != nil {
+		t.revokeMCP(t.id)
+	}
 	if client != nil {
 		client.Close()
 	}
@@ -317,17 +406,23 @@ func (t *thread) watch(gen uint64, c *acp.Client) {
 	}
 	reason := c.ExitReason()
 	var resolved []*pendingPermission
+	revoked := false
 	t.update(func() []SessionEvent {
 		if t.gen != gen {
 			return nil
 		}
 		t.gen++
 		t.client, t.startCancel = nil, nil
+		t.inbox = nil
+		revoked = true
 		evs := t.dropPendingLocked(&resolved)
 		t.state, t.errMsg = StateError, "agent exited ("+reason+")"
 		t.sessionID, t.model, t.mode, t.cancelling = "", "", "", false
 		return append(evs, SessionEvent{Kind: EvError, Message: t.errMsg}, t.stateEventLocked())
 	})
+	if revoked && t.revokeMCP != nil {
+		t.revokeMCP(t.id)
+	}
 	replyCancelled(resolved)
 }
 
@@ -346,6 +441,7 @@ func (t *thread) stop(closing bool) {
 		if closing {
 			t.closed = true
 		}
+		t.inbox = nil
 		if t.state == StateStopped {
 			return nil
 		}
@@ -357,6 +453,9 @@ func (t *thread) stop(closing bool) {
 		t.sessionID, t.model, t.mode, t.errMsg, t.cancelling = "", "", "", "", false
 		return append(evs, SessionEvent{Kind: EvSystem, Message: "session stopped"}, t.stateEventLocked())
 	})
+	if t.revokeMCP != nil {
+		t.revokeMCP(t.id)
+	}
 	if cancelStart != nil {
 		cancelStart()
 	}
@@ -364,6 +463,11 @@ func (t *thread) stop(closing bool) {
 	if client != nil {
 		client.Close()
 	}
+}
+
+func (t *thread) resetTurnTrackingLocked() {
+	t.turnOutput = ""
+	t.sentToParent = false
 }
 
 // SendPrompt starts a turn with text and returns once it is accepted; the turn streams as events.
@@ -388,53 +492,168 @@ func (t *thread) SendPrompt(text string) error {
 			return nil
 		}
 		t.state, t.cancelling = StateRunning, false
+		t.resetTurnTrackingLocked()
 		client, sid, gen = t.client, t.sessionID, t.gen
 		return []SessionEvent{{Kind: EvUserMessage, Text: text}, t.stateEventLocked()}
 	})
 	if err != nil {
 		return err
 	}
-	go t.runTurn(gen, client, sid, text)
+	go t.runTurn(gen, client, sid, queuedTurn{prompt: text})
 	return nil
 }
 
-func (t *thread) runTurn(gen uint64, client *acp.Client, sid, text string) {
-	reason, err := client.Prompt(context.Background(), sid, []acp.ContentBlock{acp.TextBlock(text)})
-	dead := err != nil && errors.Is(err, acp.ErrClosed)
-	if dead {
-		// The agent is going away; give the exit watcher the chance to report why.
-		select {
-		case <-client.Done():
-		case <-time.After(3 * time.Second):
-		}
-	}
-	var resolved []*pendingPermission
-	abandon := false
+// deliverIncoming delivers an incoming A2A message to t: waking immediately via session/prompt when idle (without
+// emitting a user_message), or appending to t's bounded FIFO inbox when starting, running or waiting-permission.
+func (t *thread) deliverIncoming(ev SessionEvent, qt queuedTurn) (string, int, error) {
+	var (
+		err      error
+		delivery string
+		depth    int
+		client   *acp.Client
+		sid      string
+		gen      uint64
+	)
 	t.update(func() []SessionEvent {
-		if t.gen != gen {
+		if t.closed {
+			err = ErrThreadClosed
 			return nil
 		}
-		evs := t.dropPendingLocked(&resolved)
-		t.cancelling = false
-		switch {
-		case dead:
-			t.gen++
-			t.client, abandon = nil, true
-			t.state, t.errMsg = StateError, err.Error()
-			t.sessionID, t.model, t.mode = "", "", ""
-			evs = append(evs, SessionEvent{Kind: EvError, Message: err.Error()})
-		case err != nil:
-			t.state = StateIdle
-			evs = append(evs, SessionEvent{Kind: EvError, Message: err.Error()})
+		switch t.state {
+		case StateIdle:
+			t.state, t.cancelling = StateRunning, false
+			t.resetTurnTrackingLocked()
+			client, sid, gen = t.client, t.sessionID, t.gen
+			delivery = "woken"
+			ev.Kind = EvA2AMessage
+			ev.A2ADirection = A2AIncoming
+			return []SessionEvent{ev, t.stateEventLocked()}
+		case StateRunning, StateWaitingPermission, StateStarting:
+			if len(t.inbox) >= maxA2AInbox {
+				err = fmt.Errorf("%w (limit %d)", ErrA2AInboxFull, maxA2AInbox)
+				return nil
+			}
+			t.inbox = append(t.inbox, qt)
+			depth = len(t.inbox)
+			delivery = "queued"
+			ev.Kind = EvA2AMessage
+			ev.A2ADirection = A2AIncoming
+			return []SessionEvent{ev}
 		default:
-			t.state = StateIdle
-			evs = append(evs, SessionEvent{Kind: EvTurnComplete, StopReason: string(reason)})
+			err = fmt.Errorf("%w (thread %s is %s)", ErrNoSession, t.id, t.state)
+			return nil
 		}
-		return append(evs, t.stateEventLocked())
 	})
-	replyCancelled(resolved)
-	if abandon {
-		client.Close()
+	if err != nil {
+		return "", 0, err
+	}
+	if delivery == "woken" {
+		go t.runTurn(gen, client, sid, qt)
+	}
+	return delivery, depth, nil
+}
+
+// recordOutgoing records an outgoing A2A message on t's stream and marks sentToParent when a delegated worker messages
+// its parent Orchestrator during an active turn (suppressing duplicate auto-report on turn end).
+func (t *thread) recordOutgoing(ev SessionEvent, targetThreadID string) {
+	t.update(func() []SessionEvent {
+		if t.closed {
+			return nil
+		}
+		if t.parentThreadID != "" && targetThreadID == t.parentThreadID &&
+			(t.state == StateRunning || t.state == StateWaitingPermission) {
+			t.sentToParent = true
+		}
+		ev.Kind = EvA2AMessage
+		ev.A2ADirection = A2AOutgoing
+		return []SessionEvent{ev}
+	})
+}
+
+func (t *thread) runTurn(gen uint64, client *acp.Client, sid string, current queuedTurn) {
+	for {
+		reason, err := client.Prompt(context.Background(), sid, []acp.ContentBlock{acp.TextBlock(current.prompt)})
+		dead := err != nil && errors.Is(err, acp.ErrClosed)
+		if dead {
+			// The agent is going away; give the exit watcher the chance to report why.
+			select {
+			case <-client.Done():
+			case <-time.After(3 * time.Second):
+			}
+		}
+		var (
+			resolved []*pendingPermission
+			abandon  bool
+			report   bool
+			outcome  turnOutcome
+			nextTurn *queuedTurn
+		)
+		t.update(func() []SessionEvent {
+			if t.gen != gen {
+				return nil
+			}
+			evs := t.dropPendingLocked(&resolved)
+			t.cancelling = false
+			outText := t.turnOutput
+			if outText != "" {
+				t.lastOutput = outText
+			}
+			outcome = turnOutcome{
+				autoReport:   current.autoReport,
+				sentToParent: t.sentToParent,
+				stopReason:   reason,
+				turnErr:      err,
+				dead:         dead,
+				output:       outText,
+			}
+			report = !t.closed && t.state != StateStopped
+			switch {
+			case dead:
+				t.gen++
+				t.client, abandon = nil, true
+				t.inbox = nil
+				t.state, t.errMsg = StateError, err.Error()
+				t.sessionID, t.model, t.mode = "", "", ""
+				evs = append(evs, SessionEvent{Kind: EvError, Message: err.Error()})
+			case err != nil:
+				evs = append(evs, SessionEvent{Kind: EvError, Message: err.Error()})
+				if len(t.inbox) > 0 {
+					qt := t.inbox[0]
+					t.inbox = t.inbox[1:]
+					nextTurn = &qt
+					t.state = StateRunning
+					t.resetTurnTrackingLocked()
+				} else {
+					t.state = StateIdle
+				}
+			default:
+				evs = append(evs, SessionEvent{Kind: EvTurnComplete, StopReason: string(reason)})
+				if len(t.inbox) > 0 {
+					qt := t.inbox[0]
+					t.inbox = t.inbox[1:]
+					nextTurn = &qt
+					t.state = StateRunning
+					t.resetTurnTrackingLocked()
+				} else {
+					t.state = StateIdle
+				}
+			}
+			return append(evs, t.stateEventLocked())
+		})
+		replyCancelled(resolved)
+		if abandon {
+			if t.revokeMCP != nil {
+				t.revokeMCP(t.id)
+			}
+			client.Close()
+		}
+		if report && t.onTurnDone != nil {
+			t.onTurnDone(t, outcome)
+		}
+		if nextTurn == nil {
+			return
+		}
+		current = *nextTurn
 	}
 }
 
@@ -576,6 +795,9 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 			kind := EvAgentChunk
 			if u.Kind == acp.UpdateAgentThoughtChunk {
 				kind = EvThoughtChunk
+			} else {
+				t.turnOutput = appendTail(t.turnOutput, text, maxOutputBytes)
+				t.lastOutput = t.turnOutput
 			}
 			return []SessionEvent{{Kind: kind, Text: text}}
 		case acp.UpdateToolCall, acp.UpdateToolCallUpdate:
@@ -717,6 +939,19 @@ func gitBranch(dir string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// appendTail appends chunk to cur, keeping at most maxBytes of valid UTF-8 from the tail.
+func appendTail(cur, chunk string, maxBytes int) string {
+	s := cur + chunk
+	if len(s) <= maxBytes {
+		return s
+	}
+	s = s[len(s)-maxBytes:]
+	for len(s) > 0 && (s[0]&0xC0) == 0x80 {
+		s = s[1:]
+	}
+	return s
 }
 
 type sessionHandler struct {

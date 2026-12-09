@@ -10,6 +10,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -21,11 +23,13 @@ import (
 
 // Environment switches.
 const (
-	EnvAgent    = "APEX_ACPTEST_AGENT"     // "1": run as the fake agent
-	EnvHangInit = "APEX_ACPTEST_HANG_INIT" // "1": never answer initialize
-	EnvAuthFail = "APEX_ACPTEST_AUTH_FAIL" // "1": session/new fails with auth required
-	EnvStubborn = "APEX_ACPTEST_STUBBORN"  // "1": ignore stdin EOF and SIGTERM (only SIGKILL ends it)
-	EnvSignal   = "APEX_ACPTEST_SIGNAL"    // a path; PromptPermissionCrash exits once it exists
+	EnvAgent      = "APEX_ACPTEST_AGENT"        // "1": run as the fake agent
+	EnvHangInit   = "APEX_ACPTEST_HANG_INIT"    // "1": never answer initialize
+	EnvAuthFail   = "APEX_ACPTEST_AUTH_FAIL"    // "1": session/new fails with auth required
+	EnvStubborn   = "APEX_ACPTEST_STUBBORN"     // "1": ignore stdin EOF and SIGTERM (only SIGKILL ends it)
+	EnvSignal     = "APEX_ACPTEST_SIGNAL"       // a path; PromptPermissionCrash exits once it exists
+	EnvNoMCPHTTP  = "APEX_ACPTEST_NO_MCP_HTTP"  // "1": omit mcpCapabilities.http from initialize
+	EnvSlowInitMs = "APEX_ACPTEST_SLOW_INIT_MS" // delay in ms before answering initialize
 )
 
 // The prompt text selects the turn's script. Anything else is echoed back as "echo: <text>".
@@ -38,6 +42,11 @@ const (
 	PromptHang            = "hang"             // runs until session/cancel
 	PromptCrash           = "crash"            // writes to stderr and exits 3 mid-turn
 	PromptPermissionCrash = "permission-crash" // asks permission, then exits 3 once EnvSignal's file exists
+	PromptInspectMCP      = "inspect-mcp"      // echoes raw mcpServers JSON received in session/new
+	PromptMCPHandshake    = "mcp-handshake"    // runs Streamable HTTP initialize + initialized + ping + tools/list
+	PromptNoop            = "noop"             // emits no output and ends turn immediately
+	PrefixMCPCall         = "mcp-call:"        // mcp-call:{"name":"...","arguments":{...}} over real HTTP MCP
+	PrefixWaitFile        = "wait-file:"       // wait-file:<path>:<reply> waits for <path> to exist, then chunks <reply>
 )
 
 // SessionID is the id the fake agent hands out.
@@ -73,14 +82,28 @@ type msg struct {
 	Error   json.RawMessage `json:"error,omitempty"`
 }
 
+type mcpHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+type mcpServer struct {
+	Type    string      `json:"type"`
+	Name    string      `json:"name"`
+	URL     string      `json:"url"`
+	Headers []mcpHeader `json:"headers"`
+}
+
 type agent struct {
 	wmu sync.Mutex
 
-	mu      sync.Mutex
-	nextID  int
-	waiting map[string]chan json.RawMessage
-	cancel  chan struct{} // the running turn's; closed by session/cancel
-	cancelO *sync.Once
+	mu         sync.Mutex
+	nextID     int
+	waiting    map[string]chan json.RawMessage
+	cancel     chan struct{} // the running turn's; closed by session/cancel
+	cancelO    *sync.Once
+	rawMCP     string
+	mcpServers []mcpServer
 }
 
 func newAgent() *agent { return &agent{waiting: map[string]chan json.RawMessage{}} }
@@ -122,9 +145,16 @@ func (a *agent) handle(line []byte) {
 		if os.Getenv(EnvHangInit) == "1" {
 			return
 		}
+		if ms, err := strconv.Atoi(os.Getenv(EnvSlowInitMs)); err == nil && ms > 0 {
+			time.Sleep(time.Duration(ms) * time.Millisecond)
+		}
+		caps := map[string]any{"loadSession": false}
+		if os.Getenv(EnvNoMCPHTTP) != "1" {
+			caps["mcpCapabilities"] = map[string]any{"http": true}
+		}
 		a.reply(m.ID, map[string]any{
 			"protocolVersion":   1,
-			"agentCapabilities": map[string]any{"loadSession": false},
+			"agentCapabilities": caps,
 			"agentInfo":         map[string]any{"name": "Fake ACP Agent", "version": "0.0.1"},
 			"authMethods":       []any{},
 		})
@@ -133,6 +163,17 @@ func (a *agent) handle(line []byte) {
 			a.replyError(m.ID, -32000, "Authentication required")
 			return
 		}
+		var req struct {
+			Cwd        string          `json:"cwd"`
+			McpServers json.RawMessage `json:"mcpServers"`
+		}
+		_ = json.Unmarshal(m.Params, &req)
+		var servers []mcpServer
+		_ = json.Unmarshal(req.McpServers, &servers)
+		a.mu.Lock()
+		a.rawMCP = string(req.McpServers)
+		a.mcpServers = servers
+		a.mu.Unlock()
 		a.reply(m.ID, map[string]any{
 			"sessionId": SessionID,
 			"modes": map[string]any{"currentModeId": "default", "availableModes": []any{
@@ -271,10 +312,194 @@ func (a *agent) prompt(id json.RawMessage, text string, cancel chan struct{}) {
 		}
 		fmt.Fprintln(os.Stderr, "crashed while waiting for permission")
 		os.Exit(3)
-	default:
-		a.chunk("echo: " + text)
+	case PromptInspectMCP:
+		a.mu.Lock()
+		raw := a.rawMCP
+		a.mu.Unlock()
+		a.chunk(raw)
 		end("end_turn")
+	case PromptMCPHandshake:
+		out, err := a.runMCPHandshake()
+		if err != nil {
+			a.chunk("mcp-error:" + err.Error())
+		} else {
+			a.chunk("mcp-tools:" + out)
+		}
+		end("end_turn")
+	case PromptNoop:
+		end("end_turn")
+	default:
+		switch {
+		case strings.HasPrefix(text, PrefixMCPCall):
+			payload := strings.TrimPrefix(text, PrefixMCPCall)
+			out, err := a.runMCPCall(payload)
+			if err != nil {
+				a.chunk("mcp-error:" + err.Error())
+			} else {
+				a.chunk("mcp-result:" + out)
+			}
+			end("end_turn")
+		case strings.HasPrefix(text, PrefixWaitFile):
+			rest := strings.TrimPrefix(text, PrefixWaitFile)
+			path, reply, _ := strings.Cut(rest, ":")
+			a.chunk("waiting")
+			ticker := time.NewTicker(5 * time.Millisecond)
+			defer ticker.Stop()
+			for {
+				if _, err := os.Stat(path); err == nil {
+					a.chunk(":" + reply)
+					end("end_turn")
+					return
+				}
+				select {
+				case <-cancel:
+					end("cancelled")
+					return
+				case <-ticker.C:
+				}
+			}
+		default:
+			a.chunk("echo: " + text)
+			end("end_turn")
+		}
 	}
+}
+
+func (a *agent) primaryMCP() (mcpServer, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.mcpServers) == 0 {
+		return mcpServer{}, fmt.Errorf("no mcpServers configured")
+	}
+	return a.mcpServers[0], nil
+}
+
+func (a *agent) mcpPost(srv mcpServer, body any) (int, []byte, error) {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return 0, nil, err
+	}
+	req, err := http.NewRequest(http.MethodPost, srv.URL, bytes.NewReader(b))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	for _, h := range srv.Headers {
+		req.Header.Set(h.Name, h.Value)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw, err
+}
+
+func (a *agent) initMCP(srv mcpServer) error {
+	code, raw, err := a.mcpPost(srv, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "initialize",
+		"params": map[string]any{
+			"protocolVersion": "2025-06-18",
+			"capabilities":    map[string]any{},
+			"clientInfo":      map[string]any{"name": "fake-acp-agent", "version": "0.0.1"},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	if code != http.StatusOK {
+		return fmt.Errorf("initialize HTTP %d: %s", code, string(raw))
+	}
+	code, raw, err = a.mcpPost(srv, map[string]any{
+		"jsonrpc": "2.0",
+		"method":  "notifications/initialized",
+	})
+	if err != nil {
+		return err
+	}
+	if code != http.StatusAccepted {
+		return fmt.Errorf("notifications/initialized HTTP %d (want 202): %s", code, string(raw))
+	}
+	return nil
+}
+
+func (a *agent) runMCPHandshake() (string, error) {
+	srv, err := a.primaryMCP()
+	if err != nil {
+		return "", err
+	}
+	if err := a.initMCP(srv); err != nil {
+		return "", err
+	}
+	if code, raw, err := a.mcpPost(srv, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "ping"}); err != nil || code != http.StatusOK {
+		return "", fmt.Errorf("ping HTTP %d err=%v: %s", code, err, string(raw))
+	}
+	code, raw, err := a.mcpPost(srv, map[string]any{"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+	if err != nil || code != http.StatusOK {
+		return "", fmt.Errorf("tools/list HTTP %d err=%v: %s", code, err, string(raw))
+	}
+	var rpc struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &rpc); err != nil {
+		return "", err
+	}
+	if rpc.Error != nil {
+		return "", fmt.Errorf("rpc error: %s", rpc.Error.Message)
+	}
+	names := make([]string, 0, len(rpc.Result.Tools))
+	for _, tl := range rpc.Result.Tools {
+		names = append(names, tl.Name)
+	}
+	return strings.Join(names, ","), nil
+}
+
+func (a *agent) runMCPCall(payload string) (string, error) {
+	srv, err := a.primaryMCP()
+	if err != nil {
+		return "", err
+	}
+	if err := a.initMCP(srv); err != nil {
+		return "", err
+	}
+	var callParams json.RawMessage = json.RawMessage(payload)
+	code, raw, err := a.mcpPost(srv, map[string]any{
+		"jsonrpc": "2.0",
+		"id":      2,
+		"method":  "tools/call",
+		"params":  callParams,
+	})
+	if err != nil {
+		return "", err
+	}
+	if code != http.StatusOK {
+		return "", fmt.Errorf("tools/call HTTP %d: %s", code, string(raw))
+	}
+	var rpc struct {
+		Result json.RawMessage `json:"result"`
+		Error  *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &rpc); err != nil {
+		return "", err
+	}
+	if rpc.Error != nil {
+		return "", fmt.Errorf("rpc %d: %s", rpc.Error.Code, rpc.Error.Message)
+	}
+	return string(rpc.Result), nil
 }
 
 type outcome struct {

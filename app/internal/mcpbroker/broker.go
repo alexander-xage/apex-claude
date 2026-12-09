@@ -1,0 +1,754 @@
+// Package mcpbroker serves ApexCode's in-process Model Context Protocol (MCP) broker over localhost Streamable HTTP.
+//
+// Each ACP child session receives its own cryptographic bearer token in session/new's mcpServers header list, binding
+// every tool call to an authenticated caller threadId without trusting tool arguments. The package uses only the Go
+// standard library and never imports Wails.
+package mcpbroker
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	// ServerName and ServerVersion identify the broker in MCP initialize responses.
+	ServerName    = "apexcode-mcp"
+	ServerVersion = "0.1.0-dev"
+
+	// DefaultProtocolVersion is returned when the client asks for an unknown MCP version.
+	DefaultProtocolVersion = "2025-06-18"
+
+	maxRequestBytes = 1 << 20 // 1 MiB
+	tokenBytes      = 32      // 256-bit random secret
+)
+
+var supportedProtocolVersions = []string{
+	"2025-06-18",
+	"2025-03-26",
+	"2024-11-05",
+}
+
+// JSON-RPC 2.0 standard error codes.
+const (
+	codeParseError     = -32700
+	codeInvalidRequest = -32600
+	codeMethodNotFound = -32601
+	codeInvalidParams  = -32602
+)
+
+// Tool names exposed by the broker.
+const (
+	ToolListSessions   = "list_sessions"
+	ToolSendMessage    = "send_message"
+	ToolDelegateWorker = "delegate_worker"
+	ToolWorkerStatus   = "worker_status"
+)
+
+// ErrBrokerClosed is returned when issuing tokens on a closed broker.
+var ErrBrokerClosed = errors.New("mcpbroker: broker closed")
+
+// ListSessionsArgs filters list_sessions.
+type ListSessionsArgs struct {
+	WorkspaceID    string `json:"workspaceId,omitempty"`
+	IncludeStopped bool   `json:"includeStopped,omitempty"`
+}
+
+// SessionSummary is one thread row returned by list_sessions.
+type SessionSummary struct {
+	ThreadID       string `json:"threadId"`
+	Title          string `json:"title"`
+	WorkspaceID    string `json:"workspaceId"`
+	Harness        string `json:"harness"`
+	State          string `json:"state"`
+	Role           string `json:"role,omitempty"`
+	ParentThreadID string `json:"parentThreadId,omitempty"`
+	WorkerID       string `json:"workerId,omitempty"`
+	Cwd            string `json:"cwd"`
+}
+
+// ListSessionsResult is the structured output of list_sessions.
+type ListSessionsResult struct {
+	CallerThreadID string           `json:"callerThreadId"`
+	Sessions       []SessionSummary `json:"sessions"`
+}
+
+// SendMessageArgs are the arguments to send_message.
+type SendMessageArgs struct {
+	To      string `json:"to"`
+	Body    string `json:"body"`
+	Summary string `json:"summary,omitempty"`
+}
+
+// SendMessageResult is the structured output of send_message.
+type SendMessageResult struct {
+	Delivered    bool   `json:"delivered"`
+	Delivery     string `json:"delivery"` // "woken" | "queued"
+	FromThreadID string `json:"fromThreadId"`
+	ToThreadID   string `json:"toThreadId"`
+	ToTitle      string `json:"toTitle"`
+	QueueDepth   int    `json:"queueDepth"`
+}
+
+// DelegateWorkerArgs are the arguments to delegate_worker.
+type DelegateWorkerArgs struct {
+	Slug     string   `json:"slug"`
+	Brief    string   `json:"brief"`
+	Harness  string   `json:"harness,omitempty"`
+	Title    string   `json:"title,omitempty"`
+	RepoPath string   `json:"repoPath,omitempty"`
+	Base     string   `json:"base,omitempty"`
+	Item     string   `json:"item,omitempty"`
+	Skills   []string `json:"skills,omitempty"`
+}
+
+// DelegateWorkerResult is the structured output of delegate_worker.
+type DelegateWorkerResult struct {
+	WorkerID       string `json:"workerId"`
+	ThreadID       string `json:"threadId"`
+	ParentThreadID string `json:"parentThreadId"`
+	Title          string `json:"title"`
+	Harness        string `json:"harness"`
+	Branch         string `json:"branch"`
+	Base           string `json:"base"`
+	WorktreePath   string `json:"worktreePath"`
+	RepoPath       string `json:"repoPath"`
+	State          string `json:"state"`
+}
+
+// WorkerStatusArgs filters worker_status.
+type WorkerStatusArgs struct {
+	WorkerID string `json:"workerId,omitempty"`
+}
+
+// DelegatedWorkerStatus is one delegated worker's combined ACP and git worktree status.
+type DelegatedWorkerStatus struct {
+	WorkerID     string `json:"workerId"`
+	ThreadID     string `json:"threadId"`
+	Title        string `json:"title"`
+	Harness      string `json:"harness"`
+	State        string `json:"state"`
+	WorkerState  string `json:"workerState"`
+	Branch       string `json:"branch"`
+	WorktreePath string `json:"worktreePath"`
+	Ahead        int    `json:"ahead"`
+	Dirty        int    `json:"dirty"`
+	LastOutput   string `json:"lastOutput"`
+}
+
+// WorkerStatusResult is the structured output of worker_status.
+type WorkerStatusResult struct {
+	Workers []DelegatedWorkerStatus `json:"workers"`
+}
+
+// Backend executes authenticated MCP tool calls for callerThreadID.
+type Backend interface {
+	ListSessions(ctx context.Context, callerThreadID string, args ListSessionsArgs) (ListSessionsResult, error)
+	SendMessage(ctx context.Context, callerThreadID string, args SendMessageArgs) (SendMessageResult, error)
+	DelegateWorker(ctx context.Context, callerThreadID string, args DelegateWorkerArgs) (DelegateWorkerResult, error)
+	WorkerStatus(ctx context.Context, callerThreadID string, args WorkerStatusArgs) (WorkerStatusResult, error)
+}
+
+// Broker is an in-process Streamable HTTP MCP server bound to 127.0.0.1:<ephemeral>.
+type Broker struct {
+	backend    Backend
+	ln         net.Listener
+	srv        *http.Server
+	baseCtx    context.Context
+	baseCancel context.CancelFunc
+
+	mu           sync.RWMutex
+	closed       bool
+	threadTokens map[string]string // threadId -> hex bearer token
+
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// Start binds an ephemeral listener on 127.0.0.1:0 and begins serving /mcp.
+func Start(backend Backend) (*Broker, error) {
+	if backend == nil {
+		return nil, errors.New("mcpbroker: nil backend")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("mcpbroker: listen 127.0.0.1:0: %w", err)
+	}
+	baseCtx, baseCancel := context.WithCancel(context.Background())
+	b := &Broker{
+		backend:      backend,
+		ln:           ln,
+		baseCtx:      baseCtx,
+		baseCancel:   baseCancel,
+		threadTokens: make(map[string]string),
+	}
+	b.srv = &http.Server{
+		Handler:           http.HandlerFunc(b.serveHTTP),
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		_ = b.srv.Serve(ln)
+	}()
+	return b, nil
+}
+
+// Addr returns the listener's "127.0.0.1:<port>" address.
+func (b *Broker) Addr() string { return b.ln.Addr().String() }
+
+// URL returns the full Streamable HTTP MCP endpoint URL ("http://127.0.0.1:<port>/mcp").
+func (b *Broker) URL() string { return "http://" + b.Addr() + "/mcp" }
+
+// IssueToken generates and registers a fresh 256-bit bearer token for threadID, replacing any previous token for that
+// thread.
+func (b *Broker) IssueToken(threadID string) (string, error) {
+	if strings.TrimSpace(threadID) == "" {
+		return "", errors.New("mcpbroker: empty threadId")
+	}
+	var raw [tokenBytes]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", fmt.Errorf("mcpbroker: generate token: %w", err)
+	}
+	tok := hex.EncodeToString(raw[:])
+
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return "", ErrBrokerClosed
+	}
+	b.threadTokens[threadID] = tok
+	return tok, nil
+}
+
+// RevokeThread invalidates any bearer token currently issued to threadID.
+func (b *Broker) RevokeThread(threadID string) {
+	b.mu.Lock()
+	delete(b.threadTokens, threadID)
+	b.mu.Unlock()
+}
+
+// RevokeAll invalidates every issued bearer token.
+func (b *Broker) RevokeAll() {
+	b.mu.Lock()
+	clear(b.threadTokens)
+	b.mu.Unlock()
+}
+
+// Close revokes all tokens, cancels in-flight request contexts, closes the localhost listener, and shuts down the HTTP
+// server. It is idempotent and safe for concurrent calls.
+func (b *Broker) Close() error {
+	b.closeOnce.Do(func() {
+		b.mu.Lock()
+		b.closed = true
+		clear(b.threadTokens)
+		b.mu.Unlock()
+
+		b.baseCancel()
+		_ = b.ln.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		err := b.srv.Shutdown(ctx)
+		if err != nil && !errors.Is(err, http.ErrServerClosed) && !errors.Is(err, context.Canceled) {
+			b.closeErr = err
+		}
+	})
+	return b.closeErr
+}
+
+func (b *Broker) authenticate(authHeader string) (string, bool) {
+	scheme, token, ok := strings.Cut(strings.TrimSpace(authHeader), " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		return "", false
+	}
+	token = strings.TrimSpace(token)
+	if len(token) != tokenBytes*2 {
+		return "", false
+	}
+	tokenBuf := []byte(token)
+
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if b.closed {
+		return "", false
+	}
+	var matchedID string
+	matched := 0
+	for id, candidate := range b.threadTokens {
+		if len(candidate) == len(tokenBuf) && subtle.ConstantTimeCompare(tokenBuf, []byte(candidate)) == 1 {
+			matchedID = id
+			matched = 1
+		}
+	}
+	return matchedID, matched == 1
+}
+
+func validHost(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	host := raw
+	if strings.Contains(raw, ":") {
+		h, port, err := net.SplitHostPort(raw)
+		if err != nil || port == "" {
+			return false
+		}
+		host = h
+	}
+	return host == "127.0.0.1" || strings.EqualFold(host, "localhost")
+}
+
+func validOrigin(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return false
+	}
+	h := u.Hostname()
+	return h == "127.0.0.1" || strings.EqualFold(h, "localhost") || h == "::1"
+}
+
+func (b *Broker) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	// 1. Authenticate per-thread bearer token first: missing, invalid, or revoked tokens always get 401.
+	callerID, ok := b.authenticate(r.Header.Get("Authorization"))
+	if !ok {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+
+	// 2. DNS-rebinding & CSRF guards: localhost Host and (when present) localhost Origin only.
+	if !validHost(r.Host) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden host"})
+		return
+	}
+	if origin := r.Header.Get("Origin"); origin != "" && !validOrigin(origin) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden origin"})
+		return
+	}
+
+	if r.URL.Path != "/mcp" {
+		http.NotFound(w, r)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		// MCP Streamable HTTP allows returning 405 when server-initiated SSE streams are not offered.
+		w.Header().Set("Allow", "POST, DELETE")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "SSE stream not offered; use POST"})
+	case http.MethodDelete:
+		w.WriteHeader(http.StatusNoContent)
+	case http.MethodPost:
+		b.handlePost(w, r, callerID)
+	default:
+		w.Header().Set("Allow", "POST, DELETE")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+	}
+}
+
+type rpcEnvelope struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method,omitempty"`
+	Params  json.RawMessage `json:"params,omitempty"`
+	Result  json.RawMessage `json:"result,omitempty"`
+	Error   json.RawMessage `json:"error,omitempty"`
+}
+
+type rpcError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type rpcResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *rpcError       `json:"error,omitempty"`
+}
+
+func (b *Broker) handlePost(w http.ResponseWriter, r *http.Request, callerID string) {
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+		mediaType, _, err := mime.ParseMediaType(ct)
+		if err != nil || mediaType != "application/json" {
+			writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
+			return
+		}
+	}
+
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxRequestBytes))
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body exceeds 1 MiB"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, rpcErrResp(json.RawMessage("null"), codeParseError, "failed to read request body"))
+		return
+	}
+
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		writeJSON(w, http.StatusBadRequest, rpcErrResp(json.RawMessage("null"), codeParseError, "empty request body"))
+		return
+	}
+
+	if trimmed[0] == '[' {
+		var batch []json.RawMessage
+		if err := json.Unmarshal(trimmed, &batch); err != nil {
+			writeJSON(w, http.StatusOK, rpcErrResp(json.RawMessage("null"), codeParseError, "invalid JSON: "+err.Error()))
+			return
+		}
+		if len(batch) == 0 {
+			writeJSON(w, http.StatusOK, rpcErrResp(json.RawMessage("null"), codeInvalidRequest, "empty batch"))
+			return
+		}
+		var responses []rpcResponse
+		for _, item := range batch {
+			if resp, hasResp := b.processOne(r.Context(), callerID, item); hasResp {
+				responses = append(responses, resp)
+			}
+		}
+		if len(responses) == 0 {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		writeJSON(w, http.StatusOK, responses)
+		return
+	}
+
+	resp, hasResp := b.processOne(r.Context(), callerID, trimmed)
+	if !hasResp {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (b *Broker) processOne(ctx context.Context, callerID string, raw json.RawMessage) (rpcResponse, bool) {
+	var env rpcEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return rpcErrResp(json.RawMessage("null"), codeParseError, "invalid JSON: "+err.Error()), true
+	}
+	if env.JSONRPC != "2.0" {
+		id := normalizeID(env.ID)
+		return rpcErrResp(id, codeInvalidRequest, "jsonrpc must be \"2.0\""), true
+	}
+
+	hasID := len(env.ID) > 0 && string(bytes.TrimSpace(env.ID)) != "null"
+
+	// Client response message (no method, carries result or error).
+	if env.Method == "" {
+		if len(env.Result) > 0 || len(env.Error) > 0 {
+			return rpcResponse{}, false
+		}
+		return rpcErrResp(normalizeID(env.ID), codeInvalidRequest, "missing method"), true
+	}
+
+	// JSON-RPC notification (no id): MCP Streamable HTTP acknowledges with 202 Accepted and empty body.
+	if !hasID {
+		return rpcResponse{}, false
+	}
+
+	res, rpcErr := b.dispatch(ctx, callerID, env.Method, env.Params)
+	if rpcErr != nil {
+		return rpcResponse{JSONRPC: "2.0", ID: env.ID, Error: rpcErr}, true
+	}
+	return rpcResponse{JSONRPC: "2.0", ID: env.ID, Result: res}, true
+}
+
+func normalizeID(id json.RawMessage) json.RawMessage {
+	if len(id) == 0 {
+		return json.RawMessage("null")
+	}
+	return id
+}
+
+func rpcErrResp(id json.RawMessage, code int, msg string) rpcResponse {
+	return rpcResponse{
+		JSONRPC: "2.0",
+		ID:      id,
+		Error:   &rpcError{Code: code, Message: msg},
+	}
+}
+
+func (b *Broker) dispatch(ctx context.Context, callerID, method string, params json.RawMessage) (any, *rpcError) {
+	switch method {
+	case "initialize":
+		var req struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		if len(params) > 0 && string(bytes.TrimSpace(params)) != "null" {
+			if err := json.Unmarshal(params, &req); err != nil {
+				return nil, &rpcError{Code: codeInvalidParams, Message: "initialize params: " + err.Error()}
+			}
+		}
+		version := DefaultProtocolVersion
+		if slices.Contains(supportedProtocolVersions, req.ProtocolVersion) {
+			version = req.ProtocolVersion
+		}
+		return map[string]any{
+			"protocolVersion": version,
+			"capabilities": map[string]any{
+				"tools": map[string]any{},
+			},
+			"serverInfo": map[string]any{
+				"name":    ServerName,
+				"version": ServerVersion,
+			},
+		}, nil
+
+	case "ping":
+		return map[string]any{}, nil
+
+	case "tools/list":
+		return map[string]any{
+			"tools": toolDefinitions(),
+		}, nil
+
+	case "tools/call":
+		var call struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if err := decodeStrict(params, &call); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "tools/call params: " + err.Error()}
+		}
+		if call.Name == "" {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "tools/call requires name"}
+		}
+		return b.callTool(ctx, callerID, call.Name, call.Arguments)
+
+	default:
+		return nil, &rpcError{Code: codeMethodNotFound, Message: "method not found: " + method}
+	}
+}
+
+func (b *Broker) callTool(ctx context.Context, callerID, name string, rawArgs json.RawMessage) (any, *rpcError) {
+	switch name {
+	case ToolListSessions:
+		var args ListSessionsArgs
+		if err := decodeOptionalStrict(rawArgs, &args); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "list_sessions arguments: " + err.Error()}
+		}
+		res, err := b.backend.ListSessions(ctx, callerID, args)
+		return toolOutcome(res, err), nil
+
+	case ToolSendMessage:
+		var args SendMessageArgs
+		if err := decodeOptionalStrict(rawArgs, &args); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "send_message arguments: " + err.Error()}
+		}
+		res, err := b.backend.SendMessage(ctx, callerID, args)
+		return toolOutcome(res, err), nil
+
+	case ToolDelegateWorker:
+		var args DelegateWorkerArgs
+		if err := decodeOptionalStrict(rawArgs, &args); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "delegate_worker arguments: " + err.Error()}
+		}
+		res, err := b.backend.DelegateWorker(ctx, callerID, args)
+		return toolOutcome(res, err), nil
+
+	case ToolWorkerStatus:
+		var args WorkerStatusArgs
+		if err := decodeOptionalStrict(rawArgs, &args); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "worker_status arguments: " + err.Error()}
+		}
+		res, err := b.backend.WorkerStatus(ctx, callerID, args)
+		return toolOutcome(res, err), nil
+
+	default:
+		return nil, &rpcError{Code: codeInvalidParams, Message: fmt.Sprintf("unknown tool %q", name)}
+	}
+}
+
+type textContent struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type callToolResult struct {
+	Content           []textContent `json:"content"`
+	StructuredContent any           `json:"structuredContent,omitempty"`
+	IsError           bool          `json:"isError,omitempty"`
+}
+
+func toolOutcome(res any, err error) callToolResult {
+	if err != nil {
+		return callToolResult{
+			Content: []textContent{{Type: "text", Text: err.Error()}},
+			IsError: true,
+		}
+	}
+	b, mErr := json.Marshal(res)
+	if mErr != nil {
+		return callToolResult{
+			Content: []textContent{{Type: "text", Text: mErr.Error()}},
+			IsError: true,
+		}
+	}
+	return callToolResult{
+		Content:           []textContent{{Type: "text", Text: string(b)}},
+		StructuredContent: res,
+	}
+}
+
+func decodeOptionalStrict(raw json.RawMessage, dst any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return nil
+	}
+	return decodeStrict(trimmed, dst)
+}
+
+func decodeStrict(raw json.RawMessage, dst any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return errors.New("empty JSON object")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return errors.New("unexpected trailing JSON data")
+	}
+	return nil
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(b)
+}
+
+type toolDefinition struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+}
+
+func toolDefinitions() []toolDefinition {
+	return []toolDefinition{
+		{
+			Name:        ToolListSessions,
+			Description: "List active ACP threads across ApexCode workspaces, including callerThreadId, role, parentThreadId, and workerId.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"workspaceId": map[string]any{
+						"type":        "string",
+						"description": "Optional workspaceId filter.",
+					},
+					"includeStopped": map[string]any{
+						"type":        "boolean",
+						"description": "Include stopped sessions in the list (default false).",
+					},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        ToolSendMessage,
+			Description: "Send a native A2A message to another thread by threadId or unique title. Wakes idle sessions immediately via session/prompt or queues in FIFO order if busy.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"to": map[string]any{
+						"type":        "string",
+						"description": "Target threadId (e.g. \"t2\") or unique thread title.",
+					},
+					"body": map[string]any{
+						"type":        "string",
+						"description": "Plain-text message body.",
+					},
+					"summary": map[string]any{
+						"type":        "string",
+						"description": "Optional one-line summary (max 120 chars).",
+					},
+				},
+				"required":             []string{"to", "body"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        ToolDelegateWorker,
+			Description: "Spawn an isolated apex worker git worktree and child ACP thread nested under the caller, send the task brief, and automatically report completion back to the caller.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"slug": map[string]any{
+						"type":        "string",
+						"description": "Kebab-case worker slug (e.g. \"oauth-middleware\").",
+					},
+					"brief": map[string]any{
+						"type":        "string",
+						"description": "Task assignment brief sent to the worker via session/prompt.",
+					},
+					"harness": map[string]any{
+						"type":        "string",
+						"description": "Optional ACP harness id (agy, claude, codex, gemini).",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Optional display title for the worker thread.",
+					},
+					"repoPath": map[string]any{
+						"type":        "string",
+						"description": "Optional absolute git repository path within the caller's workspace.",
+					},
+					"base": map[string]any{
+						"type":        "string",
+						"description": "Optional base branch name (defaults to the repo's current branch).",
+					},
+					"item": map[string]any{
+						"type":        "string",
+						"description": "Optional ledger item id or agent/id.",
+					},
+					"skills": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optional skill names recorded in the worker manifest.",
+					},
+				},
+				"required":             []string{"slug", "brief"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        ToolWorkerStatus,
+			Description: "Inspect the live ACP run state, git worktree ahead/dirty counts, and latest output of the caller's delegated workers.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"workerId": map[string]any{
+						"type":        "string",
+						"description": "Optional workerId (e.g. \"001\") or child threadId filter.",
+					},
+				},
+				"additionalProperties": false,
+			},
+		},
+	}
+}

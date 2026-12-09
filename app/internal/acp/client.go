@@ -111,10 +111,20 @@ func (c *Client) Initialize(ctx context.Context, info Implementation) (Initializ
 	return resp, nil
 }
 
-// NewSession opens a session rooted at cwd, with no MCP servers yet.
-func (c *Client) NewSession(ctx context.Context, cwd string) (NewSessionResponse, error) {
+// NewSession opens a session rooted at cwd, injecting any provided MCP servers. Wire arrays (mcpServers and each
+// server's headers) are always marshaled as JSON arrays, never null.
+func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers ...McpServer) (NewSessionResponse, error) {
+	servers := make([]McpServer, len(mcpServers))
+	for i, s := range mcpServers {
+		if s.Headers == nil {
+			s.Headers = []HTTPHeader{}
+		} else {
+			s.Headers = append([]HTTPHeader(nil), s.Headers...)
+		}
+		servers[i] = s
+	}
 	var resp NewSessionResponse
-	if err := c.conn.Call(ctx, MethodSessionNew, NewSessionRequest{Cwd: cwd, McpServers: []any{}}, &resp); err != nil {
+	if err := c.conn.Call(ctx, MethodSessionNew, NewSessionRequest{Cwd: cwd, McpServers: servers}, &resp); err != nil {
 		var rpcErr *Error
 		if errors.As(err, &rpcErr) && rpcErr.Code == CodeAuthRequired {
 			return resp, fmt.Errorf("session/new: agent needs authentication (log in with the harness's CLI first): %w", err)

@@ -40,9 +40,19 @@ const (
 	EvPermissionRequest  EventKind = "permission_request"
 	EvPermissionResolved EventKind = "permission_resolved"
 	EvTurnComplete       EventKind = "turn_complete"
+	EvA2AMessage         EventKind = "a2a_message"
 	EvSystem             EventKind = "system"
 	EvError              EventKind = "error"
 	EvClear              EventKind = "clear"
+)
+
+// Thread roles and A2A message directions.
+const (
+	RoleOrchestrator = "orchestrator"
+	RoleWorker       = "worker"
+
+	A2AIncoming = "incoming"
+	A2AOutgoing = "outgoing"
 )
 
 // ToolContent is one item of a tool call's content: "text", "diff" or "terminal". OldText is absent for a new file.
@@ -119,6 +129,15 @@ type SessionEvent struct {
 	// turn_complete
 	StopReason string `json:"stopReason,omitempty"`
 
+	// a2a_message
+	A2AFrom         string `json:"a2aFrom,omitempty"`
+	A2AFromThreadID string `json:"a2aFromThreadId,omitempty"`
+	A2ATo           string `json:"a2aTo,omitempty"`
+	A2AToThreadID   string `json:"a2aToThreadId,omitempty"`
+	A2ADirection    string `json:"a2aDirection,omitempty"` // incoming | outgoing
+	A2ASummary      string `json:"a2aSummary,omitempty"`
+	A2ABody         string `json:"a2aBody,omitempty"`
+
 	// system, error
 	Message string `json:"message,omitempty"`
 }
@@ -149,6 +168,10 @@ type SessionSnapshot struct {
 	Cwd                string              `json:"cwd"`
 	PermissionMode     string              `json:"permissionMode"`
 	Error              string              `json:"error"`
+	ParentThreadID     string              `json:"parentThreadId,omitempty"`
+	WorkerID           string              `json:"workerId,omitempty"`
+	WorkerRepoPath     string              `json:"workerRepoPath,omitempty"`
+	Role               string              `json:"role,omitempty"`
 	LastSeq            int64               `json:"lastSeq"`
 	Truncated          bool                `json:"truncated"`
 	PendingPermissions []PermissionRequest `json:"pendingPermissions"`
@@ -174,17 +197,21 @@ type CreateThreadRequest struct {
 
 // ThreadInfo is one thread's roster entry.
 type ThreadInfo struct {
-	ThreadID    string   `json:"threadId"`
-	Title       string   `json:"title"`
-	WorkspaceID string   `json:"workspaceId"`
-	Harness     string   `json:"harness"`
-	Cwd         string   `json:"cwd"`
-	Branch      string   `json:"branch"`
-	State       RunState `json:"state"`
-	SessionID   string   `json:"sessionId"`
-	Model       string   `json:"model"`
-	Error       string   `json:"error"`
-	CreatedAt   string   `json:"createdAt"`
+	ThreadID       string   `json:"threadId"`
+	Title          string   `json:"title"`
+	WorkspaceID    string   `json:"workspaceId"`
+	Harness        string   `json:"harness"`
+	Cwd            string   `json:"cwd"`
+	Branch         string   `json:"branch"`
+	State          RunState `json:"state"`
+	SessionID      string   `json:"sessionId"`
+	Model          string   `json:"model"`
+	Error          string   `json:"error"`
+	CreatedAt      string   `json:"createdAt"`
+	ParentThreadID string   `json:"parentThreadId,omitempty"`
+	WorkerID       string   `json:"workerId,omitempty"`
+	WorkerRepoPath string   `json:"workerRepoPath,omitempty"`
+	Role           string   `json:"role,omitempty"`
 }
 
 // ThreadRoster is every thread in creation order. Version increases with every EventThreadsChanged; a roster whose

@@ -10,18 +10,24 @@ import (
 	"time"
 
 	"apex/app/internal/acp"
+	"apex/app/internal/mcpbroker"
 )
 
 // Thread registry errors; the frontend sees their messages as promise rejections.
 var (
-	ErrUnknownThread  = errors.New("unknown thread")
-	ErrTooManyThreads = errors.New("too many threads")
-	ErrShuttingDown   = errors.New("shutting down")
-	ErrEmptyTitle     = errors.New("empty title")
+	ErrUnknownThread        = errors.New("unknown thread")
+	ErrTooManyThreads       = errors.New("too many threads")
+	ErrTooManyWorkers       = errors.New("too many live workers for parent thread")
+	ErrWorkerCannotDelegate = errors.New("delegated worker threads cannot call delegate_worker")
+	ErrShuttingDown         = errors.New("shutting down")
+	ErrEmptyTitle           = errors.New("empty title")
 )
 
 // maxThreads caps the roster, stopped threads included.
 const maxThreads = 32
+
+// maxWorkersPerParent caps concurrent live worker threads delegated by a single parent Orchestrator.
+const maxWorkersPerParent = 8
 
 // ThreadObserver hears about roster changes that windows follow. WindowManager implements it. SessionManager calls
 // it with no lock of its own held (neither regMu nor any thread's locks), so it may call back into the manager.
@@ -56,6 +62,11 @@ type SessionManager struct {
 	rosterVersion int64
 
 	observer ThreadObserver // guarded by regMu; nil for none
+	broker   *mcpbroker.Broker
+	apex     *ApexService
+
+	repoLocksMu sync.Mutex
+	repoLocks   map[string]*sync.Mutex
 }
 
 // SetObserver registers the observer of closes and renames. Call it before the app runs.
@@ -86,6 +97,7 @@ func NewSessionManager(emitter Emitter, workspaces *WorkspaceRegistry) *SessionM
 		branch:     gitBranch,
 		now:        time.Now,
 		threads:    map[string]*thread{},
+		repoLocks:  map[string]*sync.Mutex{},
 	}
 }
 
@@ -313,13 +325,24 @@ func (m *SessionManager) RemoveWorkspace(id string) error {
 	return err
 }
 
-// Shutdown refuses new starts, stops every thread in parallel and waits for start goroutines, so no agent process
-// outlives it. Threads stay in the roster, stopped.
+// Shutdown refuses new starts, revokes all MCP tokens and closes the localhost MCP broker (unblocking any in-flight
+// tools/call immediately), stops every thread in parallel and waits for start goroutines, so no agent process or
+// listener outlives it. Safe to call multiple times.
 func (m *SessionManager) Shutdown() {
 	m.regMu.Lock()
+	alreadyClosed := m.closed
 	m.closed = true
+	broker := m.broker
 	threads := slices.Clone(m.order)
 	m.regMu.Unlock()
+
+	if broker != nil {
+		_ = broker.Close()
+	}
+	if alreadyClosed {
+		m.starts.Wait()
+		return
+	}
 	var wg sync.WaitGroup
 	for _, t := range threads {
 		wg.Add(1)
@@ -338,6 +361,9 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 	t.createdAt = m.now().UTC().Format(time.RFC3339)
 	t.lookup, t.branch, t.now = m.lookup, m.branch, m.now
 	t.onState = m.emitRoster
+	t.mcpServer = m.issueMCPServer
+	t.revokeMCP = m.revokeMCPToken
+	t.onTurnDone = m.onThreadTurnDone
 	return t
 }
 
