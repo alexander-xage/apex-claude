@@ -324,15 +324,16 @@
     justify-content: space-between;
     gap: 10px;
     padding: 6px 10px;
+    min-height: var(--topbar-min-height, 38px);
+    min-width: 280px;
     background: var(--bg-elevated);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
-    min-width: 0;
     --wails-draggable: drag;
   }
 
   .topbar.mac-inset {
-    padding-left: 78px;
+    padding-left: var(--mac-traffic-inset, 84px);
   }
 
   .heading {

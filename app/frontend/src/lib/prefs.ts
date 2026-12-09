@@ -141,6 +141,12 @@ export function applyUIPrefsToDocument(prefs: UIPrefs, root?: HTMLElement | null
     return;
   }
   const normalized = normalizeUIPrefsValue(prefs);
+  const scale = clampUIScale(normalized.uiScale);
+  // Keep macOS traffic-light inset and topbar height invariant in native OS points across all WebView zoom levels.
+  const macInsetPx = Math.max(84, Math.ceil(84 / scale));
+  const topbarMinHeightPx = Math.max(38, Math.ceil(38 / scale));
   target.dataset.theme = normalized.theme;
   target.style.setProperty('--tui-font-size', `${normalized.fontSize}px`);
+  target.style.setProperty('--mac-traffic-inset', `${macInsetPx}px`);
+  target.style.setProperty('--topbar-min-height', `${topbarMinHeightPx}px`);
 }
