@@ -1,5 +1,7 @@
 <script lang="ts">
   import { formatError, type BackendClient } from './backend';
+  import ChatCanvas from './ChatCanvas.svelte';
+  import { createInitialSessionState, type SessionState } from './stream';
   import type { WindowInfo, WorkspaceInfo } from './types';
 
   interface Props {
@@ -10,16 +12,21 @@
 
   let workspace = $state<WorkspaceInfo | null>(null);
   let windows = $state<WindowInfo[]>([]);
+  let sessionState = $state<SessionState>(createInitialSessionState());
+  let workspaceExpanded = $state(false);
   let newWindowTitle = $state('');
   let loading = $state(true);
   let busy = $state(false);
   let error = $state<string | null>(null);
 
   let workspaceName = $derived.by(() => {
-    if (!workspace?.root) return '—';
-    const parts = workspace.root.split(/[\\/]/).filter(Boolean);
-    return parts.at(-1) ?? workspace.root;
+    const dir = sessionState.cwd || workspace?.root;
+    if (!dir) return '—';
+    const parts = dir.split(/[\\/]/).filter(Boolean);
+    return parts.at(-1) ?? dir;
   });
+
+  let activeCwd = $derived(sessionState.cwd || workspace?.root || '');
 
   let workspaceRows = $derived.by(() => {
     if (!workspace) return [];
@@ -140,6 +147,25 @@
       </section>
 
       <section class="panel">
+        <div class="section-head">▾ SESSION</div>
+        <div class="session-summary">
+          <div class="ws-entry">
+            <span class="dot state-{sessionState.runState}" aria-hidden="true"></span>
+            <span class="ws-name">{sessionState.harness || 'agy'}</span>
+            <span class="meta">{sessionState.runState}</span>
+          </div>
+          {#if sessionState.model}
+            <div class="ws-sub truncate" title={sessionState.model}>model: {sessionState.model}</div>
+          {/if}
+          {#if sessionState.branch}
+            <div class="ws-sub truncate" title={sessionState.branch}>
+              branch: {sessionState.branch}
+            </div>
+          {/if}
+        </div>
+      </section>
+
+      <section class="panel">
         <div class="section-head">▾ WINDOWS ({windows.length})</div>
         {#if windows.length === 0}
           <div class="muted">none</div>
@@ -175,55 +201,69 @@
         </div>
       {/if}
 
-      <section class="card">
-        <div class="card-head">
-          <span>WORKSPACE // apex where</span>
+      <section class="card ws-strip">
+        <button
+          type="button"
+          class="card-head toggle-head"
+          aria-expanded={workspaceExpanded}
+          onclick={() => (workspaceExpanded = !workspaceExpanded)}
+        >
+          <span class="head-label">
+            <span aria-hidden="true">{workspaceExpanded ? '▾' : '▸'}</span>
+            <span>WORKSPACE // apex where</span>
+            {#if workspace}
+              <span class="meta truncate" title={workspace.root}>{workspace.root}</span>
+            {/if}
+          </span>
           {#if workspace}
             <span class="meta">layout={workspace.layout}</span>
+          {:else if loading}
+            <span class="meta">loading…</span>
+          {:else}
+            <span class="meta">disconnected</span>
           {/if}
-        </div>
-        {#if workspace}
-          <dl class="kv">
-            {#each workspaceRows as row (row.key)}
-              <dt>{row.key}</dt>
-              <dd>{row.value}</dd>
-            {/each}
-          </dl>
-        {:else if loading}
-          <div class="muted pad">loading workspace info from Go backend…</div>
-        {:else}
-          <div class="muted pad">backend unavailable (run via Wails v3 shell)</div>
+        </button>
+
+        {#if workspaceExpanded}
+          {#if workspace}
+            <dl class="kv">
+              {#each workspaceRows as row (row.key)}
+                <dt>{row.key}</dt>
+                <dd>{row.value}</dd>
+              {/each}
+            </dl>
+          {:else if loading}
+            <div class="muted pad">loading workspace info from Go backend…</div>
+          {:else}
+            <div class="muted pad">backend unavailable (run via Wails v3 shell)</div>
+          {/if}
         {/if}
       </section>
 
-      <section class="card slot">
-        <div class="card-head">
-          <span>CHAT CANVAS // CP1 SLOT</span>
-          <span class="meta">idle</span>
-        </div>
-        <div class="slot-body">
-          <div class="muted">&gt; TUI Chat Canvas mounts here in CP1.</div>
-          <div class="dim">
-            CP0 shell verified: Go↔TS bindings, apex core workspace resolution, multi-window
-            lifecycle.
-          </div>
-        </div>
-      </section>
+      <ChatCanvas {client} {workspace} onStateChange={(next) => (sessionState = next)} />
     </main>
   </div>
 
   <footer class="statusline">
     <div class="status-left">
-      <span>[main]</span>
+      <span class="status-harness">
+        [{sessionState.harness || 'agy'}{#if sessionState.model}{' '}· {sessionState.model}{/if}]
+      </span>
+      {#if sessionState.branch}
+        <span>·</span>
+        <span>{sessionState.branch}</span>
+      {/if}
       <span>·</span>
-      <span>layout: {workspace?.layout ?? '—'}</span>
+      <span class="truncate" title={activeCwd}>{activeCwd || 'disconnected'}</span>
       <span>·</span>
-      <span class="truncate" title={workspace?.root ?? ''}>{workspace?.root ?? 'disconnected'}</span>
+      <span class="status-state state-text-{sessionState.runState}">{sessionState.runState}</span>
+      <span>·</span>
+      <span>perm: {sessionState.permissionMode || 'ask'}</span>
     </div>
     <div class="status-right">
       <span>{windows.length} {windows.length === 1 ? 'window' : 'windows'}</span>
       <span>·</span>
-      <span>CP0</span>
+      <span>CP1</span>
     </div>
   </footer>
 </div>
@@ -304,6 +344,12 @@
     padding-bottom: 4px;
   }
 
+  .session-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
   .ws-entry {
     display: flex;
     align-items: center;
@@ -376,12 +422,13 @@
   }
 
   .stage {
-    padding: 12px;
-    overflow-y: auto;
+    padding: 10px;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 8px;
     min-width: 0;
+    min-height: 0;
   }
 
   .error-bar {
@@ -393,6 +440,7 @@
     color: var(--err);
     padding: 6px 10px;
     background: rgba(248, 81, 73, 0.08);
+    flex-shrink: 0;
   }
 
   .card {
@@ -400,15 +448,38 @@
     background: var(--bg-elevated);
   }
 
+  .ws-strip {
+    flex-shrink: 0;
+  }
+
   .card-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--border);
+    gap: 8px;
+    padding: 5px 10px;
     color: var(--fg-muted);
     font-size: 11px;
     letter-spacing: 0.05em;
+  }
+
+  .toggle-head {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    text-align: left;
+  }
+
+  .toggle-head:hover {
+    background: var(--bg-hover);
+  }
+
+  .head-label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
   }
 
   .kv {
@@ -416,7 +487,8 @@
     grid-template-columns: 96px minmax(0, 1fr);
     gap: 4px 12px;
     margin: 0;
-    padding: 10px;
+    padding: 8px 10px;
+    border-top: 1px solid var(--border);
   }
 
   .kv dt {
@@ -426,20 +498,6 @@
   .kv dd {
     margin: 0;
     word-break: break-all;
-  }
-
-  .slot {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    min-height: 140px;
-  }
-
-  .slot-body {
-    padding: 12px 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
   }
 
   .statusline {
@@ -463,6 +521,36 @@
     min-width: 0;
   }
 
+  .status-harness {
+    color: var(--fg);
+    flex-shrink: 0;
+  }
+
+  .status-state {
+    flex-shrink: 0;
+  }
+
+  .state-text-idle {
+    color: var(--ok);
+  }
+
+  .state-text-running,
+  .state-text-starting {
+    color: var(--accent);
+  }
+
+  .state-text-waiting-permission {
+    color: var(--warn);
+  }
+
+  .state-text-error {
+    color: var(--err);
+  }
+
+  .state-text-stopped {
+    color: var(--fg-dim);
+  }
+
   .truncate {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -475,10 +563,25 @@
     border-radius: 50%;
     display: inline-block;
     flex-shrink: 0;
+    background: var(--fg-dim);
   }
 
-  .dot.ok {
+  .dot.ok,
+  .dot.state-idle {
     background: var(--ok);
+  }
+
+  .dot.state-running,
+  .dot.state-starting {
+    background: var(--accent);
+  }
+
+  .dot.state-waiting-permission {
+    background: var(--warn);
+  }
+
+  .dot.state-error {
+    background: var(--err);
   }
 
   .meta {
@@ -489,10 +592,6 @@
 
   .muted {
     color: var(--fg-muted);
-  }
-
-  .dim {
-    color: var(--fg-dim);
   }
 
   .pad {

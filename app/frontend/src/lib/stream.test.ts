@@ -1,0 +1,428 @@
+import { describe, expect, it } from 'vitest';
+import {
+  appendA2AMessage,
+  appendLocalSystemMessage,
+  applySessionEvent,
+  computeLineDiff,
+  createInitialSessionState,
+  hydrateSnapshot,
+  isCollapsibleBlock,
+  moveBlockFocus,
+  setAllCollapsible,
+  toggleBlock,
+  toolStatusLabel,
+  type DiffBlock,
+  type SessionState,
+  type ThoughtBlock,
+  type ToolCallBlock,
+} from './stream';
+import type { SessionEvent, SessionSnapshot } from './types';
+
+function ev(partial: Partial<SessionEvent> & Pick<SessionEvent, 'seq' | 'kind'>): SessionEvent {
+  return {
+    timestamp: `2026-12-08T20:00:0${partial.seq % 10}Z`,
+    ...partial,
+  };
+}
+
+describe('stream reducer', () => {
+  it('coalesces consecutive agent_chunk and thought_chunk events', () => {
+    let state = createInitialSessionState();
+    state = applySessionEvent(state, ev({ seq: 1, kind: 'user_message', text: 'fix bug' }));
+    state = applySessionEvent(state, ev({ seq: 2, kind: 'thought_chunk', text: 'checking ' }));
+    state = applySessionEvent(state, ev({ seq: 3, kind: 'thought_chunk', text: 'files' }));
+    state = applySessionEvent(state, ev({ seq: 4, kind: 'agent_chunk', text: 'Hello ' }));
+    state = applySessionEvent(state, ev({ seq: 5, kind: 'agent_chunk', text: 'world!' }));
+
+    expect(state.blocks).toHaveLength(3);
+    expect(state.blocks[0]).toMatchObject({ kind: 'user', text: 'fix bug' });
+    expect(state.blocks[1]).toMatchObject({
+      kind: 'thought',
+      text: 'checking files',
+      collapsed: true,
+    });
+    expect(state.blocks[2]).toMatchObject({ kind: 'assistant', text: 'Hello world!' });
+  });
+
+  it('creates and updates tool_call in-place, creates on unknown tool_update, and extracts diffs', () => {
+    let state = createInitialSessionState();
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 1,
+        kind: 'tool_call',
+        toolCallId: 'tc-1',
+        title: 'Edit main.go',
+        toolKind: 'edit',
+        status: 'pending',
+        rawInput: { path: 'main.go' },
+        locations: [{ path: 'main.go', line: 10 }],
+      }),
+    );
+
+    // Expand tool block before update to verify collapsed state is preserved across updates.
+    state = toggleBlock(state, 'tool:tc-1');
+    expect((state.blocks[0] as ToolCallBlock).collapsed).toBe(false);
+
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 2,
+        kind: 'tool_update',
+        toolCallId: 'tc-1',
+        status: 'completed',
+        content: [
+          { type: 'text', text: 'updated main.go' },
+          { type: 'diff', path: 'main.go', oldText: 'a\nb\n', newText: 'a\nc\nd\n' },
+        ],
+      }),
+    );
+
+    expect(state.blocks).toHaveLength(2);
+    const tool = state.blocks[0] as ToolCallBlock;
+    expect(tool.status).toBe('completed');
+    expect(tool.collapsed).toBe(false);
+    expect(tool.toolKind).toBe('edit');
+    expect(toolStatusLabel(tool.status)).toBe('ok');
+
+    const diff = state.blocks[1] as DiffBlock;
+    expect(diff.kind).toBe('diff');
+    expect(diff.toolCallId).toBe('tc-1');
+    expect(diff.path).toBe('main.go');
+    expect(diff.collapsed).toBe(true);
+
+    // Unknown toolCallId on tool_update creates a new block.
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 3,
+        kind: 'tool_update',
+        toolCallId: 'tc-unknown',
+        title: 'Run tests',
+        toolKind: 'execute',
+        status: 'in_progress',
+      }),
+    );
+
+    expect(state.blocks).toHaveLength(3);
+    expect(state.blocks[2]).toMatchObject({
+      kind: 'tool_call',
+      toolCallId: 'tc-unknown',
+      title: 'Run tests',
+      status: 'in_progress',
+      collapsed: true,
+    });
+  });
+
+  it('maps wire ToolCallStatus values to UI display labels', () => {
+    expect(toolStatusLabel('pending')).toBe('pending');
+    expect(toolStatusLabel('in_progress')).toBe('running');
+    expect(toolStatusLabel('completed')).toBe('ok');
+    expect(toolStatusLabel('failed')).toBe('err');
+  });
+
+  it('hydrates snapshot with merged tool_call keeping original seq and applies live tool_update', () => {
+    const snapshot: SessionSnapshot = {
+      sessionId: 'sess-1',
+      state: 'running',
+      harness: 'agy',
+      model: 'gemini-pro',
+      branch: 'feat/apexcode',
+      cwd: '/repo',
+      permissionMode: 'ask',
+      error: '',
+      lastSeq: 5,
+      truncated: false,
+      pendingPermissions: [],
+      events: [
+        ev({ seq: 1, sessionId: 'sess-1', kind: 'user_message', text: 'edit file' }),
+        // Merged tool_call in Go ring kept its original seq=2 even though update seq=3 merged into it.
+        ev({
+          seq: 2,
+          sessionId: 'sess-1',
+          kind: 'tool_call',
+          toolCallId: 'tc-merged',
+          title: 'Write file',
+          toolKind: 'edit',
+          status: 'in_progress',
+        }),
+        ev({ seq: 5, sessionId: 'sess-1', kind: 'agent_chunk', text: 'Working...' }),
+      ],
+    };
+
+    const buffered: SessionEvent[] = [
+      // Duplicate seq <= lastSeq must be dropped.
+      ev({ seq: 5, sessionId: 'sess-1', kind: 'agent_chunk', text: 'Working...' }),
+      // Live tool_update seq=6 for the merged tool_call that kept seq=2 must still apply!
+      ev({
+        seq: 6,
+        sessionId: 'sess-1',
+        kind: 'tool_update',
+        toolCallId: 'tc-merged',
+        status: 'completed',
+        content: [{ type: 'diff', path: 'foo.ts', oldText: 'old', newText: 'new' }],
+      }),
+    ];
+
+    const hydrated = hydrateSnapshot(snapshot, buffered);
+
+    expect(hydrated.lastSeq).toBe(6);
+    expect(hydrated.blocks.map((b) => b.kind)).toEqual(['user', 'tool_call', 'diff', 'assistant']);
+    const tool = hydrated.blocks[1] as ToolCallBlock;
+    expect(tool.toolCallId).toBe('tc-merged');
+    expect(tool.status).toBe('completed');
+    const diff = hydrated.blocks[2] as DiffBlock;
+    expect(diff.path).toBe('foo.ts');
+    expect(diff.newText).toBe('new');
+    // Buffered duplicate seq=5 did not double-append.
+    expect(hydrated.blocks[3]).toMatchObject({ kind: 'assistant', text: 'Working...' });
+  });
+
+  it('produces identical blocks for live reduction vs snapshot hydration', () => {
+    const liveEvents: SessionEvent[] = [
+      ev({
+        seq: 1,
+        sessionId: 's1',
+        kind: 'state',
+        state: 'idle',
+        harness: 'agy',
+        cwd: '/repo',
+      }),
+      ev({ seq: 2, sessionId: 's1', kind: 'user_message', text: 'hi' }),
+      ev({ seq: 3, sessionId: 's1', kind: 'thought_chunk', text: 'thinking' }),
+      ev({
+        seq: 4,
+        sessionId: 's1',
+        kind: 'tool_call',
+        toolCallId: 't1',
+        title: 'Read README',
+        toolKind: 'read',
+        status: 'in_progress',
+      }),
+      ev({
+        seq: 5,
+        sessionId: 's1',
+        kind: 'tool_update',
+        toolCallId: 't1',
+        status: 'completed',
+        content: [{ type: 'text', text: '# apex' }],
+      }),
+      ev({ seq: 6, sessionId: 's1', kind: 'agent_chunk', text: 'Done.' }),
+    ];
+
+    let liveState = createInitialSessionState();
+    for (const item of liveEvents) {
+      liveState = applySessionEvent(liveState, item);
+    }
+
+    const foldedSnapshot: SessionSnapshot = {
+      sessionId: 's1',
+      state: 'idle',
+      harness: 'agy',
+      model: '',
+      branch: '',
+      cwd: '/repo',
+      permissionMode: '',
+      error: '',
+      lastSeq: 6,
+      truncated: false,
+      pendingPermissions: [],
+      events: [
+        ev({ seq: 2, sessionId: 's1', kind: 'user_message', text: 'hi' }),
+        ev({ seq: 3, sessionId: 's1', kind: 'thought_chunk', text: 'thinking' }),
+        ev({
+          seq: 4,
+          sessionId: 's1',
+          kind: 'tool_call',
+          toolCallId: 't1',
+          title: 'Read README',
+          toolKind: 'read',
+          status: 'completed',
+          content: [{ type: 'text', text: '# apex' }],
+          timestamp: liveEvents[4].timestamp,
+        }),
+        ev({ seq: 6, sessionId: 's1', kind: 'agent_chunk', text: 'Done.' }),
+      ],
+    };
+
+    const hydratedState = hydrateSnapshot(foldedSnapshot);
+    expect(hydratedState.blocks).toEqual(liveState.blocks);
+  });
+
+  it('resets stream on clear, on state:starting, and on sessionId change, and replaces state fields', () => {
+    let state = createInitialSessionState();
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 1,
+        sessionId: 's1',
+        kind: 'state',
+        state: 'idle',
+        harness: 'agy',
+        model: 'pro',
+        branch: 'main',
+        cwd: '/repo',
+        permissionMode: 'ask',
+      }),
+    );
+    state = applySessionEvent(state, ev({ seq: 2, sessionId: 's1', kind: 'user_message', text: 'a' }));
+    expect(state.blocks).toHaveLength(1);
+
+    // clear resets blocks while preserving seq monotonicity.
+    state = applySessionEvent(state, ev({ seq: 3, sessionId: 's1', kind: 'clear' }));
+    expect(state.blocks).toHaveLength(0);
+    expect(state.lastSeq).toBe(3);
+
+    state = applySessionEvent(state, ev({ seq: 4, sessionId: 's1', kind: 'user_message', text: 'b' }));
+    // stopped clears sessionId, model, permissionMode (omitted => "").
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 5,
+        kind: 'state',
+        state: 'stopped',
+        harness: 'agy',
+        cwd: '/repo',
+      }),
+    );
+    expect(state.sessionId).toBe('');
+    expect(state.model).toBe('');
+    expect(state.permissionMode).toBe('');
+    expect(state.harness).toBe('agy');
+
+    // state:starting resets blocks and clears error.
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 6,
+        kind: 'state',
+        state: 'error',
+        harness: 'agy',
+        cwd: '/repo',
+        error: 'crashed',
+      }),
+    );
+    expect(state.error).toBe('crashed');
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 7,
+        kind: 'state',
+        state: 'starting',
+        harness: 'agy',
+        cwd: '/repo',
+      }),
+    );
+    expect(state.blocks).toHaveLength(0);
+    expect(state.error).toBe('');
+
+    // sessionId change resets blocks as well.
+    state = applySessionEvent(state, ev({ seq: 8, sessionId: 's2', kind: 'user_message', text: 'x' }));
+    expect(state.blocks).toHaveLength(1);
+    state = applySessionEvent(state, ev({ seq: 9, sessionId: 's3', kind: 'user_message', text: 'y' }));
+    expect(state.sessionId).toBe('s3');
+    expect(state.blocks).toHaveLength(1);
+    expect(state.blocks[0]).toMatchObject({ kind: 'user', text: 'y' });
+  });
+
+  it('tracks FIFO pendingPermissions queue and removes resolved requests', () => {
+    let state = createInitialSessionState();
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 1,
+        kind: 'permission_request',
+        requestId: 'p1',
+        toolCallId: 't1',
+        title: 'Run go test',
+        toolKind: 'execute',
+        options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
+      }),
+    );
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 2,
+        kind: 'permission_request',
+        requestId: 'p2',
+        toolCallId: 't2',
+        title: 'Write file',
+        toolKind: 'edit',
+        options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
+      }),
+    );
+
+    expect(state.pendingPermissions.map((p) => p.requestId)).toEqual(['p1', 'p2']);
+
+    state = applySessionEvent(
+      state,
+      ev({ seq: 3, kind: 'permission_resolved', requestId: 'p1', optionId: 'allow', outcome: 'selected' }),
+    );
+    expect(state.pendingPermissions.map((p) => p.requestId)).toEqual(['p2']);
+  });
+
+  it('treats turn_complete cancelled as info, not error', () => {
+    let state = createInitialSessionState();
+    state = applySessionEvent(state, ev({ seq: 1, kind: 'turn_complete', stopReason: 'cancelled' }));
+    expect(state.blocks).toHaveLength(1);
+    expect(state.blocks[0]).toMatchObject({
+      kind: 'system',
+      message: 'turn cancelled',
+      level: 'info',
+    });
+  });
+
+  it('supports collapsible block toggling, focus movement, and reducer-only a2a_message', () => {
+    let state: SessionState = createInitialSessionState();
+    state = applySessionEvent(state, ev({ seq: 1, kind: 'thought_chunk', text: 'reasoning' }));
+    state = appendA2AMessage(state, {
+      id: 'a2a:1',
+      from: 'backend',
+      to: 'frontend',
+      body: 'API schema updated\nwith new field',
+    });
+    state = appendLocalSystemMessage(state, 'help text');
+
+    const collapsible = state.blocks.filter(isCollapsibleBlock);
+    expect(collapsible).toHaveLength(2);
+    expect(collapsible.every((b) => b.collapsed)).toBe(true);
+
+    state = moveBlockFocus(state, 1);
+    expect(state.focusedBlockId).toBe(collapsible[0].id);
+    state = moveBlockFocus(state, 1);
+    expect(state.focusedBlockId).toBe('a2a:1');
+    state = moveBlockFocus(state, -1);
+    expect(state.focusedBlockId).toBe(collapsible[0].id);
+
+    state = toggleBlock(state, collapsible[0].id);
+    expect((state.blocks[0] as ThoughtBlock).collapsed).toBe(false);
+
+    state = setAllCollapsible(state, false);
+    expect(state.blocks.filter(isCollapsibleBlock).every((b) => !b.collapsed)).toBe(true);
+
+    state = setAllCollapsible(state, true);
+    expect(state.blocks.filter(isCollapsibleBlock).every((b) => b.collapsed)).toBe(true);
+  });
+});
+
+describe('computeLineDiff', () => {
+  it('computes context, added, and deleted lines accurately', () => {
+    const diff = computeLineDiff('a\nb\nc\n', 'a\nx\ny\nc\n');
+    expect(diff.added).toBe(2);
+    expect(diff.removed).toBe(1);
+    expect(diff.lines).toEqual([
+      { kind: 'context', text: 'a' },
+      { kind: 'del', text: 'b' },
+      { kind: 'add', text: 'x' },
+      { kind: 'add', text: 'y' },
+      { kind: 'context', text: 'c' },
+    ]);
+  });
+
+  it('handles pure additions and empty inputs', () => {
+    expect(computeLineDiff('', '')).toEqual({ added: 0, removed: 0, lines: [] });
+    const diff = computeLineDiff('', 'line1\nline2');
+    expect(diff.added).toBe(2);
+    expect(diff.removed).toBe(0);
+  });
+});

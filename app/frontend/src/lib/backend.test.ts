@@ -3,12 +3,23 @@ import {
   APP_SERVICE_FQN,
   EVENTS,
   METHODS,
+  SESSION_METHODS,
+  SESSION_SERVICE_FQN,
   createWailsBackend,
   formatError,
+  normalizeSessionEvent,
+  normalizeSessionSnapshot,
   normalizeWindowList,
   type WailsAdapter,
 } from './backend';
-import type { WindowInfo, WorkspaceInfo } from './types';
+import type {
+  AgentInfo,
+  PermissionResponse,
+  SessionEvent,
+  SessionSnapshot,
+  WindowInfo,
+  WorkspaceInfo,
+} from './types';
 
 function makeMockAdapter(): {
   adapter: WailsAdapter;
@@ -49,7 +60,7 @@ function makeMockAdapter(): {
 }
 
 describe('createWailsBackend', () => {
-  it('uses exact agreed Wails v3 service method FQNs', () => {
+  it('uses exact agreed Wails v3 service method FQNs for AppService and SessionService', () => {
     expect(APP_SERVICE_FQN).toBe('apex/app/internal/shell.AppService');
     expect(METHODS.getWorkspaceInfo).toBe('apex/app/internal/shell.AppService.GetWorkspaceInfo');
     expect(METHODS.listWindows).toBe('apex/app/internal/shell.AppService.ListWindows');
@@ -58,6 +69,20 @@ describe('createWailsBackend', () => {
     );
     expect(METHODS.focusWindow).toBe('apex/app/internal/shell.AppService.FocusWindow');
     expect(METHODS.closeWindow).toBe('apex/app/internal/shell.AppService.CloseWindow');
+
+    expect(SESSION_SERVICE_FQN).toBe('apex/app/internal/shell.SessionService');
+    expect(SESSION_METHODS.startSession).toBe('apex/app/internal/shell.SessionService.StartSession');
+    expect(SESSION_METHODS.stopSession).toBe('apex/app/internal/shell.SessionService.StopSession');
+    expect(SESSION_METHODS.sendPrompt).toBe('apex/app/internal/shell.SessionService.SendPrompt');
+    expect(SESSION_METHODS.cancelTurn).toBe('apex/app/internal/shell.SessionService.CancelTurn');
+    expect(SESSION_METHODS.respondPermission).toBe(
+      'apex/app/internal/shell.SessionService.RespondPermission',
+    );
+    expect(SESSION_METHODS.getSessionSnapshot).toBe(
+      'apex/app/internal/shell.SessionService.GetSessionSnapshot',
+    );
+    expect(SESSION_METHODS.clearEvents).toBe('apex/app/internal/shell.SessionService.ClearEvents');
+    expect(SESSION_METHODS.listAgents).toBe('apex/app/internal/shell.SessionService.ListAgents');
   });
 
   it('invokes GetWorkspaceInfo and returns apex where fields', async () => {
@@ -104,6 +129,62 @@ describe('createWailsBackend', () => {
     expect(callByName).toHaveBeenNthCalledWith(4, METHODS.closeWindow, 'w1');
   });
 
+  it('invokes all SessionService RPCs with exact contract payloads', async () => {
+    const { adapter, callByName } = makeMockAdapter();
+    const snapshot: SessionSnapshot = {
+      sessionId: 'sess-1',
+      state: 'idle',
+      harness: 'agy',
+      model: 'gemini-pro',
+      branch: 'feat/apexcode',
+      cwd: '/repo',
+      permissionMode: 'ask',
+      error: '',
+      lastSeq: 2,
+      truncated: false,
+      pendingPermissions: [],
+      events: [],
+    };
+    const agents: AgentInfo[] = [{ id: 'agy', name: 'Antigravity', available: true }];
+    const permResp: PermissionResponse = {
+      requestId: 'p1',
+      optionId: 'allow_once',
+      outcome: 'selected',
+    };
+
+    callByName
+      .mockResolvedValueOnce(agents)
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(snapshot)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined);
+
+    const client = createWailsBackend(adapter);
+    await expect(client.listAgents()).resolves.toEqual(agents);
+    await expect(client.startSession({ harness: 'agy', cwd: '/repo' })).resolves.toEqual(snapshot);
+    await expect(client.sendPrompt('hello')).resolves.toBeUndefined();
+    await expect(client.respondPermission(permResp)).resolves.toBeUndefined();
+    await expect(client.cancelTurn()).resolves.toBeUndefined();
+    await expect(client.getSessionSnapshot()).resolves.toEqual(snapshot);
+    await expect(client.clearEvents()).resolves.toBeUndefined();
+    await expect(client.stopSession()).resolves.toBeUndefined();
+
+    expect(callByName).toHaveBeenNthCalledWith(1, SESSION_METHODS.listAgents);
+    expect(callByName).toHaveBeenNthCalledWith(2, SESSION_METHODS.startSession, {
+      harness: 'agy',
+      cwd: '/repo',
+    });
+    expect(callByName).toHaveBeenNthCalledWith(3, SESSION_METHODS.sendPrompt, 'hello');
+    expect(callByName).toHaveBeenNthCalledWith(4, SESSION_METHODS.respondPermission, permResp);
+    expect(callByName).toHaveBeenNthCalledWith(5, SESSION_METHODS.cancelTurn);
+    expect(callByName).toHaveBeenNthCalledWith(6, SESSION_METHODS.getSessionSnapshot);
+    expect(callByName).toHaveBeenNthCalledWith(7, SESSION_METHODS.clearEvents);
+    expect(callByName).toHaveBeenNthCalledWith(8, SESSION_METHODS.stopSession);
+  });
+
   it('propagates backend errors on rejected calls', async () => {
     const { adapter, callByName } = makeMockAdapter();
     callByName.mockRejectedValueOnce(new Error('cannot close main window'));
@@ -133,10 +214,47 @@ describe('createWailsBackend', () => {
     emit(EVENTS.windowsChanged, []);
     expect(received).toHaveLength(2);
   });
+
+  it('subscribes, unwraps tuple payloads, filters malformed items, and unsubscribes on session:event', () => {
+    const { adapter, emit, listenerCount } = makeMockAdapter();
+    const client = createWailsBackend(adapter);
+    const received: SessionEvent[] = [];
+
+    const off = client.onSessionEvent((ev) => received.push(ev));
+    expect(listenerCount(EVENTS.sessionEvent)).toBe(1);
+
+    const direct: SessionEvent = {
+      seq: 1,
+      timestamp: '2026-12-08T20:00:00Z',
+      sessionId: 's1',
+      kind: 'agent_chunk',
+      text: 'hi',
+    };
+    const wrapped: SessionEvent = {
+      seq: 2,
+      timestamp: '2026-12-08T20:00:01Z',
+      sessionId: 's1',
+      kind: 'tool_call',
+      toolCallId: 't1',
+      title: 'Read file',
+      toolKind: 'read',
+      status: 'in_progress',
+    };
+
+    emit(EVENTS.sessionEvent, direct);
+    emit(EVENTS.sessionEvent, [wrapped]);
+    emit(EVENTS.sessionEvent, { invalid: true });
+    expect(received).toEqual([direct, wrapped]);
+
+    off();
+    expect(listenerCount(EVENTS.sessionEvent)).toBe(0);
+    emit(EVENTS.sessionEvent, direct);
+    expect(received).toHaveLength(2);
+  });
 });
 
-describe('normalizeWindowList', () => {
-  it('filters malformed entries and handles non-arrays safely', () => {
+describe('normalizers & error formatting', () => {
+  it('filters malformed window entries and handles non-arrays safely', () => {
     expect(normalizeWindowList(null)).toEqual([]);
     expect(normalizeWindowList('bad')).toEqual([]);
     expect(
@@ -147,9 +265,26 @@ describe('normalizeWindowList', () => {
       ]),
     ).toEqual([{ id: 'main', kind: 'main', title: 'ApexCode' }]);
   });
-});
 
-describe('formatError', () => {
+  it('normalizes session events and partial snapshots safely', () => {
+    expect(normalizeSessionEvent(null)).toBeNull();
+    expect(normalizeSessionEvent({ seq: 'bad', kind: 'clear' })).toBeNull();
+    expect(normalizeSessionSnapshot(null)).toEqual({
+      sessionId: '',
+      state: 'stopped',
+      harness: '',
+      model: '',
+      branch: '',
+      cwd: '',
+      permissionMode: '',
+      error: '',
+      lastSeq: 0,
+      truncated: false,
+      pendingPermissions: [],
+      events: [],
+    });
+  });
+
   it('formats Error instances, strings, error-like objects, and unknowns', () => {
     expect(formatError(new Error('boom'))).toBe('boom');
     expect(formatError('plain error')).toBe('plain error');

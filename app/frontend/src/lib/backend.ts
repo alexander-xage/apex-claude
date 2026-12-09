@@ -1,7 +1,16 @@
 import { Call, Events } from '@wailsio/runtime';
-import type { WindowInfo, WorkspaceInfo } from './types';
+import type {
+  AgentInfo,
+  PermissionResponse,
+  SessionEvent,
+  SessionSnapshot,
+  StartSessionRequest,
+  WindowInfo,
+  WorkspaceInfo,
+} from './types';
 
 export const APP_SERVICE_FQN = 'apex/app/internal/shell.AppService';
+export const SESSION_SERVICE_FQN = 'apex/app/internal/shell.SessionService';
 
 export const METHODS = {
   getWorkspaceInfo: `${APP_SERVICE_FQN}.GetWorkspaceInfo`,
@@ -11,8 +20,20 @@ export const METHODS = {
   closeWindow: `${APP_SERVICE_FQN}.CloseWindow`,
 } as const;
 
+export const SESSION_METHODS = {
+  startSession: `${SESSION_SERVICE_FQN}.StartSession`,
+  stopSession: `${SESSION_SERVICE_FQN}.StopSession`,
+  sendPrompt: `${SESSION_SERVICE_FQN}.SendPrompt`,
+  cancelTurn: `${SESSION_SERVICE_FQN}.CancelTurn`,
+  respondPermission: `${SESSION_SERVICE_FQN}.RespondPermission`,
+  getSessionSnapshot: `${SESSION_SERVICE_FQN}.GetSessionSnapshot`,
+  clearEvents: `${SESSION_SERVICE_FQN}.ClearEvents`,
+  listAgents: `${SESSION_SERVICE_FQN}.ListAgents`,
+} as const;
+
 export const EVENTS = {
   windowsChanged: 'windows:changed',
+  sessionEvent: 'session:event',
 } as const;
 
 export interface WailsAdapter {
@@ -27,18 +48,52 @@ export interface BackendClient {
   focusWindow(id: string): Promise<void>;
   closeWindow(id: string): Promise<void>;
   onWindowsChanged(handler: (windows: WindowInfo[]) => void): () => void;
+
+  startSession(req?: StartSessionRequest): Promise<SessionSnapshot>;
+  stopSession(): Promise<void>;
+  sendPrompt(text: string): Promise<void>;
+  cancelTurn(): Promise<void>;
+  respondPermission(req: PermissionResponse): Promise<void>;
+  getSessionSnapshot(): Promise<SessionSnapshot>;
+  clearEvents(): Promise<void>;
+  listAgents(): Promise<AgentInfo[]>;
+  onSessionEvent(handler: (event: SessionEvent) => void): () => void;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
 }
 
 function isWindowInfo(value: unknown): value is WindowInfo {
-  if (typeof value !== 'object' || value === null) {
+  if (!isRecord(value)) {
     return false;
   }
-  const candidate = value as Record<string, unknown>;
   return (
-    typeof candidate.id === 'string' &&
-    (candidate.kind === 'main' || candidate.kind === 'secondary') &&
-    typeof candidate.title === 'string'
+    typeof value.id === 'string' &&
+    (value.kind === 'main' || value.kind === 'secondary') &&
+    typeof value.title === 'string'
   );
+}
+
+function isAgentInfo(value: unknown): value is AgentInfo {
+  if (!isRecord(value)) {
+    return false;
+  }
+  return (
+    typeof value.id === 'string' &&
+    typeof value.name === 'string' &&
+    typeof value.available === 'boolean'
+  );
+}
+
+/**
+ * Unwraps a single-element tuple `[payload]` if Wails event dispatch wraps the event data.
+ */
+export function unwrapEventData(raw: unknown): unknown {
+  if (Array.isArray(raw) && raw.length === 1) {
+    return raw[0];
+  }
+  return raw;
 }
 
 /**
@@ -51,6 +106,44 @@ export function normalizeWindowList(raw: unknown): WindowInfo[] {
   }
   const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
   return candidate.filter(isWindowInfo);
+}
+
+export function normalizeAgentList(raw: unknown): AgentInfo[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  return raw.filter(isAgentInfo);
+}
+
+export function normalizeSessionEvent(raw: unknown): SessionEvent | null {
+  const candidate = unwrapEventData(raw);
+  if (!isRecord(candidate)) {
+    return null;
+  }
+  if (typeof candidate.seq !== 'number' || typeof candidate.kind !== 'string') {
+    return null;
+  }
+  return candidate as unknown as SessionEvent;
+}
+
+export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
+  const src = isRecord(raw) ? raw : {};
+  return {
+    sessionId: typeof src.sessionId === 'string' ? src.sessionId : '',
+    state: typeof src.state === 'string' ? (src.state as SessionSnapshot['state']) : 'stopped',
+    harness: typeof src.harness === 'string' ? src.harness : '',
+    model: typeof src.model === 'string' ? src.model : '',
+    branch: typeof src.branch === 'string' ? src.branch : '',
+    cwd: typeof src.cwd === 'string' ? src.cwd : '',
+    permissionMode: typeof src.permissionMode === 'string' ? src.permissionMode : '',
+    error: typeof src.error === 'string' ? src.error : '',
+    lastSeq: typeof src.lastSeq === 'number' ? src.lastSeq : 0,
+    truncated: Boolean(src.truncated),
+    pendingPermissions: Array.isArray(src.pendingPermissions)
+      ? (src.pendingPermissions as SessionSnapshot['pendingPermissions'])
+      : [],
+    events: Array.isArray(src.events) ? (src.events as SessionEvent[]) : [],
+  };
 }
 
 export function formatError(err: unknown): string {
@@ -102,6 +195,50 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
     onWindowsChanged(handler: (windows: WindowInfo[]) => void): () => void {
       return adapter.onEvent(EVENTS.windowsChanged, (event) => {
         handler(normalizeWindowList(event.data));
+      });
+    },
+
+    async startSession(req: StartSessionRequest = {}): Promise<SessionSnapshot> {
+      const result = await adapter.callByName(SESSION_METHODS.startSession, req);
+      return normalizeSessionSnapshot(result);
+    },
+
+    async stopSession(): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.stopSession);
+    },
+
+    async sendPrompt(text: string): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.sendPrompt, text);
+    },
+
+    async cancelTurn(): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.cancelTurn);
+    },
+
+    async respondPermission(req: PermissionResponse): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.respondPermission, req);
+    },
+
+    async getSessionSnapshot(): Promise<SessionSnapshot> {
+      const result = await adapter.callByName(SESSION_METHODS.getSessionSnapshot);
+      return normalizeSessionSnapshot(result);
+    },
+
+    async clearEvents(): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.clearEvents);
+    },
+
+    async listAgents(): Promise<AgentInfo[]> {
+      const result = await adapter.callByName(SESSION_METHODS.listAgents);
+      return normalizeAgentList(result);
+    },
+
+    onSessionEvent(handler: (event: SessionEvent) => void): () => void {
+      return adapter.onEvent(EVENTS.sessionEvent, (event) => {
+        const parsed = normalizeSessionEvent(event.data);
+        if (parsed) {
+          handler(parsed);
+        }
       });
     },
   };
