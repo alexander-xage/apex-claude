@@ -28,3 +28,20 @@ func (s *WorkspaceService) PinWorkspace(id string, pinned bool) error { return s
 
 // RenameWorkspace renames a workspace.
 func (s *WorkspaceService) RenameWorkspace(id, name string) error { return s.reg.Rename(id, name) }
+
+// GetActiveWorkspace returns the persisted active workspace id, or "" when none exists.
+func (s *WorkspaceService) GetActiveWorkspace() string { return s.reg.ActiveID() }
+
+// SetActiveWorkspace records id as the active workspace and persists it.
+func (s *WorkspaceService) SetActiveWorkspace(id string) error { return s.reg.SetActive(id) }
+
+// ServiceShutdown flushes pending workspace persistence when the app quits. Wails calls it; it is not bound.
+func (s *WorkspaceService) ServiceShutdown() error {
+	s.reg.mu.Lock()
+	st := s.reg.store
+	s.reg.mu.Unlock()
+	if st != nil {
+		_ = st.Flush()
+	}
+	return nil
+}

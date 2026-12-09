@@ -3,12 +3,25 @@ package shell
 // AppService is the Go service bound to the frontend. Its Wails binding names are
 // "apex/app/internal/shell.AppService.<Method>"; an error rejects the frontend promise with its message.
 type AppService struct {
-	windows *WindowManager
-	dir     string // where the workspace is resolved from
+	windows    *WindowManager
+	dir        string // where the workspace is resolved from
+	store      *StateStore
+	workspaces *WorkspaceRegistry
+	emitter    Emitter
 }
 
 func NewAppService(windows *WindowManager, dir string) *AppService {
-	return &AppService{windows: windows, dir: dir}
+	return &AppService{windows: windows, dir: dir, store: NewStateStore("")}
+}
+
+// SetStateStore attaches the persistent StateStore, WorkspaceRegistry (for activeWorkspaceId), and Emitter (for
+// broadcasting EventUIPrefsChanged across windows).
+func (s *AppService) SetStateStore(store *StateStore, workspaces *WorkspaceRegistry, emitter Emitter) {
+	if store != nil {
+		s.store = store
+	}
+	s.workspaces = workspaces
+	s.emitter = emitter
 }
 
 // GetWorkspaceInfo returns the apex paths of the workspace, as `apex where --json` reports them.
@@ -43,9 +56,37 @@ func (s *AppService) FocusThreadWindow(threadID string) error {
 	return s.windows.FocusThreadWindow(threadID)
 }
 
-// ServiceShutdown stops re-dock churn while windows are torn down and saves window bounds. Wails calls it; it is
-// not bound.
+// GetUIState returns the persisted active workspace ID, layout JSON, and UI preferences.
+func (s *AppService) GetUIState() UIState {
+	var activeID string
+	if s.workspaces != nil {
+		activeID = s.workspaces.ActiveID()
+	}
+	return s.store.UIState(activeID)
+}
+
+// SaveLayout validates and persists the main window's pane layout JSON.
+func (s *AppService) SaveLayout(layoutJSON string) error {
+	return s.store.SaveLayout(layoutJSON)
+}
+
+// SaveUIPrefs validates, persists, and broadcasts UI theme and font-size preferences to all open windows.
+func (s *AppService) SaveUIPrefs(prefs UIPrefs) error {
+	if err := s.store.SaveUIPrefs(prefs); err != nil {
+		return err
+	}
+	if s.emitter != nil {
+		s.emitter.Emit(EventUIPrefsChanged, prefs)
+	}
+	return nil
+}
+
+// ServiceShutdown stops re-dock churn while windows are torn down and flushes window bounds and UI state. Wails calls
+// it; it is not bound.
 func (s *AppService) ServiceShutdown() error {
 	s.windows.Shutdown()
+	if s.store != nil {
+		_ = s.store.Flush()
+	}
 	return nil
 }

@@ -30,6 +30,7 @@ func init() {
 	application.RegisterEvent[shell.ThreadRoster](shell.EventThreadsChanged)
 	application.RegisterEvent[[]shell.WorkspaceEntry](shell.EventWorkspacesChanged)
 	application.RegisterEvent[shell.ApexChangedEvent](shell.EventApexChanged)
+	application.RegisterEvent[shell.UIPrefs](shell.EventUIPrefsChanged)
 }
 
 func main() {
@@ -42,15 +43,25 @@ func main() {
 		log.Fatal(err)
 	}
 
+	stateStore := shell.NewStateStore(shell.DefaultStateDir())
+	defer stateStore.Close()
+
 	host := &wailsHost{}
 	windows := shell.NewWindowManager(host, title)
 	host.windows = windows
 	workspaces := shell.NewWorkspaceRegistry(host)
-	if err := workspaces.Seed(append([]string{dir}, filepath.SplitList(os.Getenv("APEXCODE_WORKSPACES"))...)...); err != nil {
+	restoredWorkspaces := workspaces.AttachStore(stateStore)
+	var seedDirs []string
+	if os.Getenv("APEXCODE_WORKSPACE") != "" || !restoredWorkspaces {
+		seedDirs = append(seedDirs, dir)
+	}
+	seedDirs = append(seedDirs, filepath.SplitList(os.Getenv("APEXCODE_WORKSPACES"))...)
+	if err := workspaces.Seed(seedDirs...); err != nil {
 		log.Printf("apexcode: seeding workspaces: %v", err)
 	}
 	apex := shell.NewApexService(host, workspaces)
 	sessions := shell.NewSessionManager(host, workspaces)
+	sessions.AttachStore(stateStore)
 	sessions.SetApex(apex)
 	if err := sessions.StartMCPBroker(); err != nil {
 		log.Fatal(err)
@@ -61,11 +72,14 @@ func main() {
 	windows.SetBoundsStore(shell.NewBoundsStore(shell.DefaultBoundsPath()))
 	sessions.SetObserver(windows)
 
+	appService := shell.NewAppService(windows, dir)
+	appService.SetStateStore(stateStore, workspaces, host)
+
 	app := application.New(application.Options{
 		Name:        title,
 		Description: "Native desktop shell for Apex",
 		Services: []application.Service{
-			application.NewService(shell.NewAppService(windows, dir)),
+			application.NewService(appService),
 			application.NewService(shell.NewSessionService(sessions)),
 			application.NewService(shell.NewWorkspaceService(workspaces, sessions)),
 			application.NewService(apex),

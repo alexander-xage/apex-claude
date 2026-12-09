@@ -238,6 +238,27 @@ type AgentInfo struct {
 	Detail    string `json:"detail"`
 }
 
+// HarnessHealthStatus classifies a harness's non-intrusive readiness check.
+type HarnessHealthStatus string
+
+const (
+	HealthReady      HarnessHealthStatus = "ready"
+	HealthMissing    HarnessHealthStatus = "missing"
+	HealthAuthNeeded HarnessHealthStatus = "auth-needed"
+	HealthError      HarnessHealthStatus = "error"
+)
+
+// HarnessHealth is the result of probing one registered ACP harness for binary resolution, version, and auth hints.
+type HarnessHealth struct {
+	ID      string              `json:"id"`
+	Name    string              `json:"name"`
+	Badge   string              `json:"badge"`
+	Status  HarnessHealthStatus `json:"status"`
+	Path    string              `json:"path"`
+	Version string              `json:"version"`
+	Detail  string              `json:"detail"`
+}
+
 // ringCap bounds the compacted history.
 const ringCap = 4000
 

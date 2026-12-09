@@ -142,13 +142,13 @@ type boundsFile struct {
 	Screens      map[string]Bounds `json:"screens"`
 }
 
-// DefaultBoundsPath is <user config dir>/ApexCode/windows.json, or "" (memory only) when there is no config dir.
+// DefaultBoundsPath is <state dir>/windows.json, or "" (memory only) when there is no config dir.
 func DefaultBoundsPath() string {
-	dir, err := os.UserConfigDir()
-	if err != nil || dir == "" {
+	dir := DefaultStateDir()
+	if dir == "" {
 		return ""
 	}
-	return filepath.Join(dir, "ApexCode", "windows.json")
+	return filepath.Join(dir, "windows.json")
 }
 
 // BoundsStore keeps the last detached-window bounds used on each screen, plus which screen was used last, and

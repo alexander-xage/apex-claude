@@ -23,13 +23,17 @@ import (
 
 // Environment switches.
 const (
-	EnvAgent      = "APEX_ACPTEST_AGENT"        // "1": run as the fake agent
-	EnvHangInit   = "APEX_ACPTEST_HANG_INIT"    // "1": never answer initialize
-	EnvAuthFail   = "APEX_ACPTEST_AUTH_FAIL"    // "1": session/new fails with auth required
-	EnvStubborn   = "APEX_ACPTEST_STUBBORN"     // "1": ignore stdin EOF and SIGTERM (only SIGKILL ends it)
-	EnvSignal     = "APEX_ACPTEST_SIGNAL"       // a path; PromptPermissionCrash exits once it exists
-	EnvNoMCPHTTP  = "APEX_ACPTEST_NO_MCP_HTTP"  // "1": omit mcpCapabilities.http from initialize
-	EnvSlowInitMs = "APEX_ACPTEST_SLOW_INIT_MS" // delay in ms before answering initialize
+	EnvAgent             = "APEX_ACPTEST_AGENT"          // "1": run as the fake agent
+	EnvHangInit          = "APEX_ACPTEST_HANG_INIT"      // "1": never answer initialize
+	EnvAuthFail          = "APEX_ACPTEST_AUTH_FAIL"      // "1": session/new and session/load fail with auth required
+	EnvStubborn          = "APEX_ACPTEST_STUBBORN"       // "1": ignore stdin EOF and SIGTERM (only SIGKILL ends it)
+	EnvSignal            = "APEX_ACPTEST_SIGNAL"         // a path; PromptPermissionCrash exits once it exists
+	EnvNoMCPHTTP         = "APEX_ACPTEST_NO_MCP_HTTP"    // "1": omit mcpCapabilities.http from initialize
+	EnvSlowInitMs        = "APEX_ACPTEST_SLOW_INIT_MS"   // delay in ms before answering initialize
+	EnvLoadSession       = "APEX_ACPTEST_LOAD_SESSION"   // "1": advertise loadSession:true and serve session/load
+	EnvLoadSessionReplay = "APEX_ACPTEST_LOAD_REPLAY"    // "1": replay historical session/update frames during session/load
+	EnvLoadSessionFail   = "APEX_ACPTEST_LOAD_FAIL"      // "1": fail session/load with session expired (-32602)
+	EnvNewSessionID      = "APEX_ACPTEST_NEW_SESSION_ID" // custom sessionId returned by session/new
 )
 
 // The prompt text selects the turn's script. Anything else is echoed back as "echo: <text>".
@@ -42,7 +46,8 @@ const (
 	PromptHang            = "hang"             // runs until session/cancel
 	PromptCrash           = "crash"            // writes to stderr and exits 3 mid-turn
 	PromptPermissionCrash = "permission-crash" // asks permission, then exits 3 once EnvSignal's file exists
-	PromptInspectMCP      = "inspect-mcp"      // echoes raw mcpServers JSON received in session/new
+	PromptInspectMCP      = "inspect-mcp"      // echoes raw mcpServers JSON received in session/new or session/load
+	PromptInspectSession  = "inspect-session"  // echoes active sessionId received in session/prompt
 	PromptMCPHandshake    = "mcp-handshake"    // runs Streamable HTTP initialize + initialized + ping + tools/list
 	PromptNoop            = "noop"             // emits no output and ends turn immediately
 	PrefixMCPCall         = "mcp-call:"        // mcp-call:{"name":"...","arguments":{...}} over real HTTP MCP
@@ -102,11 +107,14 @@ type agent struct {
 	waiting    map[string]chan json.RawMessage
 	cancel     chan struct{} // the running turn's; closed by session/cancel
 	cancelO    *sync.Once
+	sessionID  string
 	rawMCP     string
 	mcpServers []mcpServer
 }
 
-func newAgent() *agent { return &agent{waiting: map[string]chan json.RawMessage{}} }
+func newAgent() *agent {
+	return &agent{waiting: map[string]chan json.RawMessage{}, sessionID: SessionID}
+}
 
 func (a *agent) run() {
 	if os.Getenv(EnvStubborn) == "1" {
@@ -148,7 +156,7 @@ func (a *agent) handle(line []byte) {
 		if ms, err := strconv.Atoi(os.Getenv(EnvSlowInitMs)); err == nil && ms > 0 {
 			time.Sleep(time.Duration(ms) * time.Millisecond)
 		}
-		caps := map[string]any{"loadSession": false}
+		caps := map[string]any{"loadSession": os.Getenv(EnvLoadSession) == "1"}
 		if os.Getenv(EnvNoMCPHTTP) != "1" {
 			caps["mcpCapabilities"] = map[string]any{"http": true}
 		}
@@ -170,12 +178,60 @@ func (a *agent) handle(line []byte) {
 		_ = json.Unmarshal(m.Params, &req)
 		var servers []mcpServer
 		_ = json.Unmarshal(req.McpServers, &servers)
+		sid := SessionID
+		if custom := strings.TrimSpace(os.Getenv(EnvNewSessionID)); custom != "" {
+			sid = custom
+		}
 		a.mu.Lock()
+		a.sessionID = sid
 		a.rawMCP = string(req.McpServers)
 		a.mcpServers = servers
 		a.mu.Unlock()
 		a.reply(m.ID, map[string]any{
-			"sessionId": SessionID,
+			"sessionId": sid,
+			"modes": map[string]any{"currentModeId": "default", "availableModes": []any{
+				map[string]any{"id": "default", "name": "Default"}, map[string]any{"id": "plan", "name": "Plan"}}},
+			"models": map[string]any{"currentModelId": "fake-pro", "availableModels": []any{
+				map[string]any{"modelId": "fake-pro", "name": "Fake Pro"}}},
+		})
+	case "session/load":
+		if os.Getenv(EnvLoadSession) != "1" {
+			a.replyError(m.ID, -32601, "method not found: session/load")
+			return
+		}
+		if os.Getenv(EnvAuthFail) == "1" {
+			a.replyError(m.ID, -32000, "Authentication required")
+			return
+		}
+		var req struct {
+			SessionID  string          `json:"sessionId"`
+			Cwd        string          `json:"cwd"`
+			McpServers json.RawMessage `json:"mcpServers"`
+		}
+		_ = json.Unmarshal(m.Params, &req)
+		if strings.TrimSpace(req.SessionID) == "" {
+			a.replyError(m.ID, -32602, "missing sessionId")
+			return
+		}
+		var servers []mcpServer
+		_ = json.Unmarshal(req.McpServers, &servers)
+		a.mu.Lock()
+		a.sessionID = req.SessionID
+		a.rawMCP = string(req.McpServers)
+		a.mcpServers = servers
+		a.mu.Unlock()
+		if os.Getenv(EnvLoadSessionReplay) == "1" {
+			a.thought("replayed thought")
+			a.chunk("replayed assistant chunk")
+			a.update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "replay-tc", "title": "Replayed tool",
+				"kind": "read", "status": "completed"})
+			a.update(map[string]any{"sessionUpdate": "current_mode_update", "currentModeId": "plan"})
+		}
+		if os.Getenv(EnvLoadSessionFail) == "1" {
+			a.replyError(m.ID, -32602, "session expired: "+req.SessionID)
+			return
+		}
+		a.reply(m.ID, map[string]any{
 			"modes": map[string]any{"currentModeId": "default", "availableModes": []any{
 				map[string]any{"id": "default", "name": "Default"}, map[string]any{"id": "plan", "name": "Plan"}}},
 			"models": map[string]any{"currentModelId": "fake-pro", "availableModels": []any{
@@ -197,9 +253,12 @@ func (a *agent) handle(line []byte) {
 		cancel := make(chan struct{})
 		once := &sync.Once{}
 		a.mu.Lock()
+		if p.SessionID != "" {
+			a.sessionID = p.SessionID
+		}
 		a.cancel, a.cancelO = cancel, once
 		a.mu.Unlock()
-		go a.prompt(m.ID, strings.Join(text, ""), cancel)
+		go a.prompt(m.ID, p.SessionID, strings.Join(text, ""), cancel)
 	case "session/cancel":
 		a.mu.Lock()
 		if a.cancel != nil {
@@ -221,7 +280,7 @@ var permissionOptions = []any{
 	map[string]any{"optionId": "reject-always", "name": "Always deny", "kind": "reject_always"},
 }
 
-func (a *agent) prompt(id json.RawMessage, text string, cancel chan struct{}) {
+func (a *agent) prompt(id json.RawMessage, reqSessionID, text string, cancel chan struct{}) {
 	end := func(reason string) { a.reply(id, map[string]any{"stopReason": reason}) }
 	switch text {
 	case PromptStream:
@@ -317,6 +376,9 @@ func (a *agent) prompt(id json.RawMessage, text string, cancel chan struct{}) {
 		raw := a.rawMCP
 		a.mu.Unlock()
 		a.chunk(raw)
+		end("end_turn")
+	case PromptInspectSession:
+		a.chunk("session=" + reqSessionID)
 		end("end_turn")
 	case PromptMCPHandshake:
 		out, err := a.runMCPHandshake()
@@ -507,9 +569,18 @@ type outcome struct {
 	OptionID string `json:"optionId"`
 }
 
+func (a *agent) currentSessionID() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.sessionID == "" {
+		return SessionID
+	}
+	return a.sessionID
+}
+
 func (a *agent) askPermission(toolCallID, title string) outcome {
 	res := a.request("session/request_permission", map[string]any{
-		"sessionId": SessionID,
+		"sessionId": a.currentSessionID(),
 		"toolCall": map[string]any{"toolCallId": toolCallID, "title": title, "kind": "execute",
 			"rawInput": map[string]any{"command": "go test ./..."}},
 		"options": permissionOptions,
@@ -533,7 +604,7 @@ func (a *agent) thought(s string) {
 
 func (a *agent) update(u map[string]any) {
 	a.send(map[string]any{"jsonrpc": "2.0", "method": "session/update",
-		"params": map[string]any{"sessionId": SessionID, "update": u}})
+		"params": map[string]any{"sessionId": a.currentSessionID(), "update": u}})
 }
 
 func (a *agent) request(method string, params any) json.RawMessage {

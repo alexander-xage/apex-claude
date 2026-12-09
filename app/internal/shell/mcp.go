@@ -384,6 +384,7 @@ func (m *SessionManager) DelegateWorker(ctx context.Context, callerThreadID stri
 			mf.ID, mf.Branch, worktreePath, dErr)
 	}
 	caller.recordOutgoing(briefEv, child.id)
+	m.notifyThreadCreated(child.id)
 	m.emitRoster()
 
 	snap := child.Snapshot()

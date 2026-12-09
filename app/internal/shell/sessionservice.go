@@ -1,5 +1,7 @@
 package shell
 
+import "context"
+
 // SessionService is the multi-thread ACP service bound to the frontend. Its Wails binding names are
 // "apex/app/internal/shell.SessionService.<Method>"; an error rejects the frontend promise with its message. Every
 // thread-scoped method takes the threadId first. Live updates arrive as EventSession (per thread) and
@@ -13,6 +15,12 @@ func NewSessionService(m *SessionManager) *SessionService { return &SessionServi
 // ListAgents lists the harnesses CreateThread accepts and whether each is installed.
 func (s *SessionService) ListAgents() []AgentInfo { return s.m.Agents() }
 
+// CheckHarnessHealth probes registered harnesses concurrently for binary resolution, version, and non-intrusive auth
+// readiness hints.
+func (s *SessionService) CheckHarnessHealth() []HarnessHealth {
+	return s.m.CheckHarnessHealth(context.Background())
+}
+
 // ListThreads returns the roster and its current version.
 func (s *SessionService) ListThreads() ThreadRoster { return s.m.Roster() }
 
@@ -24,6 +32,12 @@ func (s *SessionService) CreateThread(req CreateThreadRequest) (ThreadInfo, erro
 // RestartThread starts a stopped or failed thread again, with an empty history; it returns at once.
 func (s *SessionService) RestartThread(threadID string) (ThreadInfo, error) {
 	return s.m.RestartThread(threadID)
+}
+
+// ResumeThread starts a stopped or failed thread again while keeping its scrollback history; it uses ACP session/load
+// when supported and falls back cleanly to session/new otherwise.
+func (s *SessionService) ResumeThread(threadID string) (ThreadInfo, error) {
+	return s.m.ResumeThread(threadID)
 }
 
 // StopThread ends a thread's agent process; the thread and its history stay.
