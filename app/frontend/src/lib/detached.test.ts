@@ -3,6 +3,7 @@ import {
   applyDetachedRestartInfo,
   applyDetachedRoster,
   applyDetachedSessionEvent,
+  applyDetachedSessionEvents,
   applyDetachedSnapshot,
   applyDetachedWindows,
   applyRedockEvent,
@@ -425,5 +426,35 @@ describe('main window detach, re-dock, and sidebar detached lookup', () => {
     });
     expect(model.terminated).toBe(false);
     expect(model.parentInfo).toBeNull();
+  });
+
+  it('applies batched session events in FIFO order and tracks CP7 recovery state on detached threads', () => {
+    let model = createDetachedThreadModel('w6', 't1');
+    model = applyDetachedSnapshot(model, makeSnapshot('t1', { state: 'running', lastSeq: 0 }));
+
+    model = applyDetachedSessionEvents(model, [
+      makeEvent('t1', 1, 'agent_chunk', { text: 'part-1 ' }),
+      makeEvent('t1', 2, 'agent_chunk', { text: 'part-2' }),
+      makeEvent('t1', 3, 'state', {
+        state: 'error',
+        error: 'unexpected exit',
+        recovering: true,
+        crashCount: 1,
+      }),
+    ]);
+
+    expect(model.record.session.blocks).toMatchObject([{ kind: 'assistant', text: 'part-1 part-2' }]);
+    expect(model.record.session.recovering).toBe(true);
+    expect(model.record.session.crashCount).toBe(1);
+    expect(model.record.info.recovering).toBe(true);
+    expect(model.record.info.crashCount).toBe(1);
+
+    model = applyDetachedSessionEvents(model, [
+      makeEvent('t1', 4, 'state', { state: 'idle' }),
+    ]);
+    expect(model.record.session.recovering).toBe(false);
+    expect(model.record.session.crashCount).toBe(0);
+    expect(model.record.info.recovering).toBeUndefined();
+    expect(model.record.info.crashCount).toBeUndefined();
   });
 });

@@ -105,12 +105,22 @@ export interface SessionState {
   cwd: string;
   permissionMode: string;
   error: string;
+  recovering: boolean;
+  crashCount: number;
   lastSeq: number;
   truncated: boolean;
   pendingPermissions: PermissionRequest[];
   blocks: StreamBlock[];
   focusedBlockId: string | null;
 }
+
+/**
+ * Frontend scrollback caps matching the Go backend's `ringCap` (4000 events)
+ * and `ringByteCap` (4 MiB) so long-running panes stay strictly memory-bounded.
+ */
+export const MAX_STREAM_BLOCKS = 4000;
+export const MAX_STREAM_CHARS = 4 * 1024 * 1024;
+export const MAX_CRASH_RETRIES = 3;
 
 export interface DiffLine {
   kind: 'context' | 'add' | 'del';
@@ -145,6 +155,10 @@ export function toolStatusLabel(status: ToolCallStatus): string {
   }
 }
 
+export function normalizeCrashCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
 export function createInitialSessionState(): SessionState {
   return {
     sessionId: '',
@@ -155,11 +169,173 @@ export function createInitialSessionState(): SessionState {
     cwd: '',
     permissionMode: '',
     error: '',
+    recovering: false,
+    crashCount: 0,
     lastSeq: 0,
     truncated: false,
     pendingPermissions: [],
     blocks: [],
     focusedBlockId: null,
+  };
+}
+
+const blockCharCache = new WeakMap<StreamBlock, number>();
+
+function measureUnknownChars(value: unknown): number {
+  if (value === undefined || value === null) return 0;
+  if (typeof value === 'string') return value.length;
+  try {
+    return JSON.stringify(value).length;
+  } catch {
+    return String(value).length;
+  }
+}
+
+/**
+ * Returns the deterministic character footprint of an immutable `StreamBlock`, cached in a WeakMap
+ * so cap enforcement across thousands of blocks stays O(n) with ~10ns per block.
+ */
+export function estimateBlockChars(block: StreamBlock): number {
+  const cached = blockCharCache.get(block);
+  if (cached !== undefined) {
+    return cached;
+  }
+  let chars = 0;
+  switch (block.kind) {
+    case 'user':
+    case 'assistant':
+    case 'thought':
+      chars = block.text.length;
+      break;
+    case 'system':
+      chars = block.message.length;
+      break;
+    case 'plan':
+      for (const entry of block.entries) {
+        chars += entry.content.length + entry.status.length;
+      }
+      break;
+    case 'diff':
+      chars = block.path.length + block.oldText.length + block.newText.length;
+      break;
+    case 'a2a_message':
+      chars =
+        block.from.length +
+        (block.to?.length ?? 0) +
+        block.summary.length +
+        block.body.length;
+      break;
+    case 'tool_call':
+      chars = block.title.length + block.toolKind.length;
+      chars += measureUnknownChars(block.rawInput);
+      chars += measureUnknownChars(block.rawOutput);
+      for (const item of block.content) {
+        if (item.text) chars += item.text.length;
+        if (item.path) chars += item.path.length;
+        if (item.oldText) chars += item.oldText.length;
+        if (item.newText) chars += item.newText.length;
+      }
+      break;
+  }
+  blockCharCache.set(block, chars);
+  return chars;
+}
+
+function clampSingleBlock(block: StreamBlock, maxChars: number): StreamBlock {
+  const limit = Math.max(1, maxChars);
+  switch (block.kind) {
+    case 'user':
+    case 'assistant':
+    case 'thought':
+      return block.text.length > limit
+        ? { ...block, text: block.text.slice(block.text.length - limit) }
+        : block;
+    case 'system':
+      return block.message.length > limit
+        ? { ...block, message: block.message.slice(block.message.length - limit) }
+        : block;
+    case 'a2a_message':
+      return block.body.length > limit
+        ? { ...block, body: block.body.slice(block.body.length - limit) }
+        : block;
+    case 'diff': {
+      const half = Math.max(1, Math.floor(limit / 2));
+      return {
+        ...block,
+        oldText: block.oldText.length > half ? block.oldText.slice(block.oldText.length - half) : block.oldText,
+        newText: block.newText.length > half ? block.newText.slice(block.newText.length - half) : block.newText,
+      };
+    }
+    case 'tool_call': {
+      const nextContent = block.content.map((item) => {
+        if (item.type === 'text' && item.text && item.text.length > limit) {
+          return { ...item, text: item.text.slice(item.text.length - limit) };
+        }
+        return item;
+      });
+      return {
+        ...block,
+        rawInput: measureUnknownChars(block.rawInput) > limit ? undefined : block.rawInput,
+        rawOutput: measureUnknownChars(block.rawOutput) > limit ? undefined : block.rawOutput,
+        content: nextContent,
+      };
+    }
+    case 'plan':
+      return block;
+  }
+}
+
+/**
+ * Enforces deterministic exact-tail block-count and char-count caps so live streams and
+ * snapshot+live replays always converge to the exact same suffix.
+ * Sets `truncated = true` only when an eviction or clamp actually occurs.
+ */
+export function enforceBlockCaps(
+  state: SessionState,
+  maxBlocks = MAX_STREAM_BLOCKS,
+  maxChars = MAX_STREAM_CHARS,
+): SessionState {
+  const blocks = state.blocks;
+  if (blocks.length === 0) {
+    return state;
+  }
+  const blockLimit = Math.max(1, Math.floor(maxBlocks));
+  const charLimit = Math.max(1, Math.floor(maxChars));
+
+  let dropCount = blocks.length > blockLimit ? blocks.length - blockLimit : 0;
+  let totalChars = 0;
+  for (let i = dropCount; i < blocks.length; i++) {
+    totalChars += estimateBlockChars(blocks[i]);
+  }
+
+  while (blocks.length - dropCount > 1 && totalChars > charLimit) {
+    totalChars -= estimateBlockChars(blocks[dropCount]);
+    dropCount++;
+  }
+
+  let nextBlocks = dropCount > 0 ? blocks.slice(dropCount) : blocks;
+  let mutated = dropCount > 0;
+
+  if (nextBlocks.length === 1 && estimateBlockChars(nextBlocks[0]) > charLimit) {
+    const clamped = clampSingleBlock(nextBlocks[0], charLimit);
+    if (clamped !== nextBlocks[0]) {
+      nextBlocks = [clamped];
+      mutated = true;
+    }
+  }
+
+  if (!mutated) {
+    return state;
+  }
+
+  const focusedStillPresent =
+    state.focusedBlockId !== null && nextBlocks.some((b) => b.id === state.focusedBlockId);
+
+  return {
+    ...state,
+    blocks: nextBlocks,
+    truncated: true,
+    focusedBlockId: focusedStillPresent ? state.focusedBlockId : null,
   };
 }
 
@@ -414,6 +590,10 @@ export interface ApplyEventOptions {
    * Skips `seq <= lastSeq` filtering and leaves snapshot-level metadata/pendingPermissions intact.
    */
   replay?: boolean;
+  /** Override maximum retained blocks (defaults to `MAX_STREAM_BLOCKS`). */
+  maxBlocks?: number;
+  /** Override maximum retained characters across blocks (defaults to `MAX_STREAM_CHARS`). */
+  maxChars?: number;
 }
 
 export function applySessionEvent(
@@ -422,6 +602,9 @@ export function applySessionEvent(
   options: ApplyEventOptions = {},
 ): SessionState {
   const replay = Boolean(options.replay);
+  const maxBlocks = options.maxBlocks ?? MAX_STREAM_BLOCKS;
+  const maxChars = options.maxChars ?? MAX_STREAM_CHARS;
+  const cap = (s: SessionState): SessionState => enforceBlockCaps(s, maxBlocks, maxChars);
 
   if (!replay && ev.seq <= state.lastSeq) {
     return state;
@@ -466,6 +649,8 @@ export function applySessionEvent(
         cwd: ev.cwd ?? '',
         permissionMode: ev.permissionMode ?? '',
         error: ev.error ?? '',
+        recovering: Boolean(ev.recovering),
+        crashCount: normalizeCrashCount(ev.crashCount),
         pendingPermissions: nextPending,
       };
     }
@@ -478,10 +663,10 @@ export function applySessionEvent(
         text,
         timestamp: ev.timestamp,
       };
-      return {
+      return cap({
         ...next,
         blocks: [...next.blocks, block],
-      };
+      });
     }
 
     case 'agent_chunk': {
@@ -496,10 +681,10 @@ export function applySessionEvent(
           text: last.text + chunk,
           timestamp: ev.timestamp || last.timestamp,
         };
-        return {
+        return cap({
           ...next,
           blocks: [...next.blocks.slice(0, -1), updated],
-        };
+        });
       }
       const block: AssistantBlock = {
         id: `assistant:${ev.seq}`,
@@ -507,10 +692,10 @@ export function applySessionEvent(
         text: chunk,
         timestamp: ev.timestamp,
       };
-      return {
+      return cap({
         ...next,
         blocks: [...next.blocks, block],
-      };
+      });
     }
 
     case 'thought_chunk': {
@@ -525,10 +710,10 @@ export function applySessionEvent(
           text: last.text + chunk,
           timestamp: ev.timestamp || last.timestamp,
         };
-        return {
+        return cap({
           ...next,
           blocks: [...next.blocks.slice(0, -1), updated],
-        };
+        });
       }
       const block: ThoughtBlock = {
         id: `thought:${ev.seq}`,
@@ -537,18 +722,18 @@ export function applySessionEvent(
         collapsed: true,
         timestamp: ev.timestamp,
       };
-      return {
+      return cap({
         ...next,
         blocks: [...next.blocks, block],
-      };
+      });
     }
 
     case 'tool_call':
     case 'tool_update': {
-      return {
+      return cap({
         ...next,
         blocks: applyToolEvent(next.blocks, ev),
-      };
+      });
     }
 
     case 'plan': {
@@ -563,10 +748,10 @@ export function applySessionEvent(
           entries,
           timestamp: ev.timestamp || last.timestamp,
         };
-        return {
+        return cap({
           ...next,
           blocks: [...next.blocks.slice(0, -1), updated],
-        };
+        });
       }
       const block: PlanBlock = {
         id: `plan:${ev.seq}`,
@@ -574,10 +759,10 @@ export function applySessionEvent(
         entries,
         timestamp: ev.timestamp,
       };
-      return {
+      return cap({
         ...next,
         blocks: [...next.blocks, block],
-      };
+      });
     }
 
     case 'permission_request': {
@@ -627,10 +812,10 @@ export function applySessionEvent(
         level: reason === 'refusal' ? 'warn' : 'info',
         timestamp: ev.timestamp,
       };
-      return {
+      return cap({
         ...next,
         blocks: [...next.blocks, block],
-      };
+      });
     }
 
     case 'system': {
@@ -645,10 +830,10 @@ export function applySessionEvent(
         level: 'info',
         timestamp: ev.timestamp,
       };
-      return {
+      return cap({
         ...next,
         blocks: [...next.blocks, block],
-      };
+      });
     }
 
     case 'a2a_message': {
@@ -671,10 +856,10 @@ export function applySessionEvent(
         collapsed: true,
         timestamp: ev.timestamp,
       };
-      return {
+      return cap({
         ...next,
         blocks: [...next.blocks, block],
-      };
+      });
     }
 
     case 'error': {
@@ -686,10 +871,10 @@ export function applySessionEvent(
         level: 'error',
         timestamp: ev.timestamp,
       };
-      return {
+      return cap({
         ...next,
         blocks: [...next.blocks, block],
-      };
+      });
     }
 
     default:
@@ -704,6 +889,7 @@ export function applySessionEvent(
 export function hydrateSnapshot(
   snapshot: SessionSnapshot,
   bufferedEvents: SessionEvent[] = [],
+  options: Omit<ApplyEventOptions, 'replay'> = {},
 ): SessionState {
   let state: SessionState = {
     sessionId: snapshot.sessionId,
@@ -714,6 +900,8 @@ export function hydrateSnapshot(
     cwd: snapshot.cwd,
     permissionMode: snapshot.permissionMode,
     error: snapshot.error,
+    recovering: Boolean(snapshot.recovering),
+    crashCount: normalizeCrashCount(snapshot.crashCount),
     lastSeq: 0,
     truncated: snapshot.truncated,
     pendingPermissions: [...snapshot.pendingPermissions],
@@ -722,7 +910,7 @@ export function hydrateSnapshot(
   };
 
   for (const ev of snapshot.events) {
-    state = applySessionEvent(state, ev, { replay: true });
+    state = applySessionEvent(state, ev, { ...options, replay: true });
   }
 
   state = {
@@ -731,7 +919,7 @@ export function hydrateSnapshot(
   };
 
   for (const ev of bufferedEvents) {
-    state = applySessionEvent(state, ev);
+    state = applySessionEvent(state, ev, options);
   }
 
   return state;
@@ -810,10 +998,10 @@ export function appendLocalSystemMessage(
     message,
     level,
   };
-  return {
+  return enforceBlockCaps({
     ...state,
     blocks: [...state.blocks, block],
-  };
+  });
 }
 
 /**
@@ -875,8 +1063,8 @@ export function appendA2AMessage(
     collapsed: true,
     timestamp: msg.timestamp,
   };
-  return {
+  return enforceBlockCaps({
     ...state,
     blocks: [...state.blocks, block],
-  };
+  });
 }

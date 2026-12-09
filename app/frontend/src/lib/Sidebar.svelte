@@ -447,6 +447,9 @@
           {@const rec = row.record}
           {@const tid = rec.info.threadId}
           {@const runState = rec.session.runState}
+          {@const isRecovering = Boolean(rec.session.recovering || rec.info.recovering)}
+          {@const crashCount = rec.session.crashCount || rec.info.crashCount || 0}
+          {@const dotState = isRecovering ? 'recovering' : runState}
           {@const isVisible = visibleThreadIds.has(tid)}
           {@const isActive = activeThreadId === tid}
           {@const detachedWin = detachedWindows.get(tid) ?? null}
@@ -456,11 +459,13 @@
           {@const branch = rec.session.branch || rec.info.branch}
           {@const workerRepoRoot = workerId ? resolveWorkerRepoRoot(rec.info, workspaces) : null}
           {@const hasUnreadA2A = rec.unreadA2A && !isDetached}
+          {@const stateHint = isRecovering ? `recovering${crashCount > 0 ? ` #${crashCount}` : ''}` : runState}
           <li
             class="thread-item"
             class:active={isActive}
             class:visible={isVisible && !isActive}
             class:detached={isDetached}
+            class:recovering={isRecovering}
             class:child-row={row.depth > 0}
             class:orphan-row={row.isOrphan}
             class:unread-a2a={hasUnreadA2A}
@@ -480,15 +485,15 @@
                 }
               }}
               title={isDetached
-                ? `${rec.info.title} [${rec.info.harness}] (${runState}) — detached in ${detachedWin.id}; click to focus floating window`
-                : `${rec.info.title} [${rec.info.harness}] (${runState})${workerId ? ` · worker ${workerId}` : ''}${branch ? ` (${branch})` : ''} — click to focus, drag onto pane to open/split`}
+                ? `${rec.info.title} [${rec.info.harness}] (${stateHint}) — detached in ${detachedWin.id}; click to focus floating window`
+                : `${rec.info.title} [${rec.info.harness}] (${stateHint})${workerId ? ` · worker ${workerId}` : ''}${branch ? ` (${branch})` : ''} — click to focus, drag onto pane to open/split`}
             >
               {#if row.depth > 0}
                 <span class="tree-prefix" aria-hidden="true">
                   {#each row.guides as guide, idx (idx)}<span class="tree-guide">{guide}</span>{/each}{row.connector}
                 </span>
               {/if}
-              <span class="dot state-{runState}" aria-hidden="true"></span>
+              <span class="dot state-{dotState}" aria-hidden="true"></span>
               <span class="thread-badge">{harnessBadge(rec.info.harness, agents)}</span>
               <span class="thread-meta">
                 <span class="thread-title truncate">{rec.info.title}</span>
@@ -524,6 +529,17 @@
                   aria-label="Unread A2A message"
                 >
                   a2a{#if rec.unreadA2ACount > 1}·{rec.unreadA2ACount}{/if}
+                </span>
+              {/if}
+              {#if isRecovering}
+                <span
+                  class="recovery-badge"
+                  title={crashCount > 0
+                    ? `Auto-recovering crashed agent (attempt ${crashCount})`
+                    : 'Auto-recovering crashed agent'}
+                  aria-label="Recovering"
+                >
+                  ↻ rec{#if crashCount > 0}·{crashCount}{/if}
                 </span>
               {/if}
               {#if runState === 'waiting-permission'}
@@ -1049,6 +1065,17 @@
     flex-shrink: 0;
   }
 
+  .recovery-badge {
+    color: var(--warn);
+    font-size: 10px;
+    font-weight: 600;
+    padding: 0 4px;
+    border: 1px solid rgba(210, 153, 34, 0.55);
+    background: rgba(210, 153, 34, 0.12);
+    line-height: 1.3;
+    flex-shrink: 0;
+  }
+
   .unread-dot {
     width: 7px;
     height: 7px;
@@ -1124,8 +1151,23 @@
     background: var(--accent);
   }
 
-  .dot.state-waiting-permission {
+  .dot.state-waiting-permission,
+  .dot.state-recovering {
     background: var(--warn);
+  }
+
+  .dot.state-recovering {
+    animation: sidebar-recovery-pulse 1.4s ease-in-out infinite;
+  }
+
+  @keyframes sidebar-recovery-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
+    }
   }
 
   .dot.state-error {

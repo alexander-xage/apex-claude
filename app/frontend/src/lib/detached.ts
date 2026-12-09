@@ -3,6 +3,7 @@ import {
   applySessionEvent,
   createInitialSessionState,
   hydrateSnapshot,
+  normalizeCrashCount,
   type SessionState,
 } from './stream';
 import type { ThreadRecord, ThreadsState } from './threads';
@@ -126,6 +127,26 @@ export function createDetachedThreadModel(
   };
 }
 
+function withRecoveryFields(
+  base: ThreadInfo,
+  recovering: boolean,
+  crashCount: number,
+): ThreadInfo {
+  const next: ThreadInfo = { ...base };
+  if (recovering) {
+    next.recovering = true;
+  } else {
+    delete next.recovering;
+  }
+  const normalizedCount = normalizeCrashCount(crashCount);
+  if (normalizedCount > 0) {
+    next.crashCount = normalizedCount;
+  } else {
+    delete next.crashCount;
+  }
+  return next;
+}
+
 /**
  * Routes a live `session:event` into the detached thread model.
  * Before hydration completes, matching events are buffered in arrival order for lossless replay
@@ -156,16 +177,20 @@ export function applyDetachedSessionEvent(
 
   const nextInfo: ThreadInfo =
     ev.kind === 'state'
-      ? {
-          ...model.record.info,
-          state: nextSession.runState,
-          harness: nextSession.harness || model.record.info.harness,
-          model: nextSession.model,
-          branch: nextSession.branch,
-          cwd: nextSession.cwd || model.record.info.cwd,
-          error: nextSession.error,
-          sessionId: nextSession.sessionId,
-        }
+      ? withRecoveryFields(
+          {
+            ...model.record.info,
+            state: nextSession.runState,
+            harness: nextSession.harness || model.record.info.harness,
+            model: nextSession.model,
+            branch: nextSession.branch,
+            cwd: nextSession.cwd || model.record.info.cwd,
+            error: nextSession.error,
+            sessionId: nextSession.sessionId,
+          },
+          nextSession.recovering,
+          nextSession.crashCount,
+        )
       : model.record.info;
 
   return {
@@ -176,6 +201,20 @@ export function applyDetachedSessionEvent(
       session: nextSession,
     },
   };
+}
+
+/**
+ * Applies a batch of live `session:event` payloads to a detached thread in exact FIFO order.
+ */
+export function applyDetachedSessionEvents(
+  model: DetachedThreadModel,
+  events: readonly SessionEvent[],
+): DetachedThreadModel {
+  let next = model;
+  for (const ev of events) {
+    next = applyDetachedSessionEvent(next, ev);
+  }
+  return next;
 }
 
 /**
@@ -191,19 +230,23 @@ export function applyDetachedSnapshot(
   }
 
   const nextSession = hydrateSnapshot(snapshot, model.record.bufferedEvents);
-  const nextInfo: ThreadInfo = {
-    threadId: model.threadId,
-    title: snapshot.title || model.record.info.title || model.threadId,
-    workspaceId: snapshot.workspaceId || model.record.info.workspaceId || '',
-    harness: nextSession.harness || model.record.info.harness || 'agy',
-    cwd: nextSession.cwd || model.record.info.cwd || '',
-    branch: nextSession.branch || model.record.info.branch || '',
-    state: nextSession.runState,
-    sessionId: nextSession.sessionId,
-    model: nextSession.model,
-    error: nextSession.error,
-    createdAt: model.record.info.createdAt,
-  };
+  const nextInfo: ThreadInfo = withRecoveryFields(
+    {
+      threadId: model.threadId,
+      title: snapshot.title || model.record.info.title || model.threadId,
+      workspaceId: snapshot.workspaceId || model.record.info.workspaceId || '',
+      harness: nextSession.harness || model.record.info.harness || 'agy',
+      cwd: nextSession.cwd || model.record.info.cwd || '',
+      branch: nextSession.branch || model.record.info.branch || '',
+      state: nextSession.runState,
+      sessionId: nextSession.sessionId,
+      model: nextSession.model,
+      error: nextSession.error,
+      createdAt: model.record.info.createdAt,
+    },
+    nextSession.recovering,
+    nextSession.crashCount,
+  );
   const parentThreadId = snapshot.parentThreadId || model.record.info.parentThreadId;
   if (parentThreadId) {
     nextInfo.parentThreadId = parentThreadId;
@@ -273,6 +316,8 @@ export function applyDetachedRoster(
         branch: info.branch,
         cwd: info.cwd,
         error: info.error,
+        recovering: Boolean(info.recovering),
+        crashCount: normalizeCrashCount(info.crashCount),
       };
 
   return {
@@ -355,6 +400,8 @@ export function applyDetachedRestartInfo(
         branch: info.branch,
         cwd: info.cwd,
         error: info.error,
+        recovering: Boolean(info.recovering),
+        crashCount: normalizeCrashCount(info.crashCount),
       };
   return {
     ...model,

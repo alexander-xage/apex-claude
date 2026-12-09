@@ -2,6 +2,7 @@ import {
   applySessionEvent,
   createInitialSessionState,
   hydrateSnapshot,
+  normalizeCrashCount,
   type SessionState,
 } from './stream';
 import type {
@@ -56,7 +57,7 @@ export function isUnreadActivityEvent(ev: SessionEvent): boolean {
     case 'a2a_message':
       return isIncomingA2AEvent(ev);
     case 'state':
-      return ev.state === 'waiting-permission' || ev.state === 'error';
+      return ev.state === 'waiting-permission' || ev.state === 'error' || Boolean(ev.recovering);
     case 'user_message':
     case 'permission_resolved':
     case 'clear':
@@ -74,23 +75,49 @@ function sessionFromThreadInfo(info: ThreadInfo): SessionState {
     branch: info.branch,
     cwd: info.cwd,
     error: info.error,
+    recovering: Boolean(info.recovering),
+    crashCount: normalizeCrashCount(info.crashCount),
   };
 }
 
+function withRecoveryFields(
+  base: ThreadInfo,
+  recovering: boolean,
+  crashCount: number,
+): ThreadInfo {
+  const next: ThreadInfo = { ...base };
+  if (recovering) {
+    next.recovering = true;
+  } else {
+    delete next.recovering;
+  }
+  const normalizedCount = normalizeCrashCount(crashCount);
+  if (normalizedCount > 0) {
+    next.crashCount = normalizedCount;
+  } else {
+    delete next.crashCount;
+  }
+  return next;
+}
+
 function placeholderInfo(threadId: string, ev?: SessionEvent): ThreadInfo {
-  return {
-    threadId,
-    title: threadId,
-    workspaceId: '',
-    harness: ev?.harness ?? 'agy',
-    cwd: ev?.cwd ?? '',
-    branch: ev?.branch ?? '',
-    state: ev?.state ?? 'starting',
-    sessionId: ev?.sessionId ?? '',
-    model: ev?.model ?? '',
-    error: ev?.error ?? '',
-    createdAt: '',
-  };
+  return withRecoveryFields(
+    {
+      threadId,
+      title: threadId,
+      workspaceId: '',
+      harness: ev?.harness ?? 'agy',
+      cwd: ev?.cwd ?? '',
+      branch: ev?.branch ?? '',
+      state: ev?.state ?? 'starting',
+      sessionId: ev?.sessionId ?? '',
+      model: ev?.model ?? '',
+      error: ev?.error ?? '',
+      createdAt: '',
+    },
+    Boolean(ev?.recovering),
+    normalizeCrashCount(ev?.crashCount),
+  );
 }
 
 /**
@@ -137,6 +164,8 @@ export function applyThreadRoster(
             branch: info.branch,
             cwd: info.cwd,
             error: info.error,
+            recovering: Boolean(info.recovering),
+            crashCount: normalizeCrashCount(info.crashCount),
           };
       nextById[info.threadId] = {
         ...existing,
@@ -197,6 +226,8 @@ export function upsertThreadInfo(state: ThreadsState, info: ThreadInfo): Threads
           branch: info.branch,
           cwd: info.cwd,
           error: info.error,
+          recovering: Boolean(info.recovering),
+          crashCount: normalizeCrashCount(info.crashCount),
         };
     return {
       ...state,
@@ -312,16 +343,20 @@ export function routeSessionEvent(
 
   const nextInfo: ThreadInfo =
     ev.kind === 'state'
-      ? {
-          ...existing.info,
-          state: nextSession.runState,
-          harness: nextSession.harness || existing.info.harness,
-          model: nextSession.model,
-          branch: nextSession.branch,
-          cwd: nextSession.cwd || existing.info.cwd,
-          error: nextSession.error,
-          sessionId: nextSession.sessionId,
-        }
+      ? withRecoveryFields(
+          {
+            ...existing.info,
+            state: nextSession.runState,
+            harness: nextSession.harness || existing.info.harness,
+            model: nextSession.model,
+            branch: nextSession.branch,
+            cwd: nextSession.cwd || existing.info.cwd,
+            error: nextSession.error,
+            sessionId: nextSession.sessionId,
+          },
+          nextSession.recovering,
+          nextSession.crashCount,
+        )
       : existing.info;
 
   return {
@@ -338,6 +373,194 @@ export function routeSessionEvent(
       },
     },
   };
+}
+
+/**
+ * Applies a batch of live `session:event` payloads in exact FIFO order using a single shallow
+ * clone of `state.byId`, producing at most one reactive `ThreadsState` transition per animation
+ * frame across 8+ concurrent streaming panes.
+ */
+export function routeSessionEvents(
+  state: ThreadsState,
+  events: readonly SessionEvent[],
+  visibleThreadIds: ReadonlySet<string>,
+  focusedThreadIds: ReadonlySet<string> = visibleThreadIds,
+): ThreadsState {
+  if (events.length === 0) {
+    return state;
+  }
+
+  let nextById: Record<string, ThreadRecord> | null = null;
+  const getRecord = (id: string): ThreadRecord | undefined =>
+    nextById ? nextById[id] : state.byId[id];
+  const setRecord = (id: string, rec: ThreadRecord): void => {
+    if (!nextById) {
+      nextById = { ...state.byId };
+    }
+    nextById[id] = rec;
+  };
+
+  for (const ev of events) {
+    const { threadId } = ev;
+    if (!threadId) {
+      continue;
+    }
+
+    const existing = getRecord(threadId);
+    const shouldMarkUnread = !visibleThreadIds.has(threadId) && isUnreadActivityEvent(ev);
+    const shouldMarkUnreadA2A = !focusedThreadIds.has(threadId) && isIncomingA2AEvent(ev);
+
+    if (!existing) {
+      const info = placeholderInfo(threadId, ev);
+      setRecord(threadId, {
+        info,
+        session: sessionFromThreadInfo(info),
+        hydrated: false,
+        seenInRoster: false,
+        bufferedEvents: [ev],
+        unread: shouldMarkUnread,
+        unreadA2A: shouldMarkUnreadA2A,
+        unreadA2ACount: shouldMarkUnreadA2A ? 1 : 0,
+      });
+      continue;
+    }
+
+    if (!existing.hydrated) {
+      setRecord(threadId, {
+        ...existing,
+        bufferedEvents: [...existing.bufferedEvents, ev],
+        unread: existing.unread || shouldMarkUnread,
+        unreadA2A: existing.unreadA2A || shouldMarkUnreadA2A,
+        unreadA2ACount: existing.unreadA2ACount + (shouldMarkUnreadA2A ? 1 : 0),
+      });
+      continue;
+    }
+
+    const nextSession = applySessionEvent(existing.session, ev);
+    if (nextSession === existing.session) {
+      continue;
+    }
+
+    const nextInfo: ThreadInfo =
+      ev.kind === 'state'
+        ? withRecoveryFields(
+            {
+              ...existing.info,
+              state: nextSession.runState,
+              harness: nextSession.harness || existing.info.harness,
+              model: nextSession.model,
+              branch: nextSession.branch,
+              cwd: nextSession.cwd || existing.info.cwd,
+              error: nextSession.error,
+              sessionId: nextSession.sessionId,
+            },
+            nextSession.recovering,
+            nextSession.crashCount,
+          )
+        : existing.info;
+
+    setRecord(threadId, {
+      ...existing,
+      info: nextInfo,
+      session: nextSession,
+      unread: existing.unread || shouldMarkUnread,
+      unreadA2A: existing.unreadA2A || shouldMarkUnreadA2A,
+      unreadA2ACount: existing.unreadA2ACount + (shouldMarkUnreadA2A ? 1 : 0),
+    });
+  }
+
+  return nextById ? { ...state, byId: nextById } : state;
+}
+
+/**
+ * High-frequency chunk events that can safely be coalesced across a single animation frame.
+ * All other events (`state`, `permission_request`, `tool_call`, `turn_complete`, etc.) flush
+ * the queue synchronously in FIFO order so state/permission UI is never delayed by a frame.
+ */
+export function isBatchableSessionEvent(ev: SessionEvent): boolean {
+  return ev.kind === 'agent_chunk' || ev.kind === 'thought_chunk';
+}
+
+export interface SessionEventBatcherOptions {
+  onFlush: (events: SessionEvent[]) => void;
+  scheduleFrame?: (callback: () => void) => number;
+  cancelFrame?: (handle: number) => void;
+}
+
+export interface SessionEventBatcher {
+  push(ev: SessionEvent): void;
+  flush(): void;
+  dispose(): void;
+  pendingCount(): number;
+}
+
+/**
+ * Queues rapid `agent_chunk` and `thought_chunk` events until the next `requestAnimationFrame`
+ * (with immediate synchronous FIFO flush on any non-chunk event and an explicit `flush()` helper
+ * for Vitest and snapshot/roster boundaries).
+ */
+export function createSessionEventBatcher(
+  options: SessionEventBatcherOptions,
+): SessionEventBatcher {
+  const scheduleFrame: (cb: () => void) => number =
+    options.scheduleFrame ??
+    (typeof globalThis.requestAnimationFrame === 'function'
+      ? (cb) => globalThis.requestAnimationFrame(() => cb())
+      : (cb) => globalThis.setTimeout(cb, 16) as unknown as number);
+  const cancelFrame: (id: number) => void =
+    options.cancelFrame ??
+    (typeof globalThis.cancelAnimationFrame === 'function'
+      ? (id) => globalThis.cancelAnimationFrame(id)
+      : (id) => globalThis.clearTimeout(id as unknown as ReturnType<typeof setTimeout>));
+
+  let queue: SessionEvent[] = [];
+  let frameHandle: number | null = null;
+  let disposed = false;
+
+  function flush(): void {
+    if (frameHandle !== null) {
+      cancelFrame(frameHandle);
+      frameHandle = null;
+    }
+    if (queue.length === 0) {
+      return;
+    }
+    const batch = queue;
+    queue = [];
+    options.onFlush(batch);
+  }
+
+  function push(ev: SessionEvent): void {
+    if (disposed) {
+      return;
+    }
+    queue.push(ev);
+    if (!isBatchableSessionEvent(ev)) {
+      flush();
+      return;
+    }
+    if (frameHandle === null) {
+      frameHandle = scheduleFrame(() => {
+        frameHandle = null;
+        flush();
+      });
+    }
+  }
+
+  function dispose(): void {
+    disposed = true;
+    if (frameHandle !== null) {
+      cancelFrame(frameHandle);
+      frameHandle = null;
+    }
+    queue = [];
+  }
+
+  function pendingCount(): number {
+    return queue.length;
+  }
+
+  return { push, flush, dispose, pendingCount };
 }
 
 /**
@@ -358,19 +581,23 @@ export function applyThreadSnapshot(
   const buffered = existing?.bufferedEvents ?? [];
   const nextSession = hydrateSnapshot(snapshot, buffered);
 
-  const nextInfo: ThreadInfo = {
-    threadId,
-    title: snapshot.title || existing?.info.title || threadId,
-    workspaceId: snapshot.workspaceId || existing?.info.workspaceId || '',
-    harness: nextSession.harness || existing?.info.harness || 'agy',
-    cwd: nextSession.cwd || existing?.info.cwd || '',
-    branch: nextSession.branch || existing?.info.branch || '',
-    state: nextSession.runState,
-    sessionId: nextSession.sessionId,
-    model: nextSession.model,
-    error: nextSession.error,
-    createdAt: existing?.info.createdAt ?? '',
-  };
+  const nextInfo: ThreadInfo = withRecoveryFields(
+    {
+      threadId,
+      title: snapshot.title || existing?.info.title || threadId,
+      workspaceId: snapshot.workspaceId || existing?.info.workspaceId || '',
+      harness: nextSession.harness || existing?.info.harness || 'agy',
+      cwd: nextSession.cwd || existing?.info.cwd || '',
+      branch: nextSession.branch || existing?.info.branch || '',
+      state: nextSession.runState,
+      sessionId: nextSession.sessionId,
+      model: nextSession.model,
+      error: nextSession.error,
+      createdAt: existing?.info.createdAt ?? '',
+    },
+    nextSession.recovering,
+    nextSession.crashCount,
+  );
   const parentThreadId = snapshot.parentThreadId || existing?.info.parentThreadId;
   if (parentThreadId) {
     nextInfo.parentThreadId = parentThreadId;

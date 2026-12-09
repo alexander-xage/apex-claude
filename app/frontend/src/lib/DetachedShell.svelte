@@ -5,7 +5,7 @@
   import {
     applyDetachedRestartInfo,
     applyDetachedRoster,
-    applyDetachedSessionEvent,
+    applyDetachedSessionEvents,
     applyDetachedSnapshot,
     applyDetachedWindows,
     createDetachedThreadModel,
@@ -15,6 +15,7 @@
   } from './detached';
   import type { SessionState } from './stream';
   import { applyUIPrefsToDocument } from './prefs';
+  import { createSessionEventBatcher, type SessionEventBatcher } from './threads';
   import type { AgentInfo, WindowInfo } from './types';
 
   interface Props {
@@ -30,9 +31,18 @@
   let error = $state<string | null>(null);
   let redocking = $state(false);
   let terminating = $state(false);
+  let activeEventBatcher: SessionEventBatcher | null = null;
 
   let record = $derived(model.record);
   let session = $derived(record.session);
+  let displayStateLabel = $derived(
+    session.recovering
+      ? session.runState === 'starting'
+        ? 'reconnecting'
+        : 'recovering'
+      : session.runState,
+  );
+  let displayStateClass = $derived(session.recovering ? 'recovering' : session.runState);
   let title = $derived(record.info.title || threadId);
   let badge = $derived(harnessBadge(session.harness || record.info.harness || 'agy', agents));
   let inactive = $derived(model.closed || model.terminated);
@@ -71,6 +81,7 @@
     if (agentsRes.status === 'fulfilled') {
       agents = agentsRes.value;
     }
+    activeEventBatcher?.flush();
     if (rosterRes.status === 'fulfilled') {
       model = applyDetachedRoster(model, rosterRes.value);
     }
@@ -173,12 +184,20 @@
 
     let latestWindows: WindowInfo[] = [];
 
+    const eventBatcher = createSessionEventBatcher({
+      onFlush: (batch) => {
+        model = applyDetachedSessionEvents(model, batch);
+      },
+    });
+    activeEventBatcher = eventBatcher;
+
     const offSession = client.onSessionEvent((ev) => {
       if (ev.threadId === activeThreadId) {
-        model = applyDetachedSessionEvent(model, ev);
+        eventBatcher.push(ev);
       }
     });
     const offThreads = client.onThreadsChanged((roster) => {
+      eventBatcher.flush();
       model = applyDetachedRoster(model, roster);
       if (latestWindows.length > 0) {
         model = applyDetachedWindows(model, latestWindows);
@@ -200,6 +219,10 @@
     void hydrate(activeWindowId, activeThreadId);
 
     return () => {
+      eventBatcher.dispose();
+      if (activeEventBatcher === eventBatcher) {
+        activeEventBatcher = null;
+      }
       offSession();
       offThreads();
       offWindows();
@@ -214,7 +237,7 @@
   <header class="topbar">
     <div class="heading">
       <span class="glyph" aria-hidden="true">↗</span>
-      <span class="dot state-{session.runState}" aria-hidden="true"></span>
+      <span class="dot state-{displayStateClass}" aria-hidden="true"></span>
       <span class="pill">{badge}</span>
       <span class="title truncate" title={title}>{title}</span>
       {#if isWorker}
@@ -241,7 +264,7 @@
       {#if session.branch}
         <span class="meta truncate" title={session.branch}>({session.branch})</span>
       {/if}
-      <span class="state-label state-text-{session.runState}">{session.runState}</span>
+      <span class="state-label state-text-{displayStateClass}">{displayStateLabel}</span>
     </div>
 
     <div class="actions">
@@ -318,7 +341,7 @@
         {session.cwd || record.info.cwd || '—'}
       </span>
       <span>·</span>
-      <span class="status-state state-text-{session.runState}">{session.runState}</span>
+      <span class="status-state state-text-{displayStateClass}">{displayStateLabel}</span>
       <span>·</span>
       <span>perm: {session.permissionMode || 'ask'}</span>
     </div>
@@ -536,8 +559,23 @@
     background: var(--accent);
   }
 
-  .dot.state-waiting-permission {
+  .dot.state-waiting-permission,
+  .dot.state-recovering {
     background: var(--warn);
+  }
+
+  .dot.state-recovering {
+    animation: detached-recovery-pulse 1.4s ease-in-out infinite;
+  }
+
+  @keyframes detached-recovery-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
+    }
   }
 
   .dot.state-error {
@@ -553,7 +591,8 @@
     color: var(--accent);
   }
 
-  .state-text-waiting-permission {
+  .state-text-waiting-permission,
+  .state-text-recovering {
     color: var(--warn);
   }
 

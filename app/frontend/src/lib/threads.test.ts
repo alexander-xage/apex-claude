@@ -14,9 +14,13 @@ import {
   clearUnreadForVisible,
   countChildWorkers,
   createInitialThreadsState,
+  createSessionEventBatcher,
+  isBatchableSessionEvent,
+  isUnreadActivityEvent,
   removeThread,
   resolveWorkerRepoRoot,
   routeSessionEvent,
+  routeSessionEvents,
   upsertThreadInfo,
 } from './threads';
 import type { SessionEvent, SessionSnapshot, ThreadInfo, ThreadRoster, Workspace } from './types';
@@ -543,5 +547,181 @@ describe('CP5 Orchestrator -> Worker tree and A2A pulse', () => {
     expect(
       resolveWorkerRepoRoot(makeThreadInfo('t5', { workspaceId: 'ws-dir' }), workspaces),
     ).toBeNull();
+  });
+});
+
+describe('CP7 high-frequency RAF event batching & crash recovery routing', () => {
+  it('batches 8 concurrent streaming panes into one frame flush per animation frame under 16ms', () => {
+    const threadIds = Array.from({ length: 8 }, (_, i) => `t${i + 1}`);
+    let store = createInitialThreadsState();
+    store = applyThreadRoster(store, {
+      version: 1,
+      threads: threadIds.map((id) => makeThreadInfo(id, { state: 'running' })),
+    }).state;
+    const visible = new Set(threadIds);
+    for (const id of threadIds) {
+      store = applyThreadSnapshot(store, makeSnapshot(id, { state: 'running' }), visible);
+    }
+
+    let scheduledCallback: (() => void) | null = null;
+    let nextFrameId = 1;
+    let cancelCalls = 0;
+    let flushCount = 0;
+
+    const batcher = createSessionEventBatcher({
+      scheduleFrame(cb) {
+        scheduledCallback = cb;
+        return nextFrameId++;
+      },
+      cancelFrame() {
+        cancelCalls++;
+        scheduledCallback = null;
+      },
+      onFlush(batch) {
+        flushCount++;
+        store = routeSessionEvents(store, batch, visible);
+      },
+    });
+
+    // Interleave 200 chunks per thread across all 8 panes (1,600 chunks in one frame).
+    const t0 = performance.now();
+    for (let seq = 1; seq <= 200; seq++) {
+      for (const id of threadIds) {
+        const ev = makeEvent(id, seq, seq % 5 === 0 ? 'thought_chunk' : 'agent_chunk', {
+          text: `${id}:${seq} `,
+        });
+        expect(isBatchableSessionEvent(ev)).toBe(true);
+        batcher.push(ev);
+      }
+    }
+
+    expect(flushCount).toBe(0);
+    expect(batcher.pendingCount()).toBe(1600);
+    expect(scheduledCallback).not.toBeNull();
+
+    // Simulate one animation frame firing.
+    scheduledCallback!();
+    const elapsedMs = performance.now() - t0;
+
+    expect(flushCount).toBe(1);
+    expect(batcher.pendingCount()).toBe(0);
+    expect(cancelCalls).toBe(0);
+    expect(elapsedMs).toBeLessThan(16);
+
+    for (const id of threadIds) {
+      const rec = store.byId[id];
+      expect(rec.session.lastSeq).toBe(200);
+      const joined = rec.session.blocks
+        .map((b) => (b.kind === 'assistant' || b.kind === 'thought' ? b.text : ''))
+        .join('');
+      expect(joined).toContain(`${id}:1 `);
+      expect(joined).toContain(`${id}:200 `);
+    }
+  });
+
+  it('preserves strict FIFO order and flushes immediately on permission_request or state without frame delay', () => {
+    let store = createInitialThreadsState();
+    store = applyThreadRoster(store, {
+      version: 1,
+      threads: [makeThreadInfo('t1', { state: 'running' })],
+    }).state;
+    const visible = new Set(['t1']);
+    store = applyThreadSnapshot(store, makeSnapshot('t1', { state: 'running' }), visible);
+
+    const appliedSeqs: number[] = [];
+    const cancelledIds: number[] = [];
+    let frameCb: (() => void) | null = null;
+    let nextId = 10;
+
+    const batcher = createSessionEventBatcher({
+      scheduleFrame(cb) {
+        frameCb = cb;
+        return nextId++;
+      },
+      cancelFrame(id) {
+        cancelledIds.push(id);
+        frameCb = null;
+      },
+      onFlush(batch) {
+        for (const ev of batch) appliedSeqs.push(ev.seq);
+        store = routeSessionEvents(store, batch, visible);
+      },
+    });
+
+    // Queue two chunks (deferred to RAF).
+    batcher.push(makeEvent('t1', 1, 'agent_chunk', { text: 'Hello ' }));
+    batcher.push(makeEvent('t1', 2, 'agent_chunk', { text: 'world' }));
+    expect(batcher.pendingCount()).toBe(2);
+    expect(appliedSeqs).toEqual([]);
+    expect(frameCb).not.toBeNull();
+
+    // Non-chunk permission_request arrives -> flushes chunks 1, 2 THEN permission 3 synchronously!
+    batcher.push(
+      makeEvent('t1', 3, 'permission_request', {
+        requestId: 'req-1',
+        title: 'Run shell command',
+        options: [{ optionId: 'allow', name: 'Allow once', kind: 'allow_once' }],
+      }),
+    );
+
+    expect(appliedSeqs).toEqual([1, 2, 3]);
+    expect(batcher.pendingCount()).toBe(0);
+    expect(cancelledIds).toEqual([10]);
+    expect(frameCb).toBeNull();
+    expect(store.byId.t1.session.pendingPermissions).toHaveLength(1);
+    expect(store.byId.t1.session.blocks[0]).toMatchObject({
+      kind: 'assistant',
+      text: 'Hello world',
+    });
+
+    // dispose() cancels a pending scheduled frame and prevents any post-dispose flush.
+    batcher.push(makeEvent('t1', 4, 'agent_chunk', { text: 'stale' }));
+    expect(batcher.pendingCount()).toBe(1);
+    batcher.dispose();
+    expect(cancelledIds).toEqual([10, 11]);
+    expect(batcher.pendingCount()).toBe(0);
+    batcher.push(makeEvent('t1', 5, 'state', { state: 'idle' }));
+    expect(appliedSeqs).toEqual([1, 2, 3]);
+  });
+
+  it('propagates crash recovery metadata through roster, live state events, and unread checks', () => {
+    let store = createInitialThreadsState();
+    const visible = new Set<string>();
+    store = applyThreadRoster(store, {
+      version: 1,
+      threads: [makeThreadInfo('t1', { state: 'error', recovering: true, crashCount: 2 })],
+    }).state;
+
+    expect(store.byId.t1.info.recovering).toBe(true);
+    expect(store.byId.t1.info.crashCount).toBe(2);
+    expect(store.byId.t1.session.recovering).toBe(true);
+    expect(store.byId.t1.session.crashCount).toBe(2);
+
+    store = applyThreadSnapshot(
+      store,
+      makeSnapshot('t1', { state: 'error', recovering: true, crashCount: 2, lastSeq: 5 }),
+      visible,
+    );
+    expect(store.byId.t1.info.recovering).toBe(true);
+    expect(store.byId.t1.info.crashCount).toBe(2);
+
+    const recEv = makeEvent('t1', 6, 'state', {
+      state: 'starting',
+      recovering: true,
+      crashCount: 2,
+    });
+    expect(isUnreadActivityEvent(recEv)).toBe(true);
+    store = routeSessionEvents(store, [recEv], visible);
+    expect(store.byId.t1.info.state).toBe('starting');
+    expect(store.byId.t1.info.recovering).toBe(true);
+    expect(store.byId.t1.unread).toBe(true);
+
+    // Recovery succeeds -> omitted fields clear recovering and crashCount on both info and session.
+    store = routeSessionEvents(store, [makeEvent('t1', 7, 'state', { state: 'idle' })], visible);
+    expect(store.byId.t1.info.state).toBe('idle');
+    expect(store.byId.t1.info.recovering).toBeUndefined();
+    expect(store.byId.t1.info.crashCount).toBeUndefined();
+    expect(store.byId.t1.session.recovering).toBe(false);
+    expect(store.byId.t1.session.crashCount).toBe(0);
   });
 });

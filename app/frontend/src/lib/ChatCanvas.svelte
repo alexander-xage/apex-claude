@@ -17,13 +17,25 @@
     appendLocalSystemMessage,
     expandBlock,
     isCollapsibleBlock,
+    MAX_CRASH_RETRIES,
     moveBlockFocus,
     setAllCollapsible,
     toggleBlock,
     type SessionState,
+    type StreamBlock,
   } from './stream';
   import type { ThreadRecord } from './threads';
   import type { AgentInfo, PermissionResponse } from './types';
+  import {
+    blockMeasureKey,
+    buildLayoutMetrics,
+    computeScrollAnchorDelta,
+    computeVirtualWindow,
+    DEFAULT_VIEWPORT_HEIGHT,
+    estimateBlockHeight,
+    pruneMeasuredHeights,
+    resolveOffscreenJumpTarget,
+  } from './virtual';
 
   interface Props {
     client: BackendClient;
@@ -69,13 +81,33 @@
   let streamEl: HTMLDivElement | undefined = $state();
   let promptEl: HTMLTextAreaElement | undefined = $state();
 
+  // Virtualized scrollback viewport & measured height cache
+  let scrollTop = $state(0);
+  let viewportHeight = $state(DEFAULT_VIEWPORT_HEIGHT);
+  let measureRevision = $state(0);
+  const measuredHeights = new Map<string, number>();
+
   let session = $derived(thread.session);
   let activePermission = $derived(session.pendingPermissions[0] ?? null);
+  let isRecovering = $derived(session.recovering);
+  let isRecoveryExhausted = $derived(
+    !session.recovering && session.runState === 'error' && session.crashCount > 0,
+  );
   let isTurnActive = $derived(
     session.runState === 'running' || session.runState === 'waiting-permission',
   );
-  let canRestart = $derived(session.runState === 'stopped' || session.runState === 'error');
-  let canStop = $derived(session.runState !== 'stopped');
+  let canRestart = $derived(
+    !session.recovering && (session.runState === 'stopped' || session.runState === 'error'),
+  );
+  let canStop = $derived(session.recovering || session.runState !== 'stopped');
+  let displayStateLabel = $derived(
+    session.recovering
+      ? session.runState === 'starting'
+        ? 'reconnecting'
+        : 'recovering'
+      : session.runState,
+  );
+  let displayStateClass = $derived(session.recovering ? 'recovering' : session.runState);
   let hasCollapsible = $derived(session.blocks.some(isCollapsibleBlock));
   let allCollapsed = $derived(
     session.blocks.filter(isCollapsibleBlock).every((block) => block.collapsed),
@@ -86,6 +118,15 @@
   let searchResult = $derived(searchStreamBlocks(session.blocks, activeSearchQuery));
   let totalMatches = $derived(searchResult.matches.length);
 
+  let layoutMetrics = $derived.by(() => {
+    void measureRevision;
+    return buildLayoutMetrics(session.blocks, measuredHeights);
+  });
+  let virtualWindow = $derived(computeVirtualWindow(layoutMetrics, scrollTop, viewportHeight));
+  let visibleBlocks = $derived(
+    session.blocks.slice(virtualWindow.startIndex, virtualWindow.endIndex),
+  );
+
   $effect(() => {
     return () => {
       if (copyTimer) {
@@ -95,7 +136,27 @@
     };
   });
 
-  // Clear local error, close search, and re-pin scroll when switching threads in the same canvas.
+  // Track stream viewport height via ResizeObserver.
+  $effect(() => {
+    const el = streamEl;
+    if (!el) return;
+    if (el.clientHeight > 0) {
+      viewportHeight = el.clientHeight;
+    }
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const nextH = entry.contentRect.height || el.clientHeight;
+        if (nextH > 0 && Math.abs(nextH - viewportHeight) >= 1) {
+          viewportHeight = nextH;
+        }
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  // Clear local error, close search, reset height cache, and re-pin scroll when switching threads.
   $effect(() => {
     if (threadId !== lastThreadId) {
       lastThreadId = threadId;
@@ -104,7 +165,15 @@
       searchOpen = false;
       searchQuery = '';
       activeMatchIdx = -1;
+      measuredHeights.clear();
+      scrollTop = 0;
+      measureRevision += 1;
     }
+  });
+
+  // Prune stale height measurements whenever blocks are evicted or cleared.
+  $effect(() => {
+    pruneMeasuredHeights(measuredHeights, session.blocks);
   });
 
   // Keep activeMatchIdx clamped when search results change.
@@ -122,26 +191,111 @@
     void session.blocks.length;
     void session.blocks.at(-1);
     void activePermission?.requestId;
+    const totalHeight = layoutMetrics.totalHeight;
     if (!pinnedToBottom || !streamEl || (searchOpen && activeSearchQuery.length > 0)) return;
+    const targetTop = Math.max(0, totalHeight - viewportHeight);
+    if (Math.abs(scrollTop - targetTop) > 1) {
+      scrollTop = targetTop;
+    }
     void tick().then(() => {
       if (streamEl && pinnedToBottom) {
         streamEl.scrollTop = streamEl.scrollHeight;
+        scrollTop = streamEl.scrollTop;
       }
     });
   });
+
+  interface MeasureParams {
+    key: string;
+    index: number;
+    block: StreamBlock;
+  }
+
+  function recordMeasuredHeight(params: MeasureParams, rawHeight: number): void {
+    if (!Number.isFinite(rawHeight) || rawHeight <= 0) return;
+    const prev = measuredHeights.get(params.key);
+    const oldHeight = prev ?? estimateBlockHeight(params.block);
+    if (prev !== undefined && Math.abs(rawHeight - prev) < 0.5) {
+      return;
+    }
+    const blockTop = layoutMetrics.offsets[params.index] ?? 0;
+    measuredHeights.set(params.key, rawHeight);
+    measureRevision += 1;
+    if (streamEl) {
+      const delta = computeScrollAnchorDelta({
+        pinnedToBottom,
+        blockTop,
+        currentScrollTop: streamEl.scrollTop,
+        oldHeight,
+        newHeight: rawHeight,
+      });
+      if (delta !== 0) {
+        streamEl.scrollTop += delta;
+        scrollTop = streamEl.scrollTop;
+      }
+    }
+  }
+
+  function measureBlock(node: HTMLElement, initial: MeasureParams) {
+    let current = initial;
+    const measure = (): void => {
+      const rectHeight = node.getBoundingClientRect().height;
+      const height = rectHeight > 0 ? rectHeight : node.offsetHeight;
+      recordMeasuredHeight(current, height);
+    };
+
+    measure();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => {
+        measure();
+      });
+      ro.observe(node);
+    }
+
+    return {
+      update(next: MeasureParams) {
+        const keyChanged = next.key !== current.key;
+        current = next;
+        if (keyChanged) {
+          measure();
+        }
+      },
+      destroy() {
+        ro?.disconnect();
+        ro = null;
+      },
+    };
+  }
 
   async function scrollToActiveMatch(index: number): Promise<void> {
     if (index < 0 || index >= searchResult.matches.length) return;
     const hit = searchResult.matches[index];
     if (hit.collapsible) {
       onUpdateSession(threadId, (s) => expandBlock(s, hit.blockId));
+      await tick();
+    }
+    if (!streamEl) return;
+    const jump = resolveOffscreenJumpTarget(
+      session.blocks,
+      layoutMetrics,
+      hit.blockId,
+      streamEl.scrollTop,
+      viewportHeight,
+      'center',
+    );
+    if (jump) {
+      pinnedToBottom = false;
+      scrollTop = jump.targetScrollTop;
+      streamEl.scrollTop = jump.targetScrollTop;
     }
     await tick();
     if (!streamEl) return;
     const el = streamEl.querySelector<HTMLElement>(`mark[data-match-index="${index}"]`);
     if (el) {
       pinnedToBottom = false;
-      el.scrollIntoView({ block: 'nearest' });
+      el.scrollIntoView({ block: 'center' });
+      scrollTop = streamEl.scrollTop;
     }
   }
 
@@ -222,14 +376,26 @@
 
   function handleStreamScroll(): void {
     if (!streamEl) return;
+    scrollTop = streamEl.scrollTop;
+    if (streamEl.clientHeight > 0 && streamEl.clientHeight !== viewportHeight) {
+      viewportHeight = streamEl.clientHeight;
+    }
     const distanceFromBottom = streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight;
     pinnedToBottom = distanceFromBottom < 24;
   }
 
   function scrollToBottom(): void {
     pinnedToBottom = true;
+    const targetTop = Math.max(0, layoutMetrics.totalHeight - viewportHeight);
+    scrollTop = targetTop;
     if (streamEl) {
       streamEl.scrollTop = streamEl.scrollHeight;
+      void tick().then(() => {
+        if (streamEl && pinnedToBottom) {
+          streamEl.scrollTop = streamEl.scrollHeight;
+          scrollTop = streamEl.scrollTop;
+        }
+      });
     }
   }
 
@@ -247,11 +413,29 @@
 
   async function focusBlockElement(blockId: string | null): Promise<void> {
     if (!blockId || !streamEl) return;
+    const jump = resolveOffscreenJumpTarget(
+      session.blocks,
+      layoutMetrics,
+      blockId,
+      streamEl.scrollTop,
+      viewportHeight,
+      'nearest',
+    );
+    if (jump && Math.abs(jump.targetScrollTop - streamEl.scrollTop) >= 1) {
+      pinnedToBottom = false;
+      scrollTop = jump.targetScrollTop;
+      streamEl.scrollTop = jump.targetScrollTop;
+    }
     await tick();
+    if (!streamEl) return;
     const button = streamEl.querySelector<HTMLButtonElement>(
       `button[data-block-id="${CSS.escape(blockId)}"]`,
     );
-    button?.focus();
+    if (button) {
+      button.focus();
+      button.scrollIntoView({ block: 'nearest' });
+      scrollTop = streamEl.scrollTop;
+    }
   }
 
   async function handleResume(): Promise<void> {
@@ -363,6 +547,11 @@
       }
     }
 
+    if (isRecovering) {
+      localError =
+        'Agent is recovering automatically. Click Resume now (/resume) to reconnect immediately or Stop (/stop) to cancel.';
+      return;
+    }
     if (session.runState === 'stopped' || session.runState === 'error') {
       localError = 'Thread is stopped. Click Resume (/resume) to continue or Restart (/restart) for fresh session.';
       return;
@@ -533,14 +722,14 @@
 <section class="canvas" aria-label={`Thread ${thread.info.title}`}>
   <header class="canvas-head">
     <div class="head-left">
-      <span class="dot state-{session.runState}" aria-hidden="true"></span>
+      <span class="dot state-{displayStateClass}" aria-hidden="true"></span>
       <span class="pill">{badge}</span>
       <span class="head-title truncate" title={thread.info.title}>{thread.info.title}</span>
       <span class="meta">{threadId}</span>
       {#if session.branch}
         <span class="meta truncate" title={session.branch}>({session.branch})</span>
       {/if}
-      <span class="state-label state-text-{session.runState}">{session.runState}</span>
+      <span class="state-label state-text-{displayStateClass}">{displayStateLabel}</span>
     </div>
 
     <div class="head-actions">
@@ -652,7 +841,41 @@
     </div>
   {/if}
 
-  {#if localError || session.error}
+  {#if isRecovering}
+    <div class="banner recovering" role="status">
+      <span class="truncate">
+        {#if session.runState === 'starting'}
+          [sys] Reconnecting agent{#if session.crashCount > 0}{' '}(attempt {session.crashCount}/{MAX_CRASH_RETRIES}){/if}…
+        {:else}
+          [sys] Agent exited unexpectedly — auto-recovery{#if session.crashCount > 0}{' '}attempt {session.crashCount}/{MAX_CRASH_RETRIES}{/if} in progress…
+        {/if}
+      </span>
+      <div class="banner-actions">
+        {#if session.runState !== 'starting'}
+          <button
+            type="button"
+            class="mini ok"
+            disabled={actionBusy}
+            onclick={() => void handleResume()}
+            title="Cancel backoff and resume immediately"
+          >
+            ▶ Resume now
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="mini danger"
+          disabled={actionBusy}
+          onclick={() => void handleStop()}
+          title="Cancel automatic crash recovery"
+        >
+          ✕ Stop
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  {#if localError || (session.error && !isRecovering)}
     <div class="banner error" role="alert">
       <span class="truncate">[err] {localError || session.error}</span>
       {#if localError}
@@ -681,8 +904,12 @@
         {#if session.blocks.length === 0}
           <div class="empty">
             <div class="muted">
-              {#if session.runState === 'starting'}
+              {#if isRecovering}
+                &gt; Recovering <code>{session.harness || thread.info.harness}</code> in <code>{session.cwd || thread.info.cwd || 'workspace'}</code>…
+              {:else if session.runState === 'starting'}
                 &gt; Starting <code>{session.harness || thread.info.harness}</code> in <code>{session.cwd || thread.info.cwd || 'workspace'}</code>…
+              {:else if isRecoveryExhausted}
+                &gt; Thread <code>{threadId}</code> crashed {session.crashCount} {session.crashCount === 1 ? 'time' : 'times'} (auto-recovery paused). Click <strong>Resume</strong> (<code>/resume</code>) or <strong>Restart</strong> (<code>/restart</code>).
               {:else if session.runState === 'stopped' || session.runState === 'error'}
                 &gt; Thread <code>{threadId}</code> is {session.runState}. Click <strong>Resume</strong> (<code>/resume</code>) or <strong>Restart</strong> (<code>/restart</code>).
               {:else}
@@ -694,102 +921,129 @@
             </div>
           </div>
         {:else}
-          {#each session.blocks as block (block.id)}
-            {@const blockOffset = searchResult.blockOffsets[block.id] ?? 0}
-            {@const blockCount = searchResult.blockMatchCounts[block.id] ?? 0}
-            {#if block.kind === 'user'}
-              <div class="user-line">
-                <span class="prompt-glyph" aria-hidden="true">&gt;</span>
-                <pre class="text-body user-text"><HighlightedText
-                    text={block.text}
-                    query={activeSearchQuery}
-                    baseMatchIndex={blockOffset}
-                    activeMatchIndex={activeMatchIdx}
-                  /></pre>
-              </div>
-            {:else if block.kind === 'assistant'}
-              {@const segments = parseMessageSegments(block.text)}
-              {@const segOffsets = segmentOffsets(segments, blockOffset, activeSearchQuery)}
-              <div class="assistant-block">
-                {#each segments as seg, sIdx (sIdx)}
-                  {#if seg.kind === 'code'}
-                    {@const copyKey = `${block.id}:${sIdx}`}
-                    <div class="code-block">
-                      <div class="code-head">
-                        <span class="code-lang">{seg.lang || 'text'}</span>
-                        <button
-                          type="button"
-                          class="copy-btn"
-                          onclick={() => void handleCopyCode(copyKey, seg.code)}
-                        >
-                          {copiedCodeKey === copyKey ? 'Copied' : 'Copy'}
-                        </button>
-                      </div>
-                      <pre class="code-pre"><code><HighlightedText
-                            text={seg.code}
+          <div class="virtual-list" data-total-blocks={session.blocks.length}>
+            {#if virtualWindow.topSpacerPx > 0}
+              <div
+                class="virtual-spacer"
+                style:height="{virtualWindow.topSpacerPx}px"
+                aria-hidden="true"
+              ></div>
+            {/if}
+            {#each visibleBlocks as block, offsetIdx (block.id)}
+              {@const blockIndex = virtualWindow.startIndex + offsetIdx}
+              {@const blockOffset = searchResult.blockOffsets[block.id] ?? 0}
+              {@const blockCount = searchResult.blockMatchCounts[block.id] ?? 0}
+              <div
+                class="virtual-row"
+                data-block-index={blockIndex}
+                use:measureBlock={{ key: blockMeasureKey(block), index: blockIndex, block }}
+              >
+                {#if block.kind === 'user'}
+                  <div class="user-line">
+                    <span class="prompt-glyph" aria-hidden="true">&gt;</span>
+                    <pre class="text-body user-text"><HighlightedText
+                        text={block.text}
+                        query={activeSearchQuery}
+                        baseMatchIndex={blockOffset}
+                        activeMatchIndex={activeMatchIdx}
+                      /></pre>
+                  </div>
+                {:else if block.kind === 'assistant'}
+                  {@const segments = parseMessageSegments(block.text)}
+                  {@const segOffsets = segmentOffsets(segments, blockOffset, activeSearchQuery)}
+                  <div class="assistant-block">
+                    {#each segments as seg, sIdx (sIdx)}
+                      {#if seg.kind === 'code'}
+                        {@const copyKey = `${block.id}:${sIdx}`}
+                        <div class="code-block">
+                          <div class="code-head">
+                            <span class="code-lang">{seg.lang || 'text'}</span>
+                            <button
+                              type="button"
+                              class="copy-btn"
+                              onclick={() => void handleCopyCode(copyKey, seg.code)}
+                            >
+                              {copiedCodeKey === copyKey ? 'Copied' : 'Copy'}
+                            </button>
+                          </div>
+                          <pre class="code-pre"><code><HighlightedText
+                                text={seg.code}
+                                query={activeSearchQuery}
+                                baseMatchIndex={segOffsets[sIdx] ?? 0}
+                                activeMatchIndex={activeMatchIdx}
+                              /></code></pre>
+                        </div>
+                      {:else}
+                        <pre class="text-body"><HighlightedText
+                            text={seg.text}
                             query={activeSearchQuery}
                             baseMatchIndex={segOffsets[sIdx] ?? 0}
                             activeMatchIndex={activeMatchIdx}
-                          /></code></pre>
-                    </div>
-                  {:else}
+                          /></pre>
+                      {/if}
+                    {/each}
+                  </div>
+                {:else if block.kind === 'plan'}
+                  {@const entryOffsets = planEntryOffsets(block.entries, blockOffset, activeSearchQuery)}
+                  <div class="plan-block">
+                    <div class="plan-head">[plan]</div>
+                    <ul class="plan-list">
+                      {#each block.entries as entry, idx (idx)}
+                        <li class="plan-item">
+                          <span class="plan-status">[{entry.status}]</span>
+                          <span>
+                            <HighlightedText
+                              text={entry.content}
+                              query={activeSearchQuery}
+                              baseMatchIndex={entryOffsets[idx] ?? 0}
+                              activeMatchIndex={activeMatchIdx}
+                            />
+                          </span>
+                        </li>
+                      {/each}
+                    </ul>
+                  </div>
+                {:else if block.kind === 'system'}
+                  <div class="sys-line {block.level}">
+                    <span class="sys-tag">[{block.level === 'error' ? 'err' : 'sys'}]</span>
                     <pre class="text-body"><HighlightedText
-                        text={seg.text}
+                        text={block.message}
                         query={activeSearchQuery}
-                        baseMatchIndex={segOffsets[sIdx] ?? 0}
+                        baseMatchIndex={blockOffset}
                         activeMatchIndex={activeMatchIdx}
                       /></pre>
-                  {/if}
-                {/each}
-              </div>
-            {:else if block.kind === 'plan'}
-              {@const entryOffsets = planEntryOffsets(block.entries, blockOffset, activeSearchQuery)}
-              <div class="plan-block">
-                <div class="plan-head">[plan]</div>
-                <ul class="plan-list">
-                  {#each block.entries as entry, idx (idx)}
-                    <li class="plan-item">
-                      <span class="plan-status">[{entry.status}]</span>
-                      <span>
-                        <HighlightedText
-                          text={entry.content}
-                          query={activeSearchQuery}
-                          baseMatchIndex={entryOffsets[idx] ?? 0}
-                          activeMatchIndex={activeMatchIdx}
-                        />
-                      </span>
-                    </li>
-                  {/each}
-                </ul>
-              </div>
-            {:else if block.kind === 'system'}
-              <div class="sys-line {block.level}">
-                <span class="sys-tag">[{block.level === 'error' ? 'err' : 'sys'}]</span>
-                <pre class="text-body"><HighlightedText
-                    text={block.message}
-                    query={activeSearchQuery}
-                    baseMatchIndex={blockOffset}
+                  </div>
+                {:else}
+                  <CollapsibleBlock
+                    {block}
+                    focused={focused && session.focusedBlockId === block.id}
+                    searchQuery={activeSearchQuery}
+                    blockMatchOffset={blockOffset}
+                    blockMatchCount={blockCount}
                     activeMatchIndex={activeMatchIdx}
-                  /></pre>
+                    onToggle={handleToggleBlock}
+                    onFocus={handleFocusBlock}
+                  />
+                {/if}
               </div>
-            {:else}
-              <CollapsibleBlock
-                {block}
-                focused={focused && session.focusedBlockId === block.id}
-                searchQuery={activeSearchQuery}
-                blockMatchOffset={blockOffset}
-                blockMatchCount={blockCount}
-                activeMatchIndex={activeMatchIdx}
-                onToggle={handleToggleBlock}
-                onFocus={handleFocusBlock}
-              />
+            {/each}
+            {#if virtualWindow.bottomSpacerPx > 0}
+              <div
+                class="virtual-spacer"
+                style:height="{virtualWindow.bottomSpacerPx}px"
+                aria-hidden="true"
+              ></div>
             {/if}
-          {/each}
+          </div>
 
           {#if canRestart}
             <div class="resume-bar">
               <span class="muted">
-                [sys] Thread is {session.runState} (scrollback restored).
+                {#if isRecoveryExhausted}
+                  [sys] Auto-recovery exhausted after {session.crashCount} {session.crashCount === 1 ? 'crash' : 'crashes'}. Click Resume to retry or Restart fresh.
+                {:else}
+                  [sys] Thread is {session.runState} (scrollback restored).
+                {/if}
               </span>
               <div class="resume-actions">
                 <button
@@ -842,15 +1096,17 @@
       bind:this={promptEl}
       bind:value={promptText}
       rows="1"
-      placeholder={session.runState === 'idle'
-        ? 'prompt or /command (Enter send, Shift+Enter newline)'
-        : session.runState === 'starting'
-          ? 'starting agent…'
-          : session.runState === 'running'
-            ? 'running… (Esc or Ctrl+C to cancel)'
-            : session.runState === 'waiting-permission'
-              ? 'permission pending — press y / a / n (or Esc)'
-              : '/resume to continue session · /restart for fresh session · /help'}
+      placeholder={isRecovering
+        ? 'recovering agent… (click Resume now or Stop)'
+        : session.runState === 'idle'
+          ? 'prompt or /command (Enter send, Shift+Enter newline)'
+          : session.runState === 'starting'
+            ? 'starting agent…'
+            : session.runState === 'running'
+              ? 'running… (Esc or Ctrl+C to cancel)'
+              : session.runState === 'waiting-permission'
+                ? 'permission pending — press y / a / n (or Esc)'
+                : '/resume to continue session · /restart for fresh session · /help'}
       aria-label={`Prompt for ${thread.info.title}`}
       onfocus={() => onFocusPane?.()}
       oninput={resizePrompt}
@@ -935,7 +1191,8 @@
     color: var(--accent);
   }
 
-  .state-text-waiting-permission {
+  .state-text-waiting-permission,
+  .state-text-recovering {
     color: var(--warn);
   }
 
@@ -964,8 +1221,23 @@
     background: var(--accent);
   }
 
-  .dot.state-waiting-permission {
+  .dot.state-waiting-permission,
+  .dot.state-recovering {
     background: var(--warn);
+  }
+
+  .dot.state-recovering {
+    animation: recovery-pulse 1.4s ease-in-out infinite;
+  }
+
+  @keyframes recovery-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.35;
+    }
   }
 
   .dot.state-error {
@@ -1053,6 +1325,19 @@
     border-bottom-color: var(--err);
   }
 
+  .banner.recovering {
+    color: var(--warn);
+    background: rgba(210, 153, 34, 0.1);
+    border-bottom-color: var(--warn);
+  }
+
+  .banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
   .stream-wrap {
     position: relative;
     flex: 1;
@@ -1069,6 +1354,28 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+
+  .virtual-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    flex-shrink: 0;
+  }
+
+  .virtual-spacer {
+    flex-shrink: 0;
+    pointer-events: none;
+  }
+
+  .virtual-row {
+    box-sizing: border-box;
+    padding-bottom: 6px;
+    flex-shrink: 0;
+  }
+
+  .virtual-row[data-block-index='0'] .user-line {
+    border-top: 0;
   }
 
   .empty {

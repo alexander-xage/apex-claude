@@ -61,10 +61,12 @@
     clearUnreadA2AForFocused,
     clearUnreadForVisible,
     createInitialThreadsState,
+    createSessionEventBatcher,
     removeThread,
-    routeSessionEvent,
+    routeSessionEvents,
     updateThreadSession,
     upsertThreadInfo,
+    type SessionEventBatcher,
     type ThreadsState,
   } from './threads';
   import type {
@@ -117,6 +119,7 @@
 
   const hydratingIds = new Set<string>();
   const detachingIds = new Set<string>();
+  let activeEventBatcher: SessionEventBatcher | null = null;
 
   let visibleThreadIds = $derived(getVisibleThreadIds(layout));
   let detachedWindows = $derived(detachedWindowByThreadId(windows));
@@ -181,6 +184,7 @@
     hydratingIds.add(threadId);
     try {
       const snapshot = await client.getThreadSnapshot(threadId);
+      activeEventBatcher?.flush();
       threads = applyThreadSnapshot(
         threads,
         snapshot,
@@ -317,6 +321,7 @@
       agents = agentList;
       windows = winList;
 
+      activeEventBatcher?.flush();
       const applied = applyThreadRoster(threads, roster);
       threads = applied.state;
 
@@ -367,16 +372,25 @@
   }
 
   // Subscribe first, then hydrate baseline (race-free ordering).
+  // Rapid chunk events are batched via requestAnimationFrame so 8+ streaming panes stay smooth.
   $effect(() => {
+    const eventBatcher = createSessionEventBatcher({
+      onFlush: (batch) => {
+        threads = routeSessionEvents(
+          threads,
+          batch,
+          getSuppressedUnreadIds(),
+          getFocusedThreadIds(),
+        );
+      },
+    });
+    activeEventBatcher = eventBatcher;
+
     const offSession = client.onSessionEvent((ev) => {
-      threads = routeSessionEvent(
-        threads,
-        ev,
-        getSuppressedUnreadIds(),
-        getFocusedThreadIds(),
-      );
+      eventBatcher.push(ev);
     });
     const offThreads = client.onThreadsChanged((roster) => {
+      eventBatcher.flush();
       const applied = applyThreadRoster(threads, roster);
       threads = applied.state;
       for (const droppedId of applied.droppedIds) {
@@ -417,6 +431,10 @@
 
     return () => {
       flushPendingLayoutSave();
+      eventBatcher.dispose();
+      if (activeEventBatcher === eventBatcher) {
+        activeEventBatcher = null;
+      }
       offSession();
       offThreads();
       offWorkspaces();
@@ -1019,8 +1037,16 @@
           {activeThread.session.cwd || activeThread.info.cwd || '—'}
         </span>
         <span>·</span>
-        <span class="status-state state-text-{activeThread.session.runState}">
-          {activeThread.session.runState}
+        <span
+          class="status-state state-text-{activeThread.session.recovering
+            ? 'recovering'
+            : activeThread.session.runState}"
+        >
+          {activeThread.session.recovering
+            ? activeThread.session.runState === 'starting'
+              ? 'reconnecting'
+              : 'recovering'
+            : activeThread.session.runState}
         </span>
         <span>·</span>
         <span>perm: {activeThread.session.permissionMode || 'ask'}</span>
@@ -1055,7 +1081,7 @@
       <span>·</span>
       <span>{uiPrefs.fontSize}px</span>
       <span>·</span>
-      <span>CP6</span>
+      <span>CP7</span>
     </div>
   </footer>
 </div>
@@ -1225,7 +1251,8 @@
     color: var(--accent);
   }
 
-  .state-text-waiting-permission {
+  .state-text-waiting-permission,
+  .state-text-recovering {
     color: var(--warn);
   }
 

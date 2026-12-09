@@ -122,6 +122,8 @@ export interface ThreadInfo {
   workerId?: string;
   workerRepoPath?: string;
   role?: ThreadRole;
+  recovering?: boolean;
+  crashCount?: number;
 }
 
 export interface ThreadRoster {
@@ -207,6 +209,8 @@ export interface SessionEvent {
   cwd?: string;
   permissionMode?: string;
   error?: string;
+  recovering?: boolean;
+  crashCount?: number;
 
   // user_message | agent_chunk | thought_chunk
   text?: string;
@@ -266,6 +270,8 @@ export interface SessionSnapshot {
   workerId?: string;
   workerRepoPath?: string;
   role?: ThreadRole;
+  recovering?: boolean;
+  crashCount?: number;
 }
 
 // --- CP4: Inherent Apex Environment (ApexService) ---

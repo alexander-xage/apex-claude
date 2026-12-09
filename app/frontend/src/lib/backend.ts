@@ -425,6 +425,16 @@ export function normalizeThreadInfo(raw: unknown): ThreadInfo | null {
   if (typeof candidate.role === 'string' && candidate.role.length > 0) {
     info.role = candidate.role;
   }
+  if (candidate.recovering === true) {
+    info.recovering = true;
+  }
+  if (
+    typeof candidate.crashCount === 'number' &&
+    Number.isFinite(candidate.crashCount) &&
+    candidate.crashCount > 0
+  ) {
+    info.crashCount = Math.floor(candidate.crashCount);
+  }
   return info;
 }
 
@@ -481,6 +491,30 @@ export function normalizeSessionEvent(raw: unknown): SessionEvent | null {
     ev.a2aBody = typeof candidate.a2aBody === 'string' ? candidate.a2aBody : undefined;
     return ev;
   }
+  if (candidate.kind === 'state') {
+    const ev: SessionEvent = {
+      ...(candidate as unknown as SessionEvent),
+      seq: candidate.seq,
+      timestamp: typeof candidate.timestamp === 'string' ? candidate.timestamp : '',
+      threadId: candidate.threadId,
+      kind: 'state',
+    };
+    if (candidate.recovering === true) {
+      ev.recovering = true;
+    } else {
+      delete ev.recovering;
+    }
+    if (
+      typeof candidate.crashCount === 'number' &&
+      Number.isFinite(candidate.crashCount) &&
+      candidate.crashCount > 0
+    ) {
+      ev.crashCount = Math.floor(candidate.crashCount);
+    } else {
+      delete ev.crashCount;
+    }
+    return ev;
+  }
   return candidate as unknown as SessionEvent;
 }
 
@@ -520,6 +554,12 @@ export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
   }
   if (typeof src.role === 'string' && src.role.length > 0) {
     snap.role = src.role;
+  }
+  if (src.recovering === true) {
+    snap.recovering = true;
+  }
+  if (typeof src.crashCount === 'number' && Number.isFinite(src.crashCount) && src.crashCount > 0) {
+    snap.crashCount = Math.floor(src.crashCount);
   }
   return snap;
 }

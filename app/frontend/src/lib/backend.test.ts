@@ -1024,4 +1024,88 @@ describe('normalizers & helpers', () => {
       },
     ]);
   });
+
+  it('normalizes CP7 crash recovery fields on ThreadInfo, SessionSnapshot, and state events', () => {
+    const roster = normalizeThreadRoster({
+      version: 9,
+      threads: [
+        {
+          threadId: 't1',
+          title: 'Recovering',
+          workspaceId: 'w1',
+          harness: 'agy',
+          cwd: '/repo',
+          branch: 'main',
+          state: 'error',
+          sessionId: '',
+          model: '',
+          error: 'exit status 1',
+          createdAt: '2026-12-09T00:00:00Z',
+          recovering: true,
+          crashCount: 2,
+        },
+        {
+          threadId: 't2',
+          title: 'Healthy',
+          workspaceId: 'w1',
+          harness: 'agy',
+          cwd: '/repo',
+          branch: 'main',
+          state: 'idle',
+          sessionId: 's2',
+          model: '',
+          error: '',
+          createdAt: '2026-12-09T00:00:00Z',
+          recovering: false,
+          crashCount: 0,
+        },
+      ],
+    });
+    expect(roster?.threads[0]).toMatchObject({ recovering: true, crashCount: 2 });
+    expect(roster?.threads[1].recovering).toBeUndefined();
+    expect(roster?.threads[1].crashCount).toBeUndefined();
+
+    const snap = normalizeSessionSnapshot({
+      threadId: 't1',
+      state: 'error',
+      recovering: true,
+      crashCount: 3,
+      events: [],
+    });
+    expect(snap.recovering).toBe(true);
+    expect(snap.crashCount).toBe(3);
+
+    const healthySnap = normalizeSessionSnapshot({
+      threadId: 't2',
+      state: 'idle',
+      recovering: false,
+      crashCount: -1,
+      events: [],
+    });
+    expect(healthySnap.recovering).toBeUndefined();
+    expect(healthySnap.crashCount).toBeUndefined();
+
+    const recState = normalizeSessionEvent({
+      seq: 12,
+      threadId: 't1',
+      timestamp: '2026-12-09T00:00:00Z',
+      kind: 'state',
+      state: 'starting',
+      recovering: true,
+      crashCount: 1,
+    });
+    expect(recState).toMatchObject({ kind: 'state', recovering: true, crashCount: 1 });
+
+    const cleanState = normalizeSessionEvent({
+      seq: 13,
+      threadId: 't1',
+      timestamp: '2026-12-09T00:00:01Z',
+      kind: 'state',
+      state: 'idle',
+      recovering: false,
+      crashCount: 0,
+    });
+    expect(cleanState?.recovering).toBeUndefined();
+    expect(cleanState?.crashCount).toBeUndefined();
+  });
 });

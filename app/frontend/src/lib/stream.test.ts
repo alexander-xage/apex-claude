@@ -543,3 +543,161 @@ describe('computeLineDiff', () => {
     expect(diff.removed).toBe(0);
   });
 });
+
+describe('CP7 stream caps and crash recovery state', () => {
+  it('enforces block-count and char-count caps, latches truncated only on eviction, and matches snapshot replay', () => {
+    const events: SessionEvent[] = [];
+    for (let i = 1; i <= 12; i++) {
+      events.push(ev({ seq: i, kind: 'user_message', text: `message-${i}` }));
+    }
+
+    // Live stream with maxBlocks = 5
+    let live = createInitialSessionState();
+    for (const e of events.slice(0, 5)) {
+      live = applySessionEvent(live, e, { maxBlocks: 5 });
+    }
+    expect(live.blocks).toHaveLength(5);
+    expect(live.truncated).toBe(false);
+
+    // Focus block 1 so we verify evicted focusedBlockId clears cleanly.
+    live = { ...live, focusedBlockId: live.blocks[0].id };
+    for (const e of events.slice(5)) {
+      live = applySessionEvent(live, e, { maxBlocks: 5 });
+    }
+    expect(live.blocks).toHaveLength(5);
+    expect(live.truncated).toBe(true);
+    expect(live.focusedBlockId).toBeNull();
+    expect(live.blocks.map((b) => b.id)).toEqual([
+      'user:8',
+      'user:9',
+      'user:10',
+      'user:11',
+      'user:12',
+    ]);
+
+    // Snapshot taken after seq 8 (capped suffix [4..8]) + live tail [9..12] reproduces identical blocks.
+    const snap: SessionSnapshot = {
+      threadId: 't1',
+      workspaceId: 'w1',
+      title: 'Thread 1',
+      sessionId: 'sess-1',
+      state: 'idle',
+      harness: 'agy',
+      model: '',
+      branch: '',
+      cwd: '/repo',
+      permissionMode: 'ask',
+      error: '',
+      lastSeq: 8,
+      truncated: true,
+      pendingPermissions: [],
+      events: events.slice(3, 8),
+    };
+    const replayed = hydrateSnapshot(snap, events.slice(8), { maxBlocks: 5 });
+    expect(replayed.truncated).toBe(true);
+    expect(replayed.blocks).toEqual(live.blocks);
+
+    // Char-cap eviction + single oversized block clamping
+    let charBounded = createInitialSessionState();
+    charBounded = applySessionEvent(
+      charBounded,
+      ev({ seq: 1, kind: 'user_message', text: 'a'.repeat(40) }),
+      { maxChars: 60 },
+    );
+    expect(charBounded.truncated).toBe(false);
+    charBounded = applySessionEvent(
+      charBounded,
+      ev({ seq: 2, kind: 'user_message', text: 'b'.repeat(40) }),
+      { maxChars: 60 },
+    );
+    expect(charBounded.truncated).toBe(true);
+    expect(charBounded.blocks).toHaveLength(1);
+    expect(charBounded.blocks[0].id).toBe('user:2');
+
+    // Single block > maxChars clamps its tail cleanly.
+    charBounded = applySessionEvent(
+      charBounded,
+      ev({ seq: 3, kind: 'agent_chunk', text: 'x'.repeat(100) + 'TAIL' }),
+      { maxChars: 20 },
+    );
+    expect(charBounded.blocks).toHaveLength(1);
+    expect(charBounded.blocks[0].kind === 'assistant' && charBounded.blocks[0].text.length).toBe(20);
+    expect(charBounded.blocks[0].kind === 'assistant' && charBounded.blocks[0].text.endsWith('TAIL')).toBe(
+      true,
+    );
+  });
+
+  it('tracks crash recovery transitions and clears omitted recovery fields on healthy state', () => {
+    let state = createInitialSessionState();
+
+    // 1. Backoff wait: error + recovering + crashCount 1
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 1,
+        kind: 'state',
+        state: 'error',
+        error: 'process exited',
+        recovering: true,
+        crashCount: 1,
+      }),
+    );
+    expect(state.runState).toBe('error');
+    expect(state.recovering).toBe(true);
+    expect(state.crashCount).toBe(1);
+
+    // 2. Active reconnect handshake: starting + recovering + crashCount 1
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 2,
+        kind: 'state',
+        state: 'starting',
+        recovering: true,
+        crashCount: 1,
+      }),
+    );
+    expect(state.runState).toBe('starting');
+    expect(state.recovering).toBe(true);
+    expect(state.crashCount).toBe(1);
+
+    // 3. Recovery succeeded: backend omits recovering & crashCount (omitempty) -> reset to false/0.
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 3,
+        kind: 'state',
+        state: 'idle',
+        sessionId: 'sess-2',
+      }),
+    );
+    expect(state.runState).toBe('idle');
+    expect(state.recovering).toBe(false);
+    expect(state.crashCount).toBe(0);
+
+    // 4. Exhausted recovery from snapshot: error + recovering=false + crashCount=3
+    const snap: SessionSnapshot = {
+      threadId: 't1',
+      workspaceId: 'w1',
+      title: 'T1',
+      sessionId: '',
+      state: 'error',
+      harness: 'agy',
+      model: '',
+      branch: '',
+      cwd: '/repo',
+      permissionMode: 'ask',
+      error: 'crashed 3 times',
+      recovering: false,
+      crashCount: 3,
+      lastSeq: 10,
+      truncated: false,
+      pendingPermissions: [],
+      events: [],
+    };
+    const hydrated = hydrateSnapshot(snap);
+    expect(hydrated.runState).toBe('error');
+    expect(hydrated.recovering).toBe(false);
+    expect(hydrated.crashCount).toBe(3);
+  });
+});
