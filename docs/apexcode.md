@@ -77,12 +77,13 @@ make app-package-windows
 - **Verified locally (Linux CI/dev environment):**
   - `GOWORK=off go test -race ./...` (standalone `apex` CLI)
   - `cd app && go vet -tags purego ./... && go test -race -tags purego ./...` (ACP client, MCP broker, multi-pane/window shell, state persistence, crash recovery supervisor, and 8-thread streaming soak test)
+  - `make app-soak` (8-thread `-race` streaming soak test)
+  - `cd app && CGO_ENABLED=0 go build -trimpath -tags purego .` (Linux `purego` Go binary compilation)
   - `cd app/frontend && npm run check && npm test && npm run build` (Svelte/TS checks, virtualized scrollback & RAF stream batching Vitest suite, production asset bundle)
-  - `make app-build` (`bin/apexcode` Linux binary compilation with embedded frontend assets)
-- **Verified on GitHub Actions OS runners (`.github/workflows/release-apexcode.yml`):**
+- **Unverified until the release workflow runs on CI runners (macOS universal/notarize, Linux AppImage/deb, Windows NSIS):**
   - macOS universal `lipo` `.app`/`.dmg` packaging (`macos-latest`) and optional Apple Developer ID codesigning + notarization (gated on `MACOS_CERTIFICATE_*` and `APPLE_NOTARY_*` repository secrets; falls back to ad-hoc signing when unset)
   - Linux native `cgo` GTK4/WebKitGTK 6.0 `.deb` and `.AppImage` assembly (`ubuntu-24.04`)
-  - Windows NSIS installer compilation (`windows-latest`) and GUI smoke testing on native desktop displays
+  - Windows NSIS installer compilation (`windows-latest`)
 
 ---
 

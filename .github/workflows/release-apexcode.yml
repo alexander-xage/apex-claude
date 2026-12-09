@@ -3,11 +3,11 @@
 # Verification status:
 # - Verified locally in CI/dev container: Go unit & -race tests (`GOWORK=off go test -race ./...` and
 #   `cd app && go vet -tags purego ./... && go test -race -tags purego ./...`), 8-thread streaming soak test
-#   (`make app-soak`), Svelte/TypeScript typechecks + Vitest + production bundle (`make app-frontend`), and Linux
-#   purego binary compilation (`make app-build`).
-# - Requires GitHub Actions native OS runners to execute end-to-end: macOS universal (`arm64`+`amd64`) `.app`/`.dmg`
-#   and optional Apple Developer ID codesign/notarization (`macos-latest`), Ubuntu 24.04 native cgo GTK4/WebKitGTK 6.0
-#   `.deb`/`.AppImage` (`ubuntu-24.04`), and Windows WebView2 NSIS installer (`windows-latest`).
+#   (`make app-soak`), Linux purego Go binary compilation (`cd app && CGO_ENABLED=0 go build -trimpath -tags purego .`),
+#   and Svelte/TypeScript typechecks + Vitest + production bundle (`cd app/frontend && npm run check && npm test && npm run build`).
+# - Unverified until this release workflow runs on GitHub Actions OS runners: macOS universal (`arm64`+`amd64`)
+#   `.app`/`.dmg` and optional Apple Developer ID codesign/notarization (`macos-latest`), Ubuntu 24.04 native cgo
+#   GTK4/WebKitGTK 6.0 `.deb`/`.AppImage` (`ubuntu-24.04`), and Windows WebView2 NSIS installer (`windows-latest`).
 
 name: Release ApexCode
 
