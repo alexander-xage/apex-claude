@@ -2,8 +2,17 @@ package shell
 
 import "encoding/json"
 
-// EventSession carries one SessionEvent per state change or agent update, in seq order.
-const EventSession = "session:event"
+// Event names.
+const (
+	// EventSession carries one SessionEvent per state change or agent update of any thread, in that thread's seq
+	// order.
+	EventSession = "session:event"
+	// EventThreadsChanged carries the full ThreadRoster after a thread is created, closed or renamed, and after any
+	// thread's state event.
+	EventThreadsChanged = "threads:changed"
+	// EventWorkspacesChanged carries the full []WorkspaceEntry after any workspace change.
+	EventWorkspacesChanged = "workspaces:changed"
+)
 
 // RunState is the session's lifecycle state.
 type RunState string
@@ -64,11 +73,13 @@ type PermissionOption struct {
 }
 
 // SessionEvent is the payload of EventSession: a flat record whose Kind says which fields are set. Every event has
-// Seq (monotonic for the life of the app), Timestamp and Kind; SessionID is set once the agent has assigned one.
+// ThreadID, Seq (monotonic for the life of the thread), Timestamp and Kind; SessionID is set once the agent has
+// assigned one.
 //
 // On tool_update, the fields present replace the block's; Content and Locations are pointers so that "replace with
 // empty" stays distinct from "absent".
 type SessionEvent struct {
+	ThreadID  string    `json:"threadId"`
 	Seq       int64     `json:"seq"`
 	Timestamp string    `json:"timestamp"`
 	SessionID string    `json:"sessionId,omitempty"`
@@ -127,6 +138,9 @@ type PermissionRequest struct {
 // SessionSnapshot is the session's status plus its compacted event history. Replaying Events and then every live
 // event with seq > LastSeq reproduces the live stream.
 type SessionSnapshot struct {
+	ThreadID           string              `json:"threadId"`
+	WorkspaceID        string              `json:"workspaceId"`
+	Title              string              `json:"title"`
 	SessionID          string              `json:"sessionId"`
 	State              RunState            `json:"state"`
 	Harness            string              `json:"harness"`
@@ -141,11 +155,43 @@ type SessionSnapshot struct {
 	Events             []SessionEvent      `json:"events"`
 }
 
-// StartSessionRequest picks the harness (registry id; empty is agy) and working directory (empty is the workspace
-// root). The frontend never names a command.
+// StartSessionRequest picks a thread's harness (registry id; empty is agy) and working directory (empty is the
+// thread's default). It is internal: the frontend never names a command.
 type StartSessionRequest struct {
 	Harness string `json:"harness,omitempty"`
 	Cwd     string `json:"cwd,omitempty"`
+}
+
+// CreateThreadRequest launches a new top-level thread in a workspace. Harness is a registry id (empty is agy); Cwd
+// (empty is the workspace's first root) must be one of the workspace's roots or inside one; Title empty becomes
+// "<agent name> <n>".
+type CreateThreadRequest struct {
+	WorkspaceID string `json:"workspaceId"`
+	Harness     string `json:"harness,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Cwd         string `json:"cwd,omitempty"`
+}
+
+// ThreadInfo is one thread's roster entry.
+type ThreadInfo struct {
+	ThreadID    string   `json:"threadId"`
+	Title       string   `json:"title"`
+	WorkspaceID string   `json:"workspaceId"`
+	Harness     string   `json:"harness"`
+	Cwd         string   `json:"cwd"`
+	Branch      string   `json:"branch"`
+	State       RunState `json:"state"`
+	SessionID   string   `json:"sessionId"`
+	Model       string   `json:"model"`
+	Error       string   `json:"error"`
+	CreatedAt   string   `json:"createdAt"`
+}
+
+// ThreadRoster is every thread in creation order. Version increases with every EventThreadsChanged; a roster whose
+// version is not above the last one applied is stale.
+type ThreadRoster struct {
+	Version int64        `json:"version"`
+	Threads []ThreadInfo `json:"threads"`
 }
 
 // PermissionResponse answers a pending permission request. Outcome "selected" needs OptionID; "cancelled" is
@@ -156,11 +202,13 @@ type PermissionResponse struct {
 	Outcome   string `json:"outcome"`
 }
 
-// AgentInfo is one registry harness, for `/start [harness]`.
+// AgentInfo is one registry harness. Detail is the resolved binary when available, else why it is not.
 type AgentInfo struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
+	Badge     string `json:"badge"`
 	Available bool   `json:"available"`
+	Detail    string `json:"detail"`
 }
 
 // ringCap bounds the compacted history.
