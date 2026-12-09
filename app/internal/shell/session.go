@@ -67,7 +67,8 @@ type SessionManager struct {
 	rosterMu      sync.Mutex
 	rosterVersion int64
 
-	observer ThreadObserver // guarded by regMu; nil for none
+	observer  ThreadObserver  // guarded by regMu; nil for none
+	harnesses *HarnessManager // guarded by regMu; nil in unit tests using lookup directly
 	store    *StateStore    // guarded by regMu; nil for memory-only
 	broker   *mcpbroker.Broker
 	apex     *ApexService
@@ -202,8 +203,31 @@ func (m *SessionManager) CheckHarnessHealth(ctx context.Context) []HarnessHealth
 	return out
 }
 
+// SetHarnessManager attaches the ApexCode-managed harness installer & multi-account manager.
+func (m *SessionManager) SetHarnessManager(h *HarnessManager) {
+	m.regMu.Lock()
+	m.harnesses = h
+	m.regMu.Unlock()
+}
+
+func (m *SessionManager) resolveAgent(harnessID, accountID string) (acp.AgentConfig, error) {
+	m.regMu.RLock()
+	h := m.harnesses
+	m.regMu.RUnlock()
+	if h != nil {
+		return h.ResolveLaunch(harnessID, accountID)
+	}
+	return m.lookup(harnessID)
+}
+
 // Agents lists the registry harnesses and whether each one's binary resolves.
 func (m *SessionManager) Agents() []AgentInfo {
+	m.regMu.RLock()
+	h := m.harnesses
+	m.regMu.RUnlock()
+	if h != nil {
+		return h.AgentInfos()
+	}
 	var out []AgentInfo
 	for _, a := range m.agents() {
 		cfg, err := m.lookup(a.ID)
@@ -219,7 +243,7 @@ func (m *SessionManager) Agents() []AgentInfo {
 // CreateThread validates the harness, workspace and cwd, adds a thread to the roster and starts it in the
 // background. It returns at once with the thread starting; a failed start ends in the error state.
 func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, error) {
-	cfg, err := m.lookup(req.Harness)
+	cfg, err := m.resolveAgent(req.Harness, req.AccountID)
 	if err != nil {
 		return ThreadInfo{}, err
 	}
@@ -256,6 +280,7 @@ func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, erro
 		title = cfg.Name + " " + n
 	}
 	t := m.newThread("t"+n, req.WorkspaceID, title)
+	t.setAccountID(req.AccountID)
 	m.threads[t.id] = t
 	m.order = append(m.order, t)
 	m.starts.Add(1)
@@ -500,7 +525,10 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 	t := newThread(m.emitter, "")
 	t.id, t.workspaceID, t.title = id, workspaceID, title
 	t.createdAt = m.now().UTC().Format(time.RFC3339)
-	t.lookup, t.branch, t.now = m.lookup, m.branch, m.now
+	t.lookup = func(harnessID string) (acp.AgentConfig, error) {
+		return m.resolveAgent(harnessID, t.getAccountID())
+	}
+	t.branch, t.now = m.branch, m.now
 	t.backoff, t.after = m.backoff, m.after
 	t.maxCrashRetries, t.crashWindow = m.maxCrashRetries, m.crashWindow
 	t.onState = m.emitRoster

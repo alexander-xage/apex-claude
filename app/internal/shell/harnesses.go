@@ -1,0 +1,944 @@
+package shell
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+
+	"apex/app/internal/acp"
+)
+
+// EventHarnessesChanged broadcasts updated managed harness & multi-account state across windows.
+const EventHarnessesChanged = "harnesses:changed"
+
+// Managed harness errors.
+var (
+	ErrUnknownHarness      = errors.New("unknown harness")
+	ErrHarnessNotInstalled = errors.New("harness not installed")
+	ErrUnknownAccount      = errors.New("unknown account")
+	ErrEmptyAccountLabel   = errors.New("account label cannot be empty")
+)
+
+// HarnessAccount is one isolated account profile under a managed harness.
+type HarnessAccount struct {
+	ID         string `json:"id"`
+	Harness    string `json:"harness"`
+	Label      string `json:"label"`
+	ConfigDir  string `json:"configDir"`
+	AuthStatus string `json:"authStatus"` // "ready" | "auth-needed"
+	HasAPIKey  bool   `json:"hasApiKey"`
+	Active     bool   `json:"active"`
+	CreatedAt  string `json:"createdAt"`
+}
+
+// ManagedHarnessStatus describes one harness's managed installation, install spec, and accounts.
+type ManagedHarnessStatus struct {
+	ID              string           `json:"id"`
+	Name            string           `json:"name"`
+	Badge           string           `json:"badge"`
+	InstallKind     string           `json:"installKind"` // "npm" | "binary"
+	InstallPackage  string           `json:"installPackage,omitempty"`
+	InstallSummary  string           `json:"installSummary"`
+	InstallDir      string           `json:"installDir"`
+	Installed       bool             `json:"installed"`
+	BinPath         string           `json:"binPath,omitempty"`
+	Version         string           `json:"version,omitempty"`
+	DetectedSource  string           `json:"detectedSource,omitempty"` // for binary-adopt harnesses like agy
+	AuthEnvKey      string           `json:"authEnvKey"`
+	ActiveAccountID string           `json:"activeAccountId,omitempty"`
+	Accounts        []HarnessAccount `json:"accounts"`
+}
+
+// SignInResult reports how an interactive account sign-in was launched.
+type SignInResult struct {
+	Launched bool   `json:"launched"`
+	Command  string `json:"command"`
+	Detail   string `json:"detail"`
+}
+
+type harnessSpec struct {
+	id             string
+	name           string
+	badge          string
+	installKind    string // "npm" or "binary"
+	npmPackage     string
+	binRelPath     string
+	defaultArgs    []string
+	authEnvKey     string
+	signInCmd      string
+	sourceBinNames []string
+}
+
+var managedHarnessSpecs = []harnessSpec{
+	{
+		id:             "agy",
+		name:           "Antigravity",
+		badge:          "AGY",
+		installKind:    "binary",
+		binRelPath:     "agy",
+		defaultArgs:    []string{"acp", "--stdio"},
+		authEnvKey:     "ANTIGRAVITY_API_KEY",
+		signInCmd:      "agy",
+		sourceBinNames: []string{"agy"},
+	},
+	{
+		id:          "claude",
+		name:        "Claude Code",
+		badge:       "CLD",
+		installKind: "npm",
+		npmPackage:  "@zed-industries/claude-agent-acp",
+		binRelPath:  filepath.Join("node_modules", ".bin", "claude-agent-acp"),
+		authEnvKey:  "ANTHROPIC_API_KEY",
+		signInCmd:   "claude login",
+	},
+	{
+		id:          "codex",
+		name:        "Codex",
+		badge:       "CDX",
+		installKind: "npm",
+		npmPackage:  "@zed-industries/codex-acp",
+		binRelPath:  filepath.Join("node_modules", ".bin", "codex-acp"),
+		authEnvKey:  "OPENAI_API_KEY",
+		signInCmd:   "codex login",
+	},
+}
+
+func specByID(id string) (harnessSpec, bool) {
+	if id == "" {
+		id = acp.DefaultAgent
+	}
+	for _, s := range managedHarnessSpecs {
+		if s.id == id {
+			return s, true
+		}
+	}
+	return harnessSpec{}, false
+}
+
+type persistedAccount struct {
+	ID        string `json:"id"`
+	Harness   string `json:"harness"`
+	Label     string `json:"label"`
+	CreatedAt string `json:"createdAt"`
+}
+
+type persistedHarnessInstall struct {
+	Installed   bool   `json:"installed"`
+	BinPath     string `json:"binPath,omitempty"`
+	Version     string `json:"version,omitempty"`
+	InstalledAt string `json:"installedAt,omitempty"`
+}
+
+type harnessRegistryFile struct {
+	Version        int                                `json:"version"`
+	NextAccountID  int                                `json:"nextAccountId"`
+	Installs       map[string]persistedHarnessInstall `json:"installs"`
+	ActiveAccounts map[string]string                  `json:"activeAccounts"`
+	Accounts       []persistedAccount                 `json:"accounts"`
+}
+
+// HarnessManager owns ApexCode-managed harness installations and isolated per-harness account profiles.
+type HarnessManager struct {
+	root    string
+	emitter Emitter
+	now     func() time.Time
+	runCmd  func(ctx context.Context, name string, args ...string) ([]byte, error)
+	openGUI func(cmd string) error
+
+	mu             sync.Mutex
+	nextAccountID  int
+	installs       map[string]persistedHarnessInstall
+	activeAccounts map[string]string
+	accounts       []persistedAccount
+}
+
+// NewHarnessManager creates a HarnessManager rooted at <stateDir>/harnesses (or memory-only if stateDir is empty).
+func NewHarnessManager(stateDir string, emitter Emitter) *HarnessManager {
+	root := ""
+	if strings.TrimSpace(stateDir) != "" {
+		root = filepath.Join(strings.TrimSpace(stateDir), "harnesses")
+	}
+	m := &HarnessManager{
+		root:           root,
+		emitter:        emitter,
+		now:            time.Now,
+		runCmd:         defaultRunCmd,
+		openGUI:        defaultLaunchTerminal,
+		installs:       map[string]persistedHarnessInstall{},
+		activeAccounts: map[string]string{},
+	}
+	m.load()
+	return m
+}
+
+func defaultRunCmd(ctx context.Context, name string, args ...string) ([]byte, error) {
+	path, err := acp.Resolve(name, acp.FallbackDirs())
+	if err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = append(os.Environ(), "CI=1", "NO_COLOR=1")
+	return cmd.CombinedOutput()
+}
+
+func defaultLaunchTerminal(shellCmd string) error {
+	if runtime.GOOS != "darwin" {
+		return fmt.Errorf("automatic terminal launch is supported on macOS; run the command in your terminal")
+	}
+	escaped := strings.ReplaceAll(shellCmd, `\`, `\\`)
+	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+	script := fmt.Sprintf(`tell application "Terminal"
+activate
+do script "%s"
+end tell`, escaped)
+	return exec.Command("osascript", "-e", script).Start()
+}
+
+func (m *HarnessManager) registryPath() string {
+	if m.root == "" {
+		return ""
+	}
+	return filepath.Join(m.root, "registry.json")
+}
+
+func (m *HarnessManager) installDir(harnessID string) string {
+	if m.root == "" {
+		return ""
+	}
+	return filepath.Join(m.root, "bin", harnessID)
+}
+
+func (m *HarnessManager) accountDir(harnessID, accountID string) string {
+	if m.root == "" {
+		return ""
+	}
+	return filepath.Join(m.root, "accounts", harnessID, accountID)
+}
+
+func (m *HarnessManager) load() {
+	p := m.registryPath()
+	if p == "" {
+		return
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	var f harnessRegistryFile
+	if err := json.Unmarshal(data, &f); err != nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nextAccountID = f.NextAccountID
+	if f.Installs != nil {
+		m.installs = f.Installs
+	}
+	if f.ActiveAccounts != nil {
+		m.activeAccounts = f.ActiveAccounts
+	}
+	m.accounts = f.Accounts
+}
+
+func (m *HarnessManager) saveLocked() error {
+	p := m.registryPath()
+	if p == "" {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return err
+	}
+	f := harnessRegistryFile{
+		Version:        1,
+		NextAccountID:  m.nextAccountID,
+		Installs:       m.installs,
+		ActiveAccounts: m.activeAccounts,
+		Accounts:       m.accounts,
+	}
+	data, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return err
+	}
+	tmp := p + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, p)
+}
+
+func (m *HarnessManager) emitChanged() {
+	if m.emitter != nil {
+		m.emitter.Emit(EventHarnessesChanged, m.ListHarnesses())
+	}
+}
+
+// ListHarnesses returns the managed install state and account profiles for every supported harness.
+func (m *HarnessManager) ListHarnesses() []ManagedHarnessStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := make([]ManagedHarnessStatus, 0, len(managedHarnessSpecs))
+	for _, spec := range managedHarnessSpecs {
+		dir := m.installDir(spec.id)
+		rec := m.installs[spec.id]
+		binPath := rec.BinPath
+		if binPath == "" && dir != "" {
+			candidate := filepath.Join(dir, spec.binRelPath)
+			if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+				binPath = candidate
+			}
+		}
+		installed := false
+		if binPath != "" {
+			if st, err := os.Stat(binPath); err == nil && !st.IsDir() {
+				installed = true
+			}
+		}
+
+		detectedSrc := ""
+		if spec.installKind == "binary" {
+			for _, name := range spec.sourceBinNames {
+				if p, err := acp.Resolve(name, acp.FallbackDirs()); err == nil {
+					detectedSrc = p
+					break
+				}
+			}
+		}
+
+		installSummary := fmt.Sprintf("npm install --prefix %q %s", dir, spec.npmPackage)
+		if spec.installKind == "binary" {
+			if detectedSrc != "" {
+				installSummary = fmt.Sprintf("Copy %s into %s", detectedSrc, filepath.Join(dir, spec.binRelPath))
+			} else {
+				installSummary = fmt.Sprintf("Copy %s binary into %s", spec.id, filepath.Join(dir, spec.binRelPath))
+			}
+		}
+
+		activeID := m.activeAccounts[spec.id]
+		accounts := make([]HarnessAccount, 0)
+		for _, a := range m.accounts {
+			if a.Harness != spec.id {
+				continue
+			}
+			accDir := m.accountDir(spec.id, a.ID)
+			hasKey := accountHasAPIKey(accDir)
+			status := "auth-needed"
+			if hasKey || accountHasCredentials(spec.id, accDir) {
+				status = "ready"
+			}
+			accounts = append(accounts, HarnessAccount{
+				ID:         a.ID,
+				Harness:    a.Harness,
+				Label:      a.Label,
+				ConfigDir:  accDir,
+				AuthStatus: status,
+				HasAPIKey:  hasKey,
+				Active:     a.ID == activeID,
+				CreatedAt:  a.CreatedAt,
+			})
+		}
+
+		out = append(out, ManagedHarnessStatus{
+			ID:              spec.id,
+			Name:            spec.name,
+			Badge:           spec.badge,
+			InstallKind:     spec.installKind,
+			InstallPackage:  spec.npmPackage,
+			InstallSummary:  installSummary,
+			InstallDir:      dir,
+			Installed:       installed,
+			BinPath:         binPath,
+			Version:         rec.Version,
+			DetectedSource:  detectedSrc,
+			AuthEnvKey:      spec.authEnvKey,
+			ActiveAccountID: activeID,
+			Accounts:        accounts,
+		})
+	}
+	return out
+}
+
+// AgentInfos maps managed harness status to the AgentInfo roster used by SessionManager and the frontend.
+func (m *HarnessManager) AgentInfos() []AgentInfo {
+	statuses := m.ListHarnesses()
+	out := make([]AgentInfo, 0, len(statuses))
+	for _, s := range statuses {
+		// Honor dev override env var if set.
+		if strings.TrimSpace(os.Getenv(acp.OverrideEnv(s.ID))) != "" ||
+			(s.ID == acp.DefaultAgent && strings.TrimSpace(os.Getenv(acp.EnvCommandOverride)) != "") {
+			cfg, err := acp.Lookup(s.ID)
+			info := AgentInfo{ID: s.ID, Name: s.Name, Badge: s.Badge, Available: err == nil, Detail: cfg.Command}
+			if err != nil {
+				info.Detail = err.Error()
+			}
+			out = append(out, info)
+			continue
+		}
+		detail := s.BinPath
+		if !s.Installed {
+			detail = "not installed — install in Settings → Harnesses"
+		}
+		out = append(out, AgentInfo{
+			ID:        s.ID,
+			Name:      s.Name,
+			Badge:     s.Badge,
+			Available: s.Installed,
+			Detail:    detail,
+		})
+	}
+	return out
+}
+
+// InstallHarness installs (or updates) one managed harness after explicit user permission.
+func (m *HarnessManager) InstallHarness(ctx context.Context, id, sourcePath string) (ManagedHarnessStatus, error) {
+	spec, ok := specByID(id)
+	if !ok {
+		return ManagedHarnessStatus{}, fmt.Errorf("%w: %q", ErrUnknownHarness, id)
+	}
+	dir := m.installDir(spec.id)
+	if dir == "" {
+		return ManagedHarnessStatus{}, errors.New("harness manager has no state directory")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ManagedHarnessStatus{}, fmt.Errorf("create harness dir: %w", err)
+	}
+
+	var binPath string
+	switch spec.installKind {
+	case "npm":
+		out, err := m.runCmd(ctx, "npm", "install", "--prefix", dir, "--no-audit", "--no-fund", spec.npmPackage)
+		if err != nil {
+			msg := strings.TrimSpace(string(out))
+			if msg != "" {
+				return ManagedHarnessStatus{}, fmt.Errorf("npm install %s failed: %w (%s)", spec.npmPackage, err, msg)
+			}
+			return ManagedHarnessStatus{}, fmt.Errorf("npm install %s failed: %w", spec.npmPackage, err)
+		}
+		binPath = filepath.Join(dir, spec.binRelPath)
+		if runtime.GOOS == "windows" {
+			if _, err := os.Stat(binPath + ".cmd"); err == nil {
+				binPath += ".cmd"
+			}
+		}
+		if _, err := os.Stat(binPath); err != nil {
+			return ManagedHarnessStatus{}, fmt.Errorf("installed package missing binary %s: %w", binPath, err)
+		}
+	case "binary":
+		src := strings.TrimSpace(sourcePath)
+		if src == "" {
+			for _, name := range spec.sourceBinNames {
+				if p, err := acp.Resolve(name, acp.FallbackDirs()); err == nil {
+					src = p
+					break
+				}
+			}
+		}
+		if src == "" {
+			return ManagedHarnessStatus{}, fmt.Errorf("%s binary not found; provide a local path to install", spec.id)
+		}
+		dest := filepath.Join(dir, spec.binRelPath)
+		if err := copyExecutableAtomic(src, dest); err != nil {
+			return ManagedHarnessStatus{}, fmt.Errorf("copy %s binary: %w", spec.id, err)
+		}
+		binPath = dest
+	default:
+		return ManagedHarnessStatus{}, fmt.Errorf("unsupported install kind %q", spec.installKind)
+	}
+
+	ver := probeBinaryVersion(ctx, binPath)
+
+	m.mu.Lock()
+	m.installs[spec.id] = persistedHarnessInstall{
+		Installed:   true,
+		BinPath:     binPath,
+		Version:     ver,
+		InstalledAt: m.now().UTC().Format(time.RFC3339),
+	}
+	// Ensure at least one default account exists so the user can sign in right away.
+	hasAcc := false
+	for _, a := range m.accounts {
+		if a.Harness == spec.id {
+			hasAcc = true
+			break
+		}
+	}
+	if !hasAcc {
+		m.nextAccountID++
+		accID := fmt.Sprintf("acc-%d", m.nextAccountID)
+		_ = os.MkdirAll(m.accountDir(spec.id, accID), 0o700)
+		m.accounts = append(m.accounts, persistedAccount{
+			ID:        accID,
+			Harness:   spec.id,
+			Label:     "Default",
+			CreatedAt: m.now().UTC().Format(time.RFC3339),
+		})
+		m.activeAccounts[spec.id] = accID
+	}
+	_ = m.saveLocked()
+	m.mu.Unlock()
+
+	m.emitChanged()
+	for _, s := range m.ListHarnesses() {
+		if s.ID == spec.id {
+			return s, nil
+		}
+	}
+	return ManagedHarnessStatus{}, fmt.Errorf("%w: %q", ErrUnknownHarness, id)
+}
+
+// UninstallHarness removes the managed binary directory for one harness (accounts are preserved).
+func (m *HarnessManager) UninstallHarness(id string) error {
+	spec, ok := specByID(id)
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownHarness, id)
+	}
+	dir := m.installDir(spec.id)
+	if dir != "" {
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("remove harness dir: %w", err)
+		}
+	}
+	m.mu.Lock()
+	delete(m.installs, spec.id)
+	_ = m.saveLocked()
+	m.mu.Unlock()
+	m.emitChanged()
+	return nil
+}
+
+// AddAccount creates a new isolated account profile under harnessID and makes it active if none is active.
+func (m *HarnessManager) AddAccount(harnessID, label string) (HarnessAccount, error) {
+	spec, ok := specByID(harnessID)
+	if !ok {
+		return HarnessAccount{}, fmt.Errorf("%w: %q", ErrUnknownHarness, harnessID)
+	}
+	label = strings.TrimSpace(label)
+	if label == "" {
+		return HarnessAccount{}, ErrEmptyAccountLabel
+	}
+
+	m.mu.Lock()
+	m.nextAccountID++
+	accID := fmt.Sprintf("acc-%d", m.nextAccountID)
+	accDir := m.accountDir(spec.id, accID)
+	if accDir != "" {
+		if err := os.MkdirAll(accDir, 0o700); err != nil {
+			m.mu.Unlock()
+			return HarnessAccount{}, fmt.Errorf("create account dir: %w", err)
+		}
+	}
+	rec := persistedAccount{
+		ID:        accID,
+		Harness:   spec.id,
+		Label:     label,
+		CreatedAt: m.now().UTC().Format(time.RFC3339),
+	}
+	m.accounts = append(m.accounts, rec)
+	if m.activeAccounts[spec.id] == "" {
+		m.activeAccounts[spec.id] = accID
+	}
+	active := m.activeAccounts[spec.id] == accID
+	_ = m.saveLocked()
+	m.mu.Unlock()
+
+	m.emitChanged()
+	return HarnessAccount{
+		ID:         rec.ID,
+		Harness:    rec.Harness,
+		Label:      rec.Label,
+		ConfigDir:  accDir,
+		AuthStatus: "auth-needed",
+		Active:     active,
+		CreatedAt:  rec.CreatedAt,
+	}, nil
+}
+
+// SetActiveAccount sets the default account profile used when launching threads for harnessID.
+func (m *HarnessManager) SetActiveAccount(harnessID, accountID string) error {
+	spec, ok := specByID(harnessID)
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownHarness, harnessID)
+	}
+	m.mu.Lock()
+	found := false
+	for _, a := range m.accounts {
+		if a.Harness == spec.id && a.ID == accountID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: %q", ErrUnknownAccount, accountID)
+	}
+	m.activeAccounts[spec.id] = accountID
+	_ = m.saveLocked()
+	m.mu.Unlock()
+	m.emitChanged()
+	return nil
+}
+
+// RemoveAccount deletes an account profile and its isolated config directory.
+func (m *HarnessManager) RemoveAccount(harnessID, accountID string) error {
+	spec, ok := specByID(harnessID)
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownHarness, harnessID)
+	}
+	m.mu.Lock()
+	idx := -1
+	for i, a := range m.accounts {
+		if a.Harness == spec.id && a.ID == accountID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		m.mu.Unlock()
+		return fmt.Errorf("%w: %q", ErrUnknownAccount, accountID)
+	}
+	m.accounts = append(m.accounts[:idx], m.accounts[idx+1:]...)
+	if m.activeAccounts[spec.id] == accountID {
+		next := ""
+		for _, a := range m.accounts {
+			if a.Harness == spec.id {
+				next = a.ID
+				break
+			}
+		}
+		if next == "" {
+			delete(m.activeAccounts, spec.id)
+		} else {
+			m.activeAccounts[spec.id] = next
+		}
+	}
+	accDir := m.accountDir(spec.id, accountID)
+	_ = m.saveLocked()
+	m.mu.Unlock()
+
+	if accDir != "" {
+		_ = os.RemoveAll(accDir)
+	}
+	m.emitChanged()
+	return nil
+}
+
+// SetAccountAPIKey saves (or clears when value is empty) an account-scoped API key in <accountDir>/env.json (0600).
+func (m *HarnessManager) SetAccountAPIKey(harnessID, accountID, value string) error {
+	spec, ok := specByID(harnessID)
+	if !ok {
+		return fmt.Errorf("%w: %q", ErrUnknownHarness, harnessID)
+	}
+	m.mu.Lock()
+	found := false
+	for _, a := range m.accounts {
+		if a.Harness == spec.id && a.ID == accountID {
+			found = true
+			break
+		}
+	}
+	accDir := m.accountDir(spec.id, accountID)
+	m.mu.Unlock()
+	if !found {
+		return fmt.Errorf("%w: %q", ErrUnknownAccount, accountID)
+	}
+	if accDir == "" {
+		return errors.New("account directory unavailable")
+	}
+	if err := os.MkdirAll(accDir, 0o700); err != nil {
+		return err
+	}
+	envPath := filepath.Join(accDir, "env.json")
+	value = strings.TrimSpace(value)
+	if value == "" {
+		_ = os.Remove(envPath)
+	} else {
+		payload, err := json.Marshal(map[string]string{spec.authEnvKey: value})
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(envPath, payload, 0o600); err != nil {
+			return err
+		}
+	}
+	m.emitChanged()
+	return nil
+}
+
+// LaunchAccountSignIn builds the isolated sign-in command for an account and opens a terminal on macOS.
+func (m *HarnessManager) LaunchAccountSignIn(harnessID, accountID string) (SignInResult, error) {
+	spec, ok := specByID(harnessID)
+	if !ok {
+		return SignInResult{}, fmt.Errorf("%w: %q", ErrUnknownHarness, harnessID)
+	}
+	m.mu.Lock()
+	found := false
+	for _, a := range m.accounts {
+		if a.Harness == spec.id && a.ID == accountID {
+			found = true
+			break
+		}
+	}
+	accDir := m.accountDir(spec.id, accountID)
+	binPath := m.installs[spec.id].BinPath
+	m.mu.Unlock()
+	if !found {
+		return SignInResult{}, fmt.Errorf("%w: %q", ErrUnknownAccount, accountID)
+	}
+	if accDir != "" {
+		_ = os.MkdirAll(accDir, 0o700)
+	}
+	envPairs := accountEnvPairs(spec.id, accDir)
+	signIn := spec.signInCmd
+	if spec.id == "agy" && binPath != "" {
+		signIn = shellQuote(binPath)
+	}
+	var parts []string
+	for _, kv := range envPairs {
+		k, v, _ := strings.Cut(kv, "=")
+		parts = append(parts, fmt.Sprintf("%s=%s", k, shellQuote(v)))
+	}
+	fullCmd := strings.TrimSpace(strings.Join(parts, " ") + " " + signIn)
+
+	if err := m.openGUI(fullCmd); err != nil {
+		return SignInResult{
+			Launched: false,
+			Command:  fullCmd,
+			Detail:   err.Error(),
+		}, nil
+	}
+	return SignInResult{
+		Launched: true,
+		Command:  fullCmd,
+		Detail:   "Opened Terminal for interactive sign-in",
+	}, nil
+}
+
+// ResolveLaunch resolves the managed binary and account-isolated environment for spawning an ACP session.
+func (m *HarnessManager) ResolveLaunch(harnessID, accountID string) (acp.AgentConfig, error) {
+	spec, ok := specByID(harnessID)
+	if !ok {
+		return acp.AgentConfig{}, fmt.Errorf("%w: %q", acp.ErrUnknownAgent, harnessID)
+	}
+	// Honor dev/test override env vars first.
+	if strings.TrimSpace(os.Getenv(acp.OverrideEnv(spec.id))) != "" ||
+		(spec.id == acp.DefaultAgent && strings.TrimSpace(os.Getenv(acp.EnvCommandOverride)) != "") {
+		return acp.Lookup(spec.id)
+	}
+
+	m.mu.Lock()
+	rec := m.installs[spec.id]
+	binPath := rec.BinPath
+	if binPath == "" && m.root != "" {
+		candidate := filepath.Join(m.installDir(spec.id), spec.binRelPath)
+		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
+			binPath = candidate
+		}
+	}
+	if accountID == "" {
+		accountID = m.activeAccounts[spec.id]
+	}
+	var accDir string
+	if accountID != "" {
+		for _, a := range m.accounts {
+			if a.Harness == spec.id && a.ID == accountID {
+				accDir = m.accountDir(spec.id, a.ID)
+				break
+			}
+		}
+	}
+	m.mu.Unlock()
+
+	if binPath == "" {
+		return acp.AgentConfig{}, fmt.Errorf("%w: %s (install it in Settings → Harnesses)", ErrHarnessNotInstalled, spec.name)
+	}
+	if _, err := os.Stat(binPath); err != nil {
+		return acp.AgentConfig{}, fmt.Errorf("%w: %s (%v)", ErrHarnessNotInstalled, spec.name, err)
+	}
+
+	env := accountEnvPairs(spec.id, accDir)
+	for k, v := range readAccountEnvFile(accDir) {
+		env = append(env, k+"="+v)
+	}
+	return acp.AgentConfig{
+		ID:      spec.id,
+		Name:    spec.name,
+		Badge:   spec.badge,
+		Command: binPath,
+		Args:    append([]string(nil), spec.defaultArgs...),
+		Env:     env,
+	}, nil
+}
+
+func accountEnvPairs(harnessID, accDir string) []string {
+	if accDir == "" {
+		return nil
+	}
+	switch harnessID {
+	case "claude":
+		return []string{"CLAUDE_CONFIG_DIR=" + accDir, "XDG_CONFIG_HOME=" + accDir}
+	case "codex":
+		return []string{"CODEX_HOME=" + accDir, "XDG_CONFIG_HOME=" + accDir}
+	case "agy":
+		return []string{"GEMINI_CONFIG_DIR=" + accDir, "XDG_CONFIG_HOME=" + accDir}
+	default:
+		return []string{"XDG_CONFIG_HOME=" + accDir}
+	}
+}
+
+func readAccountEnvFile(accDir string) map[string]string {
+	if accDir == "" {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(accDir, "env.json"))
+	if err != nil {
+		return nil
+	}
+	var m map[string]string
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil
+	}
+	return m
+}
+
+func accountHasAPIKey(accDir string) bool {
+	for _, v := range readAccountEnvFile(accDir) {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func accountHasCredentials(harnessID, accDir string) bool {
+	if accDir == "" {
+		return false
+	}
+	hasAny := func(paths ...string) bool {
+		for _, p := range paths {
+			if _, err := os.Stat(p); err == nil {
+				return true
+			}
+		}
+		return false
+	}
+	switch harnessID {
+	case "claude":
+		return hasAny(
+			filepath.Join(accDir, ".credentials.json"),
+			filepath.Join(accDir, "settings.json"),
+			filepath.Join(accDir, ".claude.json"),
+		)
+	case "codex":
+		return hasAny(filepath.Join(accDir, "auth.json"))
+	case "agy":
+		return hasAny(
+			filepath.Join(accDir, "oauth_creds.json"),
+			filepath.Join(accDir, "google_accounts.json"),
+			filepath.Join(accDir, "antigravity-cli"),
+			filepath.Join(accDir, "agy"),
+		)
+	default:
+		return false
+	}
+}
+
+func copyExecutableAtomic(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	tmp := dst + ".tmp"
+	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+func probeBinaryVersion(ctx context.Context, binPath string) string {
+	c, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(c, binPath, "--version").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" {
+			if len(line) > 80 {
+				return line[:80]
+			}
+			return line
+		}
+	}
+	return ""
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// HarnessService is the Wails v3 service exposing managed harness installs and multi-account profiles to the frontend.
+type HarnessService struct {
+	manager *HarnessManager
+}
+
+func NewHarnessService(manager *HarnessManager) *HarnessService {
+	return &HarnessService{manager: manager}
+}
+
+func (s *HarnessService) ListHarnesses() []ManagedHarnessStatus {
+	return s.manager.ListHarnesses()
+}
+
+func (s *HarnessService) InstallHarness(id, sourcePath string) (ManagedHarnessStatus, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	return s.manager.InstallHarness(ctx, id, sourcePath)
+}
+
+func (s *HarnessService) UninstallHarness(id string) error {
+	return s.manager.UninstallHarness(id)
+}
+
+func (s *HarnessService) AddAccount(harnessID, label string) (HarnessAccount, error) {
+	return s.manager.AddAccount(harnessID, label)
+}
+
+func (s *HarnessService) SetActiveAccount(harnessID, accountID string) error {
+	return s.manager.SetActiveAccount(harnessID, accountID)
+}
+
+func (s *HarnessService) RemoveAccount(harnessID, accountID string) error {
+	return s.manager.RemoveAccount(harnessID, accountID)
+}
+
+func (s *HarnessService) SetAccountAPIKey(harnessID, accountID, value string) error {
+	return s.manager.SetAccountAPIKey(harnessID, accountID, value)
+}
+
+func (s *HarnessService) LaunchAccountSignIn(harnessID, accountID string) (SignInResult, error) {
+	return s.manager.LaunchAccountSignIn(harnessID, accountID)
+}

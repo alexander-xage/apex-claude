@@ -21,7 +21,7 @@
   } from './prefs';
   import type {
     AgentInfo,
-    HarnessHealth,
+    ManagedHarnessStatus,
     SidebarSectionId,
     SidebarSide,
     UIPrefs,
@@ -41,21 +41,33 @@
 
   type SettingsTab = 'general' | 'sidebars' | 'harnesses' | 'shortcuts';
   let activeTab = $state<SettingsTab>('general');
-  let healthList = $state<HarnessHealth[]>([]);
+  let harnesses = $state<ManagedHarnessStatus[]>([]);
   let loading = $state(false);
+  let busyHarnessId = $state<string | null>(null);
   let error = $state<string | null>(null);
-  let hasChecked = $state(false);
+  let signInNotice = $state<string | null>(null);
+  let hasLoaded = $state(false);
+
+  // Explicit user-permission confirmation state for installing a harness
+  let confirmInstallId = $state<string | null>(null);
+  let customBinaryPath = $state('');
+
+  // Multi-account add & API key form state
+  let addingAccountFor = $state<string | null>(null);
+  let newAccountLabel = $state('');
+  let editingKeyFor = $state<string | null>(null); // `${harnessId}:${accountId}`
+  let apiKeyDraft = $state('');
 
   let placement = $derived(
     normalizeSidebarPlacement(prefs.sidebarPlacement ?? defaultSidebarPlacement()),
   );
 
-  async function runCheck(): Promise<void> {
+  async function refreshHarnesses(): Promise<void> {
     loading = true;
     error = null;
     try {
-      healthList = await client.checkHarnessHealth();
-      hasChecked = true;
+      harnesses = await client.listHarnesses();
+      hasLoaded = true;
     } catch (err) {
       error = formatError(err);
     } finally {
@@ -64,10 +76,113 @@
   }
 
   $effect(() => {
-    if (open && activeTab === 'harnesses' && !hasChecked && !loading) {
-      void runCheck();
+    if (open && activeTab === 'harnesses' && !hasLoaded && !loading) {
+      void refreshHarnesses();
     }
   });
+
+  $effect(() => {
+    if (!open) return;
+    return client.onHarnessesChanged((list) => {
+      harnesses = list;
+      hasLoaded = true;
+    });
+  });
+
+  function beginInstall(h: ManagedHarnessStatus): void {
+    error = null;
+    signInNotice = null;
+    confirmInstallId = h.id;
+    customBinaryPath = h.detectedSource ?? '';
+  }
+
+  async function approveInstall(h: ManagedHarnessStatus): Promise<void> {
+    busyHarnessId = h.id;
+    error = null;
+    signInNotice = null;
+    try {
+      await client.installHarness(h.id, h.installKind === 'binary' ? customBinaryPath.trim() : '');
+      confirmInstallId = null;
+      customBinaryPath = '';
+      await refreshHarnesses();
+    } catch (err) {
+      error = formatError(err);
+    } finally {
+      busyHarnessId = null;
+    }
+  }
+
+  async function handleUninstall(id: string): Promise<void> {
+    busyHarnessId = id;
+    error = null;
+    try {
+      await client.uninstallHarness(id);
+      await refreshHarnesses();
+    } catch (err) {
+      error = formatError(err);
+    } finally {
+      busyHarnessId = null;
+    }
+  }
+
+  async function handleAddAccount(harnessId: string): Promise<void> {
+    const label = newAccountLabel.trim();
+    if (!label) return;
+    error = null;
+    try {
+      await client.addAccount(harnessId, label);
+      newAccountLabel = '';
+      addingAccountFor = null;
+      await refreshHarnesses();
+    } catch (err) {
+      error = formatError(err);
+    }
+  }
+
+  async function handleSetActiveAccount(harnessId: string, accountId: string): Promise<void> {
+    error = null;
+    try {
+      await client.setActiveAccount(harnessId, accountId);
+      await refreshHarnesses();
+    } catch (err) {
+      error = formatError(err);
+    }
+  }
+
+  async function handleRemoveAccount(harnessId: string, accountId: string): Promise<void> {
+    error = null;
+    try {
+      await client.removeAccount(harnessId, accountId);
+      await refreshHarnesses();
+    } catch (err) {
+      error = formatError(err);
+    }
+  }
+
+  async function handleLaunchSignIn(harnessId: string, accountId: string): Promise<void> {
+    error = null;
+    signInNotice = null;
+    try {
+      const res = await client.launchAccountSignIn(harnessId, accountId);
+      signInNotice = res.launched
+        ? `${res.detail}. Click Refresh once signed in.`
+        : `Run in terminal: ${res.command}`;
+    } catch (err) {
+      error = formatError(err);
+    }
+  }
+
+  async function handleSaveAPIKey(harnessId: string, accountId: string): Promise<void> {
+    error = null;
+    try {
+      await client.setAccountAPIKey(harnessId, accountId, apiKeyDraft.trim());
+      editingKeyFor = null;
+      apiKeyDraft = '';
+      await refreshHarnesses();
+    } catch (err) {
+      error = formatError(err);
+    }
+  }
 
   function handleBackdropClick(event: MouseEvent): void {
     if (event.target === event.currentTarget) {
@@ -103,19 +218,6 @@
       leftSidebarCollapsed: side === 'left' ? false : prefs.leftSidebarCollapsed,
       rightSidebarCollapsed: side === 'right' ? false : prefs.rightSidebarCollapsed,
     });
-  }
-
-  function statusLabel(status: HarnessHealth['status']): string {
-    switch (status) {
-      case 'ready':
-        return 'ready';
-      case 'auth-needed':
-        return 'auth needed';
-      case 'missing':
-        return 'missing';
-      default:
-        return 'error';
-    }
   }
 </script>
 
@@ -348,32 +450,184 @@
         {:else if activeTab === 'harnesses'}
           <section class="section">
             <div class="section-head-row">
-              <span class="section-title">ACP HARNESS HEALTH</span>
-              <button type="button" disabled={loading} onclick={() => void runCheck()}>
-                {loading ? 'checking…' : '↻ Re-check'}
+              <span class="section-title">Harnesses</span>
+              <button type="button" disabled={loading} onclick={() => void refreshHarnesses()}>
+                {loading ? 'Checking…' : '↻ Refresh'}
               </button>
             </div>
 
             {#if error}
               <div class="err">[err] {error}</div>
             {/if}
+            {#if signInNotice}
+              <div class="notice">{signInNotice}</div>
+            {/if}
 
-            {#if healthList.length === 0}
-              <div class="muted">{loading ? 'Probing harnesses…' : 'No harnesses reported.'}</div>
+            {#if harnesses.length === 0}
+              <div class="muted">{loading ? 'Loading…' : 'None'}</div>
             {:else}
               <ul class="health-list">
-                {#each healthList as h (h.id)}
+                {#each harnesses as h (h.id)}
+                  {@const busy = busyHarnessId === h.id}
                   <li class="health-row">
                     <div class="health-top">
                       <span class="h-badge">{h.badge}</span>
                       <span class="h-name">{h.name}</span>
-                      <span class="h-status status-{h.status}">{statusLabel(h.status)}</span>
+                      <span class="h-status" class:status-ready={h.installed} class:status-missing={!h.installed}>
+                        {h.installed ? (h.version ? `Installed · ${h.version}` : 'Installed') : 'Not installed'}
+                      </span>
+                      <div class="btn-group">
+                        {#if h.installed}
+                          <button type="button" disabled={busy} onclick={() => beginInstall(h)}>
+                            {busy ? 'Installing…' : 'Reinstall'}
+                          </button>
+                          <button type="button" disabled={busy} onclick={() => void handleUninstall(h.id)}>
+                            Uninstall
+                          </button>
+                        {:else}
+                          <button
+                            type="button"
+                            class="selected"
+                            disabled={busy}
+                            onclick={() => beginInstall(h)}
+                          >
+                            {busy ? 'Installing…' : 'Install'}
+                          </button>
+                        {/if}
+                      </div>
                     </div>
-                    {#if h.path}
-                      <div class="h-meta">{h.path}{h.version ? ` · ${h.version}` : ''}</div>
+
+                    {#if confirmInstallId === h.id}
+                      <div class="perm-box">
+                        <div class="perm-cmd">{h.installSummary}</div>
+                        {#if h.installKind === 'binary'}
+                          <input
+                            type="text"
+                            bind:value={customBinaryPath}
+                            placeholder="/path/to/agy"
+                            aria-label="Binary path"
+                          />
+                        {/if}
+                        <div class="btn-group">
+                          <button
+                            type="button"
+                            class="selected"
+                            disabled={busy}
+                            onclick={() => void approveInstall(h)}
+                          >
+                            {busy ? 'Installing…' : 'Approve & Install'}
+                          </button>
+                          <button type="button" disabled={busy} onclick={() => (confirmInstallId = null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
                     {/if}
-                    {#if h.detail && h.status !== 'ready'}
-                      <div class="h-detail">{h.detail}</div>
+
+                    {#if h.installed}
+                      <div class="accounts-block">
+                        <div class="accounts-head">
+                          <span class="section-title">Accounts</span>
+                          <button
+                            type="button"
+                            onclick={() => {
+                              addingAccountFor = addingAccountFor === h.id ? null : h.id;
+                              newAccountLabel = '';
+                            }}
+                          >
+                            + Account
+                          </button>
+                        </div>
+
+                        {#if addingAccountFor === h.id}
+                          <form
+                            class="inline-form"
+                            onsubmit={(e) => {
+                              e.preventDefault();
+                              void handleAddAccount(h.id);
+                            }}
+                          >
+                            <input
+                              type="text"
+                              bind:value={newAccountLabel}
+                              placeholder="Account name (e.g. Work)"
+                              required
+                            />
+                            <button type="submit" class="selected">Add</button>
+                            <button type="button" onclick={() => (addingAccountFor = null)}>Cancel</button>
+                          </form>
+                        {/if}
+
+                        {#if h.accounts.length === 0}
+                          <div class="muted">No accounts</div>
+                        {:else}
+                          <ul class="account-list">
+                            {#each h.accounts as acc (acc.id)}
+                              {@const keyId = `${h.id}:${acc.id}`}
+                              <li class="account-row">
+                                <div class="account-top">
+                                  <button
+                                    type="button"
+                                    class="acc-select"
+                                    class:selected={acc.active}
+                                    onclick={() => void handleSetActiveAccount(h.id, acc.id)}
+                                  >
+                                    {acc.active ? '●' : '○'} {acc.label}
+                                  </button>
+                                  <span
+                                    class="h-status"
+                                    class:status-ready={acc.authStatus === 'ready'}
+                                    class:status-auth-needed={acc.authStatus !== 'ready'}
+                                  >
+                                    {acc.authStatus === 'ready' ? 'Ready' : 'Sign in needed'}
+                                  </span>
+                                  <div class="btn-group">
+                                    <button
+                                      type="button"
+                                      onclick={() => void handleLaunchSignIn(h.id, acc.id)}
+                                    >
+                                      Sign In
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onclick={() => {
+                                        editingKeyFor = editingKeyFor === keyId ? null : keyId;
+                                        apiKeyDraft = '';
+                                      }}
+                                    >
+                                      {acc.hasApiKey ? 'Key ✓' : 'API Key'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onclick={() => void handleRemoveAccount(h.id, acc.id)}
+                                    >
+                                      ×
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {#if editingKeyFor === keyId}
+                                  <form
+                                    class="inline-form"
+                                    onsubmit={(e) => {
+                                      e.preventDefault();
+                                      void handleSaveAPIKey(h.id, acc.id);
+                                    }}
+                                  >
+                                    <input
+                                      type="password"
+                                      bind:value={apiKeyDraft}
+                                      placeholder={`${h.authEnvKey} (blank to clear)`}
+                                    />
+                                    <button type="submit" class="selected">Save</button>
+                                    <button type="button" onclick={() => (editingKeyFor = null)}>Cancel</button>
+                                  </form>
+                                {/if}
+                              </li>
+                            {/each}
+                          </ul>
+                        {/if}
+                      </div>
                     {/if}
                   </li>
                 {/each}
@@ -588,13 +842,10 @@
   .status-auth-needed {
     color: var(--warn);
   }
-  .status-missing,
-  .status-error {
+  .status-missing {
     color: var(--err);
   }
 
-  .h-meta,
-  .h-detail,
   .muted {
     font-size: 11px;
     color: var(--fg-muted);
@@ -603,6 +854,90 @@
 
   .err {
     color: var(--err);
+    font-size: 12px;
+  }
+
+  .notice {
+    color: var(--accent);
+    font-size: 11px;
+    border: 1px solid var(--border);
+    padding: 6px 8px;
+    word-break: break-all;
+  }
+
+  .perm-box {
+    margin-top: 6px;
+    padding: 8px;
+    border: 1px solid var(--accent);
+    background: var(--bg-elevated);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .perm-cmd {
+    font-size: 11px;
+    color: var(--fg-muted);
+    word-break: break-all;
+  }
+
+  .accounts-block {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .accounts-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .account-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .account-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+  }
+
+  .account-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .acc-select {
+    background: transparent;
+    border-color: transparent;
+    padding: 2px 6px;
+    font-size: 12px;
+  }
+
+  .inline-form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .inline-form input {
+    flex: 1;
+    min-width: 0;
     font-size: 12px;
   }
 

@@ -98,6 +98,7 @@ export interface AgentInfo {
 export interface CreateThreadRequest {
   workspaceId: string;
   harness?: string;
+  accountId?: string;
   title?: string;
   cwd?: string;
 }
@@ -111,6 +112,7 @@ export interface ThreadInfo {
   title: string;
   workspaceId: string;
   harness: string;
+  accountId?: string;
   cwd: string;
   branch: string;
   state: RunState;
@@ -567,5 +569,39 @@ export interface HarnessHealth {
   status: HarnessHealthStatus;
   path: string;
   version: string;
+  detail: string;
+}
+
+export interface HarnessAccount {
+  id: string;
+  harness: string;
+  label: string;
+  configDir: string;
+  authStatus: 'ready' | 'auth-needed';
+  hasApiKey: boolean;
+  active: boolean;
+  createdAt: string;
+}
+
+export interface ManagedHarnessStatus {
+  id: string;
+  name: string;
+  badge: string;
+  installKind: 'npm' | 'binary';
+  installPackage?: string;
+  installSummary: string;
+  installDir: string;
+  installed: boolean;
+  binPath?: string;
+  version?: string;
+  detectedSource?: string;
+  authEnvKey: string;
+  activeAccountId?: string;
+  accounts: HarnessAccount[];
+}
+
+export interface SignInResult {
+  launched: boolean;
+  command: string;
   detail: string;
 }

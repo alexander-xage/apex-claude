@@ -11,8 +11,11 @@ import type {
   DiffFileStat,
   GitPolicy,
   GitPolicyRow,
+  HarnessAccount,
   HarnessHealth,
   HarnessHealthStatus,
+  ManagedHarnessStatus,
+  SignInResult,
   LedgerCounts,
   LedgerItem,
   LedgerItemDetail,
@@ -58,6 +61,18 @@ export const APP_SERVICE_FQN = 'apex/app/internal/shell.AppService';
 export const SESSION_SERVICE_FQN = 'apex/app/internal/shell.SessionService';
 export const WORKSPACE_SERVICE_FQN = 'apex/app/internal/shell.WorkspaceService';
 export const APEX_SERVICE_FQN = 'apex/app/internal/shell.ApexService';
+export const HARNESS_SERVICE_FQN = 'apex/app/internal/shell.HarnessService';
+
+export const HARNESS_METHODS = {
+  listHarnesses: `${HARNESS_SERVICE_FQN}.ListHarnesses`,
+  installHarness: `${HARNESS_SERVICE_FQN}.InstallHarness`,
+  uninstallHarness: `${HARNESS_SERVICE_FQN}.UninstallHarness`,
+  addAccount: `${HARNESS_SERVICE_FQN}.AddAccount`,
+  setActiveAccount: `${HARNESS_SERVICE_FQN}.SetActiveAccount`,
+  removeAccount: `${HARNESS_SERVICE_FQN}.RemoveAccount`,
+  setAccountAPIKey: `${HARNESS_SERVICE_FQN}.SetAccountAPIKey`,
+  launchAccountSignIn: `${HARNESS_SERVICE_FQN}.LaunchAccountSignIn`,
+} as const;
 
 export const METHODS = {
   getWorkspaceInfo: `${APP_SERVICE_FQN}.GetWorkspaceInfo`,
@@ -130,6 +145,7 @@ export const EVENTS = {
   workspacesChanged: 'workspaces:changed',
   apexChanged: 'apex:changed',
   uiPrefsChanged: 'ui:prefs-changed',
+  harnessesChanged: 'harnesses:changed',
 } as const;
 
 export interface WailsAdapter {
@@ -167,6 +183,16 @@ export interface BackendClient {
   // SessionService (CP2 + CP6 multi-thread)
   listAgents(): Promise<AgentInfo[]>;
   checkHarnessHealth(): Promise<HarnessHealth[]>;
+  // HarnessService (managed installs & multi-account profiles)
+  listHarnesses(): Promise<ManagedHarnessStatus[]>;
+  installHarness(id: string, sourcePath?: string): Promise<ManagedHarnessStatus>;
+  uninstallHarness(id: string): Promise<void>;
+  addAccount(harnessId: string, label: string): Promise<HarnessAccount>;
+  setActiveAccount(harnessId: string, accountId: string): Promise<void>;
+  removeAccount(harnessId: string, accountId: string): Promise<void>;
+  setAccountAPIKey(harnessId: string, accountId: string, value: string): Promise<void>;
+  launchAccountSignIn(harnessId: string, accountId: string): Promise<SignInResult>;
+  onHarnessesChanged(handler: (list: ManagedHarnessStatus[]) => void): () => void;
   listThreads(): Promise<ThreadRoster>;
   createThread(req: CreateThreadRequest): Promise<ThreadInfo>;
   resumeThread(threadId: string): Promise<ThreadInfo>;
@@ -1458,6 +1484,53 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
         if (parsed) {
           handler(parsed);
         }
+      });
+    },
+
+    async listHarnesses(): Promise<ManagedHarnessStatus[]> {
+      const result = unwrapEventData(await adapter.callByName(HARNESS_METHODS.listHarnesses));
+      return Array.isArray(result) ? (result as ManagedHarnessStatus[]) : [];
+    },
+
+    async installHarness(id: string, sourcePath = ''): Promise<ManagedHarnessStatus> {
+      const result = await adapter.callByName(HARNESS_METHODS.installHarness, id, sourcePath);
+      return unwrapEventData(result) as ManagedHarnessStatus;
+    },
+
+    async uninstallHarness(id: string): Promise<void> {
+      await adapter.callByName(HARNESS_METHODS.uninstallHarness, id);
+    },
+
+    async addAccount(harnessId: string, label: string): Promise<HarnessAccount> {
+      const result = await adapter.callByName(HARNESS_METHODS.addAccount, harnessId, label);
+      return unwrapEventData(result) as HarnessAccount;
+    },
+
+    async setActiveAccount(harnessId: string, accountId: string): Promise<void> {
+      await adapter.callByName(HARNESS_METHODS.setActiveAccount, harnessId, accountId);
+    },
+
+    async removeAccount(harnessId: string, accountId: string): Promise<void> {
+      await adapter.callByName(HARNESS_METHODS.removeAccount, harnessId, accountId);
+    },
+
+    async setAccountAPIKey(harnessId: string, accountId: string, value: string): Promise<void> {
+      await adapter.callByName(HARNESS_METHODS.setAccountAPIKey, harnessId, accountId, value);
+    },
+
+    async launchAccountSignIn(harnessId: string, accountId: string): Promise<SignInResult> {
+      const result = await adapter.callByName(
+        HARNESS_METHODS.launchAccountSignIn,
+        harnessId,
+        accountId,
+      );
+      return unwrapEventData(result) as SignInResult;
+    },
+
+    onHarnessesChanged(handler: (list: ManagedHarnessStatus[]) => void): () => void {
+      return adapter.onEvent(EVENTS.harnessesChanged, (event) => {
+        const data = unwrapEventData(event.data);
+        handler(Array.isArray(data) ? (data as ManagedHarnessStatus[]) : []);
       });
     },
   };

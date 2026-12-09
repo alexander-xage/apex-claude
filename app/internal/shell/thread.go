@@ -101,6 +101,7 @@ type thread struct {
 
 	title          string
 	userRenamed    bool
+	accountID      string
 	parentThreadID string
 	workerID       string
 	workerRepoPath string
@@ -239,12 +240,24 @@ func (t *thread) info() ThreadInfo {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return ThreadInfo{
-		ThreadID: t.id, Title: t.title, WorkspaceID: t.workspaceID, Harness: t.harness, Cwd: t.cwd,
+		ThreadID: t.id, Title: t.title, WorkspaceID: t.workspaceID, Harness: t.harness, AccountID: t.accountID, Cwd: t.cwd,
 		Branch: t.branchName, State: t.state, SessionID: t.sessionID, Model: t.model, Error: t.errMsg,
 		Recovering: t.recovering, CrashCount: t.crashCount,
 		CreatedAt: t.createdAt, ParentThreadID: t.parentThreadID, WorkerID: t.workerID,
 		WorkerRepoPath: t.workerRepoPath, Role: t.role,
 	}
+}
+
+func (t *thread) setAccountID(id string) {
+	t.mu.Lock()
+	t.accountID = strings.TrimSpace(id)
+	t.mu.Unlock()
+}
+
+func (t *thread) getAccountID() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.accountID
 }
 
 // setTitle renames the thread explicitly (blocks future agent auto-renames).

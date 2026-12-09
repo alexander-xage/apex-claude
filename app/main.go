@@ -33,6 +33,7 @@ func init() {
 	application.RegisterEvent[[]shell.WorkspaceEntry](shell.EventWorkspacesChanged)
 	application.RegisterEvent[shell.ApexChangedEvent](shell.EventApexChanged)
 	application.RegisterEvent[shell.UIPrefs](shell.EventUIPrefsChanged)
+	application.RegisterEvent[[]shell.ManagedHarnessStatus](shell.EventHarnessesChanged)
 }
 
 func main() {
@@ -62,9 +63,11 @@ func main() {
 		log.Printf("apexcode: seeding workspaces: %v", err)
 	}
 	apex := shell.NewApexService(host, workspaces)
+	harnesses := shell.NewHarnessManager(shell.DefaultStateDir(), host)
 	sessions := shell.NewSessionManager(host, workspaces)
 	sessions.AttachStore(stateStore)
 	sessions.SetApex(apex)
+	sessions.SetHarnessManager(harnesses)
 	if err := sessions.StartMCPBroker(); err != nil {
 		log.Fatal(err)
 	}
@@ -85,6 +88,7 @@ func main() {
 			application.NewService(shell.NewSessionService(sessions)),
 			application.NewService(shell.NewWorkspaceService(workspaces, sessions)),
 			application.NewService(apex),
+			application.NewService(shell.NewHarnessService(harnesses)),
 		},
 		Assets: application.AssetOptions{Handler: application.AssetFileServerFS(dist)},
 		Mac:    application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},

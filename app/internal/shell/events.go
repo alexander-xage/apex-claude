@@ -198,6 +198,7 @@ type StartSessionRequest struct {
 type CreateThreadRequest struct {
 	WorkspaceID string `json:"workspaceId"`
 	Harness     string `json:"harness,omitempty"`
+	AccountID   string `json:"accountId,omitempty"`
 	Title       string `json:"title,omitempty"`
 	Cwd         string `json:"cwd,omitempty"`
 }
@@ -208,6 +209,7 @@ type ThreadInfo struct {
 	Title          string   `json:"title"`
 	WorkspaceID    string   `json:"workspaceId"`
 	Harness        string   `json:"harness"`
+	AccountID      string   `json:"accountId,omitempty"`
 	Cwd            string   `json:"cwd"`
 	Branch         string   `json:"branch"`
 	State          RunState `json:"state"`

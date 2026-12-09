@@ -377,6 +377,14 @@
       uiPrefs = prefs;
       applyUIPrefsToDocument(prefs);
     });
+    const offHarnesses = client.onHarnessesChanged(() => {
+      void client
+        .listAgents()
+        .then((list) => {
+          agents = list;
+        })
+        .catch(() => {});
+    });
 
     const onWindowFocus = (): void => {
       focusRefreshTick += 1;
@@ -403,6 +411,7 @@
       offRedocked();
       offApex();
       offPrefs();
+      offHarnesses();
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('beforeunload', onPageHide);
       window.removeEventListener('pagehide', onPageHide);
