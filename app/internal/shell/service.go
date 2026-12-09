@@ -18,10 +18,34 @@ func (s *AppService) GetWorkspaceInfo() (WorkspaceInfo, error) { return Workspac
 func (s *AppService) ListWindows() []WindowInfo { return s.windows.List() }
 
 // SpawnSecondaryWindow opens a secondary window; an empty title becomes "Window <id>".
-func (s *AppService) SpawnSecondaryWindow(title string) (WindowInfo, error) { return s.windows.Spawn(title) }
+func (s *AppService) SpawnSecondaryWindow(title string) (WindowInfo, error) {
+	return s.windows.Spawn(title)
+}
 
 // FocusWindow brings a window to the front.
 func (s *AppService) FocusWindow(id string) error { return s.windows.Focus(id) }
 
-// CloseWindow closes a secondary window. The main window is refused.
+// CloseWindow closes a secondary window; on a detached window it re-docks the thread. The main window is refused.
 func (s *AppService) CloseWindow(id string) error { return s.windows.Close(id) }
+
+// DetachThread pops a thread out into its own window and returns it. Detaching an already-detached thread focuses
+// its window instead of opening another.
+func (s *AppService) DetachThread(threadID string) (WindowInfo, error) {
+	return s.windows.DetachThread(threadID)
+}
+
+// RedockThread closes a thread's detached window and focuses the main window; the thread keeps running. A thread
+// that is not detached is left alone.
+func (s *AppService) RedockThread(threadID string) error { return s.windows.RedockThread(threadID) }
+
+// FocusThreadWindow brings a thread's detached window to the front.
+func (s *AppService) FocusThreadWindow(threadID string) error {
+	return s.windows.FocusThreadWindow(threadID)
+}
+
+// ServiceShutdown stops re-dock churn while windows are torn down and saves window bounds. Wails calls it; it is
+// not bound.
+func (s *AppService) ServiceShutdown() error {
+	s.windows.Shutdown()
+	return nil
+}

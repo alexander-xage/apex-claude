@@ -16,43 +16,89 @@ type Kind string
 const (
 	KindMain      Kind = "main"
 	KindSecondary Kind = "secondary"
+	KindDetached  Kind = "detached" // hosts one thread; WindowInfo.ThreadID names it
 )
 
 // MainID is the id (and Wails window name) of the main window.
 const MainID = "main"
 
-// EventWindowsChanged carries the full []WindowInfo roster whenever a window opens or closes.
-const EventWindowsChanged = "windows:changed"
+const (
+	// EventWindowsChanged carries the full []WindowInfo roster whenever a window opens, closes or is retitled. It is
+	// the source of truth for which threads are detached.
+	EventWindowsChanged = "windows:changed"
+	// EventWindowRedocked carries a RedockEvent when a detached window goes away, after the EventWindowsChanged that
+	// drops it.
+	EventWindowRedocked = "window:redocked"
+)
+
+// Detached window geometry, in DIP.
+const (
+	detachedWidth     = 900
+	detachedHeight    = 600
+	detachedMinWidth  = 480
+	detachedMinHeight = 320
+)
 
 var (
 	ErrMainWindow    = errors.New("the main window cannot be closed from the roster")
 	ErrUnknownWindow = errors.New("unknown window")
+	ErrNotDetached   = errors.New("thread not detached")
+	ErrDetachAborted = errors.New("detach aborted: the thread was re-docked or closed while its window opened")
+	ErrNoThreads     = errors.New("no thread registry")
 )
 
 // WindowInfo is one entry of the window roster, as the frontend sees it.
 type WindowInfo struct {
-	ID    string `json:"id"`
-	Kind  Kind   `json:"kind"`
-	Title string `json:"title"`
+	ID       string `json:"id"`
+	Kind     Kind   `json:"kind"`
+	Title    string `json:"title"`
+	ThreadID string `json:"threadId,omitempty"` // set only on detached windows
 }
 
-// WindowSpec is what Host needs to open a native window.
+// RedockReason says why a detached window went away.
+type RedockReason string
+
+const (
+	RedockExplicit   RedockReason = "redock"     // RedockThread, or CloseWindow on a detached window
+	RedockClosed     RedockReason = "closed"     // the OS close button
+	RedockTerminated RedockReason = "terminated" // CloseThread removed the thread
+)
+
+// RedockEvent is the payload of EventWindowRedocked.
+type RedockEvent struct {
+	ThreadID string       `json:"threadId"`
+	WindowID string       `json:"windowId"`
+	Reason   RedockReason `json:"reason"`
+}
+
+// WindowSpec is what Host needs to open a native window. Bounds, when set, is the placement to restore; the host
+// fits it to the current screens (FitBounds) and otherwise centers a Width x Height window.
 type WindowSpec struct {
-	ID     string // also the native window name
-	Title  string
-	URL    string
-	Width  int
-	Height int
+	ID        string // also the native window name
+	Title     string
+	URL       string
+	Width     int
+	Height    int
+	MinWidth  int
+	MinHeight int
+	Bounds    *Bounds
 }
 
 // Host is the native window system. The Wails adapter in package main implements it; tests use a fake.
 // WindowManager never calls OpenWindow, CloseWindow or FocusWindow while holding a lock, so those may call back into
-// the manager synchronously (a native close firing Closed, for instance). Emit must not call back.
+// the manager synchronously (a native close firing Closed, for instance). SetWindowTitle is called under titleMu
+// (and no other lock) and, like Emit, must not call back.
 type Host interface {
 	OpenWindow(spec WindowSpec) error
 	CloseWindow(id string) error
 	FocusWindow(id string) error
+	SetWindowTitle(id, title string) error
 	Emit(event string, data any)
+}
+
+// ThreadLookup resolves a thread's current title; an unknown thread is an error. SessionManager implements it.
+type ThreadLookup interface {
+	ThreadTitle(id string) (string, error)
 }
 
 // SecondaryURL is the frontend route of a secondary window.
@@ -60,27 +106,76 @@ func SecondaryURL(id string) string {
 	return "/?" + url.Values{"window": {string(KindSecondary)}, "id": {id}}.Encode()
 }
 
-// WindowManager owns the roster of open windows. The main window is always present.
+// DetachedURL is the frontend route of a detached thread window.
+func DetachedURL(id, threadID string) string {
+	return "/?" + url.Values{"window": {string(KindDetached)}, "id": {id}, "threadId": {threadID}}.Encode()
+}
+
+// DetachedTitle is a detached window's native title.
+func DetachedTitle(threadTitle string) string { return threadTitle + " — ApexCode" }
+
+// window is one roster entry. opening is set from registration until OpenWindow has returned; nothing native is
+// done to an opening window (DetachThread itself reconciles once the open returns). renamed records that
+// ThreadRenamed set the title, which then wins over the title DetachThread looked up.
+type window struct {
+	info    WindowInfo
+	opening bool
+	renamed bool
+}
+
+// WindowManager owns the roster of open windows and the binding of detached windows to threads (at most one window
+// per thread). The main window is always present. Closing or re-docking a detached window never touches the
+// thread: only SessionManager's CloseThread ends one, and it tells the manager through ThreadClosed.
+//
+// Locking: mu guards the roster and is never held across a Host, ThreadLookup or BoundsStore call that can block.
+// emitMu serializes emits so the last event always carries the newest roster (emitMu -> mu). titleMu serializes
+// native retitles so the newest title always lands last (titleMu -> mu). BoundsStore's own lock is taken only with
+// mu released.
 type WindowManager struct {
 	host Host
 
-	emitMu sync.Mutex // serialises emits so the last event always carries the newest roster
+	emitMu  sync.Mutex
+	titleMu sync.Mutex
 
-	mu      sync.Mutex
-	seq     int
-	order   []string
-	windows map[string]WindowInfo
+	mu           sync.Mutex
+	threads      ThreadLookup
+	store        *BoundsStore
+	seq          int
+	order        []string
+	windows      map[string]*window
+	byThread     map[string]string // threadId -> detached window id
+	threadBounds map[string]Bounds // last bounds of each thread's window, this run only
+	closedThread map[string]bool   // tombstones: thread ids are never reused, so a closed one never detaches
+	shuttingDown bool
 }
 
 func NewWindowManager(host Host, mainTitle string) *WindowManager {
 	return &WindowManager{
-		host:    host,
-		order:   []string{MainID},
-		windows: map[string]WindowInfo{MainID: {ID: MainID, Kind: KindMain, Title: mainTitle}},
+		host:         host,
+		store:        NewBoundsStore(""),
+		order:        []string{MainID},
+		windows:      map[string]*window{MainID: {info: WindowInfo{ID: MainID, Kind: KindMain, Title: mainTitle}}},
+		byThread:     map[string]string{},
+		threadBounds: map[string]Bounds{},
+		closedThread: map[string]bool{},
 	}
 }
 
-// List returns the roster, main window first, then secondaries in the order they opened.
+// SetThreads connects the thread registry DetachThread validates against. Call it before the app runs.
+func (m *WindowManager) SetThreads(l ThreadLookup) {
+	m.mu.Lock()
+	m.threads = l
+	m.mu.Unlock()
+}
+
+// SetBoundsStore replaces the default in-memory bounds store. Call it before the app runs.
+func (m *WindowManager) SetBoundsStore(s *BoundsStore) {
+	m.mu.Lock()
+	m.store = s
+	m.mu.Unlock()
+}
+
+// List returns the roster, main window first, then the others in the order they opened.
 func (m *WindowManager) List() []WindowInfo {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -90,22 +185,38 @@ func (m *WindowManager) List() []WindowInfo {
 func (m *WindowManager) listLocked() []WindowInfo {
 	out := make([]WindowInfo, 0, len(m.order))
 	for _, id := range m.order {
-		out = append(out, m.windows[id])
+		out = append(out, m.windows[id].info)
 	}
 	return out
+}
+
+// nextIDLocked allocates a window id: "w1", "w2", ...; never reused.
+func (m *WindowManager) nextIDLocked() string {
+	m.seq++
+	return "w" + strconv.Itoa(m.seq)
+}
+
+func (m *WindowManager) addLocked(w *window) {
+	m.windows[w.info.ID] = w
+	m.order = append(m.order, w.info.ID)
+	if w.info.ThreadID != "" {
+		m.byThread[w.info.ThreadID] = w.info.ID
+	}
 }
 
 // Spawn opens a secondary window. An empty title becomes "Window <id>".
 func (m *WindowManager) Spawn(title string) (WindowInfo, error) {
 	m.mu.Lock()
-	m.seq++
-	id := "w" + strconv.Itoa(m.seq)
+	if m.shuttingDown {
+		m.mu.Unlock()
+		return WindowInfo{}, ErrShuttingDown
+	}
+	id := m.nextIDLocked()
 	if title == "" {
 		title = "Window " + id
 	}
-	w := WindowInfo{ID: id, Kind: KindSecondary, Title: title}
-	m.windows[id] = w
-	m.order = append(m.order, id)
+	w := &window{info: WindowInfo{ID: id, Kind: KindSecondary, Title: title}}
+	m.addLocked(w)
 	m.mu.Unlock()
 
 	if err := m.host.OpenWindow(WindowSpec{ID: id, Title: title, URL: SecondaryURL(id), Width: 900, Height: 600}); err != nil {
@@ -113,16 +224,151 @@ func (m *WindowManager) Spawn(title string) (WindowInfo, error) {
 		return WindowInfo{}, fmt.Errorf("open window %s: %w", id, err)
 	}
 	m.emit()
-	return w, nil
+	return w.info, nil
 }
 
-// Close closes a secondary window from the app side. The native close that follows reaches Closed and is a no-op.
+// DetachThread opens a window bound to a thread and returns it. It is idempotent: when the thread already has a
+// window (or one is still opening) it focuses that window and returns it, never opening a second. The window
+// restores the bounds the thread's window had last this run, else the bounds last used on any screen.
+func (m *WindowManager) DetachThread(threadID string) (WindowInfo, error) {
+	m.mu.Lock()
+	threads := m.threads
+	m.mu.Unlock()
+	if threads == nil {
+		return WindowInfo{}, ErrNoThreads
+	}
+	if _, err := threads.ThreadTitle(threadID); err != nil {
+		return WindowInfo{}, err
+	}
+
+	m.mu.Lock()
+	switch {
+	case m.shuttingDown:
+		m.mu.Unlock()
+		return WindowInfo{}, ErrShuttingDown
+	case m.closedThread[threadID]:
+		m.mu.Unlock()
+		return WindowInfo{}, fmt.Errorf("%w: %q", ErrUnknownThread, threadID)
+	}
+	if id, ok := m.byThread[threadID]; ok {
+		w := m.windows[id]
+		info, opening := w.info, w.opening
+		m.mu.Unlock()
+		if opening { // the detach in flight focuses it as it opens
+			return info, nil
+		}
+		if err := m.host.FocusWindow(id); err != nil {
+			return info, fmt.Errorf("focus window %s: %w", id, err)
+		}
+		return info, nil
+	}
+	id := m.nextIDLocked()
+	w := &window{info: WindowInfo{ID: id, Kind: KindDetached, ThreadID: threadID}, opening: true}
+	m.addLocked(w)
+	var bounds *Bounds
+	if b, ok := m.threadBounds[threadID]; ok {
+		bounds = &b
+	}
+	store := m.store
+	m.mu.Unlock()
+	if bounds == nil {
+		if b, ok := store.Last(); ok {
+			bounds = &b
+		}
+	}
+
+	// Look the title up again now that the window is registered: a rename from here on reaches ThreadRenamed and
+	// marks the entry, so the title can only be stale until the reconcile below.
+	title, err := threads.ThreadTitle(threadID)
+	if err != nil {
+		m.forgetEntry(id, w)
+		return WindowInfo{}, err
+	}
+	m.mu.Lock()
+	if !w.renamed {
+		w.info.Title = title
+	}
+	title = w.info.Title
+	m.mu.Unlock()
+
+	spec := WindowSpec{
+		ID: id, Title: DetachedTitle(title), URL: DetachedURL(id, threadID),
+		Width: detachedWidth, Height: detachedHeight, MinWidth: detachedMinWidth, MinHeight: detachedMinHeight,
+		Bounds: bounds,
+	}
+	if err := m.host.OpenWindow(spec); err != nil {
+		m.forgetEntry(id, w)
+		return WindowInfo{}, fmt.Errorf("open window %s: %w", id, err)
+	}
+
+	// Reconcile: a re-dock, terminate or shutdown that ran while the window opened removed the entry and left the
+	// native window to us.
+	m.mu.Lock()
+	still := m.windows[id] == w && !m.shuttingDown
+	if still {
+		w.opening = false
+	}
+	info, retitle := w.info, w.info.Title != title
+	m.mu.Unlock()
+	if !still {
+		m.forgetEntry(id, w)
+		_ = m.host.CloseWindow(id) // its native close reaches Closed, which finds nothing
+		return WindowInfo{}, ErrDetachAborted
+	}
+	if retitle {
+		m.syncTitle(id)
+	}
+	m.emit()
+	return info, nil
+}
+
+// RedockThread closes a thread's detached window and focuses the main window; the thread keeps running. With no
+// window for the thread it does nothing.
+func (m *WindowManager) RedockThread(threadID string) error {
+	m.mu.Lock()
+	id, ok := m.byThread[threadID]
+	var w *window
+	if ok {
+		w = m.removeLocked(id)
+	}
+	m.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	m.finishRedock(w, RedockExplicit)
+	return nil
+}
+
+// FocusThreadWindow brings a thread's detached window to the front.
+func (m *WindowManager) FocusThreadWindow(threadID string) error {
+	m.mu.Lock()
+	id, ok := m.byThread[threadID]
+	opening := ok && m.windows[id].opening
+	m.mu.Unlock()
+	switch {
+	case !ok:
+		return fmt.Errorf("%w: %q", ErrNotDetached, threadID)
+	case opening:
+		return nil
+	}
+	return m.host.FocusWindow(id)
+}
+
+// Close closes a window from the app side; on a detached window it is RedockThread. The native close that follows
+// reaches Closed and is a no-op.
 func (m *WindowManager) Close(id string) error {
 	if id == MainID {
 		return ErrMainWindow
 	}
-	if !m.forget(id) {
+	m.mu.Lock()
+	w := m.removeLocked(id)
+	m.mu.Unlock()
+	if w == nil {
 		return fmt.Errorf("%w: %q", ErrUnknownWindow, id)
+	}
+	if w.info.Kind == KindDetached {
+		m.finishRedock(w, RedockExplicit)
+		return nil
 	}
 	err := m.host.CloseWindow(id)
 	m.emit()
@@ -133,13 +379,25 @@ func (m *WindowManager) Close(id string) error {
 }
 
 // Closed records that a window was closed natively (the OS close button). It is idempotent and ignores the main
-// window, whose close quits the app.
+// window, whose close quits the app, and everything after Shutdown. A detached window re-docks its thread.
 func (m *WindowManager) Closed(id string) {
 	if id == MainID {
 		return
 	}
-	if m.forget(id) {
-		m.emit()
+	m.mu.Lock()
+	var w *window
+	if !m.shuttingDown {
+		w = m.removeLocked(id)
+	}
+	store := m.store
+	m.mu.Unlock()
+	if w == nil {
+		return
+	}
+	m.emit()
+	if w.info.Kind == KindDetached {
+		store.FlushSoon()
+		m.emitRedock(w, RedockClosed)
 	}
 }
 
@@ -154,12 +412,117 @@ func (m *WindowManager) Focus(id string) error {
 	return m.host.FocusWindow(id)
 }
 
-// forget drops a secondary window from the roster and reports whether it was there.
-func (m *WindowManager) forget(id string) bool {
+// ThreadClosed is SessionManager's notice that a thread left the roster: its window, if any, closes with reason
+// "terminated", and the thread can never detach again.
+func (m *WindowManager) ThreadClosed(threadID string) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.windows[id]; !ok || id == MainID {
-		return false
+	m.closedThread[threadID] = true
+	delete(m.threadBounds, threadID)
+	id, ok := m.byThread[threadID]
+	var w *window
+	if ok && !m.shuttingDown {
+		w = m.removeLocked(id)
+	}
+	m.mu.Unlock()
+	if w == nil {
+		return
+	}
+	if !w.opening { // an opening window is closed by DetachThread's reconcile
+		_ = m.host.CloseWindow(id)
+	}
+	m.emit()
+	m.emitRedock(w, RedockTerminated)
+}
+
+// ThreadRenamed is SessionManager's notice that a thread was retitled: its window, if any, follows.
+func (m *WindowManager) ThreadRenamed(threadID, title string) {
+	m.mu.Lock()
+	id, ok := m.byThread[threadID]
+	if ok {
+		w := m.windows[id]
+		w.info.Title = title
+		w.renamed = true
+	}
+	m.mu.Unlock()
+	if !ok {
+		return
+	}
+	m.syncTitle(id)
+	m.emit()
+}
+
+// BoundsChanged records a detached window's new bounds (the host reports moves and resizes). It only touches
+// memory and arms the store's debounce timer, so it never waits on the disk.
+func (m *WindowManager) BoundsChanged(id string, b Bounds) {
+	if !b.valid() {
+		return
+	}
+	m.mu.Lock()
+	w, ok := m.windows[id]
+	ok = ok && w.info.Kind == KindDetached && !m.shuttingDown
+	if ok {
+		m.threadBounds[w.info.ThreadID] = b
+	}
+	store := m.store
+	m.mu.Unlock()
+	if ok {
+		store.Put(b)
+	}
+}
+
+// Shutdown is the app quitting: later native closes are ignored (no re-dock events while windows are torn down),
+// new windows are refused, and the bounds store is flushed once and stopped. It is idempotent.
+func (m *WindowManager) Shutdown() {
+	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		return
+	}
+	m.shuttingDown = true
+	store := m.store
+	m.mu.Unlock()
+	store.Close()
+}
+
+// syncTitle pushes a detached window's current title to the native window. titleMu makes concurrent pushes land in
+// order, each reading the newest title, so the last one to land is never stale.
+func (m *WindowManager) syncTitle(id string) {
+	m.titleMu.Lock()
+	defer m.titleMu.Unlock()
+	m.mu.Lock()
+	w, ok := m.windows[id]
+	var title string
+	if ok {
+		ok = !w.opening
+		title = w.info.Title
+	}
+	m.mu.Unlock()
+	if ok {
+		_ = m.host.SetWindowTitle(id, DetachedTitle(title))
+	}
+}
+
+// finishRedock closes a detached window that was already removed from the roster, then announces it.
+func (m *WindowManager) finishRedock(w *window, reason RedockReason) {
+	if !w.opening { // an opening window is closed by DetachThread's reconcile
+		_ = m.host.CloseWindow(w.info.ID) // a window already gone natively needs nothing more
+	}
+	m.mu.Lock()
+	store := m.store
+	m.mu.Unlock()
+	store.FlushSoon()
+	m.emit()
+	m.emitRedock(w, reason)
+	if reason == RedockExplicit {
+		_ = m.host.FocusWindow(MainID)
+	}
+}
+
+// removeLocked drops a non-main window from the roster and returns it, or nil when it was not there.
+func (m *WindowManager) removeLocked(id string) *window {
+	w, ok := m.windows[id]
+	if !ok || id == MainID {
+		return nil
 	}
 	delete(m.windows, id)
 	for i, o := range m.order {
@@ -168,11 +531,36 @@ func (m *WindowManager) forget(id string) bool {
 			break
 		}
 	}
-	return true
+	if t := w.info.ThreadID; t != "" && m.byThread[t] == id {
+		delete(m.byThread, t)
+	}
+	return w
+}
+
+// forget drops a window from the roster and reports whether it was there.
+func (m *WindowManager) forget(id string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.removeLocked(id) != nil
+}
+
+// forgetEntry drops id only if it is still the entry w; a never-announced window needs no emit.
+func (m *WindowManager) forgetEntry(id string, w *window) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.windows[id] == w {
+		m.removeLocked(id)
+	}
 }
 
 func (m *WindowManager) emit() {
 	m.emitMu.Lock()
 	defer m.emitMu.Unlock()
 	m.host.Emit(EventWindowsChanged, m.List())
+}
+
+func (m *WindowManager) emitRedock(w *window, reason RedockReason) {
+	m.emitMu.Lock()
+	defer m.emitMu.Unlock()
+	m.host.Emit(EventWindowRedocked, RedockEvent{ThreadID: w.info.ThreadID, WindowID: w.info.ID, Reason: reason})
 }

@@ -9,24 +9,72 @@ import (
 	"apex/app/internal/shell"
 )
 
-// wailsHost is shell.Host over the Wails v3 window and event APIs. It is the only code that touches native windows.
+// wailsHost is shell.Host over the Wails v3 window, screen and event APIs. It is the only code that touches native
+// windows.
 type wailsHost struct {
 	app     *application.App
-	windows *shell.WindowManager // set after construction; receives native closes
+	windows *shell.WindowManager // set after construction; receives native closes and bounds changes
 }
 
 func (h *wailsHost) OpenWindow(spec shell.WindowSpec) error {
-	w := h.app.Window.NewWithOptions(application.WebviewWindowOptions{
+	p := shell.FitBounds(spec.Bounds, h.screens(), spec.Width, spec.Height, spec.MinWidth, spec.MinHeight)
+	opts := application.WebviewWindowOptions{
 		Name:             spec.ID,
 		Title:            spec.Title,
-		Width:            spec.Width,
-		Height:           spec.Height,
+		Width:            p.Width,
+		Height:           p.Height,
+		MinWidth:         spec.MinWidth,
+		MinHeight:        spec.MinHeight,
 		URL:              spec.URL,
 		BackgroundColour: background,
-	})
+		InitialPosition:  application.WindowCentered,
+	}
+	if s := h.screen(p.ScreenID); s != nil {
+		// With Screen set, WindowXY positions relative to that screen's work area and WindowCentered centers on it.
+		opts.Screen = s
+		if !p.Centered {
+			opts.InitialPosition, opts.X, opts.Y = application.WindowXY, p.X, p.Y
+		}
+	}
+	w := h.app.Window.NewWithOptions(opts)
 	// The OS close button reaches the roster here; an app-side Close lands here too and is a no-op.
 	w.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { h.windows.Closed(spec.ID) })
+	// Listeners run on their own goroutines, so reading the bounds here never blocks the UI thread.
+	record := func(*application.WindowEvent) { h.recordBounds(w, spec.ID) }
+	w.OnWindowEvent(events.Common.WindowDidMove, record)
+	w.OnWindowEvent(events.Common.WindowDidResize, record)
 	return nil
+}
+
+func (h *wailsHost) recordBounds(w application.Window, id string) {
+	s, err := w.GetScreen()
+	if err != nil || s == nil {
+		return
+	}
+	r := w.Bounds()
+	h.windows.BoundsChanged(id, shell.RelativeBounds(shell.Rect{X: r.X, Y: r.Y, Width: r.Width, Height: r.Height}, area(s)))
+}
+
+func (h *wailsHost) screens() []shell.ScreenArea {
+	var out []shell.ScreenArea
+	for _, s := range h.app.Screen.GetAll() {
+		if s != nil {
+			out = append(out, area(s))
+		}
+	}
+	return out
+}
+
+func (h *wailsHost) screen(id string) *application.Screen {
+	if id == "" {
+		return nil
+	}
+	return h.app.Screen.GetByID(id)
+}
+
+func area(s *application.Screen) shell.ScreenArea {
+	wa := s.WorkArea
+	return shell.ScreenArea{ID: s.ID, WorkArea: shell.Rect{X: wa.X, Y: wa.Y, Width: wa.Width, Height: wa.Height}, Primary: s.IsPrimary}
 }
 
 func (h *wailsHost) CloseWindow(id string) error {
@@ -45,6 +93,15 @@ func (h *wailsHost) FocusWindow(id string) error {
 	}
 	w.Show()
 	w.Focus()
+	return nil
+}
+
+func (h *wailsHost) SetWindowTitle(id, title string) error {
+	w, ok := h.app.Window.GetByName(id)
+	if !ok {
+		return fmt.Errorf("no native window %q", id)
+	}
+	w.SetTitle(title)
 	return nil
 }
 
