@@ -3,8 +3,12 @@ package shell
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -14,93 +18,112 @@ import (
 	"apex/app/internal/acp/acptest"
 )
 
-func TestMain(m *testing.M) {
-	acptest.Intercept()
-	os.Exit(m.Run())
+// recorder is an Emitter that keeps every event by name.
+type recorder struct {
+	mu         sync.Mutex
+	sessions   []SessionEvent
+	rosters    []ThreadRoster
+	workspaces [][]WorkspaceEntry
 }
 
-// eventLog is an Emitter that records session events.
-type eventLog struct {
-	mu  sync.Mutex
-	evs []SessionEvent
-}
-
-func (l *eventLog) Emit(event string, data any) {
-	if event != EventSession {
-		return
+func (r *recorder) Emit(event string, data any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch event {
+	case EventSession:
+		r.sessions = append(r.sessions, data.(SessionEvent))
+	case EventThreadsChanged:
+		r.rosters = append(r.rosters, data.(ThreadRoster))
+	case EventWorkspacesChanged:
+		r.workspaces = append(r.workspaces, data.([]WorkspaceEntry))
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.evs = append(l.evs, data.(SessionEvent))
 }
 
-func (l *eventLog) all() []SessionEvent {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return append([]SessionEvent(nil), l.evs...)
-}
-
-func (l *eventLog) kinds(from int) []string {
-	var out []string
-	for _, ev := range l.all()[from:] {
-		k := string(ev.Kind)
-		if ev.Kind == EvState {
-			k += ":" + string(ev.State)
+func (r *recorder) threadEvents(id string) []SessionEvent {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var out []SessionEvent
+	for _, ev := range r.sessions {
+		if ev.ThreadID == id {
+			out = append(out, ev)
 		}
-		out = append(out, k)
 	}
 	return out
 }
 
-func newTestManager(t *testing.T, env ...string) (*SessionManager, *eventLog) {
-	t.Helper()
-	log := &eventLog{}
-	m := NewSessionManager(log, t.TempDir())
-	m.lookup = func(id string) (acp.AgentConfig, error) {
-		if id != "" && id != "fake" {
-			return acp.AgentConfig{}, acp.ErrUnknownAgent
-		}
-		return acp.AgentConfig{ID: "fake", Name: "Fake", Command: acptest.Command(), Args: acptest.Args(), Env: acptest.Env(env...)}, nil
-	}
-	m.branch = func(string) string { return "feat/test" }
-	t.Cleanup(m.Stop)
-	return m, log
+func (r *recorder) allRosters() []ThreadRoster {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.rosters)
 }
 
-func startTest(t *testing.T, m *SessionManager) SessionSnapshot {
+// Fake harnesses: "fake" and "fake2" stream normally (two names, for mixed-harness rosters), "hang" never answers
+// initialize, "authfail" fails session/new.
+func fakeLookup(id string) (acp.AgentConfig, error) {
+	var env []string
+	name, badge := "Fake", "FAK"
+	switch id {
+	case "", "fake":
+		id = "fake"
+	case "fake2":
+		name, badge = "Fake Two", "FK2"
+	case "hang":
+		env = []string{acptest.EnvHangInit + "=1"}
+	case "authfail":
+		env = []string{acptest.EnvAuthFail + "=1"}
+	default:
+		return acp.AgentConfig{}, fmt.Errorf("%w: %q", acp.ErrUnknownAgent, id)
+	}
+	return acp.AgentConfig{ID: id, Name: name, Badge: badge, Command: acptest.Command(), Args: acptest.Args(),
+		Env: acptest.Env(env...)}, nil
+}
+
+// newTestSessions makes a manager over a registry holding workspace w1, a plain temp directory.
+func newTestSessions(t *testing.T) (*SessionManager, *WorkspaceRegistry, *recorder) {
 	t.Helper()
-	snap, err := m.Start(StartSessionRequest{})
+	rec := &recorder{}
+	reg := NewWorkspaceRegistry(rec)
+	reg.branch = func(string) string { return "" }
+	if _, err := reg.Add(AddWorkspaceRequest{Name: "one", Roots: []string{t.TempDir()}}); err != nil {
+		t.Fatal(err)
+	}
+	m := NewSessionManager(rec, reg)
+	m.lookup = fakeLookup
+	m.branch = func(string) string { return "feat/test" }
+	t.Cleanup(m.Shutdown)
+	return m, reg, rec
+}
+
+func createThread(t *testing.T, m *SessionManager, req CreateThreadRequest) ThreadInfo {
+	t.Helper()
+	if req.WorkspaceID == "" {
+		req.WorkspaceID = "w1"
+	}
+	info, err := m.CreateThread(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return snap
+	return info
 }
 
-func waitUntil(t *testing.T, what string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for %s", what)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
-}
-
-func waitState(t *testing.T, m *SessionManager, s RunState) SessionSnapshot {
+func waitThreadState(t *testing.T, m *SessionManager, id string, s RunState) SessionSnapshot {
 	t.Helper()
 	var snap SessionSnapshot
-	waitUntil(t, "state "+string(s), func() bool { snap = m.Snapshot(); return snap.State == s })
+	waitUntil(t, id+" "+string(s), func() bool {
+		var err error
+		snap, err = m.Snapshot(id)
+		return err == nil && snap.State == s
+	})
 	return snap
 }
 
-// waitTurnEnd waits for the n-th turn_complete or error event and then for idle.
-func waitTurnEnd(t *testing.T, m *SessionManager, log *eventLog, n int) SessionEvent {
+// waitThreadTurns waits for a thread's n-th turn_complete and then for idle; it returns the last turn_complete.
+func waitThreadTurns(t *testing.T, m *SessionManager, rec *recorder, id string, n int) SessionEvent {
 	t.Helper()
 	var last SessionEvent
-	waitUntil(t, "turn end", func() bool {
+	waitUntil(t, fmt.Sprintf("%s turn %d", id, n), func() bool {
 		count := 0
-		for _, ev := range log.all() {
+		for _, ev := range rec.threadEvents(id) {
 			if ev.Kind == EvTurnComplete {
 				count++
 				last = ev
@@ -108,600 +131,610 @@ func waitTurnEnd(t *testing.T, m *SessionManager, log *eventLog, n int) SessionE
 		}
 		return count >= n
 	})
-	waitState(t, m, StateIdle)
+	waitThreadState(t, m, id, StateIdle)
 	return last
 }
 
-func TestSessionLifecycleAndStreaming(t *testing.T) {
-	m, log := newTestManager(t)
-	if s := m.Snapshot(); s.State != StateStopped || s.Events == nil || s.PendingPermissions == nil {
-		t.Fatalf("initial snapshot = %+v", s)
+func snapshotText(s SessionSnapshot) string {
+	var b strings.Builder
+	for _, ev := range s.Events {
+		b.WriteString(ev.Text + ev.Title + ev.Message + "|")
 	}
-	snap := startTest(t, m)
-	if snap.State != StateIdle || snap.SessionID != acptest.SessionID || snap.Model != "fake-pro" ||
-		snap.PermissionMode != "default" || snap.Harness != "fake" || snap.Branch != "feat/test" || snap.Cwd == "" {
-		t.Fatalf("started snapshot = %+v", snap)
-	}
-	if got := strings.Join(log.kinds(0), " "); got != "state:starting system state:idle" {
-		t.Fatalf("start events = %s", got)
-	}
-	if err := m.SendPrompt("   "); !errors.Is(err, ErrEmptyPrompt) {
-		t.Fatalf("empty prompt err = %v", err)
-	}
-	mark := len(log.all())
-	if err := m.SendPrompt(acptest.PromptStream); err != nil {
+	return b.String()
+}
+
+func TestFourThreadsStreamIndependently(t *testing.T) {
+	m, reg, rec := newTestSessions(t)
+	w2, err := reg.Add(AddWorkspaceRequest{Name: "two", Roots: []string{t.TempDir()}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	end := waitTurnEnd(t, m, log, 1)
-	if end.StopReason != "end_turn" {
-		t.Fatalf("stopReason = %q", end.StopReason)
-	}
-	want := "user_message state:running thought_chunk thought_chunk agent_chunk agent_chunk agent_chunk agent_chunk " +
-		"state:running turn_complete state:idle"
-	if got := strings.Join(log.kinds(mark), " "); got != want {
-		t.Fatalf("turn events:\n got %s\nwant %s", got, want)
-	}
-	snap = m.Snapshot()
-	if snap.PermissionMode != "plan" {
-		t.Fatalf("current_mode_update not applied: %+v", snap)
-	}
-	var texts []string
-	for _, ev := range snap.Events {
-		if ev.Kind == EvAgentChunk || ev.Kind == EvThoughtChunk {
-			texts = append(texts, string(ev.Kind)+"="+ev.Text)
+	var ids []string
+	for i, h := range []string{"fake", "fake2", "fake", "fake2"} {
+		ws := "w1"
+		if i%2 == 1 {
+			ws = w2.ID
 		}
-	}
-	if got := strings.Join(texts, "|"); got != "thought_chunk=Thinking hard|agent_chunk=Hello world[image]" {
-		t.Fatalf("coalesced history = %s", got)
-	}
-	// Seqs are strictly increasing in emit order.
-	evs := log.all()
-	for i := 1; i < len(evs); i++ {
-		if evs[i].Seq != evs[i-1].Seq+1 {
-			t.Fatalf("seq gap at %d: %d after %d", i, evs[i].Seq, evs[i-1].Seq)
+		info := createThread(t, m, CreateThreadRequest{WorkspaceID: ws, Harness: h})
+		if info.State != StateStarting || info.ThreadID != "t"+strconv.Itoa(i+1) || info.WorkspaceID != ws || info.Harness != h {
+			t.Fatalf("created %+v", info)
 		}
+		ids = append(ids, info.ThreadID)
 	}
-	if snap.LastSeq != evs[len(evs)-1].Seq {
-		t.Fatalf("lastSeq %d, last emitted %d", snap.LastSeq, evs[len(evs)-1].Seq)
+	for _, id := range ids {
+		waitThreadState(t, m, id, StateIdle)
 	}
-	// Multi-turn.
-	if err := m.SendPrompt("again"); err != nil {
-		t.Fatal(err)
-	}
-	waitTurnEnd(t, m, log, 2)
-	if last := m.Snapshot().Events; last[len(last)-2].Text != "echo: again" {
-		t.Fatalf("second turn history = %+v", last[len(last)-2:])
-	}
-}
 
-func TestStartRules(t *testing.T) {
-	m, _ := newTestManager(t)
-	if _, err := m.Start(StartSessionRequest{Harness: "nope"}); !errors.Is(err, acp.ErrUnknownAgent) {
-		t.Fatalf("unknown harness err = %v", err)
-	}
-	if _, err := m.Start(StartSessionRequest{Cwd: filepath.Join(t.TempDir(), "missing")}); err == nil {
-		t.Fatal("missing cwd accepted")
-	}
-	if err := m.SendPrompt("x"); !errors.Is(err, ErrNoSession) {
-		t.Fatalf("prompt while stopped = %v", err)
-	}
-	dir := t.TempDir()
-	snap, err := m.Start(StartSessionRequest{Cwd: dir})
-	if err != nil || snap.Cwd != dir {
-		t.Fatalf("start in %s: %+v %v", dir, snap, err)
-	}
-	if _, err := m.Start(StartSessionRequest{}); !errors.Is(err, ErrSessionActive) {
-		t.Fatalf("second start err = %v", err)
-	}
-}
-
-func TestToolCallsFoldIntoHistory(t *testing.T) {
-	m, log := newTestManager(t)
-	startTest(t, m)
-	if err := m.SendPrompt(acptest.PromptTool); err != nil {
-		t.Fatal(err)
-	}
-	waitTurnEnd(t, m, log, 1)
-	var live []SessionEvent
-	for _, ev := range log.all() {
-		if ev.Kind == EvToolCall || ev.Kind == EvToolUpdate {
-			live = append(live, ev)
-		}
-	}
-	if len(live) != 4 || live[0].ToolKind != "edit" || live[0].Title != "Edit main.go" || (*live[0].Locations)[0].Path != "/w/main.go" {
-		t.Fatalf("live tool events = %+v", live)
-	}
-	diff := (*live[2].Content)[0]
-	if diff.Type != "diff" || *diff.OldText != "a\n" || diff.NewText != "b\n" || (*live[2].Content)[1].Text != "edited" {
-		t.Fatalf("diff content = %+v", *live[2].Content)
-	}
-	var tools []SessionEvent
-	var plan *SessionEvent
-	for _, ev := range m.Snapshot().Events {
-		switch ev.Kind {
-		case EvToolCall, EvToolUpdate:
-			tools = append(tools, ev)
-		case EvPlan:
-			plan = &ev
-		}
-	}
-	if len(tools) != 2 {
-		t.Fatalf("history should hold t1 and the orphan t9, got %+v", tools)
-	}
-	t1 := tools[0]
-	if t1.Kind != EvToolCall || t1.Seq != live[0].Seq || t1.Status != "completed" || t1.Title != "Edit main.go" ||
-		t1.ToolKind != "edit" || len(*t1.Content) != 2 || string(t1.RawOutput) != `{"ok":true}` {
-		t.Fatalf("folded t1 = %+v", t1)
-	}
-	if tools[1].Kind != EvToolUpdate || tools[1].ToolCallID != "t9" || tools[1].Title != "Orphan" {
-		t.Fatalf("orphan = %+v", tools[1])
-	}
-	if plan == nil || len(plan.Entries) != 2 || plan.Entries[0].Priority != "high" {
-		t.Fatalf("plan = %+v", plan)
-	}
-	// The live event handed out before folding is untouched.
-	if live[0].Status != "pending" || live[0].Content != nil {
-		t.Fatalf("folding mutated an emitted event: %+v", live[0])
-	}
-}
-
-// block is a minimal model of the frontend reducer: text appends to a trailing block of the same kind, tool updates
-// merge by id (creating the block when unknown), everything else appends. state is status, not stream.
-type block struct {
-	Kind, Text, ToolCallID, Title, Status string
-	Content                               int
-}
-
-func reduce(evs []SessionEvent) []block {
-	var out []block
-	for _, ev := range evs {
-		switch ev.Kind {
-		case EvState:
-			continue
-		case EvClear:
-			out = nil
-		case EvAgentChunk, EvThoughtChunk:
-			if n := len(out); n > 0 && out[n-1].Kind == string(ev.Kind) {
-				out[n-1].Text += ev.Text
-				continue
+	// Every thread runs a stream turn, a tool turn and three echo turns at the same time as the others.
+	const echoes = 3
+	var wg sync.WaitGroup
+	errs := make(chan error, len(ids))
+	for _, id := range ids {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			turns := []string{acptest.PromptStream, acptest.PromptTool}
+			for i := range echoes {
+				turns = append(turns, fmt.Sprintf("msg-%s-%d", id, i))
 			}
-			out = append(out, block{Kind: string(ev.Kind), Text: ev.Text})
-		case EvToolCall, EvToolUpdate:
-			i := -1
-			for j := range out {
-				if out[j].Kind == "tool" && out[j].ToolCallID == ev.ToolCallID {
-					i = j
+			for n, p := range turns {
+				if err := m.SendPrompt(id, p); err != nil {
+					errs <- fmt.Errorf("%s turn %d: %w", id, n, err)
+					return
+				}
+				deadline := time.Now().Add(15 * time.Second)
+				for {
+					count := 0
+					for _, ev := range rec.threadEvents(id) {
+						if ev.Kind == EvTurnComplete {
+							count++
+						}
+					}
+					s, _ := m.Snapshot(id)
+					if count == n+1 && s.State == StateIdle {
+						break
+					}
+					if time.Now().After(deadline) {
+						errs <- fmt.Errorf("%s turn %d never ended", id, n)
+						return
+					}
+					time.Sleep(2 * time.Millisecond)
 				}
 			}
-			if i < 0 {
-				out = append(out, block{Kind: "tool", ToolCallID: ev.ToolCallID})
-				i = len(out) - 1
-			}
-			if ev.Title != "" {
-				out[i].Title = ev.Title
-			}
-			if ev.Status != "" {
-				out[i].Status = ev.Status
-			}
-			if ev.Content != nil {
-				out[i].Content = len(*ev.Content)
-			}
-		default:
-			out = append(out, block{Kind: string(ev.Kind), Text: ev.Text + ev.Message + ev.StopReason + ev.RequestID + ev.Outcome})
-		}
+		}()
 	}
-	return out
-}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
 
-func TestSnapshotReplayMatchesLiveStream(t *testing.T) {
-	m, log := newTestManager(t)
-	startTest(t, m)
-	for i, p := range []string{acptest.PromptStream, acptest.PromptTool, acptest.PromptPermission} {
-		if err := m.SendPrompt(p); err != nil {
+	for _, id := range ids {
+		evs := rec.threadEvents(id)
+		// Per-thread seq: 1, 2, 3, ... in emit order, so threads never interleave in each other's sequence.
+		for i, ev := range evs {
+			if ev.Seq != int64(i+1) {
+				t.Fatalf("%s: event %d has seq %d", id, i, ev.Seq)
+			}
+		}
+		snap, err := m.Snapshot(id)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if p == acptest.PromptPermission {
-			snap := waitState(t, m, StateWaitingPermission)
-			// Hydrating mid-turn: replay the snapshot, then live events after lastSeq; a later update to the folded
-			// tool_call (which kept its old seq) must still land.
-			if err := m.RespondPermission(PermissionResponse{RequestID: snap.PendingPermissions[0].RequestID, OptionID: "allow-once", Outcome: "selected"}); err != nil {
-				t.Fatal(err)
-			}
-			waitTurnEnd(t, m, log, i+1)
-			var after []SessionEvent
-			for _, ev := range log.all() {
-				if ev.Seq > snap.LastSeq {
-					after = append(after, ev)
-				}
-			}
-			hydrated := reduce(append(append([]SessionEvent(nil), snap.Events...), after...))
-			if got, want := hydrated, reduce(log.all()); !equalBlocks(got, want) {
-				t.Fatalf("mid-turn hydration diverged:\n got %+v\nwant %+v", got, want)
-			}
-			continue
+		if snap.ThreadID != id || snap.LastSeq != evs[len(evs)-1].Seq || snap.State != StateIdle {
+			t.Fatalf("%s snapshot = %+v", id, snap)
 		}
-		waitTurnEnd(t, m, log, i+1)
-	}
-	if got, want := reduce(m.Snapshot().Events), reduce(log.all()); !equalBlocks(got, want) {
-		t.Fatalf("replay diverged:\n got %+v\nwant %+v", got, want)
-	}
-}
-
-func equalBlocks(a, b []block) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-func TestPermissionRoundTripAndValidation(t *testing.T) {
-	m, log := newTestManager(t)
-	startTest(t, m)
-	if err := m.SendPrompt(acptest.PromptPermission); err != nil {
-		t.Fatal(err)
-	}
-	snap := waitState(t, m, StateWaitingPermission)
-	if len(snap.PendingPermissions) != 1 {
-		t.Fatalf("pending = %+v", snap.PendingPermissions)
-	}
-	p := snap.PendingPermissions[0]
-	if p.RequestID != "p1" || p.ToolCallID != "t2" || p.ToolKind != "execute" || p.Title != "Run go test" ||
-		string(p.RawInput) != `{"command":"go test ./..."}` || len(p.Options) != 4 || p.Options[0].Kind != "allow_once" {
-		t.Fatalf("permission = %+v", p)
-	}
-	if err := m.SendPrompt("x"); !errors.Is(err, ErrSessionBusy) {
-		t.Fatalf("prompt while waiting = %v", err)
-	}
-	if err := m.RespondPermission(PermissionResponse{RequestID: "p1", OptionID: "bogus", Outcome: "selected"}); !errors.Is(err, ErrUnknownOption) {
-		t.Fatalf("bogus option err = %v", err)
-	}
-	if err := m.RespondPermission(PermissionResponse{RequestID: "p1", Outcome: "cancelled"}); !errors.Is(err, ErrCancelReserved) {
-		t.Fatalf("cancelled outcome err = %v", err)
-	}
-	if err := m.RespondPermission(PermissionResponse{RequestID: "p1", OptionID: "reject-once", Outcome: "selected"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.RespondPermission(PermissionResponse{RequestID: "p1", OptionID: "reject-once", Outcome: "selected"}); !errors.Is(err, ErrUnknownPermission) {
-		t.Fatalf("double respond err = %v", err)
-	}
-	waitTurnEnd(t, m, log, 1)
-	kinds := strings.Join(log.kinds(0), " ")
-	if !strings.Contains(kinds, "permission_request state:waiting-permission permission_resolved state:running") {
-		t.Fatalf("events = %s", kinds)
-	}
-	snap = m.Snapshot()
-	if len(snap.PendingPermissions) != 0 {
-		t.Fatalf("pending after respond = %+v", snap.PendingPermissions)
-	}
-	if !historyHasText(snap, "rejected:reject-once") {
-		t.Fatalf("agent never saw the rejection: %+v", snap.Events)
-	}
-}
-
-func TestConcurrentPermissionsQueueFIFO(t *testing.T) {
-	m, log := newTestManager(t)
-	startTest(t, m)
-	if err := m.SendPrompt(acptest.PromptPermissionPair); err != nil {
-		t.Fatal(err)
-	}
-	var snap SessionSnapshot
-	waitUntil(t, "two pending", func() bool { snap = m.Snapshot(); return len(snap.PendingPermissions) == 2 })
-	if snap.PendingPermissions[0].ToolCallID != "pa" || snap.PendingPermissions[1].ToolCallID != "pb" {
-		t.Fatalf("queue order = %+v", snap.PendingPermissions)
-	}
-	// Answering the second leaves the session waiting on the first.
-	if err := m.RespondPermission(PermissionResponse{RequestID: snap.PendingPermissions[1].RequestID, OptionID: "reject-once"}); err != nil {
-		t.Fatal(err)
-	}
-	if s := m.Snapshot(); s.State != StateWaitingPermission || len(s.PendingPermissions) != 1 {
-		t.Fatalf("after first answer = %+v", s)
-	}
-	if err := m.RespondPermission(PermissionResponse{RequestID: snap.PendingPermissions[0].RequestID, OptionID: "allow-always", Outcome: "selected"}); err != nil {
-		t.Fatal(err)
-	}
-	waitTurnEnd(t, m, log, 1)
-	if !historyHasText(m.Snapshot(), "pa=allow-always,pb=reject-once") {
-		t.Fatalf("history = %+v", m.Snapshot().Events)
-	}
-}
-
-func TestCancelTurn(t *testing.T) {
-	m, log := newTestManager(t)
-	startTest(t, m)
-	if err := m.CancelTurn(); err != nil {
-		t.Fatalf("cancel while idle = %v", err)
-	}
-	if err := m.SendPrompt(acptest.PromptHang); err != nil {
-		t.Fatal(err)
-	}
-	waitUntil(t, "working", func() bool { return historyHasText(m.Snapshot(), "working") })
-	if err := m.SendPrompt("x"); !errors.Is(err, ErrSessionBusy) {
-		t.Fatalf("prompt while running = %v", err)
-	}
-	if err := m.CancelTurn(); err != nil {
-		t.Fatal(err)
-	}
-	if end := waitTurnEnd(t, m, log, 1); end.StopReason != "cancelled" {
-		t.Fatalf("stopReason = %q", end.StopReason)
-	}
-	for _, ev := range log.all() {
-		if ev.Kind == EvError {
-			t.Fatalf("a cancelled turn is not an error: %+v", ev)
-		}
-	}
-	if err := m.SendPrompt("after"); err != nil {
-		t.Fatal(err)
-	}
-	waitTurnEnd(t, m, log, 2)
-}
-
-func TestCancelWithPendingPermissionAnswersCancelled(t *testing.T) {
-	m, log := newTestManager(t)
-	startTest(t, m)
-	if err := m.SendPrompt(acptest.PromptPermission); err != nil {
-		t.Fatal(err)
-	}
-	snap := waitState(t, m, StateWaitingPermission)
-	if err := m.CancelTurn(); err != nil {
-		t.Fatal(err)
-	}
-	if end := waitTurnEnd(t, m, log, 1); end.StopReason != "cancelled" {
-		t.Fatalf("stopReason = %q", end.StopReason)
-	}
-	var resolved *SessionEvent
-	for _, ev := range log.all() {
-		if ev.Kind == EvPermissionResolved {
-			resolved = &ev
-		}
-	}
-	if resolved == nil || resolved.Outcome != "cancelled" || resolved.RequestID != snap.PendingPermissions[0].RequestID {
-		t.Fatalf("resolved = %+v", resolved)
-	}
-	if err := m.RespondPermission(PermissionResponse{RequestID: resolved.RequestID, OptionID: "allow-once"}); !errors.Is(err, ErrUnknownPermission) {
-		t.Fatalf("respond after cancel = %v", err)
-	}
-}
-
-func TestCancelRacingTurnEnd(t *testing.T) {
-	m, log := newTestManager(t)
-	startTest(t, m)
-	for i := 1; i <= 20; i++ {
-		if err := m.SendPrompt(acptest.PromptStream); err != nil {
-			t.Fatalf("turn %d: %v", i, err)
-		}
-		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() { defer wg.Done(); _ = m.CancelTurn() }()
-		go func() { defer wg.Done(); _ = m.Snapshot() }()
-		wg.Wait()
-		end := waitTurnEnd(t, m, log, i)
-		if end.StopReason != "end_turn" && end.StopReason != "cancelled" {
-			t.Fatalf("turn %d stopReason = %q", i, end.StopReason)
-		}
-	}
-}
-
-func TestStopWithPendingPermission(t *testing.T) {
-	m, log := newTestManager(t)
-	startTest(t, m)
-	if err := m.SendPrompt(acptest.PromptPermission); err != nil {
-		t.Fatal(err)
-	}
-	waitState(t, m, StateWaitingPermission)
-	done := make(chan struct{})
-	go func() { m.Stop(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(15 * time.Second):
-		t.Fatal("Stop hung with a pending permission")
-	}
-	snap := m.Snapshot()
-	if snap.State != StateStopped || len(snap.PendingPermissions) != 0 || snap.SessionID != "" || snap.Model != "" {
-		t.Fatalf("after stop = %+v", snap)
-	}
-	if snap.Harness != "fake" || snap.Cwd == "" {
-		t.Fatalf("stop should keep harness and cwd: %+v", snap)
-	}
-	if !strings.Contains(strings.Join(log.kinds(0), " "), "permission_resolved system state:stopped") {
-		t.Fatalf("events = %v", log.kinds(0))
-	}
-	if !historyHasText(snap, "Run go test") {
-		t.Fatal("stop should keep the history")
-	}
-	m.Stop() // idempotent
-	// Nothing from the dead turn lands after the stop.
-	time.Sleep(50 * time.Millisecond)
-	if k := log.kinds(0); k[len(k)-1] != "state:stopped" {
-		t.Fatalf("events after stop: %v", k)
-	}
-	// A fresh start empties the history.
-	snap = startTest(t, m)
-	for _, ev := range snap.Events {
-		if ev.Kind != EvSystem {
-			t.Fatalf("history survived restart: %+v", snap.Events)
-		}
-	}
-}
-
-func TestCrashMidTurn(t *testing.T) {
-	m, log := newTestManager(t)
-	startTest(t, m)
-	if err := m.SendPrompt(acptest.PromptCrash); err != nil {
-		t.Fatal(err)
-	}
-	snap := waitState(t, m, StateError)
-	if !strings.Contains(snap.Error, "boom: fatal error") || snap.SessionID != "" {
-		t.Fatalf("error snapshot = %+v", snap)
-	}
-	waitUntil(t, "one error event", func() bool {
-		n := 0
-		for _, ev := range log.all() {
-			if ev.Kind == EvError {
-				n++
+		text := snapshotText(snap)
+		for i := range echoes {
+			if !strings.Contains(text, fmt.Sprintf("echo: msg-%s-%d", id, i)) {
+				t.Fatalf("%s lacks its echo %d: %s", id, i, text)
 			}
 		}
-		return n == 1
-	})
-	time.Sleep(100 * time.Millisecond)
-	errorsSeen := 0
-	for _, ev := range log.all() {
-		if ev.Kind == EvError {
-			errorsSeen++
+		if !strings.Contains(text, "Hello world") || !strings.Contains(text, "Edit main.go") {
+			t.Fatalf("%s lacks its stream/tool turns: %s", id, text)
 		}
-	}
-	if errorsSeen != 1 {
-		t.Fatalf("crash reported %d times: %v", errorsSeen, log.kinds(0))
-	}
-	if err := m.SendPrompt("x"); !errors.Is(err, ErrNoSession) {
-		t.Fatalf("prompt after crash = %v", err)
-	}
-	if err := m.CancelTurn(); err != nil {
-		t.Fatalf("cancel after crash = %v", err)
-	}
-	snap = startTest(t, m)
-	if snap.Error != "" || snap.State != StateIdle {
-		t.Fatalf("restart after crash = %+v", snap)
+		for _, other := range ids {
+			if other != id && strings.Contains(text, "msg-"+other+"-") {
+				t.Fatalf("%s history holds %s's messages: %s", id, other, text)
+			}
+		}
+		if got, want := reduce(snap.Events), reduce(evs); !equalBlocks(got, want) {
+			t.Fatalf("%s replay diverged from its live stream", id)
+		}
 	}
 }
 
-func TestCrashWithPendingPermission(t *testing.T) {
-	signal := filepath.Join(t.TempDir(), "go")
-	m, log := newTestManager(t, acptest.EnvSignal+"="+signal)
-	startTest(t, m)
-	if err := m.SendPrompt(acptest.PromptPermissionCrash); err != nil {
+func TestPerThreadPermissionCancelStopCrashIsolation(t *testing.T) {
+	m, _, rec := newTestSessions(t)
+	var ids []string
+	for range 4 {
+		ids = append(ids, createThread(t, m, CreateThreadRequest{}).ThreadID)
+	}
+	for _, id := range ids {
+		waitThreadState(t, m, id, StateIdle)
+	}
+	perm, hang, stream, crash := ids[0], ids[1], ids[2], ids[3]
+	for id, p := range map[string]string{perm: acptest.PromptPermission, hang: acptest.PromptHang, crash: acptest.PromptCrash} {
+		if err := m.SendPrompt(id, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	snap := waitThreadState(t, m, perm, StateWaitingPermission)
+	waitUntil(t, "hang working", func() bool { s, _ := m.Snapshot(hang); return historyHasText(s, "working") })
+	waitThreadState(t, m, crash, StateError)
+
+	// Request ids are per thread: perm's "p1" is unknown to the others.
+	reqID := snap.PendingPermissions[0].RequestID
+	if err := m.RespondPermission(hang, PermissionResponse{RequestID: reqID, OptionID: "allow-once"}); !errors.Is(err, ErrUnknownPermission) {
+		t.Fatalf("cross-thread respond err = %v", err)
+	}
+	// Cancelling hang ends only hang's turn.
+	if err := m.CancelTurn(hang); err != nil {
 		t.Fatal(err)
 	}
-	waitState(t, m, StateWaitingPermission)
-	if err := os.WriteFile(signal, nil, 0o644); err != nil {
+	if end := waitThreadTurns(t, m, rec, hang, 1); end.StopReason != "cancelled" {
+		t.Fatalf("hang stopReason = %q", end.StopReason)
+	}
+	if s, _ := m.Snapshot(perm); s.State != StateWaitingPermission || len(s.PendingPermissions) != 1 {
+		t.Fatalf("perm disturbed by hang's cancel: %+v", s)
+	}
+	// stream keeps working while perm waits and crash is dead.
+	if err := m.SendPrompt(stream, acptest.PromptStream); err != nil {
 		t.Fatal(err)
 	}
-	snap := waitState(t, m, StateError)
-	if len(snap.PendingPermissions) != 0 || !strings.Contains(snap.Error, "crashed while waiting") {
-		t.Fatalf("after crash = %+v", snap)
+	waitThreadTurns(t, m, rec, stream, 1)
+	// Answering perm finishes its turn alone.
+	if err := m.RespondPermission(perm, PermissionResponse{RequestID: reqID, OptionID: "allow-once", Outcome: "selected"}); err != nil {
+		t.Fatal(err)
 	}
-	var resolved bool
-	for _, ev := range log.all() {
-		if ev.Kind == EvPermissionResolved && ev.Outcome == "cancelled" {
-			resolved = true
+	waitThreadTurns(t, m, rec, perm, 1)
+	// Stopping perm leaves the others' states alone.
+	if err := m.SendPrompt(perm, acptest.PromptPermission); err != nil {
+		t.Fatal(err)
+	}
+	waitThreadState(t, m, perm, StateWaitingPermission)
+	if err := m.StopThread(perm); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]RunState{perm: StateStopped, hang: StateIdle, stream: StateIdle, crash: StateError}
+	for id, st := range want {
+		if s, _ := m.Snapshot(id); s.State != st {
+			t.Fatalf("%s state = %s, want %s", id, s.State, st)
 		}
 	}
-	if !resolved {
-		t.Fatalf("pending permission not resolved: %v", log.kinds(0))
+	// No thread's events carry another thread's permission or crash.
+	for _, id := range []string{hang, stream} {
+		for _, ev := range rec.threadEvents(id) {
+			if ev.Kind == EvPermissionRequest || ev.Kind == EvError {
+				t.Fatalf("%s saw %s", id, ev.Kind)
+			}
+		}
 	}
-	if err := m.RespondPermission(PermissionResponse{RequestID: "p1", OptionID: "allow-once"}); !errors.Is(err, ErrUnknownPermission) {
-		t.Fatalf("respond after crash = %v", err)
+	// The roster reflects every thread's own state.
+	roster := m.Roster()
+	for _, ti := range roster.Threads {
+		if ti.State != want[ti.ThreadID] {
+			t.Fatalf("roster %s = %s, want %s", ti.ThreadID, ti.State, want[ti.ThreadID])
+		}
+	}
+	if crashInfo := roster.Threads[3]; !strings.Contains(crashInfo.Error, "boom") {
+		t.Fatalf("crash roster entry = %+v", crashInfo)
 	}
 }
 
-func TestStopDuringStarting(t *testing.T) {
-	m, log := newTestManager(t, acptest.EnvHangInit+"=1")
-	errc := make(chan error, 1)
-	go func() { _, err := m.Start(StartSessionRequest{}); errc <- err }()
-	waitState(t, m, StateStarting)
-	if _, err := m.Start(StartSessionRequest{}); !errors.Is(err, ErrSessionActive) {
-		t.Fatalf("start during starting = %v", err)
+func TestCreateThreadValidationAndDefaults(t *testing.T) {
+	m, reg, rec := newTestSessions(t)
+	root := reg.List()[0].Roots[0]
+	if _, err := m.CreateThread(CreateThreadRequest{WorkspaceID: "w1", Harness: "nope"}); !errors.Is(err, acp.ErrUnknownAgent) {
+		t.Fatalf("unknown harness err = %v", err)
 	}
-	if err := m.SendPrompt("x"); !errors.Is(err, ErrNoSession) {
-		t.Fatalf("prompt during starting = %v", err)
+	if _, err := m.CreateThread(CreateThreadRequest{WorkspaceID: "w9"}); !errors.Is(err, ErrUnknownWorkspace) {
+		t.Fatalf("unknown workspace err = %v", err)
 	}
-	m.Stop()
-	select {
-	case err := <-errc:
-		if !errors.Is(err, ErrStartAborted) {
-			t.Fatalf("aborted start err = %v", err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("Start never returned after Stop")
+	if _, err := m.CreateThread(CreateThreadRequest{WorkspaceID: "w1", Cwd: t.TempDir()}); !errors.Is(err, ErrCwdOutsideWorkspace) {
+		t.Fatalf("outside cwd err = %v", err)
 	}
-	if s := m.Snapshot(); s.State != StateStopped {
-		t.Fatalf("state = %s", s.State)
+	if _, err := m.CreateThread(CreateThreadRequest{WorkspaceID: "w1", Cwd: filepath.Join(root, "..", filepath.Base(root)+"x")}); err == nil {
+		t.Fatal("sibling cwd accepted")
 	}
-	for _, ev := range log.all() {
-		if ev.Kind == EvError {
-			t.Fatalf("an aborted start is not an error: %v", log.kinds(0))
-		}
+	if _, err := m.CreateThread(CreateThreadRequest{WorkspaceID: "w1", Cwd: "relative"}); err == nil {
+		t.Fatal("relative cwd accepted")
 	}
-}
-
-func TestStartFailureAuthRequired(t *testing.T) {
-	m, _ := newTestManager(t, acptest.EnvAuthFail+"=1")
-	_, err := m.Start(StartSessionRequest{})
-	if err == nil || !strings.Contains(err.Error(), "authentication") {
-		t.Fatalf("err = %v", err)
+	if n := len(m.Roster().Threads); n != 0 {
+		t.Fatalf("rejected creates left %d threads", n)
 	}
-	snap := m.Snapshot()
-	if snap.State != StateError || !strings.Contains(snap.Error, "authentication") {
+	sub := filepath.Join(root, "pkg", "sub")
+	mkdir(t, sub)
+	a := createThread(t, m, CreateThreadRequest{Cwd: sub})
+	b := createThread(t, m, CreateThreadRequest{Title: "  my thread  ", Harness: "fake2"})
+	if a.ThreadID != "t1" || a.Title != "Fake 1" || a.Cwd != sub || a.CreatedAt == "" || a.Branch != "feat/test" {
+		t.Fatalf("a = %+v", a)
+	}
+	if b.ThreadID != "t2" || b.Title != "my thread" || b.Cwd != root || b.Harness != "fake2" {
+		t.Fatalf("b = %+v", b)
+	}
+	snap := waitThreadState(t, m, a.ThreadID, StateIdle)
+	if snap.ThreadID != "t1" || snap.WorkspaceID != "w1" || snap.Title != "Fake 1" || snap.Cwd != sub {
 		t.Fatalf("snapshot = %+v", snap)
 	}
-	m.Stop()
-	if s := m.Snapshot(); s.State != StateStopped || s.Error != "" {
-		t.Fatalf("stop from error = %+v", s)
+	for _, ev := range rec.threadEvents("t1") {
+		if ev.ThreadID != "t1" {
+			t.Fatalf("event without its thread id: %+v", ev)
+		}
+	}
+	// Ids are never reused.
+	if err := m.CloseThread("t2"); err != nil {
+		t.Fatal(err)
+	}
+	if c := createThread(t, m, CreateThreadRequest{}); c.ThreadID != "t3" {
+		t.Fatalf("reused id: %+v", c)
 	}
 }
 
-func TestClearEvents(t *testing.T) {
-	m, log := newTestManager(t)
-	startTest(t, m)
-	if err := m.SendPrompt("hello"); err != nil {
+func TestUnknownThreadIsRejectedEverywhere(t *testing.T) {
+	m, _, _ := newTestSessions(t)
+	checks := map[string]error{
+		"restart":  func() error { _, err := m.RestartThread("t9"); return err }(),
+		"stop":     m.StopThread("t9"),
+		"close":    m.CloseThread("t9"),
+		"rename":   m.RenameThread("t9", "x"),
+		"prompt":   m.SendPrompt("t9", "x"),
+		"cancel":   m.CancelTurn("t9"),
+		"respond":  m.RespondPermission("t9", PermissionResponse{RequestID: "p1", OptionID: "allow-once"}),
+		"clear":    m.ClearEvents("t9"),
+		"snapshot": func() error { _, err := m.Snapshot("t9"); return err }(),
+	}
+	for name, err := range checks {
+		if !errors.Is(err, ErrUnknownThread) {
+			t.Errorf("%s err = %v", name, err)
+		}
+	}
+}
+
+func TestRosterVersionsRenameAndClose(t *testing.T) {
+	m, _, rec := newTestSessions(t)
+	if r := m.Roster(); r.Version != 0 || r.Threads == nil || len(r.Threads) != 0 {
+		t.Fatalf("empty roster = %+v", r)
+	}
+	a := createThread(t, m, CreateThreadRequest{})
+	b := createThread(t, m, CreateThreadRequest{Harness: "fake2"})
+	waitThreadState(t, m, a.ThreadID, StateIdle)
+	waitThreadState(t, m, b.ThreadID, StateIdle)
+	if err := m.RenameThread(a.ThreadID, "   "); !errors.Is(err, ErrEmptyTitle) {
+		t.Fatalf("empty rename err = %v", err)
+	}
+	if err := m.RenameThread(a.ThreadID, "renamed"); err != nil {
 		t.Fatal(err)
 	}
-	waitTurnEnd(t, m, log, 1)
-	m.ClearEvents()
-	snap := m.Snapshot()
-	if len(snap.Events) != 0 || snap.State != StateIdle {
-		t.Fatalf("after clear = %+v", snap)
+	if err := m.CloseThread(b.ThreadID); err != nil {
+		t.Fatal(err)
 	}
-	evs := log.all()
-	if last := evs[len(evs)-1]; last.Kind != EvClear || last.Seq != snap.LastSeq {
-		t.Fatalf("clear event = %+v", last)
+	if _, err := m.Snapshot(b.ThreadID); !errors.Is(err, ErrUnknownThread) {
+		t.Fatalf("snapshot of closed thread err = %v", err)
+	}
+	rosters := rec.allRosters()
+	for i := 1; i < len(rosters); i++ {
+		if rosters[i].Version != rosters[i-1].Version+1 {
+			t.Fatalf("roster versions out of order: %d after %d", rosters[i].Version, rosters[i-1].Version)
+		}
+	}
+	last := rosters[len(rosters)-1]
+	if cur := m.Roster(); cur.Version != last.Version {
+		t.Fatalf("ListThreads version %d, last emitted %d", cur.Version, last.Version)
+	}
+	if len(last.Threads) != 1 || last.Threads[0].ThreadID != a.ThreadID || last.Threads[0].Title != "renamed" ||
+		last.Threads[0].State != StateIdle {
+		t.Fatalf("final roster = %+v", last)
+	}
+	// Some roster showed each thread starting and then idle.
+	seen := map[string]bool{}
+	for _, r := range rosters {
+		for _, ti := range r.Threads {
+			seen[ti.ThreadID+":"+string(ti.State)] = true
+		}
+	}
+	for _, k := range []string{"t1:starting", "t1:idle", "t2:starting", "t2:idle"} {
+		if !seen[k] {
+			t.Fatalf("no roster with %s: %v", k, seen)
+		}
+	}
+}
+
+func TestRestartThread(t *testing.T) {
+	m, _, rec := newTestSessions(t)
+	a := createThread(t, m, CreateThreadRequest{})
+	waitThreadState(t, m, a.ThreadID, StateIdle)
+	if _, err := m.RestartThread(a.ThreadID); !errors.Is(err, ErrSessionActive) {
+		t.Fatalf("restart while idle err = %v", err)
+	}
+	if err := m.SendPrompt(a.ThreadID, "before"); err != nil {
+		t.Fatal(err)
+	}
+	waitThreadTurns(t, m, rec, a.ThreadID, 1)
+	if err := m.StopThread(a.ThreadID); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := m.Snapshot(a.ThreadID); s.State != StateStopped || !historyHasText(s, "echo: before") {
+		t.Fatalf("stopped snapshot = %+v", s)
+	}
+	info, err := m.RestartThread(a.ThreadID)
+	if err != nil || info.ThreadID != a.ThreadID || info.State != StateStarting || info.Cwd != a.Cwd {
+		t.Fatalf("restart = %+v, %v", info, err)
+	}
+	snap := waitThreadState(t, m, a.ThreadID, StateIdle)
+	if historyHasText(snap, "echo: before") {
+		t.Fatal("restart kept the old history")
+	}
+
+	// A failed start ends in error with the thread still in the roster; restart is allowed from error.
+	f := createThread(t, m, CreateThreadRequest{Harness: "authfail"})
+	snap = waitThreadState(t, m, f.ThreadID, StateError)
+	if !strings.Contains(snap.Error, "authentication") {
+		t.Fatalf("authfail snapshot = %+v", snap)
+	}
+	if _, err := m.RestartThread(f.ThreadID); err != nil {
+		t.Fatal(err)
+	}
+	waitThreadState(t, m, f.ThreadID, StateError)
+}
+
+func TestCloseDuringStartingLeavesNoChild(t *testing.T) {
+	m, _, _ := newTestSessions(t)
+	before := liveChildren(t)
+	info := createThread(t, m, CreateThreadRequest{Harness: "hang"})
+	waitUntil(t, "agent spawned", func() bool {
+		m.regMu.RLock()
+		th := m.threads[info.ThreadID]
+		m.regMu.RUnlock()
+		th.mu.Lock()
+		defer th.mu.Unlock()
+		return th.client != nil
+	})
+	if err := m.CloseThread(info.ThreadID); err != nil {
+		t.Fatal(err)
+	}
+	waitStarts(t, m)
+	if r := m.Roster(); len(r.Threads) != 0 {
+		t.Fatalf("roster after close = %+v", r)
+	}
+	if after := liveChildren(t); after > before {
+		t.Fatalf("children: %d before, %d after close", before, after)
+	}
+}
+
+func TestCreateThreadRacingShutdown(t *testing.T) {
+	before := liveChildren(t)
+	total := 0
+	for round := range 5 {
+		m, _, _ := newTestSessions(t)
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		var created []ThreadInfo
+		for i := range 6 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				h := "fake"
+				if i%2 == 1 {
+					h = "hang"
+				}
+				info, err := m.CreateThread(CreateThreadRequest{WorkspaceID: "w1", Harness: h})
+				if err != nil {
+					if !errors.Is(err, ErrShuttingDown) && !errors.Is(err, ErrThreadClosed) {
+						t.Errorf("round %d create err = %v", round, err)
+					}
+					return
+				}
+				mu.Lock()
+				created = append(created, info)
+				mu.Unlock()
+			}()
+		}
+		time.Sleep(time.Duration(round) * 5 * time.Millisecond)
+		m.Shutdown()
+		wg.Wait()
+		m.Shutdown() // idempotent
+		if _, err := m.CreateThread(CreateThreadRequest{WorkspaceID: "w1"}); !errors.Is(err, ErrShuttingDown) {
+			t.Fatalf("create after shutdown err = %v", err)
+		}
+		total += len(created)
+		m.regMu.RLock()
+		threads := slices.Clone(m.order)
+		m.regMu.RUnlock()
+		for _, th := range threads {
+			th.mu.Lock()
+			st, client := th.state, th.client
+			th.mu.Unlock()
+			if st != StateStopped || client != nil {
+				t.Fatalf("round %d: %s left %s with client %v", round, th.id, st, client != nil)
+			}
+		}
+	}
+	if after := liveChildren(t); after > before {
+		t.Fatalf("children: %d before, %d after shutdowns", before, after)
+	}
+	if total == 0 {
+		t.Fatal("no create ever beat Shutdown; the race was not exercised")
+	}
+}
+
+func TestCreateThreadRacingRemoveWorkspace(t *testing.T) {
+	m, reg, _ := newTestSessions(t)
+	for i := range 20 {
+		ws, err := reg.Add(AddWorkspaceRequest{Roots: []string{t.TempDir()}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var info ThreadInfo
+		var createErr, removeErr error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			info, createErr = m.CreateThread(CreateThreadRequest{WorkspaceID: ws.ID, Harness: "hang"})
+		}()
+		go func() { defer wg.Done(); removeErr = m.RemoveWorkspace(ws.ID) }()
+		wg.Wait()
+		switch {
+		case createErr == nil && errors.Is(removeErr, ErrWorkspaceInUse):
+			// The thread won: the workspace stays until its threads are closed.
+			if !reg.has(ws.ID) {
+				t.Fatalf("round %d: workspace removed under a live thread", i)
+			}
+			if err := m.CloseThread(info.ThreadID); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.RemoveWorkspace(ws.ID); err != nil {
+				t.Fatalf("round %d: remove after close = %v", i, err)
+			}
+		case removeErr == nil && errors.Is(createErr, ErrUnknownWorkspace):
+		default:
+			t.Fatalf("round %d: create err %v, remove err %v", i, createErr, removeErr)
+		}
+		if reg.has(ws.ID) {
+			t.Fatalf("round %d: workspace survived", i)
+		}
+	}
+	if r := m.Roster(); len(r.Threads) != 0 {
+		t.Fatalf("roster = %+v", r)
+	}
+}
+
+func TestThreadCap(t *testing.T) {
+	m, _, _ := newTestSessions(t)
+	for range maxThreads {
+		createThread(t, m, CreateThreadRequest{Harness: "hang"})
+	}
+	if _, err := m.CreateThread(CreateThreadRequest{WorkspaceID: "w1", Harness: "hang"}); !errors.Is(err, ErrTooManyThreads) {
+		t.Fatalf("over-cap err = %v", err)
+	}
+	// Stopped threads still count; closing one frees a slot.
+	if err := m.StopThread("t1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.CreateThread(CreateThreadRequest{WorkspaceID: "w1", Harness: "hang"}); !errors.Is(err, ErrTooManyThreads) {
+		t.Fatalf("over-cap with a stopped thread err = %v", err)
+	}
+	if err := m.CloseThread("t1"); err != nil {
+		t.Fatal(err)
+	}
+	if info := createThread(t, m, CreateThreadRequest{Harness: "hang"}); info.ThreadID != "t"+strconv.Itoa(maxThreads+1) {
+		t.Fatalf("after close = %+v", info)
 	}
 }
 
 func TestAgentsReportsAvailability(t *testing.T) {
-	m, _ := newTestManager(t)
-	m.lookup = func(id string) (acp.AgentConfig, error) { return acp.AgentConfig{}, errors.New("not installed") }
+	m, _, _ := newTestSessions(t)
+	m.agents = func() []acp.AgentConfig {
+		return []acp.AgentConfig{{ID: "fake", Name: "Fake", Badge: "FAK"}, {ID: "nope", Name: "Nope", Badge: "NOP"}}
+	}
 	agents := m.Agents()
-	if len(agents) != 1 || agents[0].ID != "agy" || agents[0].Available {
-		t.Fatalf("agents = %+v", agents)
+	if len(agents) != 2 || !agents[0].Available || agents[0].Badge != "FAK" || agents[0].Detail != acptest.Command() {
+		t.Fatalf("available agent = %+v", agents)
+	}
+	if agents[1].Available || !strings.Contains(agents[1].Detail, "unknown agent") {
+		t.Fatalf("missing agent = %+v", agents[1])
+	}
+	// The real registry lists every harness preset.
+	var ids []string
+	for _, a := range NewSessionManager(&recorder{}, NewWorkspaceRegistry(&recorder{})).Agents() {
+		ids = append(ids, a.ID+"/"+a.Badge)
+	}
+	if got := strings.Join(ids, ","); got != "agy/AGY,claude/CLD,codex/CDX,gemini/GEM" {
+		t.Fatalf("registry agents = %s", got)
 	}
 }
 
-func TestSessionEventJSONKeys(t *testing.T) {
-	content := []ToolContent{{Type: "diff", Path: "a.go", NewText: "x"}}
-	b, err := json.Marshal(SessionEvent{Seq: 3, Timestamp: "t", Kind: EvToolCall, ToolCallID: "t1", ToolKind: "edit",
-		Status: "pending", Content: &content})
+func TestThreadDTOJSONKeys(t *testing.T) {
+	b, _ := json.Marshal(ThreadRoster{Version: 2, Threads: []ThreadInfo{{ThreadID: "t1", WorkspaceID: "w1", State: StateIdle}}})
+	for _, key := range []string{`"version":2`, `"threads":[`, `"threadId":"t1"`, `"workspaceId":"w1"`, `"state":"idle"`,
+		`"title":""`, `"harness":""`, `"cwd":""`, `"branch":""`, `"sessionId":""`, `"model":""`, `"error":""`, `"createdAt":""`} {
+		if !strings.Contains(string(b), key) {
+			t.Fatalf("roster json %s lacks %s", b, key)
+		}
+	}
+	b, _ = json.Marshal(SessionEvent{ThreadID: "t3", Seq: 1, Kind: EvSystem})
+	if !strings.Contains(string(b), `"threadId":"t3"`) {
+		t.Fatalf("event json %s", b)
+	}
+	b, _ = json.Marshal(AgentInfo{ID: "agy", Badge: "AGY"})
+	for _, key := range []string{`"badge":"AGY"`, `"available":false`, `"detail":""`} {
+		if !strings.Contains(string(b), key) {
+			t.Fatalf("agent json %s lacks %s", b, key)
+		}
+	}
+}
+
+func TestSessionServiceDelegates(t *testing.T) {
+	m, reg, _ := newTestSessions(t)
+	s := NewSessionService(m)
+	ws := NewWorkspaceService(reg, m)
+	info, err := s.CreateThread(CreateThreadRequest{WorkspaceID: "w1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var m map[string]any
-	_ = json.Unmarshal(b, &m)
-	if m["kind"] != "tool_call" || m["toolKind"] != "edit" || m["toolCallId"] != "t1" || m["status"] != "pending" {
-		t.Fatalf("json = %s", b)
+	waitThreadState(t, m, info.ThreadID, StateIdle)
+	if r := s.ListThreads(); len(r.Threads) != 1 {
+		t.Fatalf("ListThreads = %+v", r)
 	}
-	if _, ok := m["state"]; ok {
-		t.Fatalf("empty fields must be omitted: %s", b)
+	if err := ws.RemoveWorkspace("w1"); !errors.Is(err, ErrWorkspaceInUse) {
+		t.Fatalf("remove in use err = %v", err)
 	}
-	if c := m["content"].([]any)[0].(map[string]any); c["type"] != "diff" || c["newText"] != "x" {
-		t.Fatalf("content json = %s", b)
+	if snap, err := s.GetThreadSnapshot(info.ThreadID); err != nil || snap.State != StateIdle {
+		t.Fatalf("snapshot = %+v, %v", snap, err)
 	}
-	b, _ = json.Marshal(NewSessionManager(&eventLog{}, t.TempDir()).Snapshot())
-	for _, key := range []string{`"pendingPermissions":[]`, `"events":[]`, `"lastSeq":0`, `"state":"stopped"`, `"truncated":false`} {
-		if !strings.Contains(string(b), key) {
-			t.Fatalf("snapshot json %s lacks %s", b, key)
-		}
+	if err := s.CloseThread(info.ThreadID); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.RemoveWorkspace("w1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := ws.ListWorkspaces(); len(got) != 0 {
+		t.Fatalf("workspaces = %+v", got)
+	}
+	if err := s.ServiceShutdown(); err != nil {
+		t.Fatal(err)
 	}
 }
 
-func historyHasText(s SessionSnapshot, text string) bool {
-	for _, ev := range s.Events {
-		if strings.Contains(ev.Text, text) || strings.Contains(ev.Title, text) {
-			return true
+// waitStarts waits for every start goroutine to finish.
+func waitStarts(t *testing.T, m *SessionManager) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { m.starts.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(15 * time.Second):
+		t.Fatal("start goroutines never finished")
+	}
+}
+
+// liveChildren counts this process's child processes, unreaped ones included (Linux only; elsewhere it returns 0).
+func liveChildren(t *testing.T) int {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		return 0
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0
+	}
+	self := strconv.Itoa(os.Getpid())
+	n := 0
+	for _, e := range entries {
+		if _, err := strconv.Atoi(e.Name()); err != nil {
+			continue
+		}
+		stat, err := os.ReadFile(filepath.Join("/proc", e.Name(), "stat"))
+		if err != nil {
+			continue
+		}
+		// pid (comm) state ppid ...; comm may hold spaces, so split after the last ')'.
+		s := string(stat)
+		fields := strings.Fields(s[strings.LastIndexByte(s, ')')+1:])
+		if len(fields) >= 2 && fields[1] == self { // zombies count too: an unreaped child is a leak
+			n++
 		}
 	}
-	return false
+	return n
 }

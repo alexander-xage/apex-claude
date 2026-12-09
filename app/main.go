@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"log"
 	"os"
+	"path/filepath"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -25,6 +26,8 @@ const title = "ApexCode"
 func init() {
 	application.RegisterEvent[[]shell.WindowInfo](shell.EventWindowsChanged)
 	application.RegisterEvent[shell.SessionEvent](shell.EventSession)
+	application.RegisterEvent[shell.ThreadRoster](shell.EventThreadsChanged)
+	application.RegisterEvent[[]shell.WorkspaceEntry](shell.EventWorkspacesChanged)
 }
 
 func main() {
@@ -40,7 +43,11 @@ func main() {
 	host := &wailsHost{}
 	windows := shell.NewWindowManager(host, title)
 	host.windows = windows
-	sessions := shell.NewSessionManager(host, dir)
+	workspaces := shell.NewWorkspaceRegistry(host)
+	if err := workspaces.Seed(append([]string{dir}, filepath.SplitList(os.Getenv("APEXCODE_WORKSPACES"))...)...); err != nil {
+		log.Printf("apexcode: seeding workspaces: %v", err)
+	}
+	sessions := shell.NewSessionManager(host, workspaces)
 
 	app := application.New(application.Options{
 		Name:        title,
@@ -48,6 +55,7 @@ func main() {
 		Services: []application.Service{
 			application.NewService(shell.NewAppService(windows, dir)),
 			application.NewService(shell.NewSessionService(sessions)),
+			application.NewService(shell.NewWorkspaceService(workspaces, sessions)),
 		},
 		Assets: application.AssetOptions{Handler: application.AssetFileServerFS(dist)},
 		Mac:    application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
@@ -72,7 +80,8 @@ func main() {
 	}
 }
 
-// workspaceDir is where the workspace is resolved from: $APEXCODE_WORKSPACE, else the working directory.
+// workspaceDir is the default workspace's directory: $APEXCODE_WORKSPACE, else the working directory. More
+// workspaces are seeded from $APEXCODE_WORKSPACES, a path list.
 func workspaceDir() (string, error) {
 	if dir := os.Getenv("APEXCODE_WORKSPACE"); dir != "" {
 		return dir, nil

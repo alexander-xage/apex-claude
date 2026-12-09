@@ -1,48 +1,65 @@
 package shell
 
-// SessionService is the CP1 single-session ACP service bound to the frontend. Its Wails binding names are
-// "apex/app/internal/shell.SessionService.<Method>"; an error rejects the frontend promise with its message. Live
-// updates arrive as EventSession events.
+// SessionService is the multi-thread ACP service bound to the frontend. Its Wails binding names are
+// "apex/app/internal/shell.SessionService.<Method>"; an error rejects the frontend promise with its message. Every
+// thread-scoped method takes the threadId first. Live updates arrive as EventSession (per thread) and
+// EventThreadsChanged (the roster).
 type SessionService struct {
 	m *SessionManager
 }
 
 func NewSessionService(m *SessionManager) *SessionService { return &SessionService{m: m} }
 
-// StartSession launches a harness (default agy) in cwd (default the workspace root) and returns once the session is
-// idle. It is refused unless the session is stopped or in error.
-func (s *SessionService) StartSession(req StartSessionRequest) (SessionSnapshot, error) {
-	return s.m.Start(req)
-}
-
-// StopSession ends the session and its agent process. The history stays.
-func (s *SessionService) StopSession() error {
-	s.m.Stop()
-	return nil
-}
-
-// SendPrompt starts a turn. It is refused unless the session is idle.
-func (s *SessionService) SendPrompt(text string) error { return s.m.SendPrompt(text) }
-
-// CancelTurn cancels the running turn; with none running it does nothing.
-func (s *SessionService) CancelTurn() error { return s.m.CancelTurn() }
-
-// RespondPermission answers a pending permission request with one of its options.
-func (s *SessionService) RespondPermission(req PermissionResponse) error {
-	return s.m.RespondPermission(req)
-}
-
-// GetSessionSnapshot returns the status, pending permissions and compacted history.
-func (s *SessionService) GetSessionSnapshot() SessionSnapshot { return s.m.Snapshot() }
-
-// ClearEvents empties the history.
-func (s *SessionService) ClearEvents() { s.m.ClearEvents() }
-
-// ListAgents lists the harnesses StartSession accepts.
+// ListAgents lists the harnesses CreateThread accepts and whether each is installed.
 func (s *SessionService) ListAgents() []AgentInfo { return s.m.Agents() }
 
-// ServiceShutdown ends the agent process when the app quits. Wails calls it; it is not bound.
+// ListThreads returns the roster and its current version.
+func (s *SessionService) ListThreads() ThreadRoster { return s.m.Roster() }
+
+// CreateThread launches a new top-level thread in a workspace and returns at once with it starting.
+func (s *SessionService) CreateThread(req CreateThreadRequest) (ThreadInfo, error) {
+	return s.m.CreateThread(req)
+}
+
+// RestartThread starts a stopped or failed thread again, with an empty history; it returns at once.
+func (s *SessionService) RestartThread(threadID string) (ThreadInfo, error) {
+	return s.m.RestartThread(threadID)
+}
+
+// StopThread ends a thread's agent process; the thread and its history stay.
+func (s *SessionService) StopThread(threadID string) error { return s.m.StopThread(threadID) }
+
+// CloseThread stops a thread and removes it from the roster.
+func (s *SessionService) CloseThread(threadID string) error { return s.m.CloseThread(threadID) }
+
+// RenameThread retitles a thread.
+func (s *SessionService) RenameThread(threadID, title string) error {
+	return s.m.RenameThread(threadID, title)
+}
+
+// SendPrompt starts a turn. It is refused unless the thread is idle.
+func (s *SessionService) SendPrompt(threadID, text string) error {
+	return s.m.SendPrompt(threadID, text)
+}
+
+// CancelTurn cancels the thread's running turn; with none running it does nothing.
+func (s *SessionService) CancelTurn(threadID string) error { return s.m.CancelTurn(threadID) }
+
+// RespondPermission answers one of the thread's pending permission requests.
+func (s *SessionService) RespondPermission(threadID string, resp PermissionResponse) error {
+	return s.m.RespondPermission(threadID, resp)
+}
+
+// GetThreadSnapshot returns the thread's status, pending permissions and compacted history.
+func (s *SessionService) GetThreadSnapshot(threadID string) (SessionSnapshot, error) {
+	return s.m.Snapshot(threadID)
+}
+
+// ClearEvents empties the thread's history.
+func (s *SessionService) ClearEvents(threadID string) error { return s.m.ClearEvents(threadID) }
+
+// ServiceShutdown ends every agent process when the app quits. Wails calls it; it is not bound.
 func (s *SessionService) ServiceShutdown() error {
-	s.m.Stop()
+	s.m.Shutdown()
 	return nil
 }

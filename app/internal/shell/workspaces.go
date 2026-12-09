@@ -1,0 +1,382 @@
+package shell
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+// Workspace errors; the frontend sees their messages as promise rejections.
+var (
+	ErrUnknownWorkspace    = errors.New("unknown workspace")
+	ErrDuplicateWorkspace  = errors.New("a workspace with these roots already exists")
+	ErrWorkspaceInUse      = errors.New("workspace in use")
+	ErrNoRoots             = errors.New("a workspace needs at least one root")
+	ErrEmptyName           = errors.New("empty name")
+	ErrCwdOutsideWorkspace = errors.New("cwd is outside the workspace roots")
+)
+
+// WorkspaceKind says what a workspace's roots hold. Git is a tool inside a workspace, not a requirement.
+type WorkspaceKind string
+
+const (
+	KindSingleRepo WorkspaceKind = "single-repo" // every root is inside the same git repo
+	KindMultiRepo  WorkspaceKind = "multi-repo"  // two or more git repos across the roots
+	KindDirectory  WorkspaceKind = "directory"   // anything else, a plain non-git directory included
+)
+
+// WorkspaceRepoInfo is one git repo found in a workspace. Branch is "" on a detached or unreadable HEAD.
+type WorkspaceRepoInfo struct {
+	Path   string `json:"path"`
+	Name   string `json:"name"`
+	Branch string `json:"branch"`
+}
+
+// WorkspaceEntry is one workspace, the sidebar's organizing unit (the frontend's Workspace). Roots keep the order
+// they were given in; the first is a new thread's default cwd. Repos is never nil.
+type WorkspaceEntry struct {
+	ID     string              `json:"id"`
+	Name   string              `json:"name"`
+	Roots  []string            `json:"roots"`
+	Kind   WorkspaceKind       `json:"kind"`
+	Pinned bool                `json:"pinned"`
+	Repos  []WorkspaceRepoInfo `json:"repos"`
+}
+
+// AddWorkspaceRequest names a workspace's roots: existing absolute directories. Name empty becomes the first root's
+// base name.
+type AddWorkspaceRequest struct {
+	Name  string   `json:"name,omitempty"`
+	Roots []string `json:"roots"`
+}
+
+type workspace struct {
+	id, name string
+	roots    []string
+	kind     WorkspaceKind
+	pinned   bool
+	repos    []string // repo top levels, in discovery order
+}
+
+// WorkspaceRegistry is the in-memory list of workspaces (persistence is CP6).
+//
+// Locking: emitMu is taken before mu and serializes EventWorkspacesChanged, so emits are in change order. mu guards
+// the list only and is never held across git or the filesystem. Callers that must hold their own lock around a
+// change (SessionManager.RemoveWorkspace) take it before mu.
+type WorkspaceRegistry struct {
+	emitter  Emitter
+	branch   func(dir string) string
+	toplevel func(dir string) (string, bool)
+
+	emitMu sync.Mutex
+	mu     sync.Mutex
+	list   []*workspace // creation order
+	nextID int
+}
+
+// NewWorkspaceRegistry makes an empty registry.
+func NewWorkspaceRegistry(emitter Emitter) *WorkspaceRegistry {
+	return &WorkspaceRegistry{emitter: emitter, branch: gitBranch, toplevel: gitToplevel}
+}
+
+// Seed adds a workspace per directory without emitting: dir's git top level when it is inside git, else dir itself.
+// Directories that are already registered are skipped.
+func (r *WorkspaceRegistry) Seed(dirs ...string) error {
+	var errs []error
+	for _, dir := range dirs {
+		if strings.TrimSpace(dir) == "" {
+			continue
+		}
+		root := dir
+		if top, ok := r.toplevel(dir); ok {
+			root = top
+		}
+		if _, err := r.add(AddWorkspaceRequest{Roots: []string{root}}); err != nil && !errors.Is(err, ErrDuplicateWorkspace) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Add registers a workspace and emits the new list.
+func (r *WorkspaceRegistry) Add(req AddWorkspaceRequest) (WorkspaceEntry, error) {
+	e, err := r.add(req)
+	if err == nil {
+		r.emit()
+	}
+	return e, err
+}
+
+func (r *WorkspaceRegistry) add(req AddWorkspaceRequest) (WorkspaceEntry, error) {
+	roots, err := cleanRoots(req.Roots)
+	if err != nil {
+		return WorkspaceEntry{}, err
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = filepath.Base(roots[0])
+	}
+	repos, kind := r.discover(roots)
+
+	r.mu.Lock()
+	for _, w := range r.list {
+		if sameSet(w.roots, roots) {
+			r.mu.Unlock()
+			return WorkspaceEntry{}, fmt.Errorf("%w: %s", ErrDuplicateWorkspace, w.id)
+		}
+	}
+	r.nextID++
+	w := &workspace{id: "w" + strconv.Itoa(r.nextID), name: name, roots: roots, kind: kind, repos: repos}
+	r.list = append(r.list, w)
+	snap := *w
+	r.mu.Unlock()
+	return r.entry(&snap), nil
+}
+
+// List returns the workspaces, pinned first, each group in creation order.
+func (r *WorkspaceRegistry) List() []WorkspaceEntry {
+	r.mu.Lock()
+	ws := make([]workspace, 0, len(r.list))
+	for _, w := range r.list {
+		ws = append(ws, *w)
+	}
+	r.mu.Unlock()
+	slices.SortStableFunc(ws, func(a, b workspace) int {
+		switch {
+		case a.pinned == b.pinned:
+			return 0
+		case a.pinned:
+			return -1
+		default:
+			return 1
+		}
+	})
+	out := make([]WorkspaceEntry, 0, len(ws))
+	for i := range ws {
+		out = append(out, r.entry(&ws[i]))
+	}
+	return out
+}
+
+// Remove unregisters a workspace and emits the new list. It does not check for threads; SessionManager's
+// RemoveWorkspace does.
+func (r *WorkspaceRegistry) Remove(id string) error {
+	err := r.remove(id)
+	if err == nil {
+		r.emit()
+	}
+	return err
+}
+
+func (r *WorkspaceRegistry) remove(id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i := r.indexLocked(id)
+	if i < 0 {
+		return fmt.Errorf("%w: %q", ErrUnknownWorkspace, id)
+	}
+	r.list = slices.Delete(r.list, i, i+1)
+	return nil
+}
+
+// Pin pins or unpins a workspace.
+func (r *WorkspaceRegistry) Pin(id string, pinned bool) error {
+	return r.change(id, func(w *workspace) error { w.pinned = pinned; return nil })
+}
+
+// Rename renames a workspace.
+func (r *WorkspaceRegistry) Rename(id, name string) error {
+	name = strings.TrimSpace(name)
+	return r.change(id, func(w *workspace) error {
+		if name == "" {
+			return ErrEmptyName
+		}
+		w.name = name
+		return nil
+	})
+}
+
+func (r *WorkspaceRegistry) change(id string, fn func(*workspace) error) error {
+	r.mu.Lock()
+	i := r.indexLocked(id)
+	if i < 0 {
+		r.mu.Unlock()
+		return fmt.Errorf("%w: %q", ErrUnknownWorkspace, id)
+	}
+	err := fn(r.list[i])
+	r.mu.Unlock()
+	if err == nil {
+		r.emit()
+	}
+	return err
+}
+
+// roots returns a workspace's roots.
+func (r *WorkspaceRegistry) roots(id string) ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i := r.indexLocked(id)
+	if i < 0 {
+		return nil, fmt.Errorf("%w: %q", ErrUnknownWorkspace, id)
+	}
+	return slices.Clone(r.list[i].roots), nil
+}
+
+func (r *WorkspaceRegistry) has(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.indexLocked(id) >= 0
+}
+
+func (r *WorkspaceRegistry) indexLocked(id string) int {
+	return slices.IndexFunc(r.list, func(w *workspace) bool { return w.id == id })
+}
+
+// emit sends the current list. emitMu keeps emits in change order.
+func (r *WorkspaceRegistry) emit() {
+	r.emitMu.Lock()
+	defer r.emitMu.Unlock()
+	r.emitter.Emit(EventWorkspacesChanged, r.List())
+}
+
+// entry renders a workspace copy, reading each repo's current branch.
+func (r *WorkspaceRegistry) entry(w *workspace) WorkspaceEntry {
+	repos := make([]WorkspaceRepoInfo, 0, len(w.repos))
+	for _, p := range w.repos {
+		repos = append(repos, WorkspaceRepoInfo{Path: p, Name: filepath.Base(p), Branch: r.branch(p)})
+	}
+	return WorkspaceEntry{ID: w.id, Name: w.name, Roots: slices.Clone(w.roots), Kind: w.kind, Pinned: w.pinned, Repos: repos}
+}
+
+// discover finds the repos in roots: a root inside git contributes its top level; any other root contributes its
+// immediate, non-hidden subdirectories that are repo roots.
+func (r *WorkspaceRegistry) discover(roots []string) ([]string, WorkspaceKind) {
+	var repos []string
+	inGit := 0
+	addRepo := func(p string) {
+		if !slices.Contains(repos, p) {
+			repos = append(repos, p)
+		}
+	}
+	for _, root := range roots {
+		if top, ok := r.toplevel(root); ok {
+			inGit++
+			addRepo(top)
+			continue
+		}
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			child := filepath.Join(root, e.Name())
+			if _, err := os.Stat(filepath.Join(child, ".git")); err == nil {
+				addRepo(child)
+			}
+		}
+	}
+	switch {
+	case len(repos) == 1 && inGit == len(roots):
+		return repos, KindSingleRepo
+	case len(repos) >= 2:
+		return repos, KindMultiRepo
+	default:
+		return repos, KindDirectory
+	}
+}
+
+// cleanRoots makes roots absolute-checked, symlink-free, de-duplicated existing directories.
+func cleanRoots(in []string) ([]string, error) {
+	var out []string
+	for _, raw := range in {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if !filepath.IsAbs(p) {
+			return nil, fmt.Errorf("root %q is not an absolute path", p)
+		}
+		real, err := canonicalDir(p)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(out, real) {
+			out = append(out, real)
+		}
+	}
+	if len(out) == 0 {
+		return nil, ErrNoRoots
+	}
+	return out, nil
+}
+
+// canonicalDir is p cleaned and with symlinks resolved; it must be an existing directory.
+func canonicalDir(p string) (string, error) {
+	real, err := filepath.EvalSymlinks(filepath.Clean(p))
+	if err != nil {
+		return "", fmt.Errorf("%s is not a directory: %w", p, err)
+	}
+	if fi, err := os.Stat(real); err != nil || !fi.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", p)
+	}
+	return real, nil
+}
+
+// withinRoots resolves a thread cwd against a workspace: empty is the first root; anything else must be an
+// absolute directory equal to or below one of the roots once symlinks are resolved.
+func withinRoots(cwd string, roots []string) (string, error) {
+	if len(roots) == 0 {
+		return "", ErrNoRoots
+	}
+	if strings.TrimSpace(cwd) == "" {
+		return canonicalDir(roots[0])
+	}
+	if !filepath.IsAbs(cwd) {
+		return "", fmt.Errorf("cwd %q is not an absolute path", cwd)
+	}
+	real, err := canonicalDir(cwd)
+	if err != nil {
+		return "", err
+	}
+	for _, root := range roots {
+		rel, err := filepath.Rel(root, real)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return real, nil
+		}
+	}
+	return "", fmt.Errorf("%w: %s", ErrCwdOutsideWorkspace, cwd)
+}
+
+func sameSet(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, x := range a {
+		if !slices.Contains(b, x) {
+			return false
+		}
+	}
+	return true
+}
+
+// gitToplevel is the top level of the git checkout containing dir, symlinks resolved.
+func gitToplevel(dir string) (string, bool) {
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return "", false
+	}
+	top := filepath.FromSlash(strings.TrimSpace(string(out)))
+	if real, err := filepath.EvalSymlinks(top); err == nil {
+		top = real
+	}
+	return top, top != ""
+}
