@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -102,8 +103,13 @@ func main() {
 		MinHeight:          400,
 		URL:                "/",
 		BackgroundColour:   background,
+		Frameless:          runtime.GOOS == "linux",
 		Zoom:               initialZoom,
-		ZoomControlEnabled: true,
+		ZoomControlEnabled: false,
+		Mac: application.MacWindow{
+			TitleBar:                     application.MacTitleBarHiddenInset,
+			DisableEscapeExitsFullscreen: true,
+		},
 	})
 	// Secondary and detached windows are subscribers of the main window's app; closing main quits the app (agents
 	// are stopped by SessionService.ServiceShutdown). Shutdown first, so tearing down detached windows does not

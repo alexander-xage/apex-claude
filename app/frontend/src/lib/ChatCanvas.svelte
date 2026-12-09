@@ -14,18 +14,16 @@
   import PermissionPrompt from './PermissionPrompt.svelte';
   import { countMatchesInText, searchStreamBlocks, stepMatchIndex } from './search';
   import {
-    appendLocalSystemMessage,
     expandBlock,
     isCollapsibleBlock,
     MAX_CRASH_RETRIES,
     moveBlockFocus,
-    setAllCollapsible,
     toggleBlock,
     type SessionState,
     type StreamBlock,
   } from './stream';
   import type { ThreadRecord } from './threads';
-  import type { AgentInfo, PermissionResponse } from './types';
+  import type { AgentInfo, PermissionResponse, SkillSummary } from './types';
   import {
     blockMeasureKey,
     buildLayoutMetrics,
@@ -43,9 +41,14 @@
     thread: ThreadRecord;
     agents: AgentInfo[];
     focused: boolean;
+    showSystemLogs?: boolean;
+    minimalChrome?: boolean;
     onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
     onResumeThread: (threadId: string) => Promise<void>;
     onRestartThread: (threadId: string) => Promise<void>;
+    onDetachThread?: () => void;
+    onRedockThread?: () => void;
+    onOpenSettings?: () => void;
     onFocusPane?: () => void;
   }
 
@@ -55,9 +58,14 @@
     thread,
     agents,
     focused,
+    showSystemLogs = false,
+    minimalChrome = false,
     onUpdateSession,
     onResumeThread,
     onRestartThread,
+    onDetachThread,
+    onRedockThread,
+    onOpenSettings,
     onFocusPane,
   }: Props = $props();
 
@@ -65,8 +73,100 @@
   let actionBusy = $state(false);
   let respondingPermissionId = $state<string | null>(null);
   let localError = $state<string | null>(null);
+  let localNotice = $state<string | null>(null);
   let pinnedToBottom = $state(true);
   let lastThreadId = $state('');
+
+  // Slash command & custom skills autocomplete menu
+  interface SlashMenuItem {
+    cmd: string;
+    usage?: string;
+    description: string;
+    source: 'builtin' | 'skill';
+    submitImmediately?: boolean;
+  }
+  const BUILTIN_SLASH_ITEMS: readonly SlashMenuItem[] = [
+    { cmd: '/rename', usage: '/rename <title>', description: 'Rename thread & window title', source: 'builtin' },
+    { cmd: '/resume', description: 'Resume ACP session preserving scrollback', source: 'builtin', submitImmediately: true },
+    { cmd: '/restart', description: 'Start a fresh ACP session', source: 'builtin', submitImmediately: true },
+    { cmd: '/stop', description: 'Stop ACP agent process', source: 'builtin', submitImmediately: true },
+    { cmd: '/cancel', description: 'Cancel active turn', source: 'builtin', submitImmediately: true },
+    { cmd: '/clear', description: 'Clear local chat scrollback', source: 'builtin', submitImmediately: true },
+    { cmd: '/detach', description: 'Pop out thread into floating window', source: 'builtin', submitImmediately: true },
+    { cmd: '/redock', description: 'Re-dock floating window into main window', source: 'builtin', submitImmediately: true },
+    { cmd: '/settings', description: 'Open ApexCode Settings', source: 'builtin', submitImmediately: true },
+    { cmd: '/help', description: 'Show commands and shortcuts', source: 'builtin', submitImmediately: true },
+  ];
+
+  let workspaceSkills = $state<SkillSummary[]>([]);
+  let skillsLoadedFor = $state('');
+  let slashMenuDismissed = $state(false);
+  let slashMenuIndex = $state(0);
+
+  $effect(() => {
+    const cwd = (thread.session.cwd || thread.info.cwd || '').trim();
+    if (!cwd || cwd === skillsLoadedFor) return;
+    skillsLoadedFor = cwd;
+    void client
+      .listSkills(cwd)
+      .then((res) => {
+        if (skillsLoadedFor === cwd) {
+          workspaceSkills = res.skills ?? [];
+        }
+      })
+      .catch(() => {
+        if (skillsLoadedFor === cwd) {
+          workspaceSkills = [];
+        }
+      });
+  });
+
+  let slashQuery = $derived.by(() => {
+    if (slashMenuDismissed) return null;
+    if (!promptText.startsWith('/') || promptText.includes('\n')) return null;
+    const firstSpace = promptText.indexOf(' ');
+    if (firstSpace !== -1) return null;
+    return promptText.slice(1).toLowerCase();
+  });
+
+  let slashMenuItems = $derived.by<SlashMenuItem[]>(() => {
+    if (slashQuery === null) return [];
+    const skillItems: SlashMenuItem[] = workspaceSkills.map((s) => ({
+      cmd: `/${s.name}`,
+      description: s.description || `Skill (${s.source || 'workspace'})`,
+      source: 'skill',
+    }));
+    const all = [...BUILTIN_SLASH_ITEMS, ...skillItems];
+    if (!slashQuery) return all;
+    return all.filter(
+      (item) =>
+        item.cmd.toLowerCase().includes(slashQuery) ||
+        item.description.toLowerCase().includes(slashQuery),
+    );
+  });
+
+  $effect(() => {
+    if (slashMenuItems.length === 0) {
+      slashMenuIndex = 0;
+    } else if (slashMenuIndex >= slashMenuItems.length) {
+      slashMenuIndex = 0;
+    }
+  });
+
+  function applySlashMenuItem(item: SlashMenuItem): void {
+    if (item.submitImmediately) {
+      promptText = item.cmd;
+      slashMenuDismissed = false;
+      void handleSubmit();
+      return;
+    }
+    promptText = `${item.cmd} `;
+    slashMenuDismissed = true;
+    void tick().then(() => {
+      resizePrompt();
+      promptEl?.focus();
+    });
+  }
 
   // Inline scrollback search state (Cmd/Ctrl+F)
   let searchOpen = $state(false);
@@ -99,7 +199,6 @@
   let canRestart = $derived(
     !session.recovering && (session.runState === 'stopped' || session.runState === 'error'),
   );
-  let canStop = $derived(session.recovering || session.runState !== 'stopped');
   let displayStateLabel = $derived(
     session.recovering
       ? session.runState === 'starting'
@@ -108,23 +207,26 @@
       : session.runState,
   );
   let displayStateClass = $derived(session.recovering ? 'recovering' : session.runState);
-  let hasCollapsible = $derived(session.blocks.some(isCollapsibleBlock));
-  let allCollapsed = $derived(
-    session.blocks.filter(isCollapsibleBlock).every((block) => block.collapsed),
-  );
   let badge = $derived(harnessBadge(session.harness || thread.info.harness || 'agy', agents));
 
+  let displayBlocks = $derived(
+    showSystemLogs
+      ? session.blocks
+      : session.blocks.filter((b) => b.kind !== 'system' || b.level === 'error'),
+  );
+  let hasCollapsible = $derived(displayBlocks.some(isCollapsibleBlock));
+
   let activeSearchQuery = $derived(searchOpen ? searchQuery.trim() : '');
-  let searchResult = $derived(searchStreamBlocks(session.blocks, activeSearchQuery));
+  let searchResult = $derived(searchStreamBlocks(displayBlocks, activeSearchQuery));
   let totalMatches = $derived(searchResult.matches.length);
 
   let layoutMetrics = $derived.by(() => {
     void measureRevision;
-    return buildLayoutMetrics(session.blocks, measuredHeights);
+    return buildLayoutMetrics(displayBlocks, measuredHeights);
   });
   let virtualWindow = $derived(computeVirtualWindow(layoutMetrics, scrollTop, viewportHeight));
   let visibleBlocks = $derived(
-    session.blocks.slice(virtualWindow.startIndex, virtualWindow.endIndex),
+    displayBlocks.slice(virtualWindow.startIndex, virtualWindow.endIndex),
   );
 
   $effect(() => {
@@ -414,7 +516,7 @@
   async function focusBlockElement(blockId: string | null): Promise<void> {
     if (!blockId || !streamEl) return;
     const jump = resolveOffscreenJumpTarget(
-      session.blocks,
+      displayBlocks,
       layoutMetrics,
       blockId,
       streamEl.scrollTop,
@@ -516,8 +618,10 @@
     if (!trimmed) return;
 
     const cmd = parseSlashCommand(trimmed);
-    if (cmd) {
+    if (cmd && cmd.kind !== 'unknown') {
       promptText = '';
+      slashMenuDismissed = false;
+      localNotice = null;
       void tick().then(resizePrompt);
 
       switch (cmd.kind) {
@@ -536,13 +640,29 @@
         case 'clear':
           await handleClearEvents();
           return;
-        case 'help':
-          onUpdateSession(threadId, (s) => appendLocalSystemMessage(s, HELP_TEXT, 'info'));
+        case 'rename':
+          if (!cmd.title) {
+            localError = 'Usage: /rename <new title>';
+            return;
+          }
+          try {
+            await client.renameThread(threadId, cmd.title);
+            localError = null;
+          } catch (err) {
+            localError = formatError(err);
+          }
           return;
-        case 'unknown':
-          onUpdateSession(threadId, (s) =>
-            appendLocalSystemMessage(s, `unknown command ${cmd.name} — try /help`, 'warn'),
-          );
+        case 'detach':
+          onDetachThread?.();
+          return;
+        case 'redock':
+          onRedockThread?.();
+          return;
+        case 'settings':
+          onOpenSettings?.();
+          return;
+        case 'help':
+          localNotice = HELP_TEXT;
           return;
       }
     }
@@ -576,6 +696,34 @@
   }
 
   function handlePromptKeydown(event: KeyboardEvent): void {
+    if (slashMenuItems.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        slashMenuIndex = (slashMenuIndex + 1) % slashMenuItems.length;
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        slashMenuIndex = (slashMenuIndex - 1 + slashMenuItems.length) % slashMenuItems.length;
+        return;
+      }
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        applySlashMenuItem(slashMenuItems[slashMenuIndex]);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        slashMenuDismissed = true;
+        return;
+      }
+      if (shouldSubmitPrompt(event)) {
+        event.preventDefault();
+        applySlashMenuItem(slashMenuItems[slashMenuIndex]);
+        return;
+      }
+    }
+
     if (shouldSubmitPrompt(event)) {
       event.preventDefault();
       void handleSubmit();
@@ -584,7 +732,9 @@
 
     if (event.key === 'Escape' && !activePermission) {
       event.preventDefault();
-      if (isTurnActive) {
+      if (localNotice) {
+        localNotice = null;
+      } else if (isTurnActive) {
         void handleCancelTurn();
       } else {
         promptEl?.blur();
@@ -711,88 +861,32 @@
   function handleFocusBlock(id: string): void {
     onUpdateSession(threadId, (s) => ({ ...s, focusedBlockId: id }));
   }
-
-  function handleToggleAll(): void {
-    onUpdateSession(threadId, (s) => setAllCollapsible(s, !allCollapsed));
-  }
 </script>
 
 <svelte:window onkeydown={handleGlobalKeydown} />
 
 <section class="canvas" aria-label={`Thread ${thread.info.title}`}>
-  <header class="canvas-head">
-    <div class="head-left">
-      <span class="dot state-{displayStateClass}" aria-hidden="true"></span>
-      <span class="pill">{badge}</span>
-      <span class="head-title truncate" title={thread.info.title}>{thread.info.title}</span>
-      <span class="meta">{threadId}</span>
-      {#if session.branch}
-        <span class="meta truncate" title={session.branch}>({session.branch})</span>
-      {/if}
-      <span class="state-label state-text-{displayStateClass}">{displayStateLabel}</span>
-    </div>
+  {#if !minimalChrome}
+    <header class="canvas-head">
+      <div class="head-left">
+        <span class="dot state-{displayStateClass}" aria-hidden="true"></span>
+        <span class="pill">{badge}</span>
+        <span class="head-title truncate" title={thread.info.title}>{thread.info.title}</span>
+        {#if session.branch}
+          <span class="meta truncate" title={session.branch}>({session.branch})</span>
+        {/if}
+        <span class="state-label state-text-{displayStateClass}">{displayStateLabel}</span>
+      </div>
+      <div class="head-hint">/ commands · ⌘F find</div>
+    </header>
+  {/if}
 
-    <div class="head-actions">
-      <button
-        type="button"
-        class="mini"
-        class:accent={searchOpen}
-        onclick={() => (searchOpen ? closeSearch() : openSearch())}
-        title="Search scrollback (Cmd/Ctrl+F)"
-      >
-        ⌕ find
-      </button>
-      {#if hasCollapsible}
-        <button
-          type="button"
-          class="mini"
-          onclick={handleToggleAll}
-          title={allCollapsed ? 'Expand all blocks' : 'Collapse all blocks'}
-        >
-          {allCollapsed ? '▾ all' : '▸ all'}
-        </button>
-      {/if}
-      {#if canRestart}
-        <button
-          type="button"
-          class="mini ok"
-          disabled={actionBusy}
-          onclick={() => void handleResume()}
-          title="Resume session preserving scrollback (/resume)"
-        >
-          ▶ Resume
-        </button>
-        <button
-          type="button"
-          class="mini accent"
-          disabled={actionBusy}
-          onclick={() => void handleRestart()}
-          title="Restart fresh session clearing history (/restart)"
-        >
-          ↻ Restart
-        </button>
-      {/if}
-      {#if isTurnActive}
-        <button type="button" class="mini warn" onclick={() => void handleCancelTurn()}>
-          ■ Cancel
-        </button>
-      {/if}
-      {#if canStop}
-        <button
-          type="button"
-          class="mini danger"
-          disabled={actionBusy}
-          onclick={() => void handleStop()}
-          title="Stop agent process (keeps scrollback)"
-        >
-          ✕ Stop
-        </button>
-      {/if}
-      {#if session.blocks.length > 0}
-        <button type="button" class="mini" onclick={() => void handleClearEvents()}>clear</button>
-      {/if}
+  {#if localNotice}
+    <div class="notice-bar" role="status">
+      <pre class="notice-text">{localNotice}</pre>
+      <button type="button" class="mini" onclick={() => (localNotice = null)}>×</button>
     </div>
-  </header>
+  {/if}
 
   {#if searchOpen}
     <div class="search-bar" role="search" aria-label="Search scrollback">
@@ -901,7 +995,7 @@
           <div class="sys-line warn">[sys] earlier events truncated (ring buffer cap reached)</div>
         {/if}
 
-        {#if session.blocks.length === 0}
+        {#if displayBlocks.length === 0}
           <div class="empty">
             <div class="muted">
               {#if isRecovering}
@@ -909,19 +1003,19 @@
               {:else if session.runState === 'starting'}
                 &gt; Starting <code>{session.harness || thread.info.harness}</code> in <code>{session.cwd || thread.info.cwd || 'workspace'}</code>…
               {:else if isRecoveryExhausted}
-                &gt; Thread <code>{threadId}</code> crashed {session.crashCount} {session.crashCount === 1 ? 'time' : 'times'} (auto-recovery paused). Click <strong>Resume</strong> (<code>/resume</code>) or <strong>Restart</strong> (<code>/restart</code>).
+                &gt; Thread <code>{threadId}</code> crashed {session.crashCount} {session.crashCount === 1 ? 'time' : 'times'} (auto-recovery paused). Run <code>/resume</code> or <code>/restart</code>.
               {:else if session.runState === 'stopped' || session.runState === 'error'}
-                &gt; Thread <code>{threadId}</code> is {session.runState}. Click <strong>Resume</strong> (<code>/resume</code>) or <strong>Restart</strong> (<code>/restart</code>).
+                &gt; Thread <code>{threadId}</code> is {session.runState}. Run <code>/resume</code> or <code>/restart</code>.
               {:else}
-                &gt; Ready ({badge} · <code>{session.cwd || thread.info.cwd}</code>). Send a prompt or run <code>/help</code>.
+                &gt; Ready ({badge} · <code>{session.cwd || thread.info.cwd}</code>). Send a prompt or type <code>/</code> for commands &amp; skills.
               {/if}
             </div>
             <div class="dim">
-              Enter send · Shift+Enter newline · Cmd/Ctrl+F search · Cmd/Ctrl+K palette · j/k blocks · y/a/n permissions
+              Enter send · Shift+Enter newline · / commands &amp; skills · Cmd/Ctrl+F search · Cmd/Ctrl+K settings
             </div>
           </div>
         {:else}
-          <div class="virtual-list" data-total-blocks={session.blocks.length}>
+          <div class="virtual-list" data-total-blocks={displayBlocks.length}>
             {#if virtualWindow.topSpacerPx > 0}
               <div
                 class="virtual-spacer"
@@ -1084,6 +1178,28 @@
     />
   {/if}
 
+  {#if slashMenuItems.length > 0}
+    <div class="slash-menu" role="listbox" aria-label="Slash commands and skills">
+      {#each slashMenuItems as item, idx (item.cmd)}
+        <button
+          type="button"
+          role="option"
+          aria-selected={idx === slashMenuIndex}
+          class="slash-item"
+          class:active={idx === slashMenuIndex}
+          onmousedown={(e) => {
+            e.preventDefault();
+            applySlashMenuItem(item);
+          }}
+        >
+          <span class="slash-cmd">{item.usage ?? item.cmd}</span>
+          <span class="slash-kind">{item.source === 'skill' ? 'skill' : 'cmd'}</span>
+          <span class="slash-desc truncate">{item.description}</span>
+        </button>
+      {/each}
+    </div>
+  {/if}
+
   <form
     class="prompt-bar"
     onsubmit={(e) => {
@@ -1097,28 +1213,24 @@
       bind:value={promptText}
       rows="1"
       placeholder={isRecovering
-        ? 'recovering agent… (click Resume now or Stop)'
+        ? 'recovering agent… (/resume or /stop)'
         : session.runState === 'idle'
-          ? 'prompt or /command (Enter send, Shift+Enter newline)'
+          ? 'prompt or / for commands & skills (Enter send, Shift+Enter newline)'
           : session.runState === 'starting'
             ? 'starting agent…'
             : session.runState === 'running'
               ? 'running… (Esc or Ctrl+C to cancel)'
               : session.runState === 'waiting-permission'
                 ? 'permission pending — press y / a / n (or Esc)'
-                : '/resume to continue session · /restart for fresh session · /help'}
+                : '/resume · /restart · /help'}
       aria-label={`Prompt for ${thread.info.title}`}
       onfocus={() => onFocusPane?.()}
-      oninput={resizePrompt}
+      oninput={() => {
+        slashMenuDismissed = false;
+        resizePrompt();
+      }}
       onkeydown={handlePromptKeydown}
     ></textarea>
-    <button
-      type="submit"
-      class="send-btn"
-      disabled={promptText.trim().length === 0 || actionBusy}
-    >
-      send
-    </button>
   </form>
 </section>
 
@@ -1608,6 +1720,81 @@
 
   .muted {
     color: var(--fg-muted);
+  }
+
+  .head-hint {
+    color: var(--fg-dim);
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+
+  .notice-bar {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-elevated);
+    font-size: 11px;
+    color: var(--fg-muted);
+    flex-shrink: 0;
+  }
+
+  .notice-text {
+    margin: 0;
+    white-space: pre-wrap;
+    font-family: inherit;
+    line-height: 1.5;
+  }
+
+  .slash-menu {
+    border-top: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    max-height: 220px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+  }
+
+  .slash-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    border: none;
+    border-bottom: 1px solid var(--border);
+    background: transparent;
+    text-align: left;
+    font-size: 12px;
+  }
+
+  .slash-item.active,
+  .slash-item:hover {
+    background: var(--bg-hover);
+  }
+
+  .slash-cmd {
+    color: var(--accent);
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  .slash-kind {
+    font-size: 10px;
+    color: var(--fg-dim);
+    border: 1px solid var(--border);
+    padding: 0 4px;
+    flex-shrink: 0;
+  }
+
+  .slash-desc {
+    color: var(--fg-muted);
+    font-size: 11px;
+    min-width: 0;
+    flex: 1 1 auto;
   }
 
   .dim {

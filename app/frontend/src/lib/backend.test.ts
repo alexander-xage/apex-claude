@@ -964,7 +964,7 @@ describe('normalizers & helpers', () => {
     expect(ui).toEqual({
       activeWorkspaceId: 'w2',
       layoutJson: '{"root":{"kind":"leaf","id":"p1","tabs":["t1"],"activeTabId":"t1"}}',
-      prefs: { theme: 'high-contrast', fontSize: 15, uiScale: 1 },
+      prefs: expect.objectContaining({ theme: 'high-contrast', fontSize: 15, uiScale: 1 }),
     });
 
     await client.saveLayout('{"root":{}}');
@@ -982,11 +982,15 @@ describe('normalizers & helpers', () => {
 
     expect(callByName).toHaveBeenNthCalledWith(1, METHODS.getUIState);
     expect(callByName).toHaveBeenNthCalledWith(2, METHODS.saveLayout, '{"root":{}}');
-    expect(callByName).toHaveBeenNthCalledWith(3, METHODS.saveUIPrefs, {
-      theme: 'light-tui',
-      fontSize: 18,
-      uiScale: 2.5,
-    });
+    expect(callByName).toHaveBeenNthCalledWith(
+      3,
+      METHODS.saveUIPrefs,
+      expect.objectContaining({
+        theme: 'light-tui',
+        fontSize: 18,
+        uiScale: 2.5,
+      }),
+    );
     expect(callByName).toHaveBeenNthCalledWith(4, WORKSPACE_METHODS.setActiveWorkspace, 'w2');
     expect(callByName).toHaveBeenNthCalledWith(5, WORKSPACE_METHODS.getActiveWorkspace);
     expect(callByName).toHaveBeenNthCalledWith(6, SESSION_METHODS.resumeThread, 't1');
@@ -997,12 +1001,14 @@ describe('normalizers & helpers', () => {
     const off = client.onUIPrefsChanged((prefs) => received.push(prefs));
     expect(listenerCount(EVENTS.uiPrefsChanged)).toBe(1);
     emit(EVENTS.uiPrefsChanged, [{ theme: 'light-tui', fontSize: 14, uiScale: 1.5 }]);
-    expect(received).toEqual([{ theme: 'light-tui', fontSize: 14, uiScale: 1.5 }]);
+    expect(received).toEqual([
+      expect.objectContaining({ theme: 'light-tui', fontSize: 14, uiScale: 1.5 }),
+    ]);
     off();
     expect(listenerCount(EVENTS.uiPrefsChanged)).toBe(0);
 
     // Normalizer sanitization edge cases
-    expect(normalizeUIPrefs({ theme: 'unknown', fontSize: 4, uiScale: 0.2 })).toEqual({
+    expect(normalizeUIPrefs({ theme: 'unknown', fontSize: 4, uiScale: 0.2 })).toMatchObject({
       theme: 'dark-tui',
       fontSize: 11,
       uiScale: 0.75,
@@ -1010,7 +1016,7 @@ describe('normalizers & helpers', () => {
     expect(normalizeUIState(null)).toEqual({
       activeWorkspaceId: '',
       layoutJson: '',
-      prefs: { theme: 'dark-tui', fontSize: 13, uiScale: 1 },
+      prefs: expect.objectContaining({ theme: 'dark-tui', fontSize: 13, uiScale: 1 }),
     });
     expect(
       normalizeHarnessHealthList([[{ id: 'codex', name: 'Codex', status: 'weird', detail: 'x' }]]),

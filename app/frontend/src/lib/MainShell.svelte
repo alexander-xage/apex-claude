@@ -1,34 +1,44 @@
 <script lang="ts">
   import { formatLedgerId } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
-  import CommandPalette from './CommandPalette.svelte';
+  import SettingsModal from './SettingsModal.svelte';
+  import {
+    addWorkspaceTab,
+    closeActiveInTabStrip,
+    closeWorkspaceTab,
+    createInitialTabStrip,
+    cycleWorkspaceTab,
+    deserializeTabStrip,
+    findTabWithThread,
+    getActiveWorkspaceTab,
+    selectWorkspaceTab,
+    serializeTabStrip,
+    updateActiveTabLayout,
+    updateAllTabLayouts,
+    type TabStripState,
+    type WorkspaceTab,
+  } from './tabs';
   import { resolveLayoutShortcut } from './commands';
   import {
     applyRedockEvent,
     detachedWindowByThreadId,
     pruneDetachedFromLayout,
   } from './detached';
-  import HarnessHealthModal from './HarnessHealthModal.svelte';
   import {
     activateTab,
     closePane,
     closeTab,
-    createInitialLayout,
-    cycleTab,
     dropThreadOnPane,
     focusDirection,
     focusOrOpenTab,
     focusOrOpenThread,
-    getActivePane,
     getActiveTab,
     getActiveThreadId,
     getVisibleThreadIds,
-    hydrateLayout,
     ledgerTab,
     listLeaves,
     openThreadInPane,
     pruneThread,
-    serializeLayout,
     setActivePane,
     setSplitRatio,
     splitPane,
@@ -40,19 +50,13 @@
     type LayoutState,
     type SplitDirection,
   } from './layout';
-  import {
-    buildPaletteItems,
-    type PaletteAction,
-    type PaletteLedgerEntry,
-  } from './palette';
   import PaneTree from './PaneTree.svelte';
   import {
     applyUIPrefsToDocument,
-    clampFontSize,
-    clampUIScale,
-    DEFAULT_FONT_SIZE,
     DEFAULT_UI_SCALE,
+    defaultSidebarPlacement,
     defaultUIPrefs,
+    normalizeSidebarPlacement,
     normalizeUIPrefsValue,
     stepUIScale,
   } from './prefs';
@@ -77,6 +81,8 @@
     AgentInfo,
     ApexChangedEvent,
     CreateThreadRequest,
+    SidebarSectionId,
+    SidebarSide,
     UIPrefs,
     UIState,
     WindowInfo,
@@ -95,9 +101,13 @@
   let agents = $state<AgentInfo[]>([]);
   let windows = $state<WindowInfo[]>([]);
   let threads = $state<ThreadsState>(createInitialThreadsState());
-  let layout = $state<LayoutState>(createInitialLayout());
+  let tabStrip = $state<TabStripState>(createInitialTabStrip());
+  let activeWorkspaceTab = $derived(getActiveWorkspaceTab(tabStrip));
+  let layout = $derived(activeWorkspaceTab.layout);
 
-  let newWindowTitle = $state('');
+  let isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
+  let isLinux = typeof navigator !== 'undefined' && /Linux/i.test(navigator.platform || navigator.userAgent);
+
   let loading = $state(true);
   let windowBusy = $state(false);
   let globalError = $state<string | null>(null);
@@ -105,15 +115,33 @@
   let lastApexEvent = $state<ApexChangedEvent | null>(null);
   let focusRefreshTick = $state(0);
 
-  // CP6 persistence, palette & health/appearance state
+  // Persistence & Settings modal state
   let uiPrefs = $state<UIPrefs>(defaultUIPrefs());
   let layoutHydrated = $state(false);
-  let paletteOpen = $state(false);
-  let healthOpen = $state(false);
-  let paletteLedgerEntries = $state<PaletteLedgerEntry[]>([]);
-  let paletteLedgerLoading = $state(false);
-  let paletteLedgerCacheKey = '';
-  let paletteLedgerSeq = 0;
+  let settingsOpen = $state(false);
+
+  function updateLayout(updater: (prev: LayoutState) => LayoutState): void {
+    tabStrip = updateActiveTabLayout(tabStrip, updater);
+  }
+
+  function updateAllLayouts(updater: (prev: LayoutState) => LayoutState): void {
+    tabStrip = updateAllTabLayouts(tabStrip, updater);
+  }
+
+  function workspaceTabLabel(tab: WorkspaceTab): string {
+    if (tab.title) return tab.title;
+    const t = getActiveTab(tab.layout);
+    if (t?.kind === 'thread') {
+      return threads.byId[t.threadId]?.info.title ?? t.threadId;
+    }
+    if (t?.kind === 'ledger') {
+      return t.label ?? `#${formatLedgerId(t.itemId)}`;
+    }
+    if (t?.kind === 'worker-diff') {
+      return t.label ?? `diff:${t.workerId}`;
+    }
+    return 'New Tab';
+  }
 
   let lastSavedLayoutJson = '';
   let pendingLayoutJson: string | null = null;
@@ -133,17 +161,7 @@
     workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
   );
   let paneCount = $derived(listLeaves(layout.root).length);
-  let modalOpen = $derived(paletteOpen || healthOpen);
-  let paletteItems = $derived(
-    buildPaletteItems({
-      workspaces,
-      activeWorkspaceId,
-      threads,
-      agents,
-      ledgerEntries: paletteLedgerEntries,
-      prefs: uiPrefs,
-    }),
-  );
+  let modalOpen = $derived(settingsOpen);
 
   function getSuppressedUnreadIds(): Set<string> {
     const ids = getVisibleThreadIds(layout);
@@ -233,62 +251,6 @@
     void client.setActiveWorkspace(id).catch(() => {});
   }
 
-  async function refreshPaletteLedger(): Promise<void> {
-    const ws = activeWorkspace;
-    const cacheKey = `${ws?.id ?? ''}:${apexRevision}`;
-    if (!ws) {
-      paletteLedgerEntries = [];
-      paletteLedgerCacheKey = cacheKey;
-      return;
-    }
-    if (cacheKey === paletteLedgerCacheKey) {
-      return;
-    }
-    const repoPaths =
-      ws.repos.length > 0 ? ws.repos.map((r) => ({ path: r.path, name: r.name })) : ws.roots.map((p) => ({ path: p, name: p.split('/').pop() || p }));
-
-    const seq = ++paletteLedgerSeq;
-    paletteLedgerLoading = true;
-    try {
-      const entries: PaletteLedgerEntry[] = [];
-      for (const repo of repoPaths) {
-        let overview;
-        try {
-          overview = await client.getRepoOverview(repo.path);
-        } catch {
-          continue;
-        }
-        if (seq !== paletteLedgerSeq) return;
-        if (!overview.hasApex) continue;
-        for (const agentLedger of overview.agents) {
-          try {
-            const list = await client.listLedgerItems(overview.root || repo.path, agentLedger.agent);
-            if (seq !== paletteLedgerSeq) return;
-            for (const item of list.items) {
-              if (item.status !== 'closed') {
-                entries.push({
-                  repoPath: overview.root || repo.path,
-                  repoName: overview.name || repo.name,
-                  agent: agentLedger.agent,
-                  item,
-                });
-              }
-            }
-          } catch {
-            // Skip unreadable agent ledgers.
-          }
-        }
-      }
-      if (seq !== paletteLedgerSeq) return;
-      paletteLedgerEntries = entries;
-      paletteLedgerCacheKey = cacheKey;
-    } finally {
-      if (seq === paletteLedgerSeq) {
-        paletteLedgerLoading = false;
-      }
-    }
-  }
-
   async function refreshAll(): Promise<void> {
     loading = true;
     globalError = null;
@@ -339,31 +301,38 @@
             if (repo.path) validWorkspaceRoots.add(repo.path);
           }
         }
-        const hydrated = hydrateLayout(
+        const restored = deserializeTabStrip(
           uiState?.layoutJson ?? '',
           validThreadIds,
           validWorkspaceRoots,
         );
-        layout = pruneDetachedFromLayout(hydrated.layout, winList);
+        tabStrip = updateAllTabLayouts(restored ?? createInitialTabStrip(), (l) =>
+          pruneDetachedFromLayout(l, winList),
+        );
       } else {
         for (const droppedId of applied.droppedIds) {
-          layout = pruneThread(layout, droppedId);
+          updateAllLayouts((l) => pruneThread(l, droppedId));
         }
-        layout = pruneDetachedFromLayout(layout, winList);
+        updateAllLayouts((l) => pruneDetachedFromLayout(l, winList));
       }
 
-      // If starting with an empty single pane and existing roster threads, open the first docked thread.
+      // If starting with an empty single tab & single pane and existing roster threads, open the first docked thread.
       const leaves = listLeaves(layout.root);
       const detachedMap = detachedWindowByThreadId(winList);
-      if (leaves.length === 1 && leaves[0].tabs.length === 0 && threads.order.length > 0) {
+      if (
+        tabStrip.tabs.length === 1 &&
+        leaves.length === 1 &&
+        leaves[0].tabs.length === 0 &&
+        threads.order.length > 0
+      ) {
         const firstDocked = threads.order.find((id) => !detachedMap.has(id));
         if (firstDocked) {
-          layout = openThreadInPane(layout, leaves[0].id, firstDocked);
+          updateLayout((l) => openThreadInPane(l, leaves[0].id, firstDocked));
         }
       }
 
       if (isInitialHydration) {
-        lastSavedLayoutJson = serializeLayout(layout);
+        lastSavedLayoutJson = serializeTabStrip(tabStrip);
         pendingLayoutJson = null;
         layoutHydrated = true;
       }
@@ -397,7 +366,7 @@
       const applied = applyThreadRoster(threads, roster);
       threads = applied.state;
       for (const droppedId of applied.droppedIds) {
-        layout = pruneThread(layout, droppedId);
+        updateAllLayouts((l) => pruneThread(l, droppedId));
       }
     });
     const offWorkspaces = client.onWorkspacesChanged((wsList) => {
@@ -406,10 +375,10 @@
     });
     const offWindows = client.onWindowsChanged((winList) => {
       windows = winList;
-      layout = pruneDetachedFromLayout(layout, winList);
+      updateAllLayouts((l) => pruneDetachedFromLayout(l, winList));
     });
     const offRedocked = client.onWindowRedocked((ev) => {
-      layout = applyRedockEvent(layout, threads, ev);
+      updateLayout((l) => applyRedockEvent(l, threads, ev));
     });
     const offApex = client.onApexChanged((ev) => {
       lastApexEvent = ev;
@@ -457,7 +426,7 @@
     if (!layoutHydrated) {
       return;
     }
-    const json = serializeLayout(layout);
+    const json = serializeTabStrip(tabStrip);
     if (json === lastSavedLayoutJson) {
       return;
     }
@@ -468,13 +437,6 @@
     layoutSaveTimer = setTimeout(() => {
       flushPendingLayoutSave();
     }, LAYOUT_SAVE_DEBOUNCE_MS);
-  });
-
-  // Load active workspace's ledger items when Command Palette opens.
-  $effect(() => {
-    if (paletteOpen) {
-      void refreshPaletteLedger();
-    }
   });
 
   // Clear unread indicators (visible panes + detached windows), clear A2A pulse on focus,
@@ -551,11 +513,13 @@
       const info = await client.createThread(req);
       threads = upsertThreadInfo(threads, info);
       if (mode === 'split') {
-        layout = splitPane(layout, layout.activePaneId, 'horizontal', {
-          threadId: info.threadId,
-        });
+        updateLayout((l) =>
+          splitPane(l, l.activePaneId, 'horizontal', {
+            threadId: info.threadId,
+          }),
+        );
       } else {
-        layout = openThreadInPane(layout, layout.activePaneId, info.threadId);
+        updateLayout((l) => openThreadInPane(l, l.activePaneId, info.threadId));
       }
       void ensureHydrated(info.threadId);
       return true;
@@ -569,16 +533,26 @@
     paneId: string,
     harness: string,
     workspaceId: string,
+    title?: string,
   ): Promise<void> {
     globalError = null;
     try {
-      const info = await client.createThread({ workspaceId, harness });
+      const info = await client.createThread({ workspaceId, harness, title });
       threads = upsertThreadInfo(threads, info);
-      layout = openThreadInPane(layout, paneId, info.threadId);
+      updateLayout((l) => openThreadInPane(l, paneId, info.threadId));
       void ensureHydrated(info.threadId);
     } catch (err) {
       globalError = formatError(err);
+      throw err;
     }
+  }
+
+  function handleOpenThreadInPane(paneId: string, threadId: string): void {
+    if (detachedWindows.has(threadId)) {
+      void handleFocusDetachedThread(threadId);
+      return;
+    }
+    updateLayout((l) => openThreadInPane(l, paneId, threadId));
   }
 
   async function handleResumeThread(threadId: string): Promise<void> {
@@ -604,7 +578,7 @@
     try {
       await client.closeThread(threadId);
       threads = removeThread(threads, threadId);
-      layout = pruneThread(layout, threadId);
+      updateAllLayouts((l) => pruneThread(l, threadId));
     } catch (err) {
       globalError = formatError(err);
     }
@@ -617,10 +591,10 @@
     threads = updateThreadSession(threads, threadId, updater);
   }
 
-  // --- Pane layout handlers ---
+  // --- Pane layout handlers (scoped to active workspace tab) ---
 
   function handleFocusPane(paneId: string): void {
-    layout = setActivePane(layout, paneId);
+    updateLayout((l) => setActivePane(l, paneId));
   }
 
   function handleFocusThread(threadId: string): void {
@@ -628,7 +602,11 @@
       void handleFocusDetachedThread(threadId);
       return;
     }
-    layout = focusOrOpenThread(layout, threadId);
+    const existingTab = findTabWithThread(tabStrip, threadId);
+    if (existingTab) {
+      tabStrip = selectWorkspaceTab(tabStrip, existingTab.id);
+    }
+    updateLayout((l) => focusOrOpenThread(l, threadId));
   }
 
   function handleSplitOpenThread(threadId: string): void {
@@ -636,7 +614,7 @@
       void handleFocusDetachedThread(threadId);
       return;
     }
-    layout = splitPane(layout, layout.activePaneId, 'horizontal', { threadId });
+    updateLayout((l) => splitPane(l, l.activePaneId, 'horizontal', { threadId }));
   }
 
   async function handleDetachThread(threadId: string): Promise<void> {
@@ -646,7 +624,7 @@
     try {
       await client.detachThread(threadId);
       // Prune only after DetachThread succeeds so a failed detach never drops the tab.
-      layout = pruneThread(layout, threadId);
+      updateAllLayouts((l) => pruneThread(l, threadId));
     } catch (err) {
       globalError = formatError(err);
     } finally {
@@ -660,7 +638,7 @@
     try {
       await client.redockThread(threadId);
       if (threadId in threads.byId) {
-        layout = focusOrOpenThread(layout, threadId);
+        updateLayout((l) => focusOrOpenThread(l, threadId));
       }
     } catch (err) {
       globalError = formatError(err);
@@ -678,23 +656,23 @@
   }
 
   function handleActivateTab(paneId: string, threadId: string): void {
-    layout = activateTab(layout, paneId, threadId);
+    updateLayout((l) => activateTab(l, paneId, threadId));
   }
 
   function handleCloseTab(paneId: string, threadId: string): void {
-    layout = closeTab(layout, paneId, threadId);
+    updateLayout((l) => closeTab(l, paneId, threadId));
   }
 
   function handleClosePane(paneId: string): void {
-    layout = closePane(layout, paneId);
+    updateLayout((l) => closePane(l, paneId));
   }
 
   function handleSplitPane(paneId: string, direction: SplitDirection): void {
-    layout = splitPane(layout, paneId, direction);
+    updateLayout((l) => splitPane(l, paneId, direction));
   }
 
   function handleResizeSplit(splitId: string, ratio: number): void {
-    layout = setSplitRatio(layout, splitId, ratio);
+    updateLayout((l) => setSplitRatio(l, splitId, ratio));
   }
 
   function handleSwapPane(paneId: string): void {
@@ -703,16 +681,16 @@
     const idx = leaves.findIndex((leaf) => leaf.id === paneId);
     if (idx < 0) return;
     const target = leaves[(idx + 1) % leaves.length];
-    layout = swapPanes(layout, paneId, target.id);
+    updateLayout((l) => swapPanes(l, paneId, target.id));
   }
 
   function handleToggleZoom(paneId: string): void {
-    layout = toggleZoom(layout, paneId);
+    updateLayout((l) => toggleZoom(l, paneId));
   }
 
   function handleDropThread(paneId: string, threadId: string, zone: DropZone): void {
     if (detachedWindows.has(threadId)) return;
-    layout = dropThreadOnPane(layout, paneId, threadId, zone);
+    updateLayout((l) => dropThreadOnPane(l, paneId, threadId, zone));
   }
 
   // --- Apex inspectable pane handlers (CP4) ---
@@ -726,9 +704,9 @@
   ): void {
     const tab = ledgerTab(repoRoot, agent, itemId, label);
     if (mode === 'split') {
-      layout = splitPane(layout, layout.activePaneId, 'horizontal', { tab });
+      updateLayout((l) => splitPane(l, l.activePaneId, 'horizontal', { tab }));
     } else {
-      layout = focusOrOpenTab(layout, tab);
+      updateLayout((l) => focusOrOpenTab(l, tab));
     }
   }
 
@@ -740,42 +718,66 @@
   ): void {
     const tab = workerDiffTab(repoRoot, workerId, label);
     if (mode === 'split') {
-      layout = splitPane(layout, layout.activePaneId, 'horizontal', { tab });
+      updateLayout((l) => splitPane(l, l.activePaneId, 'horizontal', { tab }));
     } else {
-      layout = focusOrOpenTab(layout, tab);
+      updateLayout((l) => focusOrOpenTab(l, tab));
     }
   }
 
   function handleUpdateTabLabel(tabId: string, label: string): void {
-    const existing = layout.tabsById?.[tabId];
-    if (!existing || existing.kind === 'thread' || existing.label === label) {
-      return;
-    }
-    layout = {
-      ...layout,
-      tabsById: {
-        ...(layout.tabsById ?? {}),
-        [tabId]: { ...existing, label },
-      },
-    };
+    updateLayout((l) => {
+      const existing = l.tabsById?.[tabId];
+      if (!existing || existing.kind === 'thread' || existing.label === label) {
+        return l;
+      }
+      return {
+        ...l,
+        tabsById: {
+          ...(l.tabsById ?? {}),
+          [tabId]: { ...existing, label },
+        },
+      };
+    });
   }
 
   // --- Window handlers (CP0/CP1) ---
 
-  async function handleSpawnWindow(event: SubmitEvent): Promise<void> {
-    event.preventDefault();
+  async function handleSpawnExternalWindow(): Promise<void> {
     if (windowBusy) return;
     windowBusy = true;
     globalError = null;
     try {
-      await client.spawnSecondaryWindow(newWindowTitle.trim());
-      newWindowTitle = '';
+      await client.spawnSecondaryWindow('');
       windows = await client.listWindows();
     } catch (err) {
       globalError = formatError(err);
     } finally {
       windowBusy = false;
     }
+  }
+
+  let sidebarPlacement = $derived(
+    normalizeSidebarPlacement(uiPrefs.sidebarPlacement ?? defaultSidebarPlacement()),
+  );
+  let leftSidebarOpen = $derived(!uiPrefs.leftSidebarCollapsed);
+  let rightSidebarOpen = $derived(!uiPrefs.rightSidebarCollapsed);
+
+  function handleToggleSidebar(side: SidebarSide): void {
+    if (side === 'left') {
+      handleUpdateUIPrefs({ ...uiPrefs, leftSidebarCollapsed: !uiPrefs.leftSidebarCollapsed });
+    } else {
+      handleUpdateUIPrefs({ ...uiPrefs, rightSidebarCollapsed: !uiPrefs.rightSidebarCollapsed });
+    }
+  }
+
+  function handleMoveSidebarSection(section: SidebarSectionId, target: SidebarSide): void {
+    const nextPlacement = { ...sidebarPlacement, [section]: target };
+    handleUpdateUIPrefs({
+      ...uiPrefs,
+      sidebarPlacement: nextPlacement,
+      leftSidebarCollapsed: target === 'left' ? false : uiPrefs.leftSidebarCollapsed,
+      rightSidebarCollapsed: target === 'right' ? false : uiPrefs.rightSidebarCollapsed,
+    });
   }
 
   async function handleFocusWindow(id: string): Promise<void> {
@@ -796,71 +798,27 @@
     }
   }
 
-  // --- Command palette action dispatcher ---
-
-  function handlePaletteAction(action: PaletteAction): void {
-    switch (action.kind) {
-      case 'switch-workspace':
-        handleSelectWorkspace(action.workspaceId);
-        return;
-      case 'launch-thread':
-        void handleLaunchThread(
-          { workspaceId: action.workspaceId, harness: action.harness },
-          'active',
-        ).catch(() => {});
-        return;
-      case 'focus-thread':
-        handleFocusThread(action.threadId);
-        return;
-      case 'resume-thread':
-        handleFocusThread(action.threadId);
-        void handleResumeThread(action.threadId).catch((err) => {
-          globalError = formatError(err);
-        });
-        return;
-      case 'open-ledger':
-        handleOpenLedger(action.repoPath, action.agent, action.itemId, 'active', action.label);
-        return;
-      case 'set-theme':
-        handleUpdateUIPrefs({ ...uiPrefs, theme: action.theme });
-        return;
-      case 'adjust-font':
-        handleUpdateUIPrefs({
-          ...uiPrefs,
-          fontSize: clampFontSize(uiPrefs.fontSize + action.delta),
-        });
-        return;
-      case 'reset-font':
-        handleUpdateUIPrefs({ ...uiPrefs, fontSize: DEFAULT_FONT_SIZE });
-        return;
-      case 'adjust-scale':
-        handleUpdateUIPrefs({
-          ...uiPrefs,
-          uiScale: stepUIScale(uiPrefs.uiScale, action.direction),
-        });
-        return;
-      case 'set-scale':
-        handleUpdateUIPrefs({ ...uiPrefs, uiScale: clampUIScale(action.scale) });
-        return;
-      case 'reset-scale':
-        handleUpdateUIPrefs({ ...uiPrefs, uiScale: DEFAULT_UI_SCALE });
-        return;
-      case 'open-health':
-        healthOpen = true;
-        return;
-    }
-  }
-
-  // --- Global pane keyboard shortcuts ---
+  // --- Global pane & tab keyboard shortcuts ---
 
   function handleShellKeydown(event: KeyboardEvent): void {
     const shortcut = resolveLayoutShortcut(event);
     if (!shortcut) return;
 
-    if (shortcut.kind === 'open_palette') {
+    if (shortcut.kind === 'open_palette' || shortcut.kind === 'open_settings') {
       event.preventDefault();
-      healthOpen = false;
-      paletteOpen = !paletteOpen;
+      settingsOpen = !settingsOpen;
+      return;
+    }
+
+    if (shortcut.kind === 'toggle_left_sidebar') {
+      event.preventDefault();
+      handleToggleSidebar('left');
+      return;
+    }
+
+    if (shortcut.kind === 'toggle_right_sidebar') {
+      event.preventDefault();
+      handleToggleSidebar('right');
       return;
     }
 
@@ -888,29 +846,29 @@
 
     event.preventDefault();
     switch (shortcut.kind) {
+      case 'new_tab':
+        tabStrip = addWorkspaceTab(tabStrip);
+        return;
+      case 'new_window':
+        void handleSpawnExternalWindow();
+        return;
       case 'focus':
-        layout = focusDirection(layout, shortcut.direction);
+        updateLayout((l) => focusDirection(l, shortcut.direction));
         return;
       case 'split':
-        layout = splitPane(layout, layout.activePaneId, shortcut.direction);
+        updateLayout((l) => splitPane(l, l.activePaneId, shortcut.direction));
         return;
       case 'toggle_zoom':
-        layout = toggleZoom(layout);
+        updateLayout((l) => toggleZoom(l));
         return;
       case 'cycle_tab':
-        layout = cycleTab(layout, layout.activePaneId, shortcut.delta);
+        tabStrip = cycleWorkspaceTab(tabStrip, shortcut.delta);
         return;
-      case 'close_tab': {
-        const active = getActivePane(layout);
-        if (active.activeTabId) {
-          layout = closeTab(layout, active.id, active.activeTabId);
-        } else if (paneCount > 1) {
-          layout = closePane(layout, active.id);
-        }
+      case 'close_tab':
+        tabStrip = closeActiveInTabStrip(tabStrip);
         return;
-      }
       case 'swap_next':
-        layout = swapActiveWithNext(layout);
+        updateLayout((l) => swapActiveWithNext(l));
         return;
       case 'detach_active':
         if (activeThreadId) {
@@ -924,90 +882,161 @@
 <svelte:window onkeydown={handleShellKeydown} />
 
 <div class="shell">
-  <header class="topbar">
-    <div class="brand">
-      <span class="dot ok" aria-hidden="true"></span>
-      <span class="title">ApexCode</span>
-      <span class="badge">[main]</span>
+  <header class="topbar" class:mac-inset={isMac}>
+    <div class="topbar-left">
+      <button
+        type="button"
+        class="topbar-btn sidebar-toggle"
+        class:active-toggle={leftSidebarOpen}
+        title="Toggle left sidebar (Cmd/Ctrl+B)"
+        aria-pressed={leftSidebarOpen}
+        onclick={() => handleToggleSidebar('left')}
+      >
+        ◧
+      </button>
+
+      <div class="tabstrip" role="tablist" aria-label="Workspace tabs">
+        {#each tabStrip.tabs as tab (tab.id)}
+          {@const selected = tab.id === tabStrip.activeTabId}
+          {@const splitCount = listLeaves(tab.layout.root).length}
+          <div
+            class="ws-tab"
+            class:selected
+            role="tab"
+            aria-selected={selected}
+            tabindex={selected ? 0 : -1}
+            onclick={() => (tabStrip = selectWorkspaceTab(tabStrip, tab.id))}
+            onkeydown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                tabStrip = selectWorkspaceTab(tabStrip, tab.id);
+              }
+            }}
+          >
+            <span class="ws-tab-label truncate">{workspaceTabLabel(tab)}</span>
+            {#if splitCount > 1}
+              <span class="ws-tab-splits" title={`${splitCount} split panes`}>{splitCount}</span>
+            {/if}
+            <button
+              type="button"
+              class="ws-tab-close"
+              title="Close tab (Cmd/Ctrl+W)"
+              aria-label={`Close tab ${workspaceTabLabel(tab)}`}
+              onclick={(e) => {
+                e.stopPropagation();
+                tabStrip = closeWorkspaceTab(tabStrip, tab.id);
+              }}
+            >
+              ×
+            </button>
+          </div>
+        {/each}
+        <button
+          type="button"
+          class="ws-tab-add"
+          title="New tab (Cmd/Ctrl+T)"
+          aria-label="New tab"
+          onclick={() => (tabStrip = addWorkspaceTab(tabStrip))}
+        >
+          +
+        </button>
+      </div>
+    </div>
+
+    <div class="topbar-right">
       {#if layout.zoomedPaneId}
         <button
           type="button"
           class="zoom-pill"
-          onclick={() => (layout = toggleZoom(layout, layout.zoomedPaneId ?? undefined))}
+          onclick={() => updateLayout((l) => toggleZoom(l, l.zoomedPaneId ?? undefined))}
           title="Click or press Cmd/Ctrl+Shift+Enter to unzoom"
         >
-          ZOOMED ({layout.zoomedPaneId}) ⤡
+          ZOOMED ⤡
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="topbar-btn"
+        title="New external window (Cmd/Ctrl+Shift+T)"
+        disabled={windowBusy}
+        onclick={() => void handleSpawnExternalWindow()}
+      >
+        ↗ Window
+      </button>
+      <button
+        type="button"
+        class="topbar-btn"
+        title="Settings (Cmd/Ctrl+K or Cmd/Ctrl+,)"
+        onclick={() => (settingsOpen = !settingsOpen)}
+      >
+        ⚙ Settings
+      </button>
+      <button
+        type="button"
+        class="topbar-btn sidebar-toggle"
+        class:active-toggle={rightSidebarOpen}
+        title="Toggle right sidebar (Cmd/Ctrl+Shift+B)"
+        aria-pressed={rightSidebarOpen}
+        onclick={() => handleToggleSidebar('right')}
+      >
+        ◨
+      </button>
+      {#if isLinux}
+        <button
+          type="button"
+          class="topbar-btn win-close-btn"
+          title="Close window"
+          aria-label="Close window"
+          onclick={() => void handleCloseWindow('main')}
+        >
+          ×
         </button>
       {/if}
     </div>
-
-    <form class="spawn-form" onsubmit={handleSpawnWindow}>
-      <button
-        type="button"
-        class="topbar-btn"
-        title="Command Palette (Cmd/Ctrl+K)"
-        onclick={() => {
-          healthOpen = false;
-          paletteOpen = true;
-        }}
-      >
-        ⌘K Palette
-      </button>
-      <button
-        type="button"
-        class="topbar-btn"
-        title="Harness Health, Theme & Font Size"
-        onclick={() => {
-          paletteOpen = false;
-          healthOpen = true;
-        }}
-      >
-        ◆ Health
-      </button>
-      <input
-        type="text"
-        bind:value={newWindowTitle}
-        placeholder="secondary window title"
-        aria-label="Secondary window title"
-        disabled={windowBusy}
-      />
-      <button type="submit" disabled={windowBusy}>+ Window</button>
-      <button type="button" onclick={() => void refreshAll()} disabled={loading}>↻ Refresh</button>
-    </form>
   </header>
 
-  <div class="body">
-    <Sidebar
-      {client}
-      {workspaces}
-      {activeWorkspaceId}
-      {workspaceError}
-      {threads}
-      {visibleThreadIds}
-      {detachedWindows}
-      {activeThreadId}
-      {agents}
-      {windows}
-      {apexRevision}
-      {lastApexEvent}
-      {focusRefreshTick}
-      onSelectWorkspace={handleSelectWorkspace}
-      onAddWorkspace={handleAddWorkspace}
-      onRemoveWorkspace={handleRemoveWorkspace}
-      onPinWorkspace={handlePinWorkspace}
-      onDismissWorkspaceError={() => (workspaceError = null)}
-      onLaunchThread={handleLaunchThread}
-      onFocusThread={handleFocusThread}
-      onSplitOpenThread={handleSplitOpenThread}
-      onDetachThread={handleDetachThread}
-      onRedockThread={handleRedockThread}
-      onFocusDetachedThread={handleFocusDetachedThread}
-      onCloseThread={handleCloseThread}
-      onFocusWindow={handleFocusWindow}
-      onCloseWindow={handleCloseWindow}
-      onOpenLedger={handleOpenLedger}
-      onOpenWorkerDiff={handleOpenWorkerDiff}
-    />
+  <div
+    class="body"
+    class:has-left={leftSidebarOpen}
+    class:has-right={rightSidebarOpen}
+  >
+    {#if leftSidebarOpen}
+      <Sidebar
+        side="left"
+        placement={sidebarPlacement}
+        defaultHarness={uiPrefs.defaultHarness}
+        onMoveSection={handleMoveSidebarSection}
+        {client}
+        {workspaces}
+        {activeWorkspaceId}
+        {workspaceError}
+        {threads}
+        {visibleThreadIds}
+        {detachedWindows}
+        {activeThreadId}
+        {agents}
+        {windows}
+        {apexRevision}
+        {lastApexEvent}
+        {focusRefreshTick}
+        onSelectWorkspace={handleSelectWorkspace}
+        onAddWorkspace={handleAddWorkspace}
+        onRemoveWorkspace={handleRemoveWorkspace}
+        onPinWorkspace={handlePinWorkspace}
+        onDismissWorkspaceError={() => (workspaceError = null)}
+        onLaunchThread={handleLaunchThread}
+        onFocusThread={handleFocusThread}
+        onSplitOpenThread={handleSplitOpenThread}
+        onDetachThread={handleDetachThread}
+        onRedockThread={handleRedockThread}
+        onFocusDetachedThread={handleFocusDetachedThread}
+        onCloseThread={handleCloseThread}
+        onFocusWindow={handleFocusWindow}
+        onCloseWindow={handleCloseWindow}
+        onOpenLedger={handleOpenLedger}
+        onOpenWorkerDiff={handleOpenWorkerDiff}
+      />
+    {/if}
 
     <main class="stage">
       {#if globalError}
@@ -1031,6 +1060,8 @@
           {client}
           {apexRevision}
           {lastApexEvent}
+          showSystemLogs={Boolean(uiPrefs.showSystemLogs)}
+          defaultHarness={uiPrefs.defaultHarness}
           onFocusPane={handleFocusPane}
           onActivateTab={handleActivateTab}
           onCloseTab={handleCloseTab}
@@ -1044,6 +1075,9 @@
           onResumeThread={handleResumeThread}
           onRestartThread={handleRestartThread}
           onQuickLaunchInPane={handleQuickLaunchInPane}
+          onOpenThreadInPane={handleOpenThreadInPane}
+          onSelectWorkspace={handleSelectWorkspace}
+          onOpenSettings={() => (settingsOpen = true)}
           onDetachThread={(tid) => void handleDetachThread(tid)}
           onFocusThread={handleFocusThread}
           onOpenLedgerItem={(repoPath, agent, itemId) =>
@@ -1053,6 +1087,44 @@
         />
       </div>
     </main>
+
+    {#if rightSidebarOpen}
+      <Sidebar
+        side="right"
+        placement={sidebarPlacement}
+        defaultHarness={uiPrefs.defaultHarness}
+        onMoveSection={handleMoveSidebarSection}
+        {client}
+        {workspaces}
+        {activeWorkspaceId}
+        {workspaceError}
+        {threads}
+        {visibleThreadIds}
+        {detachedWindows}
+        {activeThreadId}
+        {agents}
+        {windows}
+        {apexRevision}
+        {lastApexEvent}
+        {focusRefreshTick}
+        onSelectWorkspace={handleSelectWorkspace}
+        onAddWorkspace={handleAddWorkspace}
+        onRemoveWorkspace={handleRemoveWorkspace}
+        onPinWorkspace={handlePinWorkspace}
+        onDismissWorkspaceError={() => (workspaceError = null)}
+        onLaunchThread={handleLaunchThread}
+        onFocusThread={handleFocusThread}
+        onSplitOpenThread={handleSplitOpenThread}
+        onDetachThread={handleDetachThread}
+        onRedockThread={handleRedockThread}
+        onFocusDetachedThread={handleFocusDetachedThread}
+        onCloseThread={handleCloseThread}
+        onFocusWindow={handleFocusWindow}
+        onCloseWindow={handleCloseWindow}
+        onOpenLedger={handleOpenLedger}
+        onOpenWorkerDiff={handleOpenWorkerDiff}
+      />
+    {/if}
   </div>
 
   <footer class="statusline">
@@ -1119,20 +1191,13 @@
   </footer>
 </div>
 
-<CommandPalette
-  open={paletteOpen}
-  items={paletteItems}
-  loadingLedger={paletteLedgerLoading}
-  onSelect={handlePaletteAction}
-  onClose={() => (paletteOpen = false)}
-/>
-
-<HarnessHealthModal
-  open={healthOpen}
+<SettingsModal
+  open={settingsOpen}
   {client}
   prefs={uiPrefs}
+  {agents}
   onUpdatePrefs={handleUpdateUIPrefs}
-  onClose={() => (healthOpen = false)}
+  onClose={() => (settingsOpen = false)}
 />
 
 <style>
@@ -1147,11 +1212,107 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 5px 10px;
+    gap: 8px;
+    padding: 4px 10px;
+    min-height: 36px;
     background: var(--bg-elevated);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
+    --wails-draggable: drag;
+  }
+
+  .topbar.mac-inset {
+    padding-left: 78px;
+  }
+
+  .topbar-left,
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .topbar-left {
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
+
+  .topbar-right {
+    flex-shrink: 0;
+  }
+
+  .topbar button,
+  .ws-tab {
+    --wails-draggable: no-drag;
+  }
+
+  .tabstrip {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .ws-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 190px;
+    padding: 3px 8px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg-muted);
+    font-size: 12px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .ws-tab.selected {
+    color: var(--fg);
+    border-color: var(--accent);
+    background: rgba(88, 166, 255, 0.12);
+  }
+
+  .ws-tab-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ws-tab-splits {
+    font-size: 10px;
+    color: var(--accent);
+    border: 1px solid var(--border);
+    padding: 0 3px;
+  }
+
+  .ws-tab-close {
+    border: none;
+    background: transparent;
+    padding: 0 2px;
+    color: var(--fg-dim);
+    font-size: 12px;
+    line-height: 1;
+  }
+
+  .ws-tab-close:hover {
+    color: var(--err);
+  }
+
+  .ws-tab-add {
+    padding: 2px 7px;
+    font-size: 13px;
+    color: var(--fg-muted);
+    flex-shrink: 0;
+  }
+
+  .win-close-btn:hover {
+    color: var(--err);
+    border-color: var(--err);
   }
 
   .brand {
@@ -1194,16 +1355,28 @@
     border-color: var(--accent);
   }
 
-  .spawn-form input {
-    width: 190px;
-    font-size: 12px;
+  .topbar-btn.active-toggle {
+    color: var(--accent);
+    border-color: var(--accent);
   }
 
   .body {
     display: grid;
-    grid-template-columns: 268px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     flex: 1;
     min-height: 0;
+  }
+
+  .body.has-left {
+    grid-template-columns: 268px minmax(0, 1fr);
+  }
+
+  .body.has-right {
+    grid-template-columns: minmax(0, 1fr) 268px;
+  }
+
+  .body.has-left.has-right {
+    grid-template-columns: 268px minmax(0, 1fr) 268px;
   }
 
   .stage {

@@ -29,6 +29,8 @@
     client: BackendClient;
     apexRevision: number;
     lastApexEvent: ApexChangedEvent | null;
+    showSystemLogs?: boolean;
+    defaultHarness?: string;
     onFocusPane: (paneId: string) => void;
     onActivateTab: (paneId: string, tabId: string) => void;
     onCloseTab: (paneId: string, tabId: string) => void;
@@ -41,7 +43,15 @@
     onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
     onResumeThread: (threadId: string) => Promise<void>;
     onRestartThread: (threadId: string) => Promise<void>;
-    onQuickLaunchInPane: (paneId: string, harness: string, workspaceId: string) => Promise<void>;
+    onQuickLaunchInPane: (
+      paneId: string,
+      harness: string,
+      workspaceId: string,
+      title?: string,
+    ) => Promise<void>;
+    onOpenThreadInPane: (paneId: string, threadId: string) => void;
+    onSelectWorkspace: (id: string) => void;
+    onOpenSettings: () => void;
     onDetachThread: (threadId: string) => void;
     onFocusThread: (threadId: string) => void;
     onOpenLedgerItem: (repoPath: string, agent: string, itemId: number) => void;
@@ -68,6 +78,8 @@
     client,
     apexRevision,
     lastApexEvent,
+    showSystemLogs = false,
+    defaultHarness = '',
     onFocusPane,
     onActivateTab,
     onCloseTab,
@@ -81,6 +93,9 @@
     onResumeThread,
     onRestartThread,
     onQuickLaunchInPane,
+    onOpenThreadInPane,
+    onSelectWorkspace,
+    onOpenSettings,
     onDetachThread,
     onFocusThread,
     onOpenLedgerItem,
@@ -175,6 +190,8 @@
     {client}
     {apexRevision}
     {lastApexEvent}
+    {showSystemLogs}
+    {defaultHarness}
     onFocus={onFocusPane}
     {onActivateTab}
     {onCloseTab}
@@ -187,6 +204,9 @@
     {onResumeThread}
     {onRestartThread}
     {onQuickLaunchInPane}
+    {onOpenThreadInPane}
+    {onSelectWorkspace}
+    {onOpenSettings}
     {onDetachThread}
     {onFocusThread}
     {onOpenLedgerItem}
@@ -210,6 +230,8 @@
     {client}
     {apexRevision}
     {lastApexEvent}
+    {showSystemLogs}
+    {defaultHarness}
     onFocus={onFocusPane}
     {onActivateTab}
     {onCloseTab}
@@ -222,6 +244,9 @@
     {onResumeThread}
     {onRestartThread}
     {onQuickLaunchInPane}
+    {onOpenThreadInPane}
+    {onSelectWorkspace}
+    {onOpenSettings}
     {onDetachThread}
     {onFocusThread}
     {onOpenLedgerItem}
@@ -250,6 +275,8 @@
         {client}
         {apexRevision}
         {lastApexEvent}
+        {showSystemLogs}
+        {defaultHarness}
         {onFocusPane}
         {onActivateTab}
         {onCloseTab}
@@ -263,6 +290,9 @@
         {onResumeThread}
         {onRestartThread}
         {onQuickLaunchInPane}
+        {onOpenThreadInPane}
+        {onSelectWorkspace}
+        {onOpenSettings}
         {onDetachThread}
         {onFocusThread}
         {onOpenLedgerItem}
@@ -303,6 +333,8 @@
         {client}
         {apexRevision}
         {lastApexEvent}
+        {showSystemLogs}
+        {defaultHarness}
         {onFocusPane}
         {onActivateTab}
         {onCloseTab}
@@ -316,6 +348,9 @@
         {onResumeThread}
         {onRestartThread}
         {onQuickLaunchInPane}
+        {onOpenThreadInPane}
+        {onSelectWorkspace}
+        {onOpenSettings}
         {onDetachThread}
         {onFocusThread}
         {onOpenLedgerItem}

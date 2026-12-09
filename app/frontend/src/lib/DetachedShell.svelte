@@ -50,6 +50,7 @@
       : session.runState,
   );
   let displayStateClass = $derived(session.recovering ? 'recovering' : session.runState);
+  let isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
   let title = $derived(record.info.title || threadId);
   let badge = $derived(harnessBadge(session.harness || record.info.harness || 'agy', agents));
   let inactive = $derived(model.closed || model.terminated);
@@ -57,20 +58,6 @@
   let workerId = $derived(record.info.workerId ?? '');
   let parentThreadId = $derived(record.info.parentThreadId ?? '');
   let isWorker = $derived(Boolean(workerId || parentThreadId || record.info.role === 'worker'));
-  let parentLabel = $derived(model.parentInfo?.title || parentThreadId);
-
-  async function handleJumpToParent(): Promise<void> {
-    error = null;
-    try {
-      if (parentThreadId && model.parentDetachedWindow) {
-        await client.focusThreadWindow(parentThreadId);
-      } else {
-        await client.focusWindow('main');
-      }
-    } catch (err) {
-      error = formatError(err);
-    }
-  }
 
   async function hydrate(targetWindowId: string, targetThreadId: string): Promise<void> {
     error = null;
@@ -102,15 +89,6 @@
       }
     } else if (!model.terminated && !model.closed) {
       error = formatError(snapRes.reason);
-    }
-  }
-
-  async function handleFocusMain(): Promise<void> {
-    error = null;
-    try {
-      await client.focusWindow('main');
-    } catch (err) {
-      error = formatError(err);
     }
   }
 
@@ -257,9 +235,8 @@
 <svelte:window onkeydown={handleDetachedKeydown} />
 
 <div class="detached-shell">
-  <header class="topbar">
+  <header class="topbar" class:mac-inset={isMac}>
     <div class="heading">
-      <span class="glyph" aria-hidden="true">↗</span>
       <span class="dot state-{displayStateClass}" aria-hidden="true"></span>
       <span class="pill">{badge}</span>
       <span class="title truncate" title={title}>{title}</span>
@@ -268,56 +245,12 @@
           ↳ {workerId ? `worker ${workerId}` : 'child'}
         </span>
       {/if}
-      {#if parentThreadId}
-        {#if model.rosterVersion >= 0 && !model.parentInfo}
-          <span class="meta" title={`Parent thread ${parentThreadId} is closed`}>(parent closed)</span>
-        {:else}
-          <button
-            type="button"
-            class="parent-pill"
-            title={model.parentDetachedWindow
-              ? `Focus parent detached window (${parentLabel})`
-              : `Focus parent thread in Main Window (${parentLabel})`}
-            onclick={() => void handleJumpToParent()}
-          >
-            ↑ {parentLabel}
-          </button>
-        {/if}
-      {/if}
       {#if session.branch}
         <span class="meta truncate" title={session.branch}>({session.branch})</span>
       {/if}
       <span class="state-label state-text-{displayStateClass}">{displayStateLabel}</span>
     </div>
-
-    <div class="actions">
-      <button
-        type="button"
-        class="action-btn"
-        title="Bring Main Window to front"
-        onclick={() => void handleFocusMain()}
-      >
-        Focus Main
-      </button>
-      <button
-        type="button"
-        class="action-btn accent"
-        title="Re-dock thread into Main Window without stopping agent (Cmd/Ctrl+Shift+O)"
-        disabled={actionBusy}
-        onclick={() => void handleRedock()}
-      >
-        {redocking ? 'Re-docking…' : '↙ Re-dock'}
-      </button>
-      <button
-        type="button"
-        class="action-btn danger"
-        title="Terminate ACP session and permanently close thread (Cmd/Ctrl+Shift+W)"
-        disabled={actionBusy}
-        onclick={() => void handleTerminate()}
-      >
-        {terminating ? 'Terminating…' : '✕ Terminate'}
-      </button>
-    </div>
+    <div class="tui-hint">/ commands · ⌘⇧O redock</div>
   </header>
 
   {#if error}
@@ -344,9 +277,12 @@
       thread={record}
       {agents}
       focused={!inactive}
+      showSystemLogs={Boolean(uiPrefs.showSystemLogs)}
+      minimalChrome={true}
       onUpdateSession={handleUpdateSession}
       onResumeThread={handleResumeThread}
       onRestartThread={handleRestartThread}
+      onRedockThread={() => void handleRedock()}
     />
   </main>
 
@@ -392,11 +328,22 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 5px 10px;
+    padding: 6px 10px;
     background: var(--bg-elevated);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
     min-width: 0;
+    --wails-draggable: drag;
+  }
+
+  .topbar.mac-inset {
+    padding-left: 78px;
+  }
+
+  .tui-hint {
+    color: var(--fg-dim);
+    font-size: 11px;
+    flex-shrink: 0;
   }
 
   .heading {

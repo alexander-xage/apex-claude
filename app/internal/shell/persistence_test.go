@@ -167,7 +167,10 @@ func TestCP6ExitGatePersistenceRestartAndResumeRoundTrip(t *testing.T) {
 		if err := appSvc1.SaveLayout(layoutBlob); err != nil {
 			t.Fatal(err)
 		}
-		wantPrefs := UIPrefs{Theme: ThemeHighContrast, FontSize: 15, UIScale: 1.5}
+		wantPrefs := DefaultUIPrefs()
+		wantPrefs.Theme = ThemeHighContrast
+		wantPrefs.FontSize = 15
+		wantPrefs.UIScale = 1.5
 		if err := appSvc1.SaveUIPrefs(wantPrefs); err != nil {
 			t.Fatal(err)
 		}

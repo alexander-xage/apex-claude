@@ -7,6 +7,10 @@ export type SlashCommand =
   | { kind: 'stop' }
   | { kind: 'cancel' }
   | { kind: 'clear' }
+  | { kind: 'rename'; title: string }
+  | { kind: 'detach' }
+  | { kind: 'redock' }
+  | { kind: 'settings' }
   | { kind: 'help' }
   | { kind: 'unknown'; name: string; raw: string };
 
@@ -16,9 +20,14 @@ export type LayoutShortcut =
   | { kind: 'toggle_zoom' }
   | { kind: 'cycle_tab'; delta: 1 | -1 }
   | { kind: 'close_tab' }
+  | { kind: 'new_tab' }
+  | { kind: 'new_window' }
   | { kind: 'swap_next' }
   | { kind: 'detach_active' }
   | { kind: 'open_palette' }
+  | { kind: 'open_settings' }
+  | { kind: 'toggle_left_sidebar' }
+  | { kind: 'toggle_right_sidebar' }
   | { kind: 'zoom_in' }
   | { kind: 'zoom_out' }
   | { kind: 'zoom_reset' };
@@ -55,6 +64,15 @@ export function parseSlashCommand(input: string): SlashCommand | null {
       return { kind: 'cancel' };
     case '/clear':
       return { kind: 'clear' };
+    case '/rename':
+      return { kind: 'rename', title: trimmed.slice(parts[0].length).trim() };
+    case '/detach':
+    case '/popout':
+      return { kind: 'detach' };
+    case '/redock':
+      return { kind: 'redock' };
+    case '/settings':
+      return { kind: 'settings' };
     case '/help':
       return { kind: 'help' };
     default:
@@ -216,6 +234,18 @@ export function resolveLayoutShortcut(event: ShortcutKeyEvent): LayoutShortcut |
     return { kind: 'close_tab' };
   }
 
+  if (lower === 't') {
+    return { kind: event.shiftKey ? 'new_window' : 'new_tab' };
+  }
+
+  if (lower === 'b') {
+    return { kind: event.shiftKey ? 'toggle_right_sidebar' : 'toggle_left_sidebar' };
+  }
+
+  if (!event.shiftKey && event.key === ',') {
+    return { kind: 'open_settings' };
+  }
+
   if (event.shiftKey && lower === 's') {
     return { kind: 'swap_next' };
   }
@@ -278,11 +308,11 @@ export function resolveDetachedShortcut(event: ShortcutKeyEvent): DetachedShortc
 }
 
 export const HELP_TEXT = [
-  'commands: /resume (continue session) · /restart (fresh session) · /stop · /cancel · /clear · /help',
-  'prompt: Enter send · Shift+Enter newline · Esc/Ctrl+C cancel turn',
-  'palette & search: Cmd/Ctrl+K command palette · Cmd/Ctrl+F search scrollback · Cmd/Ctrl+=/-/0 UI zoom',
-  'panes: Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom · Cmd/Ctrl+[ ] cycle tabs · Cmd/Ctrl+W close tab · Cmd/Ctrl+Shift+S swap',
-  'windows: Cmd/Ctrl+Shift+O pop out / re-dock · Cmd/Ctrl+Shift+W terminate (detached)',
+  'commands: /rename <title> · /resume · /restart · /stop · /cancel · /clear · /detach · /redock · /settings · /help',
+  'prompt: Enter send · Shift+Enter newline · / command & skill menu · Esc/Ctrl+C cancel turn',
+  'tabs & windows: Cmd/Ctrl+T new tab · Cmd/Ctrl+Shift+T new window · Cmd/Ctrl+W close tab · Cmd/Ctrl+Shift+O pop out / re-dock',
+  'sidebars & settings: Cmd/Ctrl+B left sidebar · Cmd/Ctrl+Shift+B right sidebar · Cmd/Ctrl+, settings · Cmd/Ctrl+K palette · Cmd/Ctrl+=/-/0 zoom',
+  'panes: Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom · Cmd/Ctrl+[ ] cycle tabs · Cmd/Ctrl+Shift+S swap',
   'stream: j/k or ↑/↓ focus block · Space/Enter toggle block · i or / focus prompt',
   'permission: y allow once · a allow session · n/Esc deny',
 ].join('\n');

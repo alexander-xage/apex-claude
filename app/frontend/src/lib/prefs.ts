@@ -1,4 +1,45 @@
-import type { UIPrefs, UITheme } from './types';
+import type { SidebarPlacement, SidebarSectionId, SidebarSide, UIPrefs, UITheme } from './types';
+
+export const SIDEBAR_SECTIONS: readonly SidebarSectionId[] = [
+  'workspaces',
+  'threads',
+  'apex',
+  'windows',
+] as const;
+
+export const SIDEBAR_SECTION_LABELS: Record<SidebarSectionId, string> = {
+  workspaces: 'Workspaces',
+  threads: 'Threads',
+  apex: 'Apex (Ledger / Workers / Skills)',
+  windows: 'Windows',
+};
+
+export function defaultSidebarPlacement(): SidebarPlacement {
+  return {
+    workspaces: 'left',
+    threads: 'left',
+    apex: 'right',
+    windows: 'right',
+  };
+}
+
+function normalizeSidebarSide(v: unknown, fallback: SidebarSide): SidebarSide {
+  return v === 'left' || v === 'right' ? v : fallback;
+}
+
+export function normalizeSidebarPlacement(raw: unknown): SidebarPlacement {
+  const def = defaultSidebarPlacement();
+  if (typeof raw !== 'object' || raw === null) {
+    return def;
+  }
+  const src = raw as Record<string, unknown>;
+  return {
+    workspaces: normalizeSidebarSide(src.workspaces, def.workspaces),
+    threads: normalizeSidebarSide(src.threads, def.threads),
+    apex: normalizeSidebarSide(src.apex, def.apex),
+    windows: normalizeSidebarSide(src.windows, def.windows),
+  };
+}
 
 export const DEFAULT_THEME: UITheme = 'dark-tui';
 export const DEFAULT_FONT_SIZE = 13;
@@ -64,6 +105,11 @@ export function defaultUIPrefs(): UIPrefs {
     theme: DEFAULT_THEME,
     fontSize: DEFAULT_FONT_SIZE,
     uiScale: DEFAULT_UI_SCALE,
+    showSystemLogs: false,
+    defaultHarness: '',
+    leftSidebarCollapsed: false,
+    rightSidebarCollapsed: false,
+    sidebarPlacement: defaultSidebarPlacement(),
   };
 }
 
@@ -76,6 +122,11 @@ export function normalizeUIPrefsValue(raw: unknown): UIPrefs {
     theme: isUITheme(src.theme) ? src.theme : DEFAULT_THEME,
     fontSize: clampFontSize(src.fontSize),
     uiScale: clampUIScale(src.uiScale),
+    showSystemLogs: Boolean(src.showSystemLogs),
+    defaultHarness: typeof src.defaultHarness === 'string' ? src.defaultHarness.trim() : '',
+    leftSidebarCollapsed: Boolean(src.leftSidebarCollapsed),
+    rightSidebarCollapsed: Boolean(src.rightSidebarCollapsed),
+    sidebarPlacement: normalizeSidebarPlacement(src.sidebarPlacement),
   };
 }
 

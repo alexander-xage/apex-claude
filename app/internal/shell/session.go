@@ -504,6 +504,19 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 	t.backoff, t.after = m.backoff, m.after
 	t.maxCrashRetries, t.crashWindow = m.maxCrashRetries, m.crashWindow
 	t.onState = m.emitRoster
+	t.onTitle = func(newTitle string) {
+		m.regMu.RLock()
+		obs := m.observer
+		st := m.store
+		m.regMu.RUnlock()
+		if st != nil {
+			st.MarkThreadsDirty()
+		}
+		m.emitRoster()
+		if obs != nil {
+			obs.ThreadRenamed(id, newTitle)
+		}
+	}
 	t.onPersist = func(transcriptChanged bool) {
 		m.regMu.RLock()
 		st := m.store

@@ -12,11 +12,18 @@
     AgentInfo,
     ApexChangedEvent,
     CreateThreadRequest,
+    SidebarPlacement,
+    SidebarSectionId,
+    SidebarSide,
     WindowInfo,
     Workspace,
   } from './types';
 
   interface Props {
+    side: SidebarSide;
+    placement: SidebarPlacement;
+    defaultHarness?: string;
+    onMoveSection: (section: SidebarSectionId, target: SidebarSide) => void;
     client: BackendClient;
     workspaces: Workspace[];
     activeWorkspaceId: string;
@@ -60,6 +67,10 @@
   }
 
   let {
+    side,
+    placement,
+    defaultHarness = '',
+    onMoveSection,
     client,
     workspaces,
     activeWorkspaceId,
@@ -106,7 +117,23 @@
 
   // Thread filter: 'all' shows threads across all workspaces; 'workspace' filters to active workspace.
   let threadFilter = $state<'all' | 'workspace'>('all');
-  let windowsExpanded = $state(false);
+  let windowsExpanded = $state(true);
+
+  let otherSide = $derived<SidebarSide>(side === 'left' ? 'right' : 'left');
+  let moveGlyph = $derived(side === 'left' ? '→' : '←');
+  let moveTitle = $derived(`Move to ${otherSide} sidebar`);
+  let showWorkspaces = $derived(placement.workspaces === side);
+  let showThreads = $derived(placement.threads === side);
+  let showApex = $derived(placement.apex === side);
+  let showWindows = $derived(placement.windows === side);
+  let hasAnySection = $derived(showWorkspaces || showThreads || showApex || showWindows);
+
+  // Sync default harness preference when updated in Settings.
+  $effect(() => {
+    if (defaultHarness && agents.some((a) => a.id === defaultHarness)) {
+      launchHarness = defaultHarness;
+    }
+  });
 
   // Keep launchWorkspaceId synced with activeWorkspaceId when valid.
   $effect(() => {
@@ -222,20 +249,42 @@
   }
 </script>
 
-<aside class="sidebar" aria-label="Workspace and thread sidebar">
+<aside
+  class="sidebar"
+  class:sidebar-right={side === 'right'}
+  aria-label={side === 'left' ? 'Left sidebar' : 'Right sidebar'}
+>
+  {#if !hasAnySection}
+    <div class="muted empty-sidebar">
+      no panels on {side} — use {side === 'left' ? '←' : '→'} or Settings (⌘,)
+    </div>
+  {/if}
+
   <!-- WORKSPACES -->
+  {#if showWorkspaces}
   <section class="panel">
     <div class="section-head">
       <span>▾ WORKSPACES ({workspaces.length})</span>
-      <button
-        type="button"
-        class="head-btn"
-        title="Add workspace"
-        aria-expanded={showAddWorkspace}
-        onclick={() => (showAddWorkspace = !showAddWorkspace)}
-      >
-        {showAddWorkspace ? '−' : '+'}
-      </button>
+      <div class="head-actions">
+        <button
+          type="button"
+          class="head-btn"
+          title="Add workspace"
+          aria-expanded={showAddWorkspace}
+          onclick={() => (showAddWorkspace = !showAddWorkspace)}
+        >
+          {showAddWorkspace ? '−' : '+'}
+        </button>
+        <button
+          type="button"
+          class="head-btn move-btn"
+          title={moveTitle}
+          aria-label={`Move Workspaces to ${otherSide} sidebar`}
+          onclick={() => onMoveSection('workspaces', otherSide)}
+        >
+          {moveGlyph}
+        </button>
+      </div>
     </div>
 
     {#if workspaceError}
@@ -336,11 +385,24 @@
       </ul>
     {/if}
   </section>
+  {/if}
 
-  <!-- QUICK LAUNCH NEW THREAD -->
+  <!-- QUICK LAUNCH NEW THREAD + LIVE THREAD ROSTER -->
+  {#if showThreads}
   <section class="panel">
     <div class="section-head">
       <span>▾ NEW THREAD</span>
+      <div class="head-actions">
+        <button
+          type="button"
+          class="head-btn move-btn"
+          title={moveTitle}
+          aria-label={`Move Threads to ${otherSide} sidebar`}
+          onclick={() => onMoveSection('threads', otherSide)}
+        >
+          {moveGlyph}
+        </button>
+      </div>
     </div>
 
     <form
@@ -613,28 +675,61 @@
       </ul>
     {/if}
   </section>
+  {/if}
 
   <!-- APEX AGENTIC STATE DRAWERS (CP4: Ledger, Worktrees, Skills & Tiers) -->
-  <ApexDrawers
-    {client}
-    {activeWorkspace}
-    {apexRevision}
-    {lastApexEvent}
-    {focusRefreshTick}
-    {onOpenLedger}
-    {onOpenWorkerDiff}
-  />
+  {#if showApex}
+  <section class="panel">
+    <div class="section-head">
+      <span>▾ APEX</span>
+      <div class="head-actions">
+        <button
+          type="button"
+          class="head-btn move-btn"
+          title={moveTitle}
+          aria-label={`Move Apex to ${otherSide} sidebar`}
+          onclick={() => onMoveSection('apex', otherSide)}
+        >
+          {moveGlyph}
+        </button>
+      </div>
+    </div>
+    <ApexDrawers
+      {client}
+      {activeWorkspace}
+      {apexRevision}
+      {lastApexEvent}
+      {focusRefreshTick}
+      {onOpenLedger}
+      {onOpenWorkerDiff}
+    />
+  </section>
+  {/if}
 
   <!-- WINDOWS (preserved from CP0/CP1) -->
+  {#if showWindows}
   <section class="panel">
-    <button
-      type="button"
-      class="section-head section-toggle"
-      aria-expanded={windowsExpanded}
-      onclick={() => (windowsExpanded = !windowsExpanded)}
-    >
-      <span>{windowsExpanded ? '▾' : '▸'} WINDOWS ({windows.length})</span>
-    </button>
+    <div class="section-head">
+      <button
+        type="button"
+        class="section-toggle-inline"
+        aria-expanded={windowsExpanded}
+        onclick={() => (windowsExpanded = !windowsExpanded)}
+      >
+        <span>{windowsExpanded ? '▾' : '▸'} WINDOWS ({windows.length})</span>
+      </button>
+      <div class="head-actions">
+        <button
+          type="button"
+          class="head-btn move-btn"
+          title={moveTitle}
+          aria-label={`Move Windows to ${otherSide} sidebar`}
+          onclick={() => onMoveSection('windows', otherSide)}
+        >
+          {moveGlyph}
+        </button>
+      </div>
+    </div>
 
     {#if windowsExpanded}
       {#if windows.length === 0}
@@ -643,19 +738,18 @@
         <ul class="list">
           {#each windows as win (win.id)}
             <li class="win-item">
-              <span class="glyph" class:active-glyph={win.kind === 'detached'} aria-hidden="true">
-                {win.kind === 'main' ? '●' : '↗'}
-              </span>
-              <span class="truncate name" title={win.title}>{win.title}</span>
+              <button
+                type="button"
+                class="win-main"
+                title={`Focus ${win.title}`}
+                onclick={() => void onFocusWindow(win.id)}
+              >
+                <span class="glyph" class:active-glyph={win.kind === 'detached'} aria-hidden="true">
+                  {win.kind === 'main' ? '●' : '↗'}
+                </span>
+                <span class="truncate name">{win.title}</span>
+              </button>
               <div class="row-actions">
-                <button
-                  type="button"
-                  class="icon-btn"
-                  title={`Focus ${win.title}`}
-                  onclick={() => void onFocusWindow(win.id)}
-                >
-                  ↗
-                </button>
                 {#if win.kind === 'detached'}
                   <button
                     type="button"
@@ -683,6 +777,7 @@
       {/if}
     {/if}
   </section>
+  {/if}
 </aside>
 
 <style>
@@ -695,6 +790,57 @@
     flex-direction: column;
     gap: 12px;
     min-height: 0;
+  }
+
+  .sidebar.sidebar-right {
+    border-right: none;
+    border-left: 1px solid var(--border);
+  }
+
+  .empty-sidebar {
+    padding: 12px 6px;
+    text-align: center;
+    line-height: 1.5;
+  }
+
+  .head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .section-toggle-inline {
+    background: transparent;
+    border: none;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    cursor: pointer;
+    text-align: left;
+  }
+
+  .section-toggle-inline:hover {
+    color: var(--fg);
+  }
+
+  .win-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: transparent;
+    border: none;
+    color: var(--fg);
+    padding: 2px 0;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+  }
+
+  .win-main:hover {
+    color: var(--accent);
   }
 
   .panel {

@@ -531,10 +531,25 @@ export interface SkillListResult {
 
 export type UITheme = 'dark-tui' | 'high-contrast' | 'light-tui';
 
+export type SidebarSide = 'left' | 'right';
+export type SidebarSectionId = 'workspaces' | 'threads' | 'apex' | 'windows';
+
+export interface SidebarPlacement {
+  workspaces: SidebarSide;
+  threads: SidebarSide;
+  apex: SidebarSide;
+  windows: SidebarSide;
+}
+
 export interface UIPrefs {
   theme: UITheme;
   fontSize: number;
   uiScale: number;
+  showSystemLogs?: boolean;
+  defaultHarness?: string;
+  leftSidebarCollapsed?: boolean;
+  rightSidebarCollapsed?: boolean;
+  sidebarPlacement?: SidebarPlacement;
 }
 
 export interface UIState {

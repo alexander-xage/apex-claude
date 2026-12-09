@@ -3,8 +3,8 @@
   import { harnessBadge, type BackendClient } from './backend';
   import ChatCanvas from './ChatCanvas.svelte';
   import DiffPane from './DiffPane.svelte';
+  import LauncherPane from './LauncherPane.svelte';
   import {
-    isDetachableTab,
     THREAD_DRAG_MIME,
     threadTab,
     type DropZone,
@@ -37,6 +37,8 @@
     client: BackendClient;
     apexRevision: number;
     lastApexEvent: ApexChangedEvent | null;
+    showSystemLogs?: boolean;
+    defaultHarness?: string;
     onFocus: (paneId: string) => void;
     onActivateTab: (paneId: string, tabId: string) => void;
     onCloseTab: (paneId: string, tabId: string) => void;
@@ -48,7 +50,15 @@
     onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
     onResumeThread: (threadId: string) => Promise<void>;
     onRestartThread: (threadId: string) => Promise<void>;
-    onQuickLaunchInPane: (paneId: string, harness: string, workspaceId: string) => Promise<void>;
+    onQuickLaunchInPane: (
+      paneId: string,
+      harness: string,
+      workspaceId: string,
+      title?: string,
+    ) => Promise<void>;
+    onOpenThreadInPane: (paneId: string, threadId: string) => void;
+    onSelectWorkspace: (id: string) => void;
+    onOpenSettings: () => void;
     onDetachThread: (threadId: string) => void;
     onFocusThread: (threadId: string) => void;
     onOpenLedgerItem: (repoPath: string, agent: string, itemId: number) => void;
@@ -68,8 +78,6 @@
     hotkeysEnabled = true,
     isZoomed,
     canClose,
-    canSwap,
-    canZoom,
     threads,
     workspaces,
     activeWorkspaceId,
@@ -77,18 +85,21 @@
     client,
     apexRevision,
     lastApexEvent,
+    showSystemLogs = false,
+    defaultHarness = '',
     onFocus,
     onActivateTab,
     onCloseTab,
     onClosePane,
     onSplit,
-    onSwap,
-    onToggleZoom,
     onDropThread,
     onUpdateSession,
     onResumeThread,
     onRestartThread,
     onQuickLaunchInPane,
+    onOpenThreadInPane,
+    onSelectWorkspace,
+    onOpenSettings,
     onDetachThread,
     onFocusThread,
     onOpenLedgerItem,
@@ -98,7 +109,6 @@
 
   let paneEl: HTMLElement | undefined = $state();
   let dropZone = $state<DropZone | null>(null);
-  let launchingHarness = $state<string | null>(null);
 
   function tabForId(tabId: string): PaneTab {
     return tabsById[tabId] ?? threadTab(tabId);
@@ -127,7 +137,6 @@
   let activeChildCount = $derived(
     activeThread ? countChildWorkers(threads, activeThread.info.threadId) : 0,
   );
-  let targetWorkspaceId = $derived(activeWorkspaceId || workspaces[0]?.id || '');
 
   function computeDropZone(event: DragEvent): DropZone {
     if (!paneEl) return 'center';
@@ -187,16 +196,6 @@
     event.dataTransfer.setData(THREAD_DRAG_MIME, threadId);
     event.dataTransfer.setData('text/plain', threadId);
     event.dataTransfer.effectAllowed = 'move';
-  }
-
-  async function handleEmptyLaunch(harnessId: string): Promise<void> {
-    if (!targetWorkspaceId || launchingHarness) return;
-    launchingHarness = harnessId;
-    try {
-      await onQuickLaunchInPane(pane.id, harnessId, targetWorkspaceId);
-    } finally {
-      launchingHarness = null;
-    }
   }
 
   function dropLabel(zone: DropZone): string {
@@ -357,22 +356,6 @@
     </div>
 
     <div class="pane-actions">
-      {#if isDetachableTab(activeTab)}
-        <button
-          type="button"
-          class="pane-btn"
-          title="Pop out / Detach thread into floating window (Cmd/Ctrl+Shift+O)"
-          aria-label="Detach thread"
-          onclick={(e) => {
-            e.stopPropagation();
-            if (isDetachableTab(activeTab)) {
-              onDetachThread(activeTab.threadId);
-            }
-          }}
-        >
-          ↗
-        </button>
-      {/if}
       <button
         type="button"
         class="pane-btn"
@@ -397,35 +380,6 @@
       >
         ⊟
       </button>
-      {#if canSwap}
-        <button
-          type="button"
-          class="pane-btn"
-          title="Swap with next pane (Cmd/Ctrl+Shift+S)"
-          aria-label="Swap pane"
-          onclick={(e) => {
-            e.stopPropagation();
-            onSwap(pane.id);
-          }}
-        >
-          ⇄
-        </button>
-      {/if}
-      {#if canZoom || isZoomed}
-        <button
-          type="button"
-          class="pane-btn"
-          class:active-btn={isZoomed}
-          title={isZoomed ? 'Unzoom pane (Cmd/Ctrl+Shift+Enter)' : 'Zoom pane (Cmd/Ctrl+Shift+Enter)'}
-          aria-label={isZoomed ? 'Unzoom pane' : 'Zoom pane'}
-          onclick={(e) => {
-            e.stopPropagation();
-            onToggleZoom(pane.id);
-          }}
-        >
-          {isZoomed ? '⤡' : '⤢'}
-        </button>
-      {/if}
       {#if canClose}
         <button
           type="button"
@@ -515,9 +469,12 @@
         thread={activeThread}
         {agents}
         focused={isActive && hotkeysEnabled}
+        {showSystemLogs}
         {onUpdateSession}
         {onResumeThread}
         {onRestartThread}
+        onDetachThread={() => onDetachThread(activeTab.threadId)}
+        {onOpenSettings}
         onFocusPane={() => onFocus(pane.id)}
       />
     {:else if activeTab?.kind === 'ledger'}
@@ -541,33 +498,17 @@
         onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
       />
     {:else}
-      <div class="empty-pane">
-        <div class="empty-title">&gt; Empty pane ({pane.id})</div>
-        <div class="empty-hint">
-          Click or drag a thread from the sidebar, or launch a new thread here:
-        </div>
-        {#if targetWorkspaceId && agents.length > 0}
-          <div class="quick-launch-row">
-            {#each agents as agent (agent.id)}
-              <button
-                type="button"
-                class="launch-chip"
-                disabled={!agent.available || launchingHarness !== null}
-                title={agent.detail || agent.name}
-                onclick={() => void handleEmptyLaunch(agent.id)}
-              >
-                + {agent.badge}
-                <span class="chip-name">{agent.name}</span>
-              </button>
-            {/each}
-          </div>
-        {:else}
-          <div class="empty-hint">Select or add a workspace in the sidebar to launch a thread.</div>
-        {/if}
-        <div class="shortcut-hint">
-          Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom · Cmd/Ctrl+Shift+O detach
-        </div>
-      </div>
+      <LauncherPane
+        paneId={pane.id}
+        {workspaces}
+        {activeWorkspaceId}
+        {threads}
+        {agents}
+        {defaultHarness}
+        {onSelectWorkspace}
+        {onOpenThreadInPane}
+        {onQuickLaunchInPane}
+      />
     {/if}
 
     {#if dropZone}

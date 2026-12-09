@@ -90,6 +90,7 @@ type thread struct {
 	maxCrashRetries int
 	crashWindow     time.Duration
 	onState         func()                                        // called after any update that emitted a state event; nil for none
+	onTitle         func(title string)                            // called when the agent self-names the session via session_info_update
 	onPersist   func(transcriptChanged bool)                  // called after any update that changed state or history; nil for none
 	mcpServer   func(threadID string) (*acp.McpServer, error) // issues per-thread HTTP MCP server descriptor; nil for none
 	revokeMCP   func(threadID string)                         // revokes thread's MCP bearer token; nil for none
@@ -99,6 +100,7 @@ type thread struct {
 	mu     sync.Mutex
 
 	title          string
+	userRenamed    bool
 	parentThreadID string
 	workerID       string
 	workerRepoPath string
@@ -245,10 +247,11 @@ func (t *thread) info() ThreadInfo {
 	}
 }
 
-// setTitle renames the thread.
+// setTitle renames the thread explicitly (blocks future agent auto-renames).
 func (t *thread) setTitle(title string) {
 	t.mu.Lock()
 	t.title = title
+	t.userRenamed = true
 	t.mu.Unlock()
 }
 
@@ -1304,11 +1307,19 @@ func hasOption(opts []PermissionOption, id string) bool {
 
 // onUpdate records a session/update from the client of generation gen.
 func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
+	var agentTitle string
 	t.update(func() []SessionEvent {
 		if t.gen != gen || (t.sessionID != "" && n.SessionID != "" && n.SessionID != t.sessionID) {
 			return nil
 		}
 		u := n.Update
+		if u.Kind == acp.UpdateSessionInfo {
+			if title := strings.TrimSpace(u.SessionTitle); title != "" && !t.userRenamed && t.title != title {
+				t.title = title
+				agentTitle = title
+			}
+			return nil
+		}
 		if t.suppressReplay {
 			if u.Kind == acp.UpdateCurrentMode {
 				t.mode = u.CurrentModeID
@@ -1354,6 +1365,9 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 			return nil // user_message_chunk, available_commands_update and kinds from later ACP versions
 		}
 	})
+	if agentTitle != "" && t.onTitle != nil {
+		t.onTitle(agentTitle)
+	}
 }
 
 // onPermission queues a permission request from the client of generation gen and blocks until it is answered.

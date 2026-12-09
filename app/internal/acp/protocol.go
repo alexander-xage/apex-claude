@@ -252,6 +252,12 @@ type PlanEntry struct {
 	Status   string `json:"status"`
 }
 
+// AvailableCommand is one slash command advertised by an ACP agent via available_commands_update.
+type AvailableCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
 // Session update kinds.
 const (
 	UpdateUserMessageChunk  = "user_message_chunk"
@@ -261,17 +267,21 @@ const (
 	UpdateToolCallUpdate    = "tool_call_update"
 	UpdatePlan              = "plan"
 	UpdateCurrentMode       = "current_mode_update"
+	UpdateSessionInfo       = "session_info_update"
+	UpdateAvailableCommands = "available_commands_update"
 )
 
 // SessionUpdate is the decoded "update" of a session/update notification. Kind is the wire's sessionUpdate; exactly
 // the fields for that kind are set. Unknown kinds keep only Kind and Raw.
 type SessionUpdate struct {
-	Kind          string
-	Chunk         *ContentBlock   // *_message_chunk, agent_thought_chunk
-	ToolCall      *ToolCallUpdate // tool_call, tool_call_update
-	Plan          []PlanEntry     // plan
-	CurrentModeID string          // current_mode_update
-	Raw           json.RawMessage
+	Kind              string
+	Chunk             *ContentBlock      // *_message_chunk, agent_thought_chunk
+	ToolCall          *ToolCallUpdate    // tool_call, tool_call_update
+	Plan              []PlanEntry        // plan
+	CurrentModeID     string             // current_mode_update
+	SessionTitle      string             // session_info_update
+	AvailableCommands []AvailableCommand // available_commands_update
+	Raw               json.RawMessage
 }
 
 func (u *SessionUpdate) UnmarshalJSON(b []byte) error {
@@ -316,6 +326,22 @@ func (u *SessionUpdate) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("%s: %w", u.Kind, err)
 		}
 		u.CurrentModeID = v.CurrentModeID
+	case UpdateSessionInfo:
+		var v struct {
+			Title string `json:"title"`
+		}
+		if err := json.Unmarshal(b, &v); err != nil {
+			return fmt.Errorf("%s: %w", u.Kind, err)
+		}
+		u.SessionTitle = v.Title
+	case UpdateAvailableCommands:
+		var v struct {
+			AvailableCommands []AvailableCommand `json:"availableCommands"`
+		}
+		if err := json.Unmarshal(b, &v); err != nil {
+			return fmt.Errorf("%s: %w", u.Kind, err)
+		}
+		u.AvailableCommands = v.AvailableCommands
 	}
 	return nil
 }

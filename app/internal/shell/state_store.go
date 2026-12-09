@@ -58,16 +58,61 @@ const (
 // stateSaveDelay debounces high-frequency state and streaming transcript saves.
 var stateSaveDelay = 300 * time.Millisecond
 
-// UIPrefs holds user theme, typography, and native WebView UI scaling settings shared across windows.
-type UIPrefs struct {
-	Theme    string  `json:"theme"`
-	FontSize int     `json:"fontSize"`
-	UIScale  float64 `json:"uiScale,omitempty"`
+// SidebarPlacement maps each sidebar subcategory to "left" or "right".
+type SidebarPlacement struct {
+	Workspaces string `json:"workspaces,omitempty"`
+	Threads    string `json:"threads,omitempty"`
+	Apex       string `json:"apex,omitempty"`
+	Windows    string `json:"windows,omitempty"`
 }
 
-// DefaultUIPrefs returns the baseline TUI theme, font size, and UI scale.
+// DefaultSidebarPlacement places Workspaces & Threads on the left, Apex & Windows on the right.
+func DefaultSidebarPlacement() SidebarPlacement {
+	return SidebarPlacement{
+		Workspaces: "left",
+		Threads:    "left",
+		Apex:       "right",
+		Windows:    "right",
+	}
+}
+
+func normalizeSidebarSide(v, fallback string) string {
+	if v == "left" || v == "right" {
+		return v
+	}
+	return fallback
+}
+
+func normalizeSidebarPlacement(p SidebarPlacement) SidebarPlacement {
+	def := DefaultSidebarPlacement()
+	return SidebarPlacement{
+		Workspaces: normalizeSidebarSide(p.Workspaces, def.Workspaces),
+		Threads:    normalizeSidebarSide(p.Threads, def.Threads),
+		Apex:       normalizeSidebarSide(p.Apex, def.Apex),
+		Windows:    normalizeSidebarSide(p.Windows, def.Windows),
+	}
+}
+
+// UIPrefs holds user theme, typography, sidebar layout, and TUI behavior settings shared across windows.
+type UIPrefs struct {
+	Theme                 string           `json:"theme"`
+	FontSize              int              `json:"fontSize"`
+	UIScale               float64          `json:"uiScale,omitempty"`
+	ShowSystemLogs        bool             `json:"showSystemLogs,omitempty"`
+	DefaultHarness        string           `json:"defaultHarness,omitempty"`
+	LeftSidebarCollapsed  bool             `json:"leftSidebarCollapsed,omitempty"`
+	RightSidebarCollapsed bool             `json:"rightSidebarCollapsed,omitempty"`
+	SidebarPlacement      SidebarPlacement `json:"sidebarPlacement,omitempty"`
+}
+
+// DefaultUIPrefs returns the baseline TUI theme, font size, UI scale, and sidebar layout.
 func DefaultUIPrefs() UIPrefs {
-	return UIPrefs{Theme: ThemeDarkTUI, FontSize: DefaultFontSize, UIScale: DefaultUIScale}
+	return UIPrefs{
+		Theme:            ThemeDarkTUI,
+		FontSize:         DefaultFontSize,
+		UIScale:          DefaultUIScale,
+		SidebarPlacement: DefaultSidebarPlacement(),
+	}
 }
 
 // ValidateUIPrefs checks whether p is a valid user preference payload.
@@ -98,6 +143,11 @@ func normalizeUIPrefs(p UIPrefs) UIPrefs {
 	if !math.IsNaN(p.UIScale) && !math.IsInf(p.UIScale, 0) && p.UIScale >= MinUIScale && p.UIScale <= MaxUIScale {
 		out.UIScale = math.Round(p.UIScale*100) / 100
 	}
+	out.ShowSystemLogs = p.ShowSystemLogs
+	out.DefaultHarness = strings.TrimSpace(p.DefaultHarness)
+	out.LeftSidebarCollapsed = p.LeftSidebarCollapsed
+	out.RightSidebarCollapsed = p.RightSidebarCollapsed
+	out.SidebarPlacement = normalizeSidebarPlacement(p.SidebarPlacement)
 	return out
 }
 

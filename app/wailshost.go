@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -62,9 +63,14 @@ func (h *wailsHost) OpenWindow(spec shell.WindowSpec) error {
 		MinHeight:          spec.MinHeight,
 		URL:                spec.URL,
 		BackgroundColour:   background,
+		Frameless:          runtime.GOOS == "linux",
 		InitialPosition:    application.WindowCentered,
 		Zoom:               h.currentZoom(),
-		ZoomControlEnabled: true,
+		ZoomControlEnabled: false,
+		Mac: application.MacWindow{
+			TitleBar:                     application.MacTitleBarHiddenInset,
+			DisableEscapeExitsFullscreen: true,
+		},
 	}
 	if s := h.screen(p.ScreenID); s != nil {
 		// With Screen set, WindowXY positions relative to that screen's work area and WindowCentered centers on it.
