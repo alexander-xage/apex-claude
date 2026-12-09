@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { copyTextToClipboard } from './clipboard';
+  import HighlightedText from './HighlightedText.svelte';
+  import { countMatchesInText, formatToolJsonForSearch } from './search';
   import {
     computeLineDiff,
     toolStatusLabel,
@@ -9,26 +12,52 @@
   interface Props {
     block: CollapsibleStreamBlock;
     focused: boolean;
+    searchQuery?: string;
+    blockMatchOffset?: number;
+    blockMatchCount?: number;
+    activeMatchIndex?: number;
     onToggle: (id: string) => void;
     onFocus: (id: string) => void;
   }
 
-  let { block, focused, onToggle, onFocus }: Props = $props();
+  let {
+    block,
+    focused,
+    searchQuery = '',
+    blockMatchOffset = 0,
+    blockMatchCount = 0,
+    activeMatchIndex = -1,
+    onToggle,
+    onFocus,
+  }: Props = $props();
+
+  let copiedKey = $state<string | null>(null);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  $effect(() => {
+    return () => {
+      if (copyTimer) {
+        clearTimeout(copyTimer);
+        copyTimer = null;
+      }
+    };
+  });
+
+  async function handleCopy(key: string, text: string): Promise<void> {
+    const ok = await copyTextToClipboard(text);
+    if (!ok) return;
+    copiedKey = key;
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      if (copiedKey === key) copiedKey = null;
+      copyTimer = null;
+    }, 1500);
+  }
 
   function singleLinePreview(text: string, maxLen = 72): string {
     const first = text.replace(/\s+/g, ' ').trim();
     if (first.length <= maxLen) return first;
     return `${first.slice(0, maxLen - 1)}…`;
-  }
-
-  function formatJson(value: unknown): string {
-    if (value === undefined || value === null) return '';
-    if (typeof value === 'string') return value;
-    try {
-      return JSON.stringify(value, null, 2);
-    } catch {
-      return String(value);
-    }
   }
 
   function formatLocations(tool: ToolCallBlock): string {
@@ -40,6 +69,61 @@
   let diffData = $derived(
     block.kind === 'diff' ? computeLineDiff(block.oldText, block.newText) : null,
   );
+
+  // Precompute sub-field match offsets matching `getBlockSearchTexts(block)` in `search.ts`.
+  let toolOffsets = $derived.by(() => {
+    if (block.kind !== 'tool_call') {
+      return { title: 0, input: 0, content: [] as number[], output: 0 };
+    }
+    let cursor = blockMatchOffset;
+    const title = cursor;
+    cursor += countMatchesInText(block.title, searchQuery);
+
+    const input = cursor;
+    if (block.rawInput !== undefined && block.rawInput !== null) {
+      cursor += countMatchesInText(formatToolJsonForSearch(block.rawInput), searchQuery);
+    }
+
+    const content: number[] = [];
+    for (const item of block.content) {
+      content.push(cursor);
+      if (item.type === 'text' && item.text) {
+        cursor += countMatchesInText(item.text, searchQuery);
+      }
+    }
+
+    const output = cursor;
+    return { title, input, content, output };
+  });
+
+  let diffOffsets = $derived.by(() => {
+    if (block.kind !== 'diff' || !diffData) {
+      return { path: 0, lines: [] as number[] };
+    }
+    let cursor = blockMatchOffset;
+    const path = cursor;
+    cursor += countMatchesInText(block.path, searchQuery);
+    const lines: number[] = [];
+    for (const line of diffData.lines) {
+      lines.push(cursor);
+      cursor += countMatchesInText(line.text, searchQuery);
+    }
+    return { path, lines };
+  });
+
+  let a2aBodyOffset = $derived(
+    block.kind === 'a2a_message'
+      ? blockMatchOffset + countMatchesInText(block.summary, searchQuery)
+      : 0,
+  );
+
+  let toolTextOutputsCombined = $derived.by(() => {
+    if (block.kind !== 'tool_call') return '';
+    return block.content
+      .filter((item) => item.type === 'text' && item.text)
+      .map((item) => item.text as string)
+      .join('\n');
+  });
 </script>
 
 <div
@@ -64,6 +148,9 @@
       <span class="summary-text muted">
         {singleLinePreview(block.text) || '(empty)'}
       </span>
+      {#if block.collapsed && blockMatchCount > 0}
+        <span class="match-pill">{blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}</span>
+      {/if}
       <span class="meta">{block.text.length}c</span>
     {:else if block.kind === 'tool_call'}
       <span class="tag tool">tool</span>
@@ -71,13 +158,33 @@
       {#if block.toolKind}
         <span class="kind-pill">{block.toolKind}</span>
       {/if}
-      <span class="summary-text">{block.title}</span>
+      <span class="summary-text">
+        <HighlightedText
+          text={block.title}
+          query={searchQuery}
+          baseMatchIndex={toolOffsets.title}
+          {activeMatchIndex}
+        />
+      </span>
+      {#if block.collapsed && blockMatchCount > 0}
+        <span class="match-pill">{blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}</span>
+      {/if}
       {#if block.locations.length > 0}
         <span class="meta truncate-meta">{formatLocations(block)}</span>
       {/if}
     {:else if block.kind === 'diff'}
       <span class="tag diff">diff</span>
-      <span class="summary-text">{block.path}</span>
+      <span class="summary-text">
+        <HighlightedText
+          text={block.path}
+          query={searchQuery}
+          baseMatchIndex={diffOffsets.path}
+          {activeMatchIndex}
+        />
+      </span>
+      {#if block.collapsed && blockMatchCount > 0}
+        <span class="match-pill">{blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}</span>
+      {/if}
       {#if diffData}
         <span class="diff-stat">
           <span class="add">+{diffData.added}</span>
@@ -89,14 +196,29 @@
       <span class="tag a2a" class:a2a-out={isOutgoing}>
         [a2a {isOutgoing ? '→' : '←'} {isOutgoing ? (block.to || 'target') : block.from}]
       </span>
-      <span class="summary-text muted">{block.summary}</span>
+      <span class="summary-text muted">
+        <HighlightedText
+          text={block.summary}
+          query={searchQuery}
+          baseMatchIndex={blockMatchOffset}
+          {activeMatchIndex}
+        />
+      </span>
+      {#if block.collapsed && blockMatchCount > 0}
+        <span class="match-pill">{blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}</span>
+      {/if}
     {/if}
   </button>
 
   {#if !block.collapsed}
     <div class="detail">
       {#if block.kind === 'thought'}
-        <pre class="pre thought-body">{block.text}</pre>
+        <pre class="pre thought-body"><HighlightedText
+            text={block.text}
+            query={searchQuery}
+            baseMatchIndex={blockMatchOffset}
+            {activeMatchIndex}
+          /></pre>
       {:else if block.kind === 'tool_call'}
         {#if block.locations.length > 0}
           <div class="detail-row">
@@ -106,18 +228,49 @@
         {/if}
 
         {#if block.rawInput !== undefined && block.rawInput !== null}
+          {@const inputText = formatToolJsonForSearch(block.rawInput)}
           <div class="detail-section">
-            <div class="label">input</div>
-            <pre class="pre">{formatJson(block.rawInput)}</pre>
+            <div class="section-bar">
+              <span class="label">input</span>
+              <button
+                type="button"
+                class="copy-btn"
+                onclick={() => void handleCopy('input', inputText)}
+              >
+                {copiedKey === 'input' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <pre class="pre"><HighlightedText
+                text={inputText}
+                query={searchQuery}
+                baseMatchIndex={toolOffsets.input}
+                {activeMatchIndex}
+              /></pre>
           </div>
         {/if}
 
         {#if block.content.length > 0}
           <div class="detail-section">
-            <div class="label">output</div>
+            <div class="section-bar">
+              <span class="label">output</span>
+              {#if toolTextOutputsCombined.length > 0}
+                <button
+                  type="button"
+                  class="copy-btn"
+                  onclick={() => void handleCopy('output', toolTextOutputsCombined)}
+                >
+                  {copiedKey === 'output' ? 'Copied' : 'Copy'}
+                </button>
+              {/if}
+            </div>
             {#each block.content as item, idx (idx)}
               {#if item.type === 'text' && item.text}
-                <pre class="pre">{item.text}</pre>
+                <pre class="pre"><HighlightedText
+                    text={item.text}
+                    query={searchQuery}
+                    baseMatchIndex={toolOffsets.content[idx] ?? 0}
+                    {activeMatchIndex}
+                  /></pre>
               {:else if item.type === 'diff'}
                 <div class="muted">[diff: {item.path ?? '(file)'} — see diff block below]</div>
               {:else if item.type === 'terminal'}
@@ -128,9 +281,24 @@
         {/if}
 
         {#if block.rawOutput !== undefined && block.rawOutput !== null}
+          {@const resultText = formatToolJsonForSearch(block.rawOutput)}
           <div class="detail-section">
-            <div class="label">result</div>
-            <pre class="pre">{formatJson(block.rawOutput)}</pre>
+            <div class="section-bar">
+              <span class="label">result</span>
+              <button
+                type="button"
+                class="copy-btn"
+                onclick={() => void handleCopy('result', resultText)}
+              >
+                {copiedKey === 'result' ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <pre class="pre"><HighlightedText
+                text={resultText}
+                query={searchQuery}
+                baseMatchIndex={toolOffsets.output}
+                {activeMatchIndex}
+              /></pre>
           </div>
         {/if}
 
@@ -147,7 +315,14 @@
                 <span class="diff-prefix" aria-hidden="true">
                   {line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}
                 </span>
-                <span class="diff-text">{line.text}</span>
+                <span class="diff-text">
+                  <HighlightedText
+                    text={line.text}
+                    query={searchQuery}
+                    baseMatchIndex={diffOffsets.lines[idx] ?? 0}
+                    {activeMatchIndex}
+                  />
+                </span>
               </div>
             {/each}
           </div>
@@ -171,7 +346,12 @@
             <span class="value">{block.timestamp}</span>
           {/if}
         </div>
-        <pre class="pre">{block.body}</pre>
+        <pre class="pre"><HighlightedText
+            text={block.body}
+            query={searchQuery}
+            baseMatchIndex={a2aBodyOffset}
+            {activeMatchIndex}
+          /></pre>
       {/if}
     </div>
   {/if}
@@ -277,7 +457,10 @@
     flex-shrink: 0;
   }
 
-  .a2a-route {
+  .match-pill {
+    font-size: 10px;
+    padding: 0 4px;
+    background: var(--match-bg);
     color: var(--fg);
     flex-shrink: 0;
   }
@@ -338,7 +521,28 @@
   .detail-section {
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
+  }
+
+  .section-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .copy-btn {
+    font-size: 10px;
+    padding: 0 6px;
+    color: var(--fg-muted);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    line-height: 1.5;
+  }
+
+  .copy-btn:hover {
+    color: var(--accent);
+    border-color: var(--accent);
   }
 
   .label {

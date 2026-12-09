@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatError, type BackendClient } from './backend';
+  import { applyUIPrefsToDocument } from './prefs';
   import type { WindowInfo, WorkspaceInfo } from './types';
 
   interface Props {
@@ -57,8 +58,18 @@
     const off = client.onWindowsChanged((next) => {
       windows = next;
     });
+    const offPrefs = client.onUIPrefsChanged((prefs) => {
+      applyUIPrefsToDocument(prefs);
+    });
+    void client
+      .getUIState()
+      .then((ui) => applyUIPrefsToDocument(ui.prefs))
+      .catch(() => {});
     void load();
-    return off;
+    return () => {
+      off();
+      offPrefs();
+    };
   });
 </script>
 

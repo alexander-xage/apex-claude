@@ -432,22 +432,10 @@ export function applySessionEvent(
     lastSeq: replay ? Math.max(state.lastSeq, ev.seq) : ev.seq,
   };
 
-  // Reset stream whenever sessionId transitions to a different non-empty session.
-  if (
-    !replay &&
-    ev.sessionId &&
-    next.sessionId &&
-    ev.sessionId !== next.sessionId
-  ) {
-    next = {
-      ...next,
-      sessionId: ev.sessionId,
-      blocks: [],
-      truncated: false,
-      pendingPermissions: [],
-      focusedBlockId: null,
-    };
-  } else if (!replay && ev.sessionId && !next.sessionId && ev.kind !== 'state') {
+  // Track sessionId updates without clearing scrollback (ResumeThread fallback to session/new
+  // may assign a new sessionId while intentionally keeping prior history; only explicit `clear`
+  // wipes blocks).
+  if (!replay && ev.sessionId && ev.kind !== 'state' && ev.sessionId !== next.sessionId) {
     next = { ...next, sessionId: ev.sessionId };
   }
 
@@ -466,7 +454,6 @@ export function applySessionEvent(
         return next;
       }
       const nextRunState: RunState = ev.state ?? next.runState;
-      const isReset = nextRunState === 'starting';
       const nextPending =
         nextRunState === 'starting' || nextRunState === 'stopped' ? [] : next.pendingPermissions;
       return {
@@ -480,9 +467,6 @@ export function applySessionEvent(
         permissionMode: ev.permissionMode ?? '',
         error: ev.error ?? '',
         pendingPermissions: nextPending,
-        blocks: isReset ? [] : next.blocks,
-        truncated: isReset ? false : next.truncated,
-        focusedBlockId: isReset ? null : next.focusedBlockId,
       };
     }
 
@@ -763,6 +747,18 @@ export function toggleBlock(state: SessionState, blockId: string): SessionState 
     return block;
   });
   return changed ? { ...state, blocks, focusedBlockId: blockId } : state;
+}
+
+export function expandBlock(state: SessionState, blockId: string): SessionState {
+  let changed = false;
+  const blocks = state.blocks.map((block) => {
+    if (block.id === blockId && isCollapsibleBlock(block) && block.collapsed) {
+      changed = true;
+      return { ...block, collapsed: false };
+    }
+    return block;
+  });
+  return changed ? { ...state, blocks } : state;
 }
 
 export function setAllCollapsible(state: SessionState, collapsed: boolean): SessionState {

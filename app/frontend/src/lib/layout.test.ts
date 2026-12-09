@@ -19,6 +19,7 @@ import {
   getActiveTab,
   getActiveThreadId,
   getVisibleThreadIds,
+  hydrateLayout,
   isDetachableTab,
   ledgerTab,
   ledgerTabId,
@@ -29,6 +30,8 @@ import {
   pruneTabsMatching,
   pruneThread,
   resolveTab,
+  sanitizeLayout,
+  serializeLayout,
   setActivePane,
   setSplitRatio,
   splitPane,
@@ -397,5 +400,85 @@ describe('layout binary split-pane tree', () => {
     next = pruneThread(next, 't1');
     assertTreeInvariants(next);
     expect(getActivePane(next).tabs).toEqual([ldg.id]);
+  });
+
+  it('CP6 sanitizeLayout & hydrateLayout tolerate empty, corrupt, and stale layouts safely', () => {
+    const validThreads = new Set(['t1', 't2']);
+    const validRoots = new Set(['/work/repo']);
+
+    // Empty / whitespace / malformed JSON returns null from sanitizeLayout and fresh initial from hydrateLayout.
+    expect(sanitizeLayout('', validThreads, validRoots)).toBeNull();
+    expect(sanitizeLayout('   ', validThreads, validRoots)).toBeNull();
+    expect(sanitizeLayout(null, validThreads, validRoots)).toBeNull();
+    expect(sanitizeLayout('{not-json', validThreads, validRoots)).toBeNull();
+    expect(sanitizeLayout('{"root": null}', validThreads, validRoots)).toBeNull();
+
+    const emptyHydrated = hydrateLayout('', validThreads, validRoots);
+    expect(emptyHydrated.restored).toBe(false);
+    assertTreeInvariants(emptyHydrated.layout);
+
+    // Build a 3-pane layout with valid threads, stale thread, valid ledger, and stale workspace diff.
+    const validLdg = ledgerTab('/work/repo', 'main', 7, '#007 CP6');
+    const staleDiff = workerDiffTab('/removed/repo', '001', 'w001');
+    let saved = createInitialLayout('t1');
+    saved = openTabInPane(saved, 'p1', validLdg);
+    saved = splitPane(saved, 'p1', 'horizontal', { threadId: 't-stale' });
+    const stalePaneId = saved.activePaneId;
+    saved = splitPane(saved, stalePaneId, 'vertical', { tab: staleDiff });
+    saved = openThreadInPane(saved, saved.activePaneId, 't2');
+    const serialized = serializeLayout(saved);
+
+    const restored = sanitizeLayout(serialized, validThreads, validRoots);
+    expect(restored).not.toBeNull();
+    assertTreeInvariants(restored!);
+
+    // Stale thread t-stale and stale repo diff were pruned; empty split collapsed; valid t1, validLdg, t2 survive.
+    const leaves = listLeaves(restored!.root);
+    expect(leaves).toHaveLength(2);
+    expect(leaves[0].tabs).toEqual(['t1', validLdg.id]);
+    expect(leaves[1].tabs).toEqual(['t2']);
+    expect(restored!.tabsById?.[validLdg.id]).toEqual(validLdg);
+    expect(restored!.tabsById?.[staleDiff.id]).toBeUndefined();
+    expect(restored!.nextId).toBeGreaterThan(5);
+
+    // If every tab in a split tree is stale, collapses cleanly to a single empty leaf (never broken splits).
+    const allStale = sanitizeLayout(serialized, new Set(), new Set(['/other']));
+    expect(allStale).not.toBeNull();
+    assertTreeInvariants(allStale!);
+    expect(listLeaves(allStale!.root)).toHaveLength(1);
+    expect(listLeaves(allStale!.root)[0].tabs).toEqual([]);
+    expect(allStale!.zoomedPaneId).toBeNull();
+  });
+
+  it('CP6 sanitizeLayout clamps split ratios, deduplicates threads across panes, and repairs activePaneId/nextId', () => {
+    const raw = JSON.stringify({
+      root: {
+        kind: 'split',
+        id: 's10',
+        direction: 'horizontal',
+        ratio: 0.99,
+        first: { kind: 'leaf', id: 'p3', tabs: ['t1', 't1'], activeTabId: 'missing' },
+        second: { kind: 'leaf', id: 'p9', tabs: ['t1', 't2'], activeTabId: 't2' },
+      },
+      activePaneId: 'p-nonexistent',
+      zoomedPaneId: 'p-nonexistent',
+      nextId: 1,
+    });
+
+    const sanitized = sanitizeLayout(raw, new Set(['t1', 't2']));
+    expect(sanitized).not.toBeNull();
+    assertTreeInvariants(sanitized!);
+    expect(sanitized!.root.kind).toBe('split');
+    if (sanitized!.root.kind === 'split') {
+      expect(sanitized!.root.ratio).toBe(0.85);
+    }
+    const leaves = listLeaves(sanitized!.root);
+    expect(leaves[0].tabs).toEqual(['t1']);
+    expect(leaves[0].activeTabId).toBe('t1');
+    // Duplicate thread t1 stripped from second leaf, keeping t2 intact.
+    expect(leaves[1].tabs).toEqual(['t2']);
+    expect(sanitized!.activePaneId).toBe('p3');
+    expect(sanitized!.zoomedPaneId).toBeNull();
+    expect(sanitized!.nextId).toBeGreaterThan(10);
   });
 });

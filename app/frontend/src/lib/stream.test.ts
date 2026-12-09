@@ -5,6 +5,7 @@ import {
   applySessionEvent,
   computeLineDiff,
   createInitialSessionState,
+  expandBlock,
   hydrateSnapshot,
   isCollapsibleBlock,
   moveBlockFocus,
@@ -258,7 +259,7 @@ describe('stream reducer', () => {
     expect(hydratedState.blocks).toEqual(liveState.blocks);
   });
 
-  it('resets stream on clear, on state:starting, and on sessionId change, and replaces state fields', () => {
+  it('resets stream only on clear and preserves scrollback across resume state:starting and sessionId fallback', () => {
     let state = createInitialSessionState();
     state = applySessionEvent(
       state,
@@ -277,13 +278,13 @@ describe('stream reducer', () => {
     state = applySessionEvent(state, ev({ seq: 2, sessionId: 's1', kind: 'user_message', text: 'a' }));
     expect(state.blocks).toHaveLength(1);
 
-    // clear resets blocks while preserving seq monotonicity.
+    // Explicit clear (from ClearEvents or RestartThread) resets blocks while preserving seq monotonicity.
     state = applySessionEvent(state, ev({ seq: 3, sessionId: 's1', kind: 'clear' }));
     expect(state.blocks).toHaveLength(0);
     expect(state.lastSeq).toBe(3);
 
     state = applySessionEvent(state, ev({ seq: 4, sessionId: 's1', kind: 'user_message', text: 'b' }));
-    // stopped clears sessionId, model, permissionMode (omitted => "").
+    // stopped clears sessionId, model, permissionMode (omitted => "") while keeping scrollback.
     state = applySessionEvent(
       state,
       ev({
@@ -298,8 +299,9 @@ describe('stream reducer', () => {
     expect(state.model).toBe('');
     expect(state.permissionMode).toBe('');
     expect(state.harness).toBe('agy');
+    expect(state.blocks).toHaveLength(1);
 
-    // state:starting resets blocks and clears error.
+    // ResumeThread transitions stopped/error -> starting WITHOUT EvClear: clears error and preserves scrollback.
     state = applySessionEvent(
       state,
       ev({
@@ -322,16 +324,26 @@ describe('stream reducer', () => {
         cwd: '/repo',
       }),
     );
-    expect(state.blocks).toHaveLength(0);
+    expect(state.blocks).toHaveLength(1);
     expect(state.error).toBe('');
 
-    // sessionId change resets blocks as well.
+    // Fallback to session/new assigns a new sessionId while preserving prior scrollback blocks.
     state = applySessionEvent(state, ev({ seq: 8, sessionId: 's2', kind: 'user_message', text: 'x' }));
-    expect(state.blocks).toHaveLength(1);
+    expect(state.blocks).toHaveLength(2);
     state = applySessionEvent(state, ev({ seq: 9, sessionId: 's3', kind: 'user_message', text: 'y' }));
     expect(state.sessionId).toBe('s3');
-    expect(state.blocks).toHaveLength(1);
-    expect(state.blocks[0]).toMatchObject({ kind: 'user', text: 'y' });
+    expect(state.blocks).toHaveLength(3);
+    expect(state.blocks[0]).toMatchObject({ kind: 'user', text: 'b' });
+    expect(state.blocks[2]).toMatchObject({ kind: 'user', text: 'y' });
+
+    // expandBlock opens a collapsed block without collapsing an already expanded block.
+    state = applySessionEvent(state, ev({ seq: 10, sessionId: 's3', kind: 'thought_chunk', text: 'hmm' }));
+    const thoughtId = state.blocks[3].id;
+    expect((state.blocks[3] as ThoughtBlock).collapsed).toBe(true);
+    state = expandBlock(state, thoughtId);
+    expect((state.blocks[3] as ThoughtBlock).collapsed).toBe(false);
+    const unchanged = expandBlock(state, thoughtId);
+    expect(unchanged).toBe(state);
   });
 
   it('tracks FIFO pendingPermissions queue and removes resolved requests', () => {

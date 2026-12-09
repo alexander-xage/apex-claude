@@ -520,3 +520,30 @@ export interface SkillListResult {
   skills: SkillSummary[];
   warnings: string[];
 }
+
+// --- CP6: Persistence, Resume & Multi-Harness Polish ---
+
+export type UITheme = 'dark-tui' | 'high-contrast' | 'light-tui';
+
+export interface UIPrefs {
+  theme: UITheme;
+  fontSize: number;
+}
+
+export interface UIState {
+  activeWorkspaceId: string;
+  layoutJson: string;
+  prefs: UIPrefs;
+}
+
+export type HarnessHealthStatus = 'ready' | 'missing' | 'auth-needed' | 'error';
+
+export interface HarnessHealth {
+  id: string;
+  name: string;
+  badge: string;
+  status: HarnessHealthStatus;
+  path: string;
+  version: string;
+  detail: string;
+}

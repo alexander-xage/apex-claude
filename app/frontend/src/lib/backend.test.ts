@@ -13,6 +13,7 @@ import {
   formatError,
   harnessBadge,
   normalizeApexChangedEvent,
+  normalizeHarnessHealthList,
   normalizeMergeWorkerResult,
   normalizeRedockEvent,
   normalizeRepoOverview,
@@ -20,6 +21,8 @@ import {
   normalizeSessionSnapshot,
   normalizeSkillListResult,
   normalizeThreadRoster,
+  normalizeUIPrefs,
+  normalizeUIState,
   normalizeWindowInfo,
   normalizeWindowList,
   normalizeWorkerDiff,
@@ -892,5 +895,133 @@ describe('normalizers & helpers', () => {
     });
     expect(cp5Snap.events).toHaveLength(1);
     expect(cp5Snap.events[0].kind).toBe('a2a_message');
+  });
+
+  it('wires CP6 persistence, resume, harness health RPCs, and ui:prefs-changed event contract', async () => {
+    expect(METHODS.getUIState).toBe('apex/app/internal/shell.AppService.GetUIState');
+    expect(METHODS.saveLayout).toBe('apex/app/internal/shell.AppService.SaveLayout');
+    expect(METHODS.saveUIPrefs).toBe('apex/app/internal/shell.AppService.SaveUIPrefs');
+    expect(WORKSPACE_METHODS.setActiveWorkspace).toBe(
+      'apex/app/internal/shell.WorkspaceService.SetActiveWorkspace',
+    );
+    expect(WORKSPACE_METHODS.getActiveWorkspace).toBe(
+      'apex/app/internal/shell.WorkspaceService.GetActiveWorkspace',
+    );
+    expect(SESSION_METHODS.resumeThread).toBe('apex/app/internal/shell.SessionService.ResumeThread');
+    expect(SESSION_METHODS.checkHarnessHealth).toBe(
+      'apex/app/internal/shell.SessionService.CheckHarnessHealth',
+    );
+    expect(EVENTS.uiPrefsChanged).toBe('ui:prefs-changed');
+
+    const { adapter, callByName, emit, listenerCount } = makeMockAdapter();
+    const client = createWailsBackend(adapter);
+
+    callByName
+      .mockResolvedValueOnce({
+        activeWorkspaceId: 'w2',
+        layoutJson: '{"root":{"kind":"leaf","id":"p1","tabs":["t1"],"activeTabId":"t1"}}',
+        prefs: { theme: 'high-contrast', fontSize: 15 },
+      })
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce('w2')
+      .mockResolvedValueOnce({
+        threadId: 't1',
+        title: 'Orchestrator',
+        workspaceId: 'w2',
+        harness: 'agy',
+        cwd: '/repo',
+        branch: 'feat/apexcode',
+        state: 'starting',
+        sessionId: '',
+        model: '',
+        error: '',
+        createdAt: '2026-12-09T00:00:00Z',
+      })
+      .mockResolvedValueOnce([
+        {
+          id: 'agy',
+          name: 'Antigravity',
+          badge: 'AGY',
+          status: 'ready',
+          path: '/usr/local/bin/agy',
+          version: '1.2.3',
+          detail: 'authenticated',
+        },
+        {
+          id: 'claude',
+          name: 'Claude',
+          badge: 'CLD',
+          status: 'auth-needed',
+          path: '/usr/local/bin/claude-agent-acp',
+          version: '0.9.0',
+          detail: 'ANTHROPIC_API_KEY not set',
+        },
+      ]);
+
+    const ui = await client.getUIState();
+    expect(ui).toEqual({
+      activeWorkspaceId: 'w2',
+      layoutJson: '{"root":{"kind":"leaf","id":"p1","tabs":["t1"],"activeTabId":"t1"}}',
+      prefs: { theme: 'high-contrast', fontSize: 15 },
+    });
+
+    await client.saveLayout('{"root":{}}');
+    await client.saveUIPrefs({ theme: 'light-tui', fontSize: 22 }); // clamped to 18
+    await client.setActiveWorkspace('w2');
+    await expect(client.getActiveWorkspace()).resolves.toBe('w2');
+    const resumed = await client.resumeThread('t1');
+    expect(resumed.threadId).toBe('t1');
+    expect(resumed.state).toBe('starting');
+
+    const health = await client.checkHarnessHealth();
+    expect(health).toHaveLength(2);
+    expect(health[0]).toMatchObject({ id: 'agy', status: 'ready', version: '1.2.3' });
+    expect(health[1]).toMatchObject({ id: 'claude', status: 'auth-needed' });
+
+    expect(callByName).toHaveBeenNthCalledWith(1, METHODS.getUIState);
+    expect(callByName).toHaveBeenNthCalledWith(2, METHODS.saveLayout, '{"root":{}}');
+    expect(callByName).toHaveBeenNthCalledWith(3, METHODS.saveUIPrefs, {
+      theme: 'light-tui',
+      fontSize: 18,
+    });
+    expect(callByName).toHaveBeenNthCalledWith(4, WORKSPACE_METHODS.setActiveWorkspace, 'w2');
+    expect(callByName).toHaveBeenNthCalledWith(5, WORKSPACE_METHODS.getActiveWorkspace);
+    expect(callByName).toHaveBeenNthCalledWith(6, SESSION_METHODS.resumeThread, 't1');
+    expect(callByName).toHaveBeenNthCalledWith(7, SESSION_METHODS.checkHarnessHealth);
+
+    // Event subscription for ui:prefs-changed
+    const received: unknown[] = [];
+    const off = client.onUIPrefsChanged((prefs) => received.push(prefs));
+    expect(listenerCount(EVENTS.uiPrefsChanged)).toBe(1);
+    emit(EVENTS.uiPrefsChanged, [{ theme: 'light-tui', fontSize: 14 }]);
+    expect(received).toEqual([{ theme: 'light-tui', fontSize: 14 }]);
+    off();
+    expect(listenerCount(EVENTS.uiPrefsChanged)).toBe(0);
+
+    // Normalizer sanitization edge cases
+    expect(normalizeUIPrefs({ theme: 'unknown', fontSize: 4 })).toEqual({
+      theme: 'dark-tui',
+      fontSize: 11,
+    });
+    expect(normalizeUIState(null)).toEqual({
+      activeWorkspaceId: '',
+      layoutJson: '',
+      prefs: { theme: 'dark-tui', fontSize: 13 },
+    });
+    expect(
+      normalizeHarnessHealthList([[{ id: 'codex', name: 'Codex', status: 'weird', detail: 'x' }]]),
+    ).toEqual([
+      {
+        id: 'codex',
+        name: 'Codex',
+        badge: 'CDX',
+        status: 'error',
+        path: '',
+        version: '',
+        detail: 'x',
+      },
+    ]);
   });
 });

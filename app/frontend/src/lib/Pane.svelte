@@ -25,6 +25,7 @@
     pane: LeafNode;
     tabsById: Record<string, PaneTab>;
     isActive: boolean;
+    hotkeysEnabled?: boolean;
     isZoomed: boolean;
     canClose: boolean;
     canSwap: boolean;
@@ -45,6 +46,7 @@
     onToggleZoom: (paneId: string) => void;
     onDropThread: (paneId: string, threadId: string, zone: DropZone) => void;
     onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
+    onResumeThread: (threadId: string) => Promise<void>;
     onRestartThread: (threadId: string) => Promise<void>;
     onQuickLaunchInPane: (paneId: string, harness: string, workspaceId: string) => Promise<void>;
     onDetachThread: (threadId: string) => void;
@@ -63,6 +65,7 @@
     pane,
     tabsById,
     isActive,
+    hotkeysEnabled = true,
     isZoomed,
     canClose,
     canSwap,
@@ -83,6 +86,7 @@
     onToggleZoom,
     onDropThread,
     onUpdateSession,
+    onResumeThread,
     onRestartThread,
     onQuickLaunchInPane,
     onDetachThread,
@@ -510,8 +514,9 @@
         threadId={activeTab.threadId}
         thread={activeThread}
         {agents}
-        focused={isActive}
+        focused={isActive && hotkeysEnabled}
         {onUpdateSession}
+        {onResumeThread}
         {onRestartThread}
         onFocusPane={() => onFocus(pane.id)}
       />

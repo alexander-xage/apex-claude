@@ -830,3 +830,306 @@ export function pruneTab(state: LayoutState, tabId: string): LayoutState {
 export function pruneThread(state: LayoutState, threadId: string): LayoutState {
   return pruneTabsMatching(state, (tab) => tab.kind === 'thread' && tab.threadId === threadId);
 }
+
+const MAX_LAYOUT_DEPTH = 16;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function normalizePathPrefix(path: string): string {
+  const trimmed = path.trim();
+  if (trimmed.length <= 1) return trimmed;
+  return trimmed.replace(/[\\/]+$/, '');
+}
+
+function isRepoPathInWorkspaceRoots(
+  repoPath: string,
+  validWorkspaceRoots: ReadonlySet<string>,
+): boolean {
+  const normRepo = normalizePathPrefix(repoPath);
+  if (!normRepo) return false;
+  for (const root of validWorkspaceRoots) {
+    const normRoot = normalizePathPrefix(root);
+    if (!normRoot) continue;
+    if (
+      normRepo === normRoot ||
+      normRepo.startsWith(`${normRoot}/`) ||
+      normRepo.startsWith(`${normRoot}\\`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseNumericSuffix(id: string): number {
+  const match = /(\d+)$/.exec(id);
+  if (!match) return 0;
+  const parsed = Number.parseInt(match[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function sanitizeTabsById(raw: unknown): Record<string, PaneTab> {
+  if (!isRecord(raw)) {
+    return {};
+  }
+  const out: Record<string, PaneTab> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!key || !isRecord(value)) continue;
+    if (value.kind === 'ledger') {
+      if (
+        typeof value.repoPath === 'string' &&
+        value.repoPath.trim().length > 0 &&
+        typeof value.agent === 'string' &&
+        value.agent.trim().length > 0 &&
+        typeof value.itemId === 'number' &&
+        Number.isInteger(value.itemId) &&
+        value.itemId > 0
+      ) {
+        const tab: LedgerPaneTab = {
+          kind: 'ledger',
+          id: key,
+          repoPath: value.repoPath,
+          agent: value.agent,
+          itemId: value.itemId,
+        };
+        if (typeof value.label === 'string' && value.label.length > 0) {
+          tab.label = value.label;
+        }
+        out[key] = tab;
+      }
+    } else if (value.kind === 'worker-diff') {
+      if (
+        typeof value.repoPath === 'string' &&
+        value.repoPath.trim().length > 0 &&
+        typeof value.workerId === 'string' &&
+        value.workerId.trim().length > 0
+      ) {
+        const tab: WorkerDiffPaneTab = {
+          kind: 'worker-diff',
+          id: key,
+          repoPath: value.repoPath,
+          workerId: value.workerId,
+        };
+        if (typeof value.label === 'string' && value.label.length > 0) {
+          tab.label = value.label;
+        }
+        out[key] = tab;
+      }
+    }
+  }
+  return out;
+}
+
+interface SanitizeNodeContext {
+  seenNodeIds: Set<string>;
+  seenThreadIds: Set<string>;
+  tabsById: Record<string, PaneTab>;
+  validThreadIds: ReadonlySet<string>;
+  validWorkspaceRoots?: ReadonlySet<string>;
+  maxSuffix: number;
+}
+
+function isValidPersistedTab(
+  tabId: string,
+  ctx: SanitizeNodeContext,
+): boolean {
+  if (!tabId) return false;
+  const meta = ctx.tabsById[tabId];
+  if (meta) {
+    if (meta.kind === 'ledger' || meta.kind === 'worker-diff') {
+      if (ctx.validWorkspaceRoots && ctx.validWorkspaceRoots.size > 0) {
+        return isRepoPathInWorkspaceRoots(meta.repoPath, ctx.validWorkspaceRoots);
+      }
+      return true;
+    }
+  }
+  if (!ctx.validThreadIds.has(tabId)) {
+    return false;
+  }
+  if (ctx.seenThreadIds.has(tabId)) {
+    return false;
+  }
+  ctx.seenThreadIds.add(tabId);
+  return true;
+}
+
+function sanitizeNode(raw: unknown, depth: number, ctx: SanitizeNodeContext): LayoutNode | null {
+  if (depth > MAX_LAYOUT_DEPTH || !isRecord(raw)) {
+    return null;
+  }
+  const kind = raw.kind;
+  const id = typeof raw.id === 'string' ? raw.id.trim() : '';
+  if (!id || ctx.seenNodeIds.has(id)) {
+    return null;
+  }
+  ctx.seenNodeIds.add(id);
+  ctx.maxSuffix = Math.max(ctx.maxSuffix, parseNumericSuffix(id));
+
+  if (kind === 'leaf') {
+    const rawTabs = Array.isArray(raw.tabs) ? raw.tabs : [];
+    const tabs: string[] = [];
+    const seenInLeaf = new Set<string>();
+    for (const item of rawTabs) {
+      if (typeof item !== 'string' || !item || seenInLeaf.has(item)) continue;
+      if (!isValidPersistedTab(item, ctx)) continue;
+      seenInLeaf.add(item);
+      tabs.push(item);
+    }
+    const rawActive = typeof raw.activeTabId === 'string' ? raw.activeTabId : null;
+    const activeTabId =
+      rawActive && tabs.includes(rawActive) ? rawActive : (tabs[0] ?? null);
+    return {
+      kind: 'leaf',
+      id,
+      tabs,
+      activeTabId,
+    };
+  }
+
+  if (kind === 'split') {
+    const direction = raw.direction;
+    if (direction !== 'horizontal' && direction !== 'vertical') {
+      return null;
+    }
+    const first = sanitizeNode(raw.first, depth + 1, ctx);
+    const second = sanitizeNode(raw.second, depth + 1, ctx);
+    if (!first && !second) {
+      return null;
+    }
+    if (!first) return second;
+    if (!second) return first;
+    const ratio = clampRatio(typeof raw.ratio === 'number' ? raw.ratio : DEFAULT_SPLIT_RATIO);
+    return {
+      kind: 'split',
+      id,
+      direction,
+      ratio,
+      first,
+      second,
+    };
+  }
+
+  return null;
+}
+
+function collapseEmptyNonRootLeaves(node: LayoutNode): LayoutNode | null {
+  if (node.kind === 'leaf') {
+    return node.tabs.length > 0 ? node : null;
+  }
+  const first = collapseEmptyNonRootLeaves(node.first);
+  const second = collapseEmptyNonRootLeaves(node.second);
+  if (!first && !second) {
+    return null;
+  }
+  if (!first) return second;
+  if (!second) return first;
+  if (first === node.first && second === node.second) {
+    return node;
+  }
+  return { ...node, first, second };
+}
+
+/**
+ * Parses and validates a persisted layout JSON blob against current threads and workspaces.
+ * Returns `null` when `rawJson` is empty, corrupt, or contains no valid layout tree.
+ * Stale thread tabs and inspectable tabs outside current workspace roots are pruned, and
+ * non-root splits whose leaves become empty are collapsed cleanly.
+ */
+export function sanitizeLayout(
+  rawJson: string | null | undefined,
+  validThreadIds: ReadonlySet<string>,
+  validWorkspaceRoots?: ReadonlySet<string>,
+): LayoutState | null {
+  if (typeof rawJson !== 'string' || rawJson.trim().length === 0) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || !('root' in parsed)) {
+    return null;
+  }
+
+  const tabsById = sanitizeTabsById(parsed.tabsById);
+  const ctx: SanitizeNodeContext = {
+    seenNodeIds: new Set<string>(),
+    seenThreadIds: new Set<string>(),
+    tabsById,
+    validThreadIds,
+    validWorkspaceRoots,
+    maxSuffix: 1,
+  };
+
+  const rawRoot = sanitizeNode(parsed.root, 0, ctx);
+  if (!rawRoot) {
+    return null;
+  }
+
+  // Collapse empty split branches; if the entire tree had no surviving tabs, keep a single
+  // clean root leaf (preserving single-pane empty layouts without broken empty splits).
+  let root: LayoutNode;
+  if (rawRoot.kind === 'split') {
+    const collapsed = collapseEmptyNonRootLeaves(rawRoot);
+    if (collapsed) {
+      root = collapsed;
+    } else {
+      const firstLeaf = listLeaves(rawRoot)[0];
+      root = { kind: 'leaf', id: firstLeaf?.id || 'p1', tabs: [], activeTabId: null };
+    }
+  } else {
+    root = rawRoot;
+  }
+
+  const leaves = listLeaves(root);
+  if (leaves.length === 0) {
+    return null;
+  }
+
+  const rawActivePaneId = typeof parsed.activePaneId === 'string' ? parsed.activePaneId : '';
+  const activePaneId = findLeaf(root, rawActivePaneId) ? rawActivePaneId : leaves[0].id;
+
+  const rawZoomedPaneId = typeof parsed.zoomedPaneId === 'string' ? parsed.zoomedPaneId : null;
+  const zoomedPaneId =
+    rawZoomedPaneId && leaves.length > 1 && findLeaf(root, rawZoomedPaneId)
+      ? rawZoomedPaneId
+      : null;
+
+  const rawNextId =
+    typeof parsed.nextId === 'number' && Number.isInteger(parsed.nextId) ? parsed.nextId : 2;
+  const nextId = Math.max(2, rawNextId, ctx.maxSuffix + 1);
+
+  return {
+    root,
+    activePaneId,
+    zoomedPaneId,
+    nextId,
+    tabsById: gcTabsById(root, tabsById),
+  };
+}
+
+export function hydrateLayout(
+  rawJson: string | null | undefined,
+  validThreadIds: ReadonlySet<string>,
+  validWorkspaceRoots?: ReadonlySet<string>,
+): { layout: LayoutState; restored: boolean } {
+  const sanitized = sanitizeLayout(rawJson, validThreadIds, validWorkspaceRoots);
+  if (sanitized) {
+    return { layout: sanitized, restored: true };
+  }
+  return { layout: createInitialLayout(), restored: false };
+}
+
+export function serializeLayout(state: LayoutState): string {
+  return JSON.stringify({
+    root: state.root,
+    activePaneId: state.activePaneId,
+    zoomedPaneId: state.zoomedPaneId,
+    nextId: state.nextId,
+    tabsById: state.tabsById ?? {},
+  });
+}

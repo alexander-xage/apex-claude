@@ -19,6 +19,7 @@
     node: LayoutNode;
     tabsById: Record<string, PaneTab>;
     activePaneId: string;
+    hotkeysEnabled?: boolean;
     zoomedPaneId: string | null;
     totalLeafCount?: number;
     threads: ThreadsState;
@@ -38,6 +39,7 @@
     onToggleZoom: (paneId: string) => void;
     onDropThread: (paneId: string, threadId: string, zone: DropZone) => void;
     onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
+    onResumeThread: (threadId: string) => Promise<void>;
     onRestartThread: (threadId: string) => Promise<void>;
     onQuickLaunchInPane: (paneId: string, harness: string, workspaceId: string) => Promise<void>;
     onDetachThread: (threadId: string) => void;
@@ -56,6 +58,7 @@
     node,
     tabsById,
     activePaneId,
+    hotkeysEnabled = true,
     zoomedPaneId,
     totalLeafCount,
     threads,
@@ -75,6 +78,7 @@
     onToggleZoom,
     onDropThread,
     onUpdateSession,
+    onResumeThread,
     onRestartThread,
     onQuickLaunchInPane,
     onDetachThread,
@@ -159,6 +163,7 @@
     pane={zoomedLeaf}
     {tabsById}
     isActive={zoomedLeaf.id === activePaneId}
+    {hotkeysEnabled}
     isZoomed={true}
     canClose={leafCount > 1 || zoomedLeaf.tabs.length > 0}
     canSwap={leafCount > 1}
@@ -179,6 +184,7 @@
     {onToggleZoom}
     {onDropThread}
     {onUpdateSession}
+    {onResumeThread}
     {onRestartThread}
     {onQuickLaunchInPane}
     {onDetachThread}
@@ -192,6 +198,7 @@
     pane={node}
     {tabsById}
     isActive={node.id === activePaneId}
+    {hotkeysEnabled}
     isZoomed={zoomedPaneId === node.id}
     canClose={leafCount > 1 || node.tabs.length > 0}
     canSwap={leafCount > 1}
@@ -212,6 +219,7 @@
     {onToggleZoom}
     {onDropThread}
     {onUpdateSession}
+    {onResumeThread}
     {onRestartThread}
     {onQuickLaunchInPane}
     {onDetachThread}
@@ -232,6 +240,7 @@
         node={node.first}
         {tabsById}
         {activePaneId}
+        {hotkeysEnabled}
         zoomedPaneId={null}
         totalLeafCount={leafCount}
         {threads}
@@ -251,6 +260,7 @@
         {onToggleZoom}
         {onDropThread}
         {onUpdateSession}
+        {onResumeThread}
         {onRestartThread}
         {onQuickLaunchInPane}
         {onDetachThread}
@@ -283,6 +293,7 @@
         node={node.second}
         {tabsById}
         {activePaneId}
+        {hotkeysEnabled}
         zoomedPaneId={null}
         totalLeafCount={leafCount}
         {threads}
@@ -302,6 +313,7 @@
         {onToggleZoom}
         {onDropThread}
         {onUpdateSession}
+        {onResumeThread}
         {onRestartThread}
         {onQuickLaunchInPane}
         {onDetachThread}

@@ -2,6 +2,7 @@ import type { FocusDirection, SplitDirection } from './layout';
 import type { PermissionOption, PermissionRequest, PermissionResponse } from './types';
 
 export type SlashCommand =
+  | { kind: 'resume' }
   | { kind: 'start'; harness?: string }
   | { kind: 'stop' }
   | { kind: 'cancel' }
@@ -16,7 +17,8 @@ export type LayoutShortcut =
   | { kind: 'cycle_tab'; delta: 1 | -1 }
   | { kind: 'close_tab' }
   | { kind: 'swap_next' }
-  | { kind: 'detach_active' };
+  | { kind: 'detach_active' }
+  | { kind: 'open_palette' };
 
 export type DetachedShortcut = { kind: 'redock' } | { kind: 'terminate' };
 
@@ -34,6 +36,8 @@ export function parseSlashCommand(input: string): SlashCommand | null {
   const arg = parts[1];
 
   switch (name) {
+    case '/resume':
+      return { kind: 'resume' };
     case '/start':
     case '/restart':
       return arg ? { kind: 'start', harness: arg } : { kind: 'start' };
@@ -212,6 +216,10 @@ export function resolveLayoutShortcut(event: ShortcutKeyEvent): LayoutShortcut |
     return { kind: 'detach_active' };
   }
 
+  if (!event.shiftKey && lower === 'k') {
+    return { kind: 'open_palette' };
+  }
+
   return null;
 }
 
@@ -237,8 +245,9 @@ export function resolveDetachedShortcut(event: ShortcutKeyEvent): DetachedShortc
 }
 
 export const HELP_TEXT = [
-  'commands: /start (restart stopped) · /stop · /cancel · /clear · /help',
+  'commands: /resume (continue session) · /restart (fresh session) · /stop · /cancel · /clear · /help',
   'prompt: Enter send · Shift+Enter newline · Esc/Ctrl+C cancel turn',
+  'palette & search: Cmd/Ctrl+K command palette · Cmd/Ctrl+F search scrollback',
   'panes: Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom · Cmd/Ctrl+[ ] cycle tabs · Cmd/Ctrl+W close tab · Cmd/Ctrl+Shift+S swap',
   'windows: Cmd/Ctrl+Shift+O pop out / re-dock · Cmd/Ctrl+Shift+W terminate (detached)',
   'stream: j/k or ↑/↓ focus block · Space/Enter toggle block · i or / focus prompt',

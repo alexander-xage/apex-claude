@@ -11,6 +11,8 @@ import type {
   DiffFileStat,
   GitPolicy,
   GitPolicyRow,
+  HarnessHealth,
+  HarnessHealthStatus,
   LedgerCounts,
   LedgerItem,
   LedgerItemDetail,
@@ -34,6 +36,8 @@ import type {
   ThreadRoster,
   TiersDoc,
   TiersTable,
+  UIPrefs,
+  UIState,
   WindowInfo,
   WindowKind,
   WorkerCounts,
@@ -48,6 +52,7 @@ import type {
   WorkspaceKind,
   WorkspaceRepoInfo,
 } from './types';
+import { normalizeUIPrefsValue } from './prefs';
 
 export const APP_SERVICE_FQN = 'apex/app/internal/shell.AppService';
 export const SESSION_SERVICE_FQN = 'apex/app/internal/shell.SessionService';
@@ -63,12 +68,17 @@ export const METHODS = {
   detachThread: `${APP_SERVICE_FQN}.DetachThread`,
   redockThread: `${APP_SERVICE_FQN}.RedockThread`,
   focusThreadWindow: `${APP_SERVICE_FQN}.FocusThreadWindow`,
+  getUIState: `${APP_SERVICE_FQN}.GetUIState`,
+  saveLayout: `${APP_SERVICE_FQN}.SaveLayout`,
+  saveUIPrefs: `${APP_SERVICE_FQN}.SaveUIPrefs`,
 } as const;
 
 export const SESSION_METHODS = {
   listAgents: `${SESSION_SERVICE_FQN}.ListAgents`,
+  checkHarnessHealth: `${SESSION_SERVICE_FQN}.CheckHarnessHealth`,
   listThreads: `${SESSION_SERVICE_FQN}.ListThreads`,
   createThread: `${SESSION_SERVICE_FQN}.CreateThread`,
+  resumeThread: `${SESSION_SERVICE_FQN}.ResumeThread`,
   restartThread: `${SESSION_SERVICE_FQN}.RestartThread`,
   stopThread: `${SESSION_SERVICE_FQN}.StopThread`,
   closeThread: `${SESSION_SERVICE_FQN}.CloseThread`,
@@ -86,6 +96,8 @@ export const WORKSPACE_METHODS = {
   removeWorkspace: `${WORKSPACE_SERVICE_FQN}.RemoveWorkspace`,
   pinWorkspace: `${WORKSPACE_SERVICE_FQN}.PinWorkspace`,
   renameWorkspace: `${WORKSPACE_SERVICE_FQN}.RenameWorkspace`,
+  setActiveWorkspace: `${WORKSPACE_SERVICE_FQN}.SetActiveWorkspace`,
+  getActiveWorkspace: `${WORKSPACE_SERVICE_FQN}.GetActiveWorkspace`,
 } as const;
 
 export const APEX_METHODS = {
@@ -117,6 +129,7 @@ export const EVENTS = {
   threadsChanged: 'threads:changed',
   workspacesChanged: 'workspaces:changed',
   apexChanged: 'apex:changed',
+  uiPrefsChanged: 'ui:prefs-changed',
 } as const;
 
 export interface WailsAdapter {
@@ -134,21 +147,29 @@ export interface BackendClient {
   detachThread(threadId: string): Promise<WindowInfo>;
   redockThread(threadId: string): Promise<void>;
   focusThreadWindow(threadId: string): Promise<void>;
+  getUIState(): Promise<UIState>;
+  saveLayout(layoutJson: string): Promise<void>;
+  saveUIPrefs(prefs: UIPrefs): Promise<void>;
   onWindowsChanged(handler: (windows: WindowInfo[]) => void): () => void;
   onWindowRedocked(handler: (event: RedockEvent) => void): () => void;
+  onUIPrefsChanged(handler: (prefs: UIPrefs) => void): () => void;
 
-  // WorkspaceService (CP2)
+  // WorkspaceService (CP2 + CP6)
   listWorkspaces(): Promise<Workspace[]>;
   addWorkspace(req: AddWorkspaceRequest): Promise<Workspace>;
   removeWorkspace(id: string): Promise<void>;
   pinWorkspace(id: string, pinned: boolean): Promise<void>;
   renameWorkspace(id: string, name: string): Promise<void>;
+  setActiveWorkspace(id: string): Promise<void>;
+  getActiveWorkspace(): Promise<string>;
   onWorkspacesChanged(handler: (workspaces: Workspace[]) => void): () => void;
 
-  // SessionService (CP2 multi-thread)
+  // SessionService (CP2 + CP6 multi-thread)
   listAgents(): Promise<AgentInfo[]>;
+  checkHarnessHealth(): Promise<HarnessHealth[]>;
   listThreads(): Promise<ThreadRoster>;
   createThread(req: CreateThreadRequest): Promise<ThreadInfo>;
+  resumeThread(threadId: string): Promise<ThreadInfo>;
   restartThread(threadId: string): Promise<ThreadInfo>;
   stopThread(threadId: string): Promise<void>;
   closeThread(threadId: string): Promise<void>;
@@ -944,6 +965,59 @@ export function normalizeSkillListResult(raw: unknown): SkillListResult {
   };
 }
 
+function isHarnessHealthStatus(value: unknown): value is HarnessHealthStatus {
+  return (
+    value === 'ready' ||
+    value === 'missing' ||
+    value === 'auth-needed' ||
+    value === 'error'
+  );
+}
+
+export function normalizeUIPrefs(raw: unknown): UIPrefs {
+  return normalizeUIPrefsValue(unwrapEventData(raw));
+}
+
+export function normalizeUIState(raw: unknown): UIState {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  return {
+    activeWorkspaceId: asString(src.activeWorkspaceId),
+    layoutJson: asString(src.layoutJson),
+    prefs: normalizeUIPrefs(src.prefs),
+  };
+}
+
+export function normalizeHarnessHealth(raw: unknown): HarnessHealth | null {
+  const candidate = unwrapEventData(raw);
+  if (!isRecord(candidate) || typeof candidate.id !== 'string' || !candidate.id) {
+    return null;
+  }
+  const badge =
+    typeof candidate.badge === 'string' && candidate.badge.length > 0
+      ? candidate.badge
+      : harnessBadge(candidate.id);
+  return {
+    id: candidate.id,
+    name: asString(candidate.name, candidate.id),
+    badge,
+    status: isHarnessHealthStatus(candidate.status) ? candidate.status : 'error',
+    path: asString(candidate.path),
+    version: asString(candidate.version),
+    detail: asString(candidate.detail),
+  };
+}
+
+export function normalizeHarnessHealthList(raw: unknown): HarnessHealth[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
+  return candidate
+    .map(normalizeHarnessHealth)
+    .filter((item): item is HarnessHealth => item !== null);
+}
+
 const defaultAdapter: WailsAdapter = {
   callByName: (methodName, ...args) => Call.ByName(methodName, ...args),
   onEvent: (eventName, callback) => Events.On(eventName, (ev) => callback({ data: ev.data })),
@@ -991,6 +1065,19 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
       await adapter.callByName(METHODS.focusThreadWindow, threadId);
     },
 
+    async getUIState(): Promise<UIState> {
+      const result = await adapter.callByName(METHODS.getUIState);
+      return normalizeUIState(result);
+    },
+
+    async saveLayout(layoutJson: string): Promise<void> {
+      await adapter.callByName(METHODS.saveLayout, layoutJson);
+    },
+
+    async saveUIPrefs(prefs: UIPrefs): Promise<void> {
+      await adapter.callByName(METHODS.saveUIPrefs, normalizeUIPrefs(prefs));
+    },
+
     onWindowsChanged(handler: (windows: WindowInfo[]) => void): () => void {
       return adapter.onEvent(EVENTS.windowsChanged, (event) => {
         handler(normalizeWindowList(event.data));
@@ -1003,6 +1090,12 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
         if (parsed) {
           handler(parsed);
         }
+      });
+    },
+
+    onUIPrefsChanged(handler: (prefs: UIPrefs) => void): () => void {
+      return adapter.onEvent(EVENTS.uiPrefsChanged, (event) => {
+        handler(normalizeUIPrefs(event.data));
       });
     },
 
@@ -1032,6 +1125,15 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
       await adapter.callByName(WORKSPACE_METHODS.renameWorkspace, id, name);
     },
 
+    async setActiveWorkspace(id: string): Promise<void> {
+      await adapter.callByName(WORKSPACE_METHODS.setActiveWorkspace, id);
+    },
+
+    async getActiveWorkspace(): Promise<string> {
+      const result = await adapter.callByName(WORKSPACE_METHODS.getActiveWorkspace);
+      return asString(unwrapEventData(result));
+    },
+
     onWorkspacesChanged(handler: (workspaces: Workspace[]) => void): () => void {
       return adapter.onEvent(EVENTS.workspacesChanged, (event) => {
         handler(normalizeWorkspaceList(event.data));
@@ -1043,6 +1145,11 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
       return normalizeAgentList(result);
     },
 
+    async checkHarnessHealth(): Promise<HarnessHealth[]> {
+      const result = await adapter.callByName(SESSION_METHODS.checkHarnessHealth);
+      return normalizeHarnessHealthList(result);
+    },
+
     async listThreads(): Promise<ThreadRoster> {
       const result = await adapter.callByName(SESSION_METHODS.listThreads);
       return normalizeThreadRoster(result) ?? { version: 0, threads: [] };
@@ -1050,6 +1157,15 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
 
     async createThread(req: CreateThreadRequest): Promise<ThreadInfo> {
       const result = await adapter.callByName(SESSION_METHODS.createThread, req);
+      const info = normalizeThreadInfo(result);
+      if (!info) {
+        throw new Error('Invalid thread response from backend');
+      }
+      return info;
+    },
+
+    async resumeThread(threadId: string): Promise<ThreadInfo> {
+      const result = await adapter.callByName(SESSION_METHODS.resumeThread, threadId);
       const info = normalizeThreadInfo(result);
       if (!info) {
         throw new Error('Invalid thread response from backend');

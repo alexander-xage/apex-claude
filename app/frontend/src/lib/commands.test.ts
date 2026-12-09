@@ -21,6 +21,8 @@ function makePerm(options: PermissionOption[]): PermissionRequest {
 
 describe('parseSlashCommand', () => {
   it('parses known session and stream slash commands', () => {
+    expect(parseSlashCommand('/resume')).toEqual({ kind: 'resume' });
+    expect(parseSlashCommand('  /RESUME  ')).toEqual({ kind: 'resume' });
     expect(parseSlashCommand('/start')).toEqual({ kind: 'start' });
     expect(parseSlashCommand('/restart')).toEqual({ kind: 'start' });
     expect(parseSlashCommand('  /start   agy  ')).toEqual({ kind: 'start', harness: 'agy' });
@@ -179,6 +181,13 @@ describe('resolveLayoutShortcut', () => {
     expect(resolveLayoutShortcut({ ...base, ctrlKey: true, shiftKey: true, key: 'o' })).toEqual({
       kind: 'detach_active',
     });
+    expect(resolveLayoutShortcut({ ...base, metaKey: true, key: 'k' })).toEqual({
+      kind: 'open_palette',
+    });
+    expect(resolveLayoutShortcut({ ...base, ctrlKey: true, key: 'K' })).toEqual({
+      kind: 'open_palette',
+    });
+    expect(resolveLayoutShortcut({ ...base, metaKey: true, shiftKey: true, key: 'k' })).toBeNull();
     expect(resolveLayoutShortcut({ ...base, metaKey: true, key: 'o' })).toBeNull();
     expect(resolveLayoutShortcut({ ...base, key: 'j' })).toBeNull();
   });

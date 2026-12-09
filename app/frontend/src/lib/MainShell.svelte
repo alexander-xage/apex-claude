@@ -1,12 +1,14 @@
 <script lang="ts">
   import { formatLedgerId } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
+  import CommandPalette from './CommandPalette.svelte';
   import { resolveLayoutShortcut } from './commands';
   import {
     applyRedockEvent,
     detachedWindowByThreadId,
     pruneDetachedFromLayout,
   } from './detached';
+  import HarnessHealthModal from './HarnessHealthModal.svelte';
   import {
     activateTab,
     closePane,
@@ -21,10 +23,12 @@
     getActiveTab,
     getActiveThreadId,
     getVisibleThreadIds,
+    hydrateLayout,
     ledgerTab,
     listLeaves,
     openThreadInPane,
     pruneThread,
+    serializeLayout,
     setActivePane,
     setSplitRatio,
     splitPane,
@@ -36,7 +40,19 @@
     type LayoutState,
     type SplitDirection,
   } from './layout';
+  import {
+    buildPaletteItems,
+    type PaletteAction,
+    type PaletteLedgerEntry,
+  } from './palette';
   import PaneTree from './PaneTree.svelte';
+  import {
+    applyUIPrefsToDocument,
+    clampFontSize,
+    DEFAULT_FONT_SIZE,
+    defaultUIPrefs,
+    normalizeUIPrefsValue,
+  } from './prefs';
   import Sidebar from './Sidebar.svelte';
   import type { SessionState } from './stream';
   import {
@@ -56,6 +72,8 @@
     AgentInfo,
     ApexChangedEvent,
     CreateThreadRequest,
+    UIPrefs,
+    UIState,
     WindowInfo,
     Workspace,
   } from './types';
@@ -82,6 +100,21 @@
   let lastApexEvent = $state<ApexChangedEvent | null>(null);
   let focusRefreshTick = $state(0);
 
+  // CP6 persistence, palette & health/appearance state
+  let uiPrefs = $state<UIPrefs>(defaultUIPrefs());
+  let layoutHydrated = $state(false);
+  let paletteOpen = $state(false);
+  let healthOpen = $state(false);
+  let paletteLedgerEntries = $state<PaletteLedgerEntry[]>([]);
+  let paletteLedgerLoading = $state(false);
+  let paletteLedgerCacheKey = '';
+  let paletteLedgerSeq = 0;
+
+  let lastSavedLayoutJson = '';
+  let pendingLayoutJson: string | null = null;
+  let layoutSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  const LAYOUT_SAVE_DEBOUNCE_MS = 300;
+
   const hydratingIds = new Set<string>();
   const detachingIds = new Set<string>();
 
@@ -94,6 +127,17 @@
     workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
   );
   let paneCount = $derived(listLeaves(layout.root).length);
+  let modalOpen = $derived(paletteOpen || healthOpen);
+  let paletteItems = $derived(
+    buildPaletteItems({
+      workspaces,
+      activeWorkspaceId,
+      threads,
+      agents,
+      ledgerEntries: paletteLedgerEntries,
+      prefs: uiPrefs,
+    }),
+  );
 
   function getSuppressedUnreadIds(): Set<string> {
     const ids = getVisibleThreadIds(layout);
@@ -150,27 +194,155 @@
     }
   }
 
+  function flushPendingLayoutSave(): void {
+    if (layoutSaveTimer) {
+      clearTimeout(layoutSaveTimer);
+      layoutSaveTimer = null;
+    }
+    if (!layoutHydrated || pendingLayoutJson === null) {
+      return;
+    }
+    const json = pendingLayoutJson;
+    pendingLayoutJson = null;
+    if (json === lastSavedLayoutJson) {
+      return;
+    }
+    lastSavedLayoutJson = json;
+    void client.saveLayout(json).catch(() => {});
+  }
+
+  function handleUpdateUIPrefs(next: UIPrefs): void {
+    const normalized = normalizeUIPrefsValue(next);
+    uiPrefs = normalized;
+    applyUIPrefsToDocument(normalized);
+    void client.saveUIPrefs(normalized).catch((err) => {
+      globalError = formatError(err);
+    });
+  }
+
+  function handleSelectWorkspace(id: string): void {
+    if (activeWorkspaceId === id) return;
+    activeWorkspaceId = id;
+    void client.setActiveWorkspace(id).catch(() => {});
+  }
+
+  async function refreshPaletteLedger(): Promise<void> {
+    const ws = activeWorkspace;
+    const cacheKey = `${ws?.id ?? ''}:${apexRevision}`;
+    if (!ws) {
+      paletteLedgerEntries = [];
+      paletteLedgerCacheKey = cacheKey;
+      return;
+    }
+    if (cacheKey === paletteLedgerCacheKey) {
+      return;
+    }
+    const repoPaths =
+      ws.repos.length > 0 ? ws.repos.map((r) => ({ path: r.path, name: r.name })) : ws.roots.map((p) => ({ path: p, name: p.split('/').pop() || p }));
+
+    const seq = ++paletteLedgerSeq;
+    paletteLedgerLoading = true;
+    try {
+      const entries: PaletteLedgerEntry[] = [];
+      for (const repo of repoPaths) {
+        let overview;
+        try {
+          overview = await client.getRepoOverview(repo.path);
+        } catch {
+          continue;
+        }
+        if (seq !== paletteLedgerSeq) return;
+        if (!overview.hasApex) continue;
+        for (const agentLedger of overview.agents) {
+          try {
+            const list = await client.listLedgerItems(overview.root || repo.path, agentLedger.agent);
+            if (seq !== paletteLedgerSeq) return;
+            for (const item of list.items) {
+              if (item.status !== 'closed') {
+                entries.push({
+                  repoPath: overview.root || repo.path,
+                  repoName: overview.name || repo.name,
+                  agent: agentLedger.agent,
+                  item,
+                });
+              }
+            }
+          } catch {
+            // Skip unreadable agent ledgers.
+          }
+        }
+      }
+      if (seq !== paletteLedgerSeq) return;
+      paletteLedgerEntries = entries;
+      paletteLedgerCacheKey = cacheKey;
+    } finally {
+      if (seq === paletteLedgerSeq) {
+        paletteLedgerLoading = false;
+      }
+    }
+  }
+
   async function refreshAll(): Promise<void> {
     loading = true;
     globalError = null;
     try {
-      const [wsList, agentList, roster, winList] = await Promise.all([
+      const isInitialHydration = !layoutHydrated;
+      const [wsList, agentList, roster, winList, uiState] = await Promise.all([
         client.listWorkspaces(),
         client.listAgents().catch(() => [] as AgentInfo[]),
         client.listThreads(),
         client.listWindows().catch(() => [] as WindowInfo[]),
+        isInitialHydration
+          ? client.getUIState().catch(
+              (): UIState => ({
+                activeWorkspaceId: '',
+                layoutJson: '',
+                prefs: defaultUIPrefs(),
+              }),
+            )
+          : Promise.resolve(null),
       ]);
       workspaces = wsList;
+      if (uiState) {
+        uiPrefs = uiState.prefs;
+        applyUIPrefsToDocument(uiPrefs);
+        if (
+          uiState.activeWorkspaceId &&
+          wsList.some((w) => w.id === uiState.activeWorkspaceId)
+        ) {
+          activeWorkspaceId = uiState.activeWorkspaceId;
+        }
+      }
       syncActiveWorkspace(wsList);
       agents = agentList;
       windows = winList;
 
       const applied = applyThreadRoster(threads, roster);
       threads = applied.state;
-      for (const droppedId of applied.droppedIds) {
-        layout = pruneThread(layout, droppedId);
+
+      if (isInitialHydration) {
+        const validThreadIds = new Set(threads.order);
+        const validWorkspaceRoots = new Set<string>();
+        for (const ws of wsList) {
+          for (const root of ws.roots) {
+            if (root) validWorkspaceRoots.add(root);
+          }
+          for (const repo of ws.repos) {
+            if (repo.path) validWorkspaceRoots.add(repo.path);
+          }
+        }
+        const hydrated = hydrateLayout(
+          uiState?.layoutJson ?? '',
+          validThreadIds,
+          validWorkspaceRoots,
+        );
+        layout = pruneDetachedFromLayout(hydrated.layout, winList);
+      } else {
+        for (const droppedId of applied.droppedIds) {
+          layout = pruneThread(layout, droppedId);
+        }
+        layout = pruneDetachedFromLayout(layout, winList);
       }
-      layout = pruneDetachedFromLayout(layout, winList);
 
       // If starting with an empty single pane and existing roster threads, open the first docked thread.
       const leaves = listLeaves(layout.root);
@@ -180,6 +352,12 @@
         if (firstDocked) {
           layout = openThreadInPane(layout, leaves[0].id, firstDocked);
         }
+      }
+
+      if (isInitialHydration) {
+        lastSavedLayoutJson = serializeLayout(layout);
+        pendingLayoutJson = null;
+        layoutHydrated = true;
       }
     } catch (err) {
       globalError = formatError(err);
@@ -220,23 +398,62 @@
       lastApexEvent = ev;
       apexRevision += 1;
     });
+    const offPrefs = client.onUIPrefsChanged((prefs) => {
+      uiPrefs = prefs;
+      applyUIPrefsToDocument(prefs);
+    });
 
     const onWindowFocus = (): void => {
       focusRefreshTick += 1;
     };
+    const onPageHide = (): void => {
+      flushPendingLayoutSave();
+    };
     window.addEventListener('focus', onWindowFocus);
+    window.addEventListener('beforeunload', onPageHide);
+    window.addEventListener('pagehide', onPageHide);
 
     void refreshAll();
 
     return () => {
+      flushPendingLayoutSave();
       offSession();
       offThreads();
       offWorkspaces();
       offWindows();
       offRedocked();
       offApex();
+      offPrefs();
       window.removeEventListener('focus', onWindowFocus);
+      window.removeEventListener('beforeunload', onPageHide);
+      window.removeEventListener('pagehide', onPageHide);
     };
+  });
+
+  // Debounce-save layout mutations strictly after initial hydration completes so an empty
+  // initial layout never overwrites a persisted one.
+  $effect(() => {
+    if (!layoutHydrated) {
+      return;
+    }
+    const json = serializeLayout(layout);
+    if (json === lastSavedLayoutJson) {
+      return;
+    }
+    pendingLayoutJson = json;
+    if (layoutSaveTimer) {
+      clearTimeout(layoutSaveTimer);
+    }
+    layoutSaveTimer = setTimeout(() => {
+      flushPendingLayoutSave();
+    }, LAYOUT_SAVE_DEBOUNCE_MS);
+  });
+
+  // Load active workspace's ledger items when Command Palette opens.
+  $effect(() => {
+    if (paletteOpen) {
+      void refreshPaletteLedger();
+    }
   });
 
   // Clear unread indicators (visible panes + detached windows), clear A2A pulse on focus,
@@ -273,6 +490,7 @@
     try {
       const created = await client.addWorkspace(req);
       activeWorkspaceId = created.id;
+      void client.setActiveWorkspace(created.id).catch(() => {});
       if (!workspaces.some((w) => w.id === created.id)) {
         workspaces = [...workspaces, created];
       }
@@ -339,6 +557,15 @@
       void ensureHydrated(info.threadId);
     } catch (err) {
       globalError = formatError(err);
+    }
+  }
+
+  async function handleResumeThread(threadId: string): Promise<void> {
+    globalError = null;
+    const info = await client.resumeThread(threadId);
+    threads = upsertThreadInfo(threads, info);
+    if (!threads.byId[threadId]?.hydrated) {
+      void ensureHydrated(threadId);
     }
   }
 
@@ -548,11 +775,65 @@
     }
   }
 
+  // --- Command palette action dispatcher ---
+
+  function handlePaletteAction(action: PaletteAction): void {
+    switch (action.kind) {
+      case 'switch-workspace':
+        handleSelectWorkspace(action.workspaceId);
+        return;
+      case 'launch-thread':
+        void handleLaunchThread(
+          { workspaceId: action.workspaceId, harness: action.harness },
+          'active',
+        ).catch(() => {});
+        return;
+      case 'focus-thread':
+        handleFocusThread(action.threadId);
+        return;
+      case 'resume-thread':
+        handleFocusThread(action.threadId);
+        void handleResumeThread(action.threadId).catch((err) => {
+          globalError = formatError(err);
+        });
+        return;
+      case 'open-ledger':
+        handleOpenLedger(action.repoPath, action.agent, action.itemId, 'active', action.label);
+        return;
+      case 'set-theme':
+        handleUpdateUIPrefs({ ...uiPrefs, theme: action.theme });
+        return;
+      case 'adjust-font':
+        handleUpdateUIPrefs({
+          ...uiPrefs,
+          fontSize: clampFontSize(uiPrefs.fontSize + action.delta),
+        });
+        return;
+      case 'reset-font':
+        handleUpdateUIPrefs({ ...uiPrefs, fontSize: DEFAULT_FONT_SIZE });
+        return;
+      case 'open-health':
+        healthOpen = true;
+        return;
+    }
+  }
+
   // --- Global pane keyboard shortcuts ---
 
   function handleShellKeydown(event: KeyboardEvent): void {
     const shortcut = resolveLayoutShortcut(event);
     if (!shortcut) return;
+
+    if (shortcut.kind === 'open_palette') {
+      event.preventDefault();
+      healthOpen = false;
+      paletteOpen = !paletteOpen;
+      return;
+    }
+
+    if (modalOpen) {
+      return;
+    }
 
     event.preventDefault();
     switch (shortcut.kind) {
@@ -610,6 +891,28 @@
     </div>
 
     <form class="spawn-form" onsubmit={handleSpawnWindow}>
+      <button
+        type="button"
+        class="topbar-btn"
+        title="Command Palette (Cmd/Ctrl+K)"
+        onclick={() => {
+          healthOpen = false;
+          paletteOpen = true;
+        }}
+      >
+        ⌘K Palette
+      </button>
+      <button
+        type="button"
+        class="topbar-btn"
+        title="Harness Health, Theme & Font Size"
+        onclick={() => {
+          paletteOpen = false;
+          healthOpen = true;
+        }}
+      >
+        ◆ Health
+      </button>
       <input
         type="text"
         bind:value={newWindowTitle}
@@ -637,7 +940,7 @@
       {apexRevision}
       {lastApexEvent}
       {focusRefreshTick}
-      onSelectWorkspace={(id) => (activeWorkspaceId = id)}
+      onSelectWorkspace={handleSelectWorkspace}
       onAddWorkspace={handleAddWorkspace}
       onRemoveWorkspace={handleRemoveWorkspace}
       onPinWorkspace={handlePinWorkspace}
@@ -668,6 +971,7 @@
           node={layout.root}
           tabsById={layout.tabsById ?? {}}
           activePaneId={layout.activePaneId}
+          hotkeysEnabled={!modalOpen}
           zoomedPaneId={layout.zoomedPaneId}
           {threads}
           {workspaces}
@@ -686,6 +990,7 @@
           onToggleZoom={handleToggleZoom}
           onDropThread={handleDropThread}
           onUpdateSession={handleUpdateSession}
+          onResumeThread={handleResumeThread}
           onRestartThread={handleRestartThread}
           onQuickLaunchInPane={handleQuickLaunchInPane}
           onDetachThread={(tid) => void handleDetachThread(tid)}
@@ -748,10 +1053,28 @@
         <span class="status-detached">↗ {detachedWindows.size} detached</span>
       {/if}
       <span>·</span>
-      <span>CP5</span>
+      <span>{uiPrefs.fontSize}px</span>
+      <span>·</span>
+      <span>CP6</span>
     </div>
   </footer>
 </div>
+
+<CommandPalette
+  open={paletteOpen}
+  items={paletteItems}
+  loadingLedger={paletteLedgerLoading}
+  onSelect={handlePaletteAction}
+  onClose={() => (paletteOpen = false)}
+/>
+
+<HarnessHealthModal
+  open={healthOpen}
+  {client}
+  prefs={uiPrefs}
+  onUpdatePrefs={handleUpdateUIPrefs}
+  onClose={() => (healthOpen = false)}
+/>
 
 <style>
   .shell {
@@ -800,6 +1123,16 @@
     display: flex;
     align-items: center;
     gap: 6px;
+  }
+
+  .topbar-btn {
+    font-size: 12px;
+    color: var(--fg-muted);
+  }
+
+  .topbar-btn:hover:not(:disabled) {
+    color: var(--accent);
+    border-color: var(--accent);
   }
 
   .spawn-form input {

@@ -14,6 +14,7 @@
     type DetachedThreadModel,
   } from './detached';
   import type { SessionState } from './stream';
+  import { applyUIPrefsToDocument } from './prefs';
   import type { AgentInfo, WindowInfo } from './types';
 
   interface Props {
@@ -119,6 +120,16 @@
     }
   }
 
+  async function handleResumeThread(tid: string): Promise<void> {
+    error = null;
+    const info = await client.resumeThread(tid);
+    model = applyDetachedRestartInfo(model, info);
+    if (!model.record.hydrated) {
+      const snap = await client.getThreadSnapshot(tid);
+      model = applyDetachedSnapshot(model, snap);
+    }
+  }
+
   async function handleRestartThread(tid: string): Promise<void> {
     error = null;
     const info = await client.restartThread(tid);
@@ -177,6 +188,14 @@
       latestWindows = wins;
       model = applyDetachedWindows(model, wins);
     });
+    const offPrefs = client.onUIPrefsChanged((prefs) => {
+      applyUIPrefsToDocument(prefs);
+    });
+
+    void client
+      .getUIState()
+      .then((ui) => applyUIPrefsToDocument(ui.prefs))
+      .catch(() => {});
 
     void hydrate(activeWindowId, activeThreadId);
 
@@ -184,6 +203,7 @@
       offSession();
       offThreads();
       offWindows();
+      offPrefs();
     };
   });
 </script>
@@ -279,6 +299,7 @@
       {agents}
       focused={!inactive}
       onUpdateSession={handleUpdateSession}
+      onResumeThread={handleResumeThread}
       onRestartThread={handleRestartThread}
     />
   </main>
