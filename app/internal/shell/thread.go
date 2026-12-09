@@ -80,6 +80,7 @@ type thread struct {
 	branch      func(dir string) string
 	now         func() time.Time
 	onState     func()                                        // called after any update that emitted a state event; nil for none
+	onPersist   func(transcriptChanged bool)                  // called after any update that changed state or history; nil for none
 	mcpServer   func(threadID string) (*acp.McpServer, error) // issues per-thread HTTP MCP server descriptor; nil for none
 	revokeMCP   func(threadID string)                         // revokes thread's MCP bearer token; nil for none
 	onTurnDone  func(t *thread, outcome turnOutcome)          // called after an active turn completes; nil for none
@@ -102,8 +103,10 @@ type thread struct {
 	harness      string
 	cwd          string
 	branchName   string
-	sessionID    string
-	model        string
+	sessionID      string
+	lastSessionID  string // retained across Stop/crash/restart so ResumeThread can call session/load
+	suppressReplay bool   // true while resuming a session with existing scrollback so replayed frames do not duplicate
+	model          string
 	mode         string
 	errMsg       string
 	client       *acp.Client
@@ -144,10 +147,12 @@ func (t *thread) update(fn func() []SessionEvent) {
 	evs := fn()
 	ts := t.now().UTC().Format(time.RFC3339Nano)
 	stateChanged := false
+	transcriptChanged := false
 	for i := range evs {
 		t.seq++
 		evs[i].Seq, evs[i].Timestamp, evs[i].ThreadID = t.seq, ts, t.id
 		stateChanged = stateChanged || evs[i].Kind == EvState
+		transcriptChanged = transcriptChanged || evs[i].Kind != EvState
 		if evs[i].SessionID == "" {
 			evs[i].SessionID = t.sessionID
 		}
@@ -160,6 +165,9 @@ func (t *thread) update(fn func() []SessionEvent) {
 	t.emitMu.Unlock()
 	if stateChanged && t.onState != nil {
 		t.onState()
+	}
+	if (stateChanged || transcriptChanged) && t.onPersist != nil {
+		t.onPersist(transcriptChanged)
 	}
 }
 
@@ -205,14 +213,17 @@ func (t *thread) setTitle(title string) {
 	t.mu.Unlock()
 }
 
-// startPlan is a start that begin has committed to and finish carries out.
+// startPlan is a start or resume that begin/beginResume has committed to and finish carries out.
 type startPlan struct {
-	cfg     acp.AgentConfig
-	cwd     string
-	harness string
-	gen     uint64
-	ctx     context.Context
-	cancel  context.CancelFunc
+	cfg            acp.AgentConfig
+	cwd            string
+	harness        string
+	gen            uint64
+	ctx            context.Context
+	cancel         context.CancelFunc
+	resume         bool
+	priorSessionID string
+	hadHistory     bool
 }
 
 // Start launches the harness and completes initialize and session/new. It is allowed from stopped or error, empties
@@ -225,7 +236,18 @@ func (t *thread) Start(req StartSessionRequest) (SessionSnapshot, error) {
 	return t.finish(p)
 }
 
-// begin resolves the harness and cwd and moves the thread to starting. finish must follow.
+// Resume launches the harness from stopped or error while preserving the compacted event history. When the thread has
+// a prior sessionId and the agent advertises loadSession, it calls session/load; otherwise it falls back cleanly to
+// session/new with an explanatory system notice.
+func (t *thread) Resume() (SessionSnapshot, error) {
+	p, err := t.beginResume()
+	if err != nil {
+		return SessionSnapshot{}, err
+	}
+	return t.finish(p)
+}
+
+// begin resolves the harness and cwd and moves the thread to starting with an empty history. finish must follow.
 func (t *thread) begin(req StartSessionRequest) (*startPlan, error) {
 	cfg, err := t.lookup(req.Harness)
 	if err != nil {
@@ -252,11 +274,70 @@ func (t *thread) begin(req StartSessionRequest) (*startPlan, error) {
 			err = ErrSessionActive
 			return nil
 		}
+		hadHistory := len(t.ring.events) > 0 || t.ring.truncated
 		t.gen++
 		p.gen = t.gen
 		t.ring.reset()
 		t.inbox = nil
+		t.suppressReplay = false
 		t.turnOutput, t.lastOutput, t.sentToParent = "", "", false
+		t.state, t.harness, t.cwd, t.branchName = StateStarting, harness, cwd, branch
+		t.sessionID, t.lastSessionID, t.model, t.mode, t.errMsg = "", "", "", "", ""
+		t.startCancel = cancel
+		if hadHistory {
+			return []SessionEvent{{Kind: EvClear}, t.stateEventLocked()}
+		}
+		return []SessionEvent{t.stateEventLocked()}
+	})
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	if t.revokeMCP != nil {
+		t.revokeMCP(t.id)
+	}
+	return p, nil
+}
+
+// beginResume resolves the thread's existing harness and cwd and moves it to starting while preserving eventRing and
+// lastSessionID. finish must follow.
+func (t *thread) beginResume() (*startPlan, error) {
+	t.mu.Lock()
+	rawHarness, rawCwd := t.harness, t.cwd
+	t.mu.Unlock()
+
+	cfg, err := t.lookup(rawHarness)
+	if err != nil {
+		return nil, err
+	}
+	cwd, err := t.resolveCwd(rawCwd)
+	if err != nil {
+		return nil, err
+	}
+	branch := t.branch(cwd)
+	harness := cfg.ID
+	if harness == "" {
+		harness = rawHarness
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
+	p := &startPlan{cfg: cfg, cwd: cwd, harness: harness, ctx: ctx, cancel: cancel, resume: true}
+	t.update(func() []SessionEvent {
+		switch {
+		case t.closed:
+			err = ErrThreadClosed
+			return nil
+		case t.state != StateStopped && t.state != StateError:
+			err = ErrSessionActive
+			return nil
+		}
+		p.priorSessionID = t.lastSessionID
+		p.hadHistory = len(t.ring.events) > 0 || t.ring.truncated
+		t.gen++
+		p.gen = t.gen
+		t.inbox = nil
+		t.suppressReplay = p.hadHistory
+		t.turnOutput, t.sentToParent = "", false
 		t.state, t.harness, t.cwd, t.branchName = StateStarting, harness, cwd, branch
 		t.sessionID, t.model, t.mode, t.errMsg = "", "", "", ""
 		t.startCancel = cancel
@@ -272,10 +353,18 @@ func (t *thread) begin(req StartSessionRequest) (*startPlan, error) {
 	return p, nil
 }
 
-// finish runs the start that begin committed to.
+// finish runs the start or resume that begin/beginResume committed to.
 func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 	defer p.cancel()
 	gen, cwd, harness, ctx := p.gen, p.cwd, p.harness, p.ctx
+	defer func() {
+		t.mu.Lock()
+		if t.gen == gen {
+			t.suppressReplay = false
+		}
+		t.mu.Unlock()
+	}()
+
 	client, err := acp.Start(p.cfg, cwd, &sessionHandler{t: t, gen: gen})
 	if err != nil {
 		return SessionSnapshot{}, t.failStart(gen, nil, err)
@@ -316,15 +405,61 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		}
 	}
 
-	sess, err := client.NewSession(ctx, cwd, mcpServers...)
-	if err != nil {
-		return SessionSnapshot{}, t.failStart(gen, client, err)
-	}
-
 	agent := harness
 	if init.AgentInfo != nil {
 		agent = strings.TrimSpace(init.AgentInfo.Name + " " + init.AgentInfo.Version)
 	}
+
+	var (
+		sessID     string
+		sessModes  *acp.SessionModeState
+		sessModels *acp.SessionModelState
+		startMsg   string
+	)
+	if p.resume {
+		if p.priorSessionID != "" && init.SupportsLoadSession() {
+			loaded, loadErr := client.LoadSession(ctx, p.priorSessionID, cwd, mcpServers...)
+			if loadErr == nil {
+				sessID, sessModes, sessModels = loaded.SessionID, loaded.Modes, loaded.Models
+				startMsg = fmt.Sprintf("session resumed: %s in %s", agent, cwd)
+			} else if isFatalHandshakeError(ctx, loadErr) {
+				return SessionSnapshot{}, t.failStart(gen, client, loadErr)
+			} else {
+				// Partial replay may have updated t.mode before session/load failed; scrub it before falling back.
+				t.mu.Lock()
+				if t.gen == gen {
+					t.mode = ""
+				}
+				t.mu.Unlock()
+				sess, newErr := client.NewSession(ctx, cwd, mcpServers...)
+				if newErr != nil {
+					return SessionSnapshot{}, t.failStart(gen, client, newErr)
+				}
+				sessID, sessModes, sessModels = sess.SessionID, sess.Modes, sess.Models
+				startMsg = fmt.Sprintf("prior session %s could not be loaded (%v); started new session in %s with scrollback preserved",
+					p.priorSessionID, loadErr, cwd)
+			}
+		} else {
+			sess, newErr := client.NewSession(ctx, cwd, mcpServers...)
+			if newErr != nil {
+				return SessionSnapshot{}, t.failStart(gen, client, newErr)
+			}
+			sessID, sessModes, sessModels = sess.SessionID, sess.Modes, sess.Models
+			if p.priorSessionID == "" {
+				startMsg = fmt.Sprintf("session resumed as new session (no prior sessionId): %s in %s", agent, cwd)
+			} else {
+				startMsg = fmt.Sprintf("session resumed as new session (%s does not support session/load); prior scrollback preserved", agent)
+			}
+		}
+	} else {
+		sess, newErr := client.NewSession(ctx, cwd, mcpServers...)
+		if newErr != nil {
+			return SessionSnapshot{}, t.failStart(gen, client, newErr)
+		}
+		sessID, sessModes, sessModels = sess.SessionID, sess.Modes, sess.Models
+		startMsg = fmt.Sprintf("session started: %s in %s", agent, cwd)
+	}
+
 	var firstTurn *queuedTurn
 	var sid string
 	t.update(func() []SessionEvent {
@@ -332,17 +467,19 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 			err = ErrStartAborted
 			return nil
 		}
+		t.suppressReplay = false
 		t.startCancel = nil
-		t.sessionID = sess.SessionID
-		sid = sess.SessionID
-		if sess.Models != nil {
-			t.model = sess.Models.CurrentModelID
+		t.sessionID = sessID
+		t.lastSessionID = sessID
+		sid = sessID
+		if sessModels != nil {
+			t.model = sessModels.CurrentModelID
 		}
-		if sess.Modes != nil {
-			t.mode = sess.Modes.CurrentModeID
+		if sessModes != nil && t.mode == "" {
+			t.mode = sessModes.CurrentModeID
 		}
 		evs := []SessionEvent{
-			{Kind: EvSystem, Message: fmt.Sprintf("session started: %s in %s", agent, cwd)},
+			{Kind: EvSystem, Message: startMsg},
 		}
 		if mcpNotice != "" {
 			evs = append(evs, SessionEvent{Kind: EvSystem, Message: mcpNotice})
@@ -370,6 +507,14 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 	return t.Snapshot(), nil
 }
 
+func isFatalHandshakeError(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, acp.ErrClosed) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var rpcErr *acp.Error
+	return errors.As(err, &rpcErr) && rpcErr.Code == acp.CodeAuthRequired
+}
+
 // failStart reports a start failure, then ends the client. If the start was already abandoned, by Stop or by the
 // exit watcher (which has reported the crash), it only returns the reason.
 func (t *thread) failStart(gen uint64, client *acp.Client, cause error) error {
@@ -384,6 +529,7 @@ func (t *thread) failStart(gen uint64, client *acp.Client, cause error) error {
 		}
 		t.gen++
 		t.client, t.startCancel = nil, nil
+		t.suppressReplay = false
 		t.inbox = nil
 		revoked = true
 		t.state, t.errMsg = StateError, cause.Error()
@@ -413,6 +559,7 @@ func (t *thread) watch(gen uint64, c *acp.Client) {
 		}
 		t.gen++
 		t.client, t.startCancel = nil, nil
+		t.suppressReplay = false
 		t.inbox = nil
 		revoked = true
 		evs := t.dropPendingLocked(&resolved)
@@ -448,6 +595,7 @@ func (t *thread) stop(closing bool) {
 		t.gen++
 		client, cancelStart = t.client, t.startCancel
 		t.client, t.startCancel = nil, nil
+		t.suppressReplay = false
 		evs := t.dropPendingLocked(&resolved)
 		t.state = StateStopped
 		t.sessionID, t.model, t.mode, t.errMsg, t.cancelling = "", "", "", "", false
@@ -786,6 +934,12 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 			return nil
 		}
 		u := n.Update
+		if t.suppressReplay {
+			if u.Kind == acp.UpdateCurrentMode {
+				t.mode = u.CurrentModeID
+			}
+			return nil
+		}
 		switch u.Kind {
 		case acp.UpdateAgentMessageChunk, acp.UpdateAgentThoughtChunk:
 			text := u.Chunk.Display()
@@ -952,6 +1106,43 @@ func appendTail(cur, chunk string, maxBytes int) string {
 		s = s[1:]
 	}
 	return s
+}
+
+func (t *thread) persistedMeta() persistedThread {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	sid := t.sessionID
+	if sid == "" {
+		sid = t.lastSessionID
+	}
+	return persistedThread{
+		ThreadID:       t.id,
+		Title:          t.title,
+		WorkspaceID:    t.workspaceID,
+		Harness:        t.harness,
+		Cwd:            t.cwd,
+		SessionID:      sid,
+		Model:          t.model,
+		ParentThreadID: t.parentThreadID,
+		WorkerID:       t.workerID,
+		WorkerRepoPath: t.workerRepoPath,
+		WorkerSlug:     t.workerSlug,
+		Role:           t.role,
+		CreatedAt:      t.createdAt,
+		LastSeq:        t.seq,
+	}
+}
+
+func (t *thread) persistedTranscript() transcriptFile {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return transcriptFile{
+		Version:   stateFileVersion,
+		ThreadID:  t.id,
+		LastSeq:   t.seq,
+		Truncated: t.ring.truncated,
+		Events:    t.ring.snapshot(),
+	}
 }
 
 type sessionHandler struct {

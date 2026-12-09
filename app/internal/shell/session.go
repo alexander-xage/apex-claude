@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -48,6 +49,7 @@ type SessionManager struct {
 	workspaces *WorkspaceRegistry
 	lookup     func(id string) (acp.AgentConfig, error)
 	agents     func() []acp.AgentConfig
+	health     func(ctx context.Context) []acp.HarnessHealth
 	branch     func(dir string) string
 	now        func() time.Time
 
@@ -62,6 +64,7 @@ type SessionManager struct {
 	rosterVersion int64
 
 	observer ThreadObserver // guarded by regMu; nil for none
+	store    *StateStore    // guarded by regMu; nil for memory-only
 	broker   *mcpbroker.Broker
 	apex     *ApexService
 
@@ -94,11 +97,102 @@ func NewSessionManager(emitter Emitter, workspaces *WorkspaceRegistry) *SessionM
 		workspaces: workspaces,
 		lookup:     acp.Lookup,
 		agents:     acp.Agents,
+		health:     func(ctx context.Context) []acp.HarnessHealth { return acp.CheckHealth(ctx) },
 		branch:     gitBranch,
 		now:        time.Now,
 		threads:    map[string]*thread{},
 		repoLocks:  map[string]*sync.Mutex{},
 	}
+}
+
+// AttachStore connects s for persistence and restores any saved threads in stopped state with their scrollback intact,
+// advancing nextID past every loaded thread and every transcript file on disk so thread IDs are never reused.
+func (m *SessionManager) AttachStore(s *StateStore) {
+	if s == nil {
+		return
+	}
+	s.SetSessionProviders(m.persistedThreads, m.persistedTranscript)
+	nextID, loaded, ok := s.LoadThreads()
+
+	type readyThread struct {
+		t *thread
+	}
+	var restored []readyThread
+	if ok {
+		for _, lt := range loaded {
+			wsID := lt.Meta.WorkspaceID
+			if !m.workspaces.has(wsID) {
+				wsID = m.workspaces.matchWorkspaceForCwd(lt.Meta.Cwd)
+				if wsID == "" {
+					continue
+				}
+			}
+			title := strings.TrimSpace(lt.Meta.Title)
+			if title == "" {
+				title = lt.Meta.ThreadID
+			}
+			t := m.newThread(lt.Meta.ThreadID, wsID, title)
+			if strings.TrimSpace(lt.Meta.CreatedAt) != "" {
+				t.createdAt = lt.Meta.CreatedAt
+			}
+			harness := strings.TrimSpace(lt.Meta.Harness)
+			if harness == "" {
+				harness = acp.DefaultAgent
+			}
+			t.harness = harness
+			t.cwd = lt.Meta.Cwd
+			t.dir = lt.Meta.Cwd
+			if lt.Meta.Cwd != "" {
+				t.branchName = m.branch(lt.Meta.Cwd)
+			}
+			t.state = StateStopped
+			t.sessionID = ""
+			t.lastSessionID = lt.Meta.SessionID
+			t.parentThreadID = lt.Meta.ParentThreadID
+			t.workerID = lt.Meta.WorkerID
+			t.workerRepoPath = lt.Meta.WorkerRepoPath
+			t.workerSlug = lt.Meta.WorkerSlug
+			t.role = lt.Meta.Role
+			t.seq = lt.Meta.LastSeq
+			t.ring.events = append([]SessionEvent(nil), lt.Events...)
+			t.ring.truncated = lt.Truncated
+			restored = append(restored, readyThread{t: t})
+		}
+	}
+
+	m.regMu.Lock()
+	m.store = s
+	if nextID > m.nextID {
+		m.nextID = nextID
+	}
+	for _, rt := range restored {
+		if n := parsePrefixedID(rt.t.id, "t"); n > m.nextID {
+			m.nextID = n
+		}
+		if m.threads[rt.t.id] == nil && len(m.order) < maxThreads {
+			m.threads[rt.t.id] = rt.t
+			m.order = append(m.order, rt.t)
+		}
+	}
+	m.regMu.Unlock()
+}
+
+// CheckHarnessHealth probes every registered harness concurrently with a bounded per-harness timeout.
+func (m *SessionManager) CheckHarnessHealth(ctx context.Context) []HarnessHealth {
+	res := m.health(ctx)
+	out := make([]HarnessHealth, 0, len(res))
+	for _, h := range res {
+		out = append(out, HarnessHealth{
+			ID:      h.ID,
+			Name:    h.Name,
+			Badge:   h.Badge,
+			Status:  HarnessHealthStatus(h.Status),
+			Path:    h.Path,
+			Version: h.Version,
+			Detail:  h.Detail,
+		})
+	}
+	return out
 }
 
 // Agents lists the registry harnesses and whether each one's binary resolves.
@@ -168,9 +262,37 @@ func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, erro
 		}
 		return ThreadInfo{}, err
 	}
+	m.notifyThreadCreated(t.id)
 	go func() {
 		defer m.starts.Done()
 		_, _ = t.finish(p) // a failure is reported as the error state
+	}()
+	return t.info(), nil
+}
+
+// ResumeThread starts a stopped or failed thread again in the background while preserving its scrollback history. When
+// the thread has a prior sessionId and the agent advertises loadSession, it calls ACP session/load; otherwise it falls
+// back cleanly to session/new with an explanatory system event.
+func (m *SessionManager) ResumeThread(id string) (ThreadInfo, error) {
+	t, err := m.get(id)
+	if err != nil {
+		return ThreadInfo{}, err
+	}
+	m.regMu.RLock()
+	if m.closed {
+		m.regMu.RUnlock()
+		return ThreadInfo{}, ErrShuttingDown
+	}
+	m.starts.Add(1)
+	m.regMu.RUnlock()
+	p, err := t.beginResume()
+	if err != nil {
+		m.starts.Done()
+		return ThreadInfo{}, err
+	}
+	go func() {
+		defer m.starts.Done()
+		_, _ = t.finish(p)
 	}()
 	return t.info(), nil
 }
@@ -230,6 +352,7 @@ func (m *SessionManager) CloseThread(id string) error {
 		obs.ThreadClosed(id)
 	}
 	t.close()
+	m.notifyThreadClosed(id)
 	m.emitRoster()
 	return nil
 }
@@ -247,9 +370,13 @@ func (m *SessionManager) RenameThread(id, title string) error {
 	t.setTitle(title)
 	m.regMu.RLock()
 	obs := m.observer
+	st := m.store
 	m.regMu.RUnlock()
 	if obs != nil {
 		obs.ThreadRenamed(id, title)
+	}
+	if st != nil {
+		st.MarkThreadsDirty()
 	}
 	m.emitRoster()
 	return nil
@@ -333,6 +460,7 @@ func (m *SessionManager) Shutdown() {
 	alreadyClosed := m.closed
 	m.closed = true
 	broker := m.broker
+	st := m.store
 	threads := slices.Clone(m.order)
 	m.regMu.Unlock()
 
@@ -341,6 +469,9 @@ func (m *SessionManager) Shutdown() {
 	}
 	if alreadyClosed {
 		m.starts.Wait()
+		if st != nil {
+			_ = st.Flush()
+		}
 		return
 	}
 	var wg sync.WaitGroup
@@ -353,6 +484,9 @@ func (m *SessionManager) Shutdown() {
 	}
 	wg.Wait()
 	m.starts.Wait()
+	if st != nil {
+		_ = st.Flush()
+	}
 }
 
 func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
@@ -361,10 +495,65 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 	t.createdAt = m.now().UTC().Format(time.RFC3339)
 	t.lookup, t.branch, t.now = m.lookup, m.branch, m.now
 	t.onState = m.emitRoster
+	t.onPersist = func(transcriptChanged bool) {
+		m.regMu.RLock()
+		st := m.store
+		m.regMu.RUnlock()
+		if st == nil {
+			return
+		}
+		if transcriptChanged {
+			st.MarkThreadTranscriptDirty(id)
+		} else {
+			st.MarkThreadsDirty()
+		}
+	}
 	t.mcpServer = m.issueMCPServer
 	t.revokeMCP = m.revokeMCPToken
 	t.onTurnDone = m.onThreadTurnDone
 	return t
+}
+
+func (m *SessionManager) notifyThreadCreated(id string) {
+	m.regMu.RLock()
+	st := m.store
+	m.regMu.RUnlock()
+	if st != nil {
+		st.MarkThreadCreated(id)
+	}
+}
+
+func (m *SessionManager) notifyThreadClosed(id string) {
+	m.regMu.RLock()
+	st := m.store
+	m.regMu.RUnlock()
+	if st != nil {
+		st.MarkThreadClosed(id)
+	}
+}
+
+func (m *SessionManager) persistedThreads() threadsFile {
+	m.regMu.RLock()
+	nextID := m.nextID
+	threads := slices.Clone(m.order)
+	m.regMu.RUnlock()
+	out := threadsFile{
+		Version: stateFileVersion,
+		NextID:  nextID,
+		Threads: make([]persistedThread, 0, len(threads)),
+	}
+	for _, t := range threads {
+		out.Threads = append(out.Threads, t.persistedMeta())
+	}
+	return out
+}
+
+func (m *SessionManager) persistedTranscript(id string) (transcriptFile, bool) {
+	t, err := m.get(id)
+	if err != nil {
+		return transcriptFile{}, false
+	}
+	return t.persistedTranscript(), true
 }
 
 func (m *SessionManager) get(id string) (*thread, error) {
@@ -386,6 +575,7 @@ func (m *SessionManager) drop(t *thread) {
 		obs.ThreadClosed(t.id)
 	}
 	t.close()
+	m.notifyThreadClosed(t.id)
 	m.emitRoster()
 }
 

@@ -64,7 +64,7 @@ type workspace struct {
 	repos    []string // repo top levels, in discovery order
 }
 
-// WorkspaceRegistry is the in-memory list of workspaces (persistence is CP6).
+// WorkspaceRegistry is the list of registered workspaces, optionally backed by a StateStore.
 //
 // Locking: emitMu is taken before mu and serializes EventWorkspacesChanged, so emits are in change order. mu guards
 // the list only and is never held across git or the filesystem. Callers that must hold their own lock around a
@@ -74,15 +74,89 @@ type WorkspaceRegistry struct {
 	branch   func(dir string) string
 	toplevel func(dir string) (string, bool)
 
-	emitMu sync.Mutex
-	mu     sync.Mutex
-	list   []*workspace // creation order
-	nextID int
+	emitMu   sync.Mutex
+	mu       sync.Mutex
+	list     []*workspace // creation order
+	nextID   int
+	activeID string
+	store    *StateStore
 }
 
 // NewWorkspaceRegistry makes an empty registry.
 func NewWorkspaceRegistry(emitter Emitter) *WorkspaceRegistry {
 	return &WorkspaceRegistry{emitter: emitter, branch: gitBranch, toplevel: gitToplevel}
+}
+
+// AttachStore connects s for persistence and loads any previously saved workspaces without emitting. It returns true
+// when at least one workspace was restored from disk.
+func (r *WorkspaceRegistry) AttachStore(s *StateStore) bool {
+	if s == nil {
+		return false
+	}
+	s.SetWorkspacesProvider(r.persistedState)
+	wf, ok := s.LoadWorkspaces()
+
+	var restored []*workspace
+	if ok {
+		seenID := make(map[string]bool, len(wf.Workspaces))
+		for _, pw := range wf.Workspaces {
+			if parsePrefixedID(pw.ID, "w") <= 0 || seenID[pw.ID] {
+				continue
+			}
+			roots := cleanPersistedRoots(pw.Roots)
+			if len(roots) == 0 {
+				continue
+			}
+			dup := false
+			for _, existing := range restored {
+				if sameSet(existing.roots, roots) {
+					dup = true
+					break
+				}
+			}
+			if dup {
+				continue
+			}
+			seenID[pw.ID] = true
+			name := strings.TrimSpace(pw.Name)
+			if name == "" {
+				name = filepath.Base(roots[0])
+			}
+			repos, kind := r.discover(roots)
+			restored = append(restored, &workspace{
+				id:     pw.ID,
+				name:   name,
+				roots:  roots,
+				kind:   kind,
+				pinned: pw.Pinned,
+				repos:  repos,
+			})
+		}
+	}
+
+	r.mu.Lock()
+	r.store = s
+	if ok {
+		if wf.NextID > r.nextID {
+			r.nextID = wf.NextID
+		}
+		for _, w := range restored {
+			if n := parsePrefixedID(w.id, "w"); n > r.nextID {
+				r.nextID = n
+			}
+			if r.indexLocked(w.id) < 0 {
+				r.list = append(r.list, w)
+			}
+		}
+		if wf.ActiveWorkspaceID != "" && r.indexLocked(wf.ActiveWorkspaceID) >= 0 {
+			r.activeID = wf.ActiveWorkspaceID
+		} else if r.activeID == "" || r.indexLocked(r.activeID) < 0 {
+			r.activeID = r.firstListedIDLocked()
+		}
+	}
+	hasAny := len(r.list) > 0
+	r.mu.Unlock()
+	return ok && hasAny
 }
 
 // Seed adds a workspace per directory without emitting: dir's git top level when it is inside git, else dir itself.
@@ -134,8 +208,15 @@ func (r *WorkspaceRegistry) add(req AddWorkspaceRequest) (WorkspaceEntry, error)
 	r.nextID++
 	w := &workspace{id: "w" + strconv.Itoa(r.nextID), name: name, roots: roots, kind: kind, repos: repos}
 	r.list = append(r.list, w)
+	if r.activeID == "" {
+		r.activeID = w.id
+	}
 	snap := *w
+	st := r.store
 	r.mu.Unlock()
+	if st != nil {
+		st.MarkWorkspacesDirty()
+	}
 	return r.entry(&snap), nil
 }
 
@@ -176,12 +257,20 @@ func (r *WorkspaceRegistry) Remove(id string) error {
 
 func (r *WorkspaceRegistry) remove(id string) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	i := r.indexLocked(id)
 	if i < 0 {
+		r.mu.Unlock()
 		return fmt.Errorf("%w: %q", ErrUnknownWorkspace, id)
 	}
 	r.list = slices.Delete(r.list, i, i+1)
+	if r.activeID == id {
+		r.activeID = r.firstListedIDLocked()
+	}
+	st := r.store
+	r.mu.Unlock()
+	if st != nil {
+		st.MarkWorkspacesDirty()
+	}
 	return nil
 }
 
@@ -210,11 +299,115 @@ func (r *WorkspaceRegistry) change(id string, fn func(*workspace) error) error {
 		return fmt.Errorf("%w: %q", ErrUnknownWorkspace, id)
 	}
 	err := fn(r.list[i])
+	st := r.store
 	r.mu.Unlock()
 	if err == nil {
+		if st != nil {
+			st.MarkWorkspacesDirty()
+		}
 		r.emit()
 	}
 	return err
+}
+
+// ActiveID returns the active workspace id, or "" when no workspace is registered.
+func (r *WorkspaceRegistry) ActiveID() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.activeID != "" && r.indexLocked(r.activeID) >= 0 {
+		return r.activeID
+	}
+	return r.firstListedIDLocked()
+}
+
+// SetActive updates the persisted active workspace id. An empty id is accepted only when the registry is empty.
+func (r *WorkspaceRegistry) SetActive(id string) error {
+	id = strings.TrimSpace(id)
+	r.mu.Lock()
+	if id == "" {
+		if len(r.list) > 0 {
+			r.mu.Unlock()
+			return fmt.Errorf("%w: %q", ErrUnknownWorkspace, id)
+		}
+		r.activeID = ""
+		st := r.store
+		r.mu.Unlock()
+		if st != nil {
+			st.MarkWorkspacesDirty()
+		}
+		return nil
+	}
+	if r.indexLocked(id) < 0 {
+		r.mu.Unlock()
+		return fmt.Errorf("%w: %q", ErrUnknownWorkspace, id)
+	}
+	changed := r.activeID != id
+	r.activeID = id
+	st := r.store
+	r.mu.Unlock()
+	if changed && st != nil {
+		st.MarkWorkspacesDirty()
+	}
+	return nil
+}
+
+func (r *WorkspaceRegistry) firstListedIDLocked() string {
+	for _, w := range r.list {
+		if w.pinned {
+			return w.id
+		}
+	}
+	if len(r.list) > 0 {
+		return r.list[0].id
+	}
+	return ""
+}
+
+func (r *WorkspaceRegistry) persistedState() workspacesFile {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	active := r.activeID
+	if active == "" || r.indexLocked(active) < 0 {
+		active = r.firstListedIDLocked()
+	}
+	out := workspacesFile{
+		Version:           stateFileVersion,
+		NextID:            r.nextID,
+		ActiveWorkspaceID: active,
+		Workspaces:        make([]persistedWorkspace, 0, len(r.list)),
+	}
+	for _, w := range r.list {
+		out.Workspaces = append(out.Workspaces, persistedWorkspace{
+			ID:     w.id,
+			Name:   w.name,
+			Roots:  slices.Clone(w.roots),
+			Pinned: w.pinned,
+		})
+	}
+	return out
+}
+
+// matchWorkspaceForCwd finds the first registered workspace whose roots contain dir, or "".
+func (r *WorkspaceRegistry) matchWorkspaceForCwd(dir string) string {
+	if strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	r.mu.Lock()
+	type pair struct {
+		id    string
+		roots []string
+	}
+	snap := make([]pair, 0, len(r.list))
+	for _, w := range r.list {
+		snap = append(snap, pair{id: w.id, roots: slices.Clone(w.roots)})
+	}
+	r.mu.Unlock()
+	for _, p := range snap {
+		if _, err := withinRoots(dir, p.roots); err == nil {
+			return p.id
+		}
+	}
+	return ""
 }
 
 // roots returns a workspace's roots.
@@ -328,6 +521,26 @@ func cleanRoots(in []string) ([]string, error) {
 		return nil, ErrNoRoots
 	}
 	return out, nil
+}
+
+// cleanPersistedRoots canonicalizes existing roots and keeps cleaned absolute paths for temporarily missing roots so a
+// saved workspace and its threads are not dropped if a directory was moved or unmounted while the app was closed.
+func cleanPersistedRoots(in []string) []string {
+	var out []string
+	for _, raw := range in {
+		p := strings.TrimSpace(raw)
+		if p == "" || !filepath.IsAbs(p) {
+			continue
+		}
+		resolved, err := canonicalDir(p)
+		if err != nil {
+			resolved = filepath.Clean(p)
+		}
+		if !slices.Contains(out, resolved) {
+			out = append(out, resolved)
+		}
+	}
+	return out
 }
 
 // canonicalDir is p cleaned and with symlinks resolved; it must be an existing directory.

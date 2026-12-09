@@ -2,6 +2,7 @@ package acp_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -387,6 +388,83 @@ func TestNewSessionMCPWireFormatAndCapabilities(t *testing.T) {
 		prompt(t, c, acptest.PromptInspectMCP)
 		if got := h.text(); got != "[]" {
 			t.Fatalf("wire mcpServers = %s, want []", got)
+		}
+	})
+}
+
+func TestLoadSessionCapabilityAndWireContract(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{``, false},
+		{`invalid`, false},
+		{`{"loadSession":false}`, false},
+		{`{"loadSession":true}`, true},
+		{`{"load_session":true}`, true},
+	}
+	for _, tc := range cases {
+		got := (acp.InitializeResponse{AgentCapabilities: json.RawMessage(tc.raw)}).SupportsLoadSession()
+		if got != tc.want {
+			t.Fatalf("SupportsLoadSession(%q) = %v, want %v", tc.raw, got, tc.want)
+		}
+	}
+
+	t.Run("loads prior session with MCP servers and runs turn", func(t *testing.T) {
+		h := &handler{}
+		c, err := acp.Start(fakeAgent(acptest.EnvLoadSession+"=1", acptest.EnvLoadSessionReplay+"=1"), t.TempDir(), h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Close)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		init, err := c.Initialize(ctx, acp.Implementation{Name: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !init.SupportsLoadSession() {
+			t.Fatalf("expected SupportsLoadSession() == true, caps=%s", string(init.AgentCapabilities))
+		}
+		if _, err := c.LoadSession(ctx, "  ", t.TempDir()); err == nil {
+			t.Fatal("expected empty sessionId to be rejected")
+		}
+		loaded, err := c.LoadSession(ctx, "prior-sess-42", t.TempDir(), acp.McpServer{
+			Type:    "http",
+			Name:    "apexcode",
+			URL:     "http://127.0.0.1:43210/mcp",
+			Headers: nil,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loaded.SessionID != "prior-sess-42" || loaded.Models == nil || loaded.Models.CurrentModelID != "fake-pro" {
+			t.Fatalf("loaded = %+v", loaded)
+		}
+		if !strings.Contains(h.text(), "replayed assistant chunk") {
+			t.Fatalf("expected replay chunk before LoadSession returned, got %q", h.text())
+		}
+		reason, err := c.Prompt(ctx, loaded.SessionID, []acp.ContentBlock{acp.TextBlock(acptest.PromptInspectSession)})
+		if err != nil || reason != acp.StopEndTurn || !strings.HasSuffix(h.text(), "session=prior-sess-42") {
+			t.Fatalf("prompt after load = %v, %v, text=%q", reason, err, h.text())
+		}
+	})
+
+	t.Run("auth required on session/load wraps guidance", func(t *testing.T) {
+		c, err := acp.Start(fakeAgent(acptest.EnvLoadSession+"=1", acptest.EnvAuthFail+"=1"), t.TempDir(), &handler{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Close)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := c.Initialize(ctx, acp.Implementation{Name: "test"}); err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.LoadSession(ctx, "prior-sess-42", t.TempDir())
+		var rpcErr *acp.Error
+		if !errors.As(err, &rpcErr) || rpcErr.Code != acp.CodeAuthRequired || !strings.Contains(err.Error(), "authentication") {
+			t.Fatalf("err = %v", err)
 		}
 	})
 }

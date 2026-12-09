@@ -12,6 +12,7 @@ const ProtocolVersion = 1
 const (
 	MethodInitialize        = "initialize"
 	MethodSessionNew        = "session/new"
+	MethodSessionLoad       = "session/load"
 	MethodSessionPrompt     = "session/prompt"
 	MethodSessionCancel     = "session/cancel"
 	MethodSessionUpdate     = "session/update"
@@ -77,6 +78,22 @@ func (r InitializeResponse) SupportsHTTPMCP() bool {
 	return (caps.MCP != nil && caps.MCP.HTTP) || (caps.MCPSnake != nil && caps.MCPSnake.HTTP)
 }
 
+// SupportsLoadSession reports whether AgentCapabilities advertises session/load support (loadSession == true, with
+// load_session accepted as a snake_case fallback).
+func (r InitializeResponse) SupportsLoadSession() bool {
+	if len(r.AgentCapabilities) == 0 {
+		return false
+	}
+	var caps struct {
+		LoadSession      bool `json:"loadSession"`
+		LoadSessionSnake bool `json:"load_session"`
+	}
+	if err := json.Unmarshal(r.AgentCapabilities, &caps); err != nil {
+		return false
+	}
+	return caps.LoadSession || caps.LoadSessionSnake
+}
+
 // HTTPHeader is one HTTP header attached to an HTTP MCP server in session/new.
 type HTTPHeader struct {
 	Name  string `json:"name"`
@@ -119,6 +136,18 @@ type SessionModelState struct {
 
 type NewSessionResponse struct {
 	SessionID string             `json:"sessionId"`
+	Modes     *SessionModeState  `json:"modes,omitempty"`
+	Models    *SessionModelState `json:"models,omitempty"`
+}
+
+type LoadSessionRequest struct {
+	SessionID  string      `json:"sessionId"`
+	Cwd        string      `json:"cwd"`
+	McpServers []McpServer `json:"mcpServers"`
+}
+
+type LoadSessionResponse struct {
+	SessionID string             `json:"sessionId,omitempty"`
 	Modes     *SessionModeState  `json:"modes,omitempty"`
 	Models    *SessionModelState `json:"models,omitempty"`
 }

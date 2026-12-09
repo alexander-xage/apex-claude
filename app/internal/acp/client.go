@@ -114,15 +114,7 @@ func (c *Client) Initialize(ctx context.Context, info Implementation) (Initializ
 // NewSession opens a session rooted at cwd, injecting any provided MCP servers. Wire arrays (mcpServers and each
 // server's headers) are always marshaled as JSON arrays, never null.
 func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers ...McpServer) (NewSessionResponse, error) {
-	servers := make([]McpServer, len(mcpServers))
-	for i, s := range mcpServers {
-		if s.Headers == nil {
-			s.Headers = []HTTPHeader{}
-		} else {
-			s.Headers = append([]HTTPHeader(nil), s.Headers...)
-		}
-		servers[i] = s
-	}
+	servers := normalizeMCPServers(mcpServers)
 	var resp NewSessionResponse
 	if err := c.conn.Call(ctx, MethodSessionNew, NewSessionRequest{Cwd: cwd, McpServers: servers}, &resp); err != nil {
 		var rpcErr *Error
@@ -135,6 +127,45 @@ func (c *Client) NewSession(ctx context.Context, cwd string, mcpServers ...McpSe
 		return resp, errors.New("session/new: agent returned no sessionId")
 	}
 	return resp, nil
+}
+
+// LoadSession resumes a prior session by id rooted at cwd, injecting any provided MCP servers. Wire arrays (mcpServers
+// and each server's headers) are always marshaled as JSON arrays, never null. When the agent omits sessionId in its
+// response (standard ACP v1), LoadSession populates it with the requested sessionID.
+func (c *Client) LoadSession(ctx context.Context, sessionID, cwd string, mcpServers ...McpServer) (LoadSessionResponse, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return LoadSessionResponse{}, errors.New("session/load: empty sessionId")
+	}
+	servers := normalizeMCPServers(mcpServers)
+	var resp LoadSessionResponse
+	if err := c.conn.Call(ctx, MethodSessionLoad, LoadSessionRequest{
+		SessionID:  sessionID,
+		Cwd:        cwd,
+		McpServers: servers,
+	}, &resp); err != nil {
+		var rpcErr *Error
+		if errors.As(err, &rpcErr) && rpcErr.Code == CodeAuthRequired {
+			return resp, fmt.Errorf("session/load: agent needs authentication (log in with the harness's CLI first): %w", err)
+		}
+		return resp, fmt.Errorf("session/load: %w", c.explain(err))
+	}
+	if resp.SessionID == "" {
+		resp.SessionID = sessionID
+	}
+	return resp, nil
+}
+
+func normalizeMCPServers(mcpServers []McpServer) []McpServer {
+	servers := make([]McpServer, len(mcpServers))
+	for i, s := range mcpServers {
+		if s.Headers == nil {
+			s.Headers = []HTTPHeader{}
+		} else {
+			s.Headers = append([]HTTPHeader(nil), s.Headers...)
+		}
+		servers[i] = s
+	}
+	return servers
 }
 
 // Prompt runs one turn and blocks until the agent reports why it stopped. A cancelled turn is not an error: it
