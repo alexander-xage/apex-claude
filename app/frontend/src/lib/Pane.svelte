@@ -14,7 +14,11 @@
   } from './layout';
   import LedgerPane from './LedgerPane.svelte';
   import type { SessionState } from './stream';
-  import type { ThreadsState } from './threads';
+  import {
+    countChildWorkers,
+    resolveWorkerRepoRoot,
+    type ThreadsState,
+  } from './threads';
   import type { AgentInfo, ApexChangedEvent, Workspace } from './types';
 
   interface Props {
@@ -44,7 +48,14 @@
     onRestartThread: (threadId: string) => Promise<void>;
     onQuickLaunchInPane: (paneId: string, harness: string, workspaceId: string) => Promise<void>;
     onDetachThread: (threadId: string) => void;
+    onFocusThread: (threadId: string) => void;
     onOpenLedgerItem: (repoPath: string, agent: string, itemId: number) => void;
+    onOpenWorkerDiff: (
+      repoRoot: string,
+      workerId: string,
+      mode: 'active' | 'split',
+      label?: string,
+    ) => void;
     onUpdateTabLabel: (tabId: string, label: string) => void;
   }
 
@@ -75,7 +86,9 @@
     onRestartThread,
     onQuickLaunchInPane,
     onDetachThread,
+    onFocusThread,
     onOpenLedgerItem,
+    onOpenWorkerDiff,
     onUpdateTabLabel,
   }: Props = $props();
 
@@ -90,6 +103,25 @@
   let activeTab = $derived(pane.activeTabId ? tabForId(pane.activeTabId) : null);
   let activeThread = $derived(
     activeTab?.kind === 'thread' ? (threads.byId[activeTab.threadId] ?? null) : null,
+  );
+  let activeWorkerId = $derived(activeThread?.info.workerId ?? '');
+  let activeParentThreadId = $derived(activeThread?.info.parentThreadId ?? '');
+  let activeParentRec = $derived(
+    activeParentThreadId ? (threads.byId[activeParentThreadId] ?? null) : null,
+  );
+  let activeWorkerRepoRoot = $derived(
+    activeThread && activeWorkerId
+      ? resolveWorkerRepoRoot(activeThread.info, workspaces)
+      : null,
+  );
+  let activeIsWorker = $derived(
+    Boolean(
+      activeThread &&
+        (activeWorkerId || activeParentThreadId || activeThread.info.role === 'worker'),
+    ),
+  );
+  let activeChildCount = $derived(
+    activeThread ? countChildWorkers(threads, activeThread.info.threadId) : 0,
   );
   let targetWorkspaceId = $derived(activeWorkspaceId || workspaces[0]?.id || '');
 
@@ -229,7 +261,15 @@
               <span class="tab-title" title={rec?.info.title ?? tab.threadId}>
                 {rec?.info.title ?? tab.threadId}
               </span>
-              {#if rec?.unread && !isSelected}
+              {#if rec?.unreadA2A && (!isSelected || !isActive)}
+                <span
+                  class="tab-a2a-pulse"
+                  title={`${rec.unreadA2ACount || 1} unread A2A message${(rec.unreadA2ACount || 1) === 1 ? '' : 's'}`}
+                  aria-label="Unread A2A message"
+                >
+                  a2a
+                </span>
+              {:else if rec?.unread && !isSelected}
                 <span class="unread-dot" title="Unread activity" aria-label="Unread"></span>
               {/if}
               <button
@@ -398,6 +438,70 @@
       {/if}
     </div>
   </header>
+
+  {#if activeTab?.kind === 'thread' && activeThread && (activeIsWorker || activeChildCount > 0)}
+    <div class="context-bar" aria-label="Thread relationship context">
+      <div class="context-left">
+        {#if activeIsWorker}
+          <span
+            class="ctx-pill worker"
+            title={activeWorkerId ? `Delegated worker ${activeWorkerId}` : 'Delegated child thread'}
+          >
+            ↳ {activeWorkerId ? `worker ${activeWorkerId}` : 'child'}
+          </span>
+          {#if activeParentThreadId}
+            {#if activeParentRec}
+              <button
+                type="button"
+                class="ctx-btn"
+                title={`Jump to parent thread ${activeParentRec.info.title}`}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onFocusThread(activeParentThreadId);
+                }}
+              >
+                ↑ {activeParentRec.info.title}
+              </button>
+            {:else}
+              <span class="ctx-muted" title={`Parent thread ${activeParentThreadId} is closed`}>
+                (parent closed)
+              </span>
+            {/if}
+          {/if}
+          {#if activeThread.session.branch || activeThread.info.branch}
+            <span class="ctx-branch truncate" title={activeThread.session.branch || activeThread.info.branch}>
+              {activeThread.session.branch || activeThread.info.branch}
+            </span>
+          {/if}
+        {:else}
+          <span class="ctx-pill orch">
+            orchestrator · {activeChildCount} {activeChildCount === 1 ? 'worker' : 'workers'}
+          </span>
+        {/if}
+      </div>
+
+      {#if activeWorkerId && activeWorkerRepoRoot}
+        <div class="context-actions">
+          <button
+            type="button"
+            class="ctx-btn diff"
+            title={`Open diff for worker ${activeWorkerId}`}
+            onclick={(e) => {
+              e.stopPropagation();
+              onOpenWorkerDiff(
+                activeWorkerRepoRoot,
+                activeWorkerId,
+                'split',
+                `w${activeWorkerId} ${activeThread.info.title}`,
+              );
+            }}
+          >
+            ± Diff
+          </button>
+        </div>
+      {/if}
+    </div>
+  {/if}
 
   <div class="pane-body">
     {#if activeTab?.kind === 'thread' && activeThread}
@@ -710,6 +814,110 @@
     border-radius: 50%;
     background: var(--accent);
     flex-shrink: 0;
+  }
+
+  .tab-a2a-pulse {
+    font-size: 9px;
+    font-weight: 600;
+    color: var(--ok);
+    border: 1px solid rgba(63, 185, 80, 0.65);
+    background: rgba(63, 185, 80, 0.14);
+    padding: 0 3px;
+    line-height: 1.25;
+    flex-shrink: 0;
+  }
+
+  .context-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 8px;
+    background: var(--bg-elevated);
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+    flex-shrink: 0;
+    min-width: 0;
+  }
+
+  .context-left,
+  .context-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .context-left {
+    flex: 1;
+    overflow: hidden;
+  }
+
+  .context-actions {
+    flex-shrink: 0;
+  }
+
+  .ctx-pill {
+    font-size: 10px;
+    padding: 0 5px;
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .ctx-pill.worker {
+    color: var(--warn);
+    border-color: rgba(210, 153, 34, 0.45);
+    background: rgba(210, 153, 34, 0.08);
+  }
+
+  .ctx-pill.orch {
+    color: var(--ok);
+    border-color: rgba(63, 185, 80, 0.45);
+    background: rgba(63, 185, 80, 0.08);
+  }
+
+  .ctx-btn {
+    font-size: 10px;
+    padding: 0 6px;
+    color: var(--fg-muted);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .ctx-btn:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .ctx-btn.diff {
+    color: var(--warn);
+  }
+
+  .ctx-btn.diff:hover {
+    border-color: var(--warn);
+    color: var(--fg);
+  }
+
+  .ctx-branch {
+    color: var(--fg-dim);
+    font-size: 10px;
+  }
+
+  .ctx-muted {
+    color: var(--fg-dim);
+    font-size: 10px;
+    flex-shrink: 0;
+  }
+
+  .truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .drop-overlay {

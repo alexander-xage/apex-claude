@@ -14,7 +14,7 @@
     type DetachedThreadModel,
   } from './detached';
   import type { SessionState } from './stream';
-  import type { AgentInfo } from './types';
+  import type { AgentInfo, WindowInfo } from './types';
 
   interface Props {
     windowId: string;
@@ -36,6 +36,23 @@
   let badge = $derived(harnessBadge(session.harness || record.info.harness || 'agy', agents));
   let inactive = $derived(model.closed || model.terminated);
   let actionBusy = $derived(redocking || terminating || inactive);
+  let workerId = $derived(record.info.workerId ?? '');
+  let parentThreadId = $derived(record.info.parentThreadId ?? '');
+  let isWorker = $derived(Boolean(workerId || parentThreadId || record.info.role === 'worker'));
+  let parentLabel = $derived(model.parentInfo?.title || parentThreadId);
+
+  async function handleJumpToParent(): Promise<void> {
+    error = null;
+    try {
+      if (parentThreadId && model.parentDetachedWindow) {
+        await client.focusThreadWindow(parentThreadId);
+      } else {
+        await client.focusWindow('main');
+      }
+    } catch (err) {
+      error = formatError(err);
+    }
+  }
 
   async function hydrate(targetWindowId: string, targetThreadId: string): Promise<void> {
     error = null;
@@ -61,6 +78,9 @@
     }
     if (snapRes.status === 'fulfilled') {
       model = applyDetachedSnapshot(model, snapRes.value);
+      if (winsRes.status === 'fulfilled') {
+        model = applyDetachedWindows(model, winsRes.value);
+      }
     } else if (!model.terminated && !model.closed) {
       error = formatError(snapRes.reason);
     }
@@ -140,6 +160,8 @@
     redocking = false;
     terminating = false;
 
+    let latestWindows: WindowInfo[] = [];
+
     const offSession = client.onSessionEvent((ev) => {
       if (ev.threadId === activeThreadId) {
         model = applyDetachedSessionEvent(model, ev);
@@ -147,8 +169,12 @@
     });
     const offThreads = client.onThreadsChanged((roster) => {
       model = applyDetachedRoster(model, roster);
+      if (latestWindows.length > 0) {
+        model = applyDetachedWindows(model, latestWindows);
+      }
     });
     const offWindows = client.onWindowsChanged((wins) => {
+      latestWindows = wins;
       model = applyDetachedWindows(model, wins);
     });
 
@@ -171,6 +197,27 @@
       <span class="dot state-{session.runState}" aria-hidden="true"></span>
       <span class="pill">{badge}</span>
       <span class="title truncate" title={title}>{title}</span>
+      {#if isWorker}
+        <span class="worker-pill" title={workerId ? `Delegated worker ${workerId}` : 'Delegated child thread'}>
+          ↳ {workerId ? `worker ${workerId}` : 'child'}
+        </span>
+      {/if}
+      {#if parentThreadId}
+        {#if model.rosterVersion >= 0 && !model.parentInfo}
+          <span class="meta" title={`Parent thread ${parentThreadId} is closed`}>(parent closed)</span>
+        {:else}
+          <button
+            type="button"
+            class="parent-pill"
+            title={model.parentDetachedWindow
+              ? `Focus parent detached window (${parentLabel})`
+              : `Focus parent thread in Main Window (${parentLabel})`}
+            onclick={() => void handleJumpToParent()}
+          >
+            ↑ {parentLabel}
+          </button>
+        {/if}
+      {/if}
       {#if session.branch}
         <span class="meta truncate" title={session.branch}>({session.branch})</span>
       {/if}
@@ -306,6 +353,33 @@
     background: var(--bg);
     flex-shrink: 0;
     letter-spacing: 0.04em;
+  }
+
+  .worker-pill {
+    color: var(--warn);
+    font-size: 10px;
+    border: 1px solid rgba(210, 153, 34, 0.45);
+    background: rgba(210, 153, 34, 0.08);
+    padding: 0 5px;
+    flex-shrink: 0;
+  }
+
+  .parent-pill {
+    color: var(--fg-muted);
+    font-size: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    padding: 0 5px;
+    max-width: 150px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .parent-pill:hover {
+    border-color: var(--accent);
+    color: var(--accent);
   }
 
   .title {

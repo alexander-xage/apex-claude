@@ -9,13 +9,17 @@ import {
 import {
   applyThreadRoster,
   applyThreadSnapshot,
+  buildThreadTree,
+  clearUnreadA2AForFocused,
   clearUnreadForVisible,
+  countChildWorkers,
   createInitialThreadsState,
   removeThread,
+  resolveWorkerRepoRoot,
   routeSessionEvent,
   upsertThreadInfo,
 } from './threads';
-import type { SessionEvent, SessionSnapshot, ThreadInfo, ThreadRoster } from './types';
+import type { SessionEvent, SessionSnapshot, ThreadInfo, ThreadRoster, Workspace } from './types';
 
 function makeThreadInfo(
   threadId: string,
@@ -274,5 +278,270 @@ describe('multi-thread store and event routing', () => {
     expect(store.byId.t1.session.runState).toBe('stopped');
     expect(store.byId.t1.info.state).toBe('stopped');
     expect(store.byId.t1.session.blocks).toHaveLength(2);
+  });
+});
+
+describe('CP5 Orchestrator -> Worker tree and A2A pulse', () => {
+  it('builds nested Orchestrator -> Worker tree with connectors and promotes orphans cleanly', () => {
+    let store = createInitialThreadsState();
+    store = applyThreadRoster(store, {
+      version: 1,
+      threads: [
+        makeThreadInfo('t1', { title: 'Orchestrator', role: 'orchestrator', harness: 'agy' }),
+        makeThreadInfo('t2', { title: 'Docs', harness: 'gemini' }),
+        makeThreadInfo('t3', {
+          title: 'w001 oauth',
+          parentThreadId: 't1',
+          workerId: '001',
+          workerRepoPath: '/repo',
+          role: 'worker',
+          harness: 'claude',
+        }),
+        makeThreadInfo('t4', {
+          title: 'w002 tests',
+          parentThreadId: 't1',
+          workerId: '002',
+          workerRepoPath: '/repo',
+          role: 'worker',
+          harness: 'codex',
+        }),
+        makeThreadInfo('t5', {
+          title: 'w003 orphan',
+          parentThreadId: 't-closed',
+          workerId: '003',
+          workerRepoPath: '/repo',
+          role: 'worker',
+          harness: 'claude',
+        }),
+      ],
+    }).state;
+
+    const records = store.order.map((id) => store.byId[id]);
+    const rows = buildThreadTree(records);
+
+    expect(
+      rows.map((r) => ({
+        id: r.record.info.threadId,
+        depth: r.depth,
+        connector: r.connector,
+        isOrphan: r.isOrphan,
+        childCount: r.childCount,
+      })),
+    ).toEqual([
+      { id: 't1', depth: 0, connector: '', isOrphan: false, childCount: 2 },
+      { id: 't3', depth: 1, connector: '├─', isOrphan: false, childCount: 0 },
+      { id: 't4', depth: 1, connector: '└─', isOrphan: false, childCount: 0 },
+      { id: 't2', depth: 0, connector: '', isOrphan: false, childCount: 0 },
+      { id: 't5', depth: 0, connector: '', isOrphan: true, childCount: 0 },
+    ]);
+
+    expect(countChildWorkers(store, 't1')).toBe(2);
+    expect(countChildWorkers(store, 't2')).toBe(0);
+  });
+
+  it('guards against self-references and parent cycles in buildThreadTree', () => {
+    let store = createInitialThreadsState();
+    store = applyThreadRoster(store, {
+      version: 1,
+      threads: [
+        makeThreadInfo('t-self', { parentThreadId: 't-self' }),
+        makeThreadInfo('t-a', { parentThreadId: 't-b' }),
+        makeThreadInfo('t-b', { parentThreadId: 't-a' }),
+      ],
+    }).state;
+
+    const rows = buildThreadTree(store.order.map((id) => store.byId[id]));
+    expect(rows.map((r) => r.record.info.threadId)).toEqual(['t-self', 't-a', 't-b']);
+    expect(rows[0].isOrphan).toBe(true);
+    expect(rows[1].isOrphan).toBe(true);
+    expect(rows[2].depth).toBe(1);
+    expect(rows[2].connector).toBe('└─');
+  });
+
+  it('triggers A2A pulse on incoming a2a_message, ignores outgoing/focused, and clears on focus', () => {
+    let store = createInitialThreadsState();
+    store = applyThreadRoster(store, {
+      version: 1,
+      threads: [makeThreadInfo('t1'), makeThreadInfo('t2'), makeThreadInfo('t3')],
+    }).state;
+
+    // t1 is active & visible; t2 is visible in a split pane but NOT focused; t3 is hidden.
+    const visible = new Set(['t1', 't2']);
+    const focused = new Set(['t1']);
+
+    for (const tid of ['t1', 't2', 't3']) {
+      store = applyThreadSnapshot(store, makeSnapshot(tid), visible, focused);
+    }
+
+    // Outgoing A2A echo on t2 (unfocused) does NOT pulse unreadA2A or unread.
+    store = routeSessionEvent(
+      store,
+      makeEvent('t2', 1, 'a2a_message', {
+        a2aDirection: 'outgoing',
+        a2aFrom: 'Thread t2',
+        a2aTo: 'Thread t1',
+        a2aBody: 'sending update',
+      }),
+      visible,
+      focused,
+    );
+    expect(store.byId.t2.unreadA2A).toBe(false);
+    expect(store.byId.t2.unreadA2ACount).toBe(0);
+    expect(store.byId.t2.unread).toBe(false);
+
+    // Incoming A2A on already-focused t1 does NOT pulse.
+    store = routeSessionEvent(
+      store,
+      makeEvent('t1', 1, 'a2a_message', {
+        a2aDirection: 'incoming',
+        a2aFrom: 'Thread t2',
+        a2aTo: 'Thread t1',
+        a2aBody: 'update received',
+      }),
+      visible,
+      focused,
+    );
+    expect(store.byId.t1.unreadA2A).toBe(false);
+    expect(store.byId.t1.unreadA2ACount).toBe(0);
+
+    // Incoming A2A on visible-but-unfocused t2 pulses unreadA2A while preserving unread=false (CP2 invariant).
+    store = routeSessionEvent(
+      store,
+      makeEvent('t2', 2, 'a2a_message', {
+        a2aDirection: 'incoming',
+        a2aFrom: 'Thread t1',
+        a2aTo: 'Thread t2',
+        a2aBody: 'please check tests',
+      }),
+      visible,
+      focused,
+    );
+    expect(store.byId.t2.unreadA2A).toBe(true);
+    expect(store.byId.t2.unreadA2ACount).toBe(1);
+    expect(store.byId.t2.unread).toBe(false);
+
+    // Duplicate seq <= lastSeq does NOT double-increment unreadA2ACount.
+    store = routeSessionEvent(
+      store,
+      makeEvent('t2', 2, 'a2a_message', {
+        a2aDirection: 'incoming',
+        a2aFrom: 'Thread t1',
+        a2aBody: 'duplicate',
+      }),
+      visible,
+      focused,
+    );
+    expect(store.byId.t2.unreadA2ACount).toBe(1);
+
+    // Two incoming A2A messages on hidden t3 increment unreadA2ACount and set unread=true.
+    store = routeSessionEvent(
+      store,
+      makeEvent('t3', 1, 'a2a_message', {
+        a2aDirection: 'incoming',
+        a2aFrom: 'Thread t1',
+        a2aBody: 'first ping',
+      }),
+      visible,
+      focused,
+    );
+    store = routeSessionEvent(
+      store,
+      makeEvent('t3', 2, 'a2a_message', {
+        a2aDirection: 'incoming',
+        a2aFrom: 'Thread t1',
+        a2aBody: 'second ping',
+      }),
+      visible,
+      focused,
+    );
+    expect(store.byId.t3.unreadA2A).toBe(true);
+    expect(store.byId.t3.unreadA2ACount).toBe(2);
+    expect(store.byId.t3.unread).toBe(true);
+
+    // Focusing t2 clears t2's A2A pulse without clearing hidden t3.
+    store = clearUnreadA2AForFocused(store, new Set(['t2']));
+    expect(store.byId.t2.unreadA2A).toBe(false);
+    expect(store.byId.t2.unreadA2ACount).toBe(0);
+    expect(store.byId.t3.unreadA2A).toBe(true);
+    expect(store.byId.t3.unreadA2ACount).toBe(2);
+
+    // Focusing t3 clears t3's A2A pulse.
+    store = clearUnreadA2AForFocused(store, new Set(['t3']));
+    expect(store.byId.t3.unreadA2A).toBe(false);
+    expect(store.byId.t3.unreadA2ACount).toBe(0);
+  });
+
+  it('preserves CP5 parent/worker metadata across snapshot hydration and resolves worker repo root', () => {
+    let store = createInitialThreadsState();
+    const visible = new Set(['t2']);
+    const focused = new Set(['t2']);
+
+    store = applyThreadSnapshot(
+      store,
+      makeSnapshot('t2', {
+        parentThreadId: 't1',
+        workerId: '004',
+        workerRepoPath: '/work/api',
+        role: 'worker',
+      }),
+      visible,
+      focused,
+    );
+
+    expect(store.byId.t2.info.parentThreadId).toBe('t1');
+    expect(store.byId.t2.info.workerId).toBe('004');
+    expect(store.byId.t2.info.workerRepoPath).toBe('/work/api');
+    expect(store.byId.t2.info.role).toBe('worker');
+
+    const workspaces: Workspace[] = [
+      {
+        id: 'ws-multi',
+        name: 'stack',
+        roots: ['/work/api', '/work/web'],
+        kind: 'multi-repo',
+        pinned: false,
+        repos: [
+          { path: '/work/api', name: 'api', branch: 'main' },
+          { path: '/work/web', name: 'web', branch: 'main' },
+        ],
+      },
+      {
+        id: 'ws-dir',
+        name: 'notes',
+        roots: ['/work/notes'],
+        kind: 'directory',
+        pinned: false,
+        repos: [],
+      },
+    ];
+
+    // Direct workerRepoPath wins.
+    expect(
+      resolveWorkerRepoRoot(
+        makeThreadInfo('t2', { workspaceId: 'ws-multi', workerRepoPath: '/work/web' }),
+        workspaces,
+      ),
+    ).toBe('/work/web');
+
+    // Fallback matches cwd prefix in multi-repo workspace.
+    expect(
+      resolveWorkerRepoRoot(
+        makeThreadInfo('t3', { workspaceId: 'ws-multi', cwd: '/work/web/.apex/workers/001' }),
+        workspaces,
+      ),
+    ).toBe('/work/web');
+
+    // Fallback uses first repo when cwd is outside repo tree (e.g. sibling worktree dir).
+    expect(
+      resolveWorkerRepoRoot(
+        makeThreadInfo('t4', { workspaceId: 'ws-multi', cwd: '/tmp/wt-001' }),
+        workspaces,
+      ),
+    ).toBe('/work/api');
+
+    // Non-git directory workspace returns null.
+    expect(
+      resolveWorkerRepoRoot(makeThreadInfo('t5', { workspaceId: 'ws-dir' }), workspaces),
+    ).toBeNull();
   });
 });

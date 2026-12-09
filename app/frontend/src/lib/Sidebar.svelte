@@ -2,7 +2,11 @@
   import ApexDrawers from './ApexDrawers.svelte';
   import { harnessBadge, type BackendClient } from './backend';
   import { THREAD_DRAG_MIME } from './layout';
-  import type { ThreadsState } from './threads';
+  import {
+    buildThreadTree,
+    resolveWorkerRepoRoot,
+    type ThreadsState,
+  } from './threads';
   import type {
     AddWorkspaceRequest,
     AgentInfo,
@@ -143,6 +147,8 @@
     }
     return all;
   });
+
+  let treeRows = $derived(buildThreadTree(rosterThreads));
 
   function workspaceKindBadge(ws: Workspace): string {
     switch (ws.kind) {
@@ -433,11 +439,12 @@
       </div>
     </div>
 
-    {#if rosterThreads.length === 0}
+    {#if treeRows.length === 0}
       <div class="muted">no threads yet — launch one above</div>
     {:else}
       <ul class="list thread-list">
-        {#each rosterThreads as rec (rec.info.threadId)}
+        {#each treeRows as row (row.record.info.threadId)}
+          {@const rec = row.record}
           {@const tid = rec.info.threadId}
           {@const runState = rec.session.runState}
           {@const isVisible = visibleThreadIds.has(tid)}
@@ -445,11 +452,18 @@
           {@const detachedWin = detachedWindows.get(tid) ?? null}
           {@const isDetached = detachedWin !== null}
           {@const wsName = workspaceNameById.get(rec.info.workspaceId)}
+          {@const workerId = rec.info.workerId}
+          {@const branch = rec.session.branch || rec.info.branch}
+          {@const workerRepoRoot = workerId ? resolveWorkerRepoRoot(rec.info, workspaces) : null}
+          {@const hasUnreadA2A = rec.unreadA2A && !isDetached}
           <li
             class="thread-item"
             class:active={isActive}
             class:visible={isVisible && !isActive}
             class:detached={isDetached}
+            class:child-row={row.depth > 0}
+            class:orphan-row={row.isOrphan}
+            class:unread-a2a={hasUnreadA2A}
             draggable={!isDetached}
             ondragstart={(e) => {
               if (!isDetached) handleThreadDragStart(e, tid);
@@ -467,14 +481,31 @@
               }}
               title={isDetached
                 ? `${rec.info.title} [${rec.info.harness}] (${runState}) — detached in ${detachedWin.id}; click to focus floating window`
-                : `${rec.info.title} [${rec.info.harness}] (${runState}) — click to focus, drag onto pane to open/split`}
+                : `${rec.info.title} [${rec.info.harness}] (${runState})${workerId ? ` · worker ${workerId}` : ''}${branch ? ` (${branch})` : ''} — click to focus, drag onto pane to open/split`}
             >
+              {#if row.depth > 0}
+                <span class="tree-prefix" aria-hidden="true">
+                  {#each row.guides as guide, idx (idx)}<span class="tree-guide">{guide}</span>{/each}{row.connector}
+                </span>
+              {/if}
               <span class="dot state-{runState}" aria-hidden="true"></span>
               <span class="thread-badge">{harnessBadge(rec.info.harness, agents)}</span>
               <span class="thread-meta">
                 <span class="thread-title truncate">{rec.info.title}</span>
-                {#if threadFilter === 'all' && wsName}
-                  <span class="thread-sub truncate">{wsName}</span>
+                {#if workerId || row.isOrphan || (threadFilter === 'all' && wsName)}
+                  <span class="thread-sub-row">
+                    {#if workerId}
+                      <span class="worker-chip" title={`Worker ${workerId}`}>w{workerId}</span>
+                    {/if}
+                    {#if row.isOrphan}
+                      <span class="orphan-chip" title="Parent thread closed or hidden">orphan</span>
+                    {/if}
+                    {#if workerId && branch}
+                      <span class="thread-sub truncate" title={branch}>{branch}</span>
+                    {:else if threadFilter === 'all' && wsName}
+                      <span class="thread-sub truncate">{wsName}</span>
+                    {/if}
+                  </span>
                 {/if}
               </span>
               {#if isDetached}
@@ -486,15 +517,41 @@
                   ↗
                 </span>
               {/if}
+              {#if hasUnreadA2A}
+                <span
+                  class="a2a-pulse"
+                  title={`${rec.unreadA2ACount || 1} unread A2A message${(rec.unreadA2ACount || 1) === 1 ? '' : 's'}`}
+                  aria-label="Unread A2A message"
+                >
+                  a2a{#if rec.unreadA2ACount > 1}·{rec.unreadA2ACount}{/if}
+                </span>
+              {/if}
               {#if runState === 'waiting-permission'}
                 <span class="perm-flag" title="Waiting for permission">!</span>
               {/if}
-              {#if rec.unread && !isDetached}
+              {#if rec.unread && !isDetached && !hasUnreadA2A}
                 <span class="unread-dot" title="Unread activity" aria-label="Unread"></span>
               {/if}
             </button>
 
             <div class="row-actions">
+              {#if workerId && workerRepoRoot}
+                <button
+                  type="button"
+                  class="icon-btn diff-btn"
+                  title={`Open worker ${workerId} diff`}
+                  aria-label={`Open diff for worker ${workerId}`}
+                  onclick={() =>
+                    onOpenWorkerDiff(
+                      workerRepoRoot,
+                      workerId,
+                      'split',
+                      `w${workerId} ${rec.info.title}`,
+                    )}
+                >
+                  ±
+                </button>
+              {/if}
               {#if isDetached}
                 <button
                   type="button"
@@ -804,6 +861,83 @@
   .thread-item.detached {
     border-color: rgba(88, 166, 255, 0.45);
     border-style: dashed;
+  }
+
+  .thread-item.child-row {
+    padding-left: 6px;
+  }
+
+  .thread-item.unread-a2a {
+    border-color: rgba(63, 185, 80, 0.55);
+  }
+
+  .tree-prefix {
+    color: var(--fg-dim);
+    font-size: 11px;
+    line-height: 1;
+    flex-shrink: 0;
+    white-space: pre;
+    user-select: none;
+  }
+
+  .tree-guide {
+    display: inline-block;
+    width: 10px;
+  }
+
+  .thread-sub-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .worker-chip {
+    font-size: 9px;
+    color: var(--warn);
+    border: 1px solid rgba(210, 153, 34, 0.45);
+    padding: 0 3px;
+    line-height: 1.25;
+    flex-shrink: 0;
+  }
+
+  .orphan-chip {
+    font-size: 9px;
+    color: var(--fg-dim);
+    border: 1px solid var(--border);
+    padding: 0 3px;
+    line-height: 1.25;
+    flex-shrink: 0;
+  }
+
+  .a2a-pulse {
+    font-size: 9px;
+    font-weight: 600;
+    color: var(--ok);
+    border: 1px solid rgba(63, 185, 80, 0.65);
+    background: rgba(63, 185, 80, 0.14);
+    padding: 0 4px;
+    line-height: 1.3;
+    flex-shrink: 0;
+    animation: a2a-pulse-glow 1.6s ease-in-out infinite;
+  }
+
+  @keyframes a2a-pulse-glow {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.45;
+    }
+  }
+
+  .icon-btn.diff-btn {
+    color: var(--warn);
+  }
+
+  .icon-btn.diff-btn:hover {
+    color: var(--fg);
   }
 
   .ws-main,

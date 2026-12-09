@@ -102,6 +102,10 @@ export interface CreateThreadRequest {
   cwd?: string;
 }
 
+export type ThreadRole = 'orchestrator' | 'worker' | string;
+
+export type A2ADirection = 'incoming' | 'outgoing';
+
 export interface ThreadInfo {
   threadId: string;
   title: string;
@@ -114,6 +118,10 @@ export interface ThreadInfo {
   model: string;
   error: string;
   createdAt: string;
+  parentThreadId?: string;
+  workerId?: string;
+  workerRepoPath?: string;
+  role?: ThreadRole;
 }
 
 export interface ThreadRoster {
@@ -177,7 +185,8 @@ export type SessionEventKind =
   | 'turn_complete'
   | 'system'
   | 'error'
-  | 'clear';
+  | 'clear'
+  | 'a2a_message';
 
 /**
  * Flat camelCase wire DTO emitted on Wails event `session:event`
@@ -226,6 +235,15 @@ export interface SessionEvent {
 
   // system | error
   message?: string;
+
+  // a2a_message (CP5)
+  a2aFrom?: string;
+  a2aFromThreadId?: string;
+  a2aTo?: string;
+  a2aToThreadId?: string;
+  a2aDirection?: A2ADirection;
+  a2aSummary?: string;
+  a2aBody?: string;
 }
 
 export interface SessionSnapshot {
@@ -244,6 +262,10 @@ export interface SessionSnapshot {
   truncated: boolean;
   pendingPermissions: PermissionRequest[];
   events: SessionEvent[];
+  parentThreadId?: string;
+  workerId?: string;
+  workerRepoPath?: string;
+  role?: ThreadRole;
 }
 
 // --- CP4: Inherent Apex Environment (ApexService) ---

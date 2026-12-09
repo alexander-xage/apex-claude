@@ -9,8 +9,10 @@ import {
   isCollapsibleBlock,
   moveBlockFocus,
   setAllCollapsible,
+  summarizeA2ABody,
   toggleBlock,
   toolStatusLabel,
+  type A2AMessageBlock,
   type DiffBlock,
   type SessionState,
   type ThoughtBlock,
@@ -409,6 +411,102 @@ describe('stream reducer', () => {
 
     state = setAllCollapsible(state, true);
     expect(state.blocks.filter(isCollapsibleBlock).every((b) => b.collapsed)).toBe(true);
+  });
+
+  it('reduces live and hydrated a2a_message events identically with rune-accurate summary fallback', () => {
+    const incomingEv = ev({
+      seq: 1,
+      sessionId: 'sess-1',
+      kind: 'a2a_message',
+      a2aDirection: 'incoming',
+      a2aFrom: 'Backend',
+      a2aFromThreadId: 't2',
+      a2aTo: 'Frontend',
+      a2aToThreadId: 't1',
+      a2aBody: '\n\n   API schema updated\nDetails on line 2',
+    });
+    const outgoingEv = ev({
+      seq: 2,
+      sessionId: 'sess-1',
+      kind: 'a2a_message',
+      a2aDirection: 'outgoing',
+      a2aFrom: 'Frontend',
+      a2aFromThreadId: 't1',
+      a2aTo: 'Backend',
+      a2aToThreadId: 't2',
+      a2aSummary: 'Acked schema update',
+      a2aBody: 'Thanks, updating types now.',
+    });
+
+    // Live path
+    let live = createInitialSessionState();
+    live = applySessionEvent(live, incomingEv);
+    live = applySessionEvent(live, outgoingEv);
+
+    expect(live.blocks).toHaveLength(2);
+    const inBlock = live.blocks[0] as A2AMessageBlock;
+    expect(inBlock).toMatchObject({
+      id: 'a2a:1',
+      kind: 'a2a_message',
+      direction: 'incoming',
+      from: 'Backend',
+      fromThreadId: 't2',
+      to: 'Frontend',
+      toThreadId: 't1',
+      summary: 'API schema updated',
+      body: '\n\n   API schema updated\nDetails on line 2',
+      collapsed: true,
+    });
+    const outBlock = live.blocks[1] as A2AMessageBlock;
+    expect(outBlock).toMatchObject({
+      id: 'a2a:2',
+      kind: 'a2a_message',
+      direction: 'outgoing',
+      from: 'Frontend',
+      to: 'Backend',
+      summary: 'Acked schema update',
+      body: 'Thanks, updating types now.',
+      collapsed: true,
+    });
+
+    // Snapshot hydration + buffered live tail (with overlapping duplicate seq=1 dropped)
+    const snap: SessionSnapshot = {
+      threadId: 't1',
+      workspaceId: 'w1',
+      title: 'Frontend',
+      sessionId: 'sess-1',
+      state: 'idle',
+      harness: 'agy',
+      model: '',
+      branch: '',
+      cwd: '/repo',
+      permissionMode: 'ask',
+      error: '',
+      lastSeq: 1,
+      truncated: false,
+      pendingPermissions: [],
+      events: [incomingEv],
+    };
+    const hydrated = hydrateSnapshot(snap, [incomingEv, outgoingEv]);
+    expect(hydrated.lastSeq).toBe(2);
+    expect(hydrated.blocks).toEqual(live.blocks);
+  });
+
+  it('truncates summarizeA2ABody by Unicode runes (<=72 runes) matching Go fallback', () => {
+    expect(summarizeA2ABody('')).toBe('message');
+    expect(summarizeA2ABody('  \n\t\n  ')).toBe('message');
+    expect(summarizeA2ABody('\n\r\n  first line  \nsecond line')).toBe('first line');
+
+    // 72 emoji (each is 2 UTF-16 code units = 144 JS length, but 72 Unicode runes -> must NOT truncate)
+    const exactly72Runes = '🚀'.repeat(72);
+    expect(exactly72Runes.length).toBe(144);
+    expect(summarizeA2ABody(exactly72Runes)).toBe(exactly72Runes);
+
+    // 73 emoji -> truncates cleanly to 71 emoji + ellipsis (72 runes, zero broken surrogate pairs)
+    const over72Runes = '🚀'.repeat(73);
+    const summarized = summarizeA2ABody(over72Runes);
+    expect(Array.from(summarized)).toHaveLength(72);
+    expect(summarized).toBe(`${'🚀'.repeat(71)}…`);
   });
 });
 

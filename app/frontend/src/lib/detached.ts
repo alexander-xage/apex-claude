@@ -76,6 +76,8 @@ export interface DetachedThreadModel {
   windowId: string;
   threadId: string;
   record: ThreadRecord;
+  parentInfo: ThreadInfo | null;
+  parentDetachedWindow: WindowInfo | null;
   rosterVersion: number;
   windowConfirmed: boolean;
   closed: boolean;
@@ -112,7 +114,11 @@ export function createDetachedThreadModel(
       seenInRoster: false,
       bufferedEvents: [],
       unread: false,
+      unreadA2A: false,
+      unreadA2ACount: 0,
     },
+    parentInfo: null,
+    parentDetachedWindow: null,
     rosterVersion: -1,
     windowConfirmed: false,
     closed: false,
@@ -198,6 +204,22 @@ export function applyDetachedSnapshot(
     error: nextSession.error,
     createdAt: model.record.info.createdAt,
   };
+  const parentThreadId = snapshot.parentThreadId || model.record.info.parentThreadId;
+  if (parentThreadId) {
+    nextInfo.parentThreadId = parentThreadId;
+  }
+  const workerId = snapshot.workerId || model.record.info.workerId;
+  if (workerId) {
+    nextInfo.workerId = workerId;
+  }
+  const workerRepoPath = snapshot.workerRepoPath || model.record.info.workerRepoPath;
+  if (workerRepoPath) {
+    nextInfo.workerRepoPath = workerRepoPath;
+  }
+  const role = snapshot.role || model.record.info.role;
+  if (role) {
+    nextInfo.role = role;
+  }
 
   return {
     ...model,
@@ -208,13 +230,16 @@ export function applyDetachedSnapshot(
       seenInRoster: model.record.seenInRoster,
       bufferedEvents: [],
       unread: false,
+      unreadA2A: false,
+      unreadA2ACount: 0,
     },
   };
 }
 
 /**
- * Syncs the detached thread's metadata (e.g. title after `RenameThread`) and detects external
- * termination (`CloseThread`) from `threads:changed` / `ListThreads` using monotonic version gating.
+ * Syncs the detached thread's metadata (e.g. title after `RenameThread`), tracks parent thread info
+ * for header context, and detects external termination (`CloseThread`) from `threads:changed` /
+ * `ListThreads` using monotonic version gating.
  */
 export function applyDetachedRoster(
   model: DetachedThreadModel,
@@ -233,6 +258,10 @@ export function applyDetachedRoster(
     };
   }
 
+  const parentInfo = info.parentThreadId
+    ? (roster.threads.find((t) => t.threadId === info.parentThreadId) ?? null)
+    : null;
+
   const nextSession = model.record.hydrated
     ? model.record.session
     : {
@@ -250,6 +279,7 @@ export function applyDetachedRoster(
     ...model,
     rosterVersion: roster.version,
     terminated: false,
+    parentInfo,
     record: {
       ...model.record,
       info,
@@ -262,20 +292,32 @@ export function applyDetachedRoster(
 /**
  * Tracks whether this detached window is still open in the backend window roster (`ListWindows`
  * and `windows:changed`), catching a re-dock or close that occurred before mount.
+ * Also tracks whether the parent thread (if any) is currently detached in its own window.
  * `closed` is monotonic because detached window IDs are never reused.
  */
 export function applyDetachedWindows(
   model: DetachedThreadModel,
   windows: WindowInfo[],
 ): DetachedThreadModel {
+  const parentId = model.record.info.parentThreadId;
+  const parentDetachedWindow = parentId
+    ? (windows.find((w) => w.kind === 'detached' && w.threadId === parentId) ?? null)
+    : null;
+
   if (model.closed) {
-    return model;
+    return parentDetachedWindow === model.parentDetachedWindow
+      ? model
+      : { ...model, parentDetachedWindow };
   }
   const present = windows.some((w) => w.id === model.windowId && w.kind === 'detached');
   if (present) {
-    return model.windowConfirmed ? model : { ...model, windowConfirmed: true };
+    return {
+      ...model,
+      windowConfirmed: true,
+      parentDetachedWindow,
+    };
   }
-  return { ...model, closed: true };
+  return { ...model, closed: true, parentDetachedWindow };
 }
 
 export function updateDetachedSession(

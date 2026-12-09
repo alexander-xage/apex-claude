@@ -379,7 +379,7 @@ export function normalizeThreadInfo(raw: unknown): ThreadInfo | null {
   if (!isRecord(candidate) || typeof candidate.threadId !== 'string' || !candidate.threadId) {
     return null;
   }
-  return {
+  const info: ThreadInfo = {
     threadId: candidate.threadId,
     title: typeof candidate.title === 'string' ? candidate.title : candidate.threadId,
     workspaceId: typeof candidate.workspaceId === 'string' ? candidate.workspaceId : '',
@@ -392,6 +392,19 @@ export function normalizeThreadInfo(raw: unknown): ThreadInfo | null {
     error: typeof candidate.error === 'string' ? candidate.error : '',
     createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : '',
   };
+  if (typeof candidate.parentThreadId === 'string' && candidate.parentThreadId.length > 0) {
+    info.parentThreadId = candidate.parentThreadId;
+  }
+  if (typeof candidate.workerId === 'string' && candidate.workerId.length > 0) {
+    info.workerId = candidate.workerId;
+  }
+  if (typeof candidate.workerRepoPath === 'string' && candidate.workerRepoPath.length > 0) {
+    info.workerRepoPath = candidate.workerRepoPath;
+  }
+  if (typeof candidate.role === 'string' && candidate.role.length > 0) {
+    info.role = candidate.role;
+  }
+  return info;
 }
 
 export function normalizeThreadRoster(raw: unknown): ThreadRoster | null {
@@ -421,12 +434,38 @@ export function normalizeSessionEvent(raw: unknown): SessionEvent | null {
   ) {
     return null;
   }
+  if (candidate.kind === 'a2a_message') {
+    const ev: SessionEvent = {
+      ...(candidate as unknown as SessionEvent),
+      seq: candidate.seq,
+      timestamp: typeof candidate.timestamp === 'string' ? candidate.timestamp : '',
+      threadId: candidate.threadId,
+      kind: 'a2a_message',
+    };
+    ev.a2aFrom = typeof candidate.a2aFrom === 'string' ? candidate.a2aFrom : undefined;
+    ev.a2aFromThreadId =
+      typeof candidate.a2aFromThreadId === 'string' && candidate.a2aFromThreadId.length > 0
+        ? candidate.a2aFromThreadId
+        : undefined;
+    ev.a2aTo = typeof candidate.a2aTo === 'string' ? candidate.a2aTo : undefined;
+    ev.a2aToThreadId =
+      typeof candidate.a2aToThreadId === 'string' && candidate.a2aToThreadId.length > 0
+        ? candidate.a2aToThreadId
+        : undefined;
+    ev.a2aDirection =
+      candidate.a2aDirection === 'incoming' || candidate.a2aDirection === 'outgoing'
+        ? candidate.a2aDirection
+        : undefined;
+    ev.a2aSummary = typeof candidate.a2aSummary === 'string' ? candidate.a2aSummary : undefined;
+    ev.a2aBody = typeof candidate.a2aBody === 'string' ? candidate.a2aBody : undefined;
+    return ev;
+  }
   return candidate as unknown as SessionEvent;
 }
 
 export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
   const src = isRecord(raw) ? raw : {};
-  return {
+  const snap: SessionSnapshot = {
     threadId: typeof src.threadId === 'string' ? src.threadId : '',
     workspaceId: typeof src.workspaceId === 'string' ? src.workspaceId : '',
     title: typeof src.title === 'string' ? src.title : '',
@@ -443,8 +482,25 @@ export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
     pendingPermissions: Array.isArray(src.pendingPermissions)
       ? (src.pendingPermissions as SessionSnapshot['pendingPermissions'])
       : [],
-    events: Array.isArray(src.events) ? (src.events as SessionEvent[]) : [],
+    events: Array.isArray(src.events)
+      ? src.events
+          .map(normalizeSessionEvent)
+          .filter((ev): ev is SessionEvent => ev !== null)
+      : [],
   };
+  if (typeof src.parentThreadId === 'string' && src.parentThreadId.length > 0) {
+    snap.parentThreadId = src.parentThreadId;
+  }
+  if (typeof src.workerId === 'string' && src.workerId.length > 0) {
+    snap.workerId = src.workerId;
+  }
+  if (typeof src.workerRepoPath === 'string' && src.workerRepoPath.length > 0) {
+    snap.workerRepoPath = src.workerRepoPath;
+  }
+  if (typeof src.role === 'string' && src.role.length > 0) {
+    snap.role = src.role;
+  }
+  return snap;
 }
 
 export function formatError(err: unknown): string {

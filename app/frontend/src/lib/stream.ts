@@ -1,4 +1,5 @@
 import type {
+  A2ADirection,
   PermissionRequest,
   PlanEntry,
   RunState,
@@ -61,7 +62,10 @@ export interface A2AMessageBlock {
   id: string;
   kind: 'a2a_message';
   from: string;
+  fromThreadId?: string;
   to?: string;
+  toThreadId?: string;
+  direction?: A2ADirection;
   summary: string;
   body: string;
   collapsed: boolean;
@@ -663,6 +667,32 @@ export function applySessionEvent(
       };
     }
 
+    case 'a2a_message': {
+      const body = ev.a2aBody ?? '';
+      const direction: A2ADirection =
+        ev.a2aDirection === 'outgoing' ? 'outgoing' : 'incoming';
+      const from = ev.a2aFrom?.trim() || ev.a2aFromThreadId?.trim() || 'unknown';
+      const to = ev.a2aTo?.trim() || ev.a2aToThreadId?.trim() || undefined;
+      const summary = ev.a2aSummary?.trim() || summarizeA2ABody(body);
+      const block: A2AMessageBlock = {
+        id: `a2a:${ev.seq}`,
+        kind: 'a2a_message',
+        from,
+        fromThreadId: ev.a2aFromThreadId || undefined,
+        to,
+        toThreadId: ev.a2aToThreadId || undefined,
+        direction,
+        summary,
+        body,
+        collapsed: true,
+        timestamp: ev.timestamp,
+      };
+      return {
+        ...next,
+        blocks: [...next.blocks, block],
+      };
+    }
+
     case 'error': {
       const message = ev.message ?? ev.error ?? 'Session error';
       const block: SystemBlock = {
@@ -791,22 +821,59 @@ export function appendLocalSystemMessage(
 }
 
 /**
- * Reducer-only helper for `a2a_message` blocks (wire events arrive in CP5).
+ * Derives a 1-line A2A summary matching the Go backend's fallback:
+ * first non-empty trimmed line, bounded to <= `maxRunes` Unicode code points (default 72).
+ */
+export function summarizeA2ABody(body: string, maxRunes = 72): string {
+  const lines = body.replace(/\r\n/g, '\n').split('\n');
+  let first = '';
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.length > 0) {
+      first = trimmed;
+      break;
+    }
+  }
+  if (!first) {
+    return 'message';
+  }
+  const runes = Array.from(first);
+  if (runes.length <= maxRunes) {
+    return first;
+  }
+  if (maxRunes <= 1) {
+    return runes.slice(0, Math.max(0, maxRunes)).join('');
+  }
+  return `${runes.slice(0, maxRunes - 1).join('')}…`;
+}
+
+/**
+ * Local helper for appending an `a2a_message` block directly to a SessionState.
  */
 export function appendA2AMessage(
   state: SessionState,
-  msg: { id?: string; from: string; to?: string; summary?: string; body: string; timestamp?: string },
+  msg: {
+    id?: string;
+    from: string;
+    fromThreadId?: string;
+    to?: string;
+    toThreadId?: string;
+    direction?: A2ADirection;
+    summary?: string;
+    body: string;
+    timestamp?: string;
+  },
 ): SessionState {
   localBlockCounter++;
-  const summary =
-    msg.summary?.trim() ||
-    msg.body.split('\n')[0]?.trim().slice(0, 72) ||
-    'message';
+  const summary = msg.summary?.trim() || summarizeA2ABody(msg.body);
   const block: A2AMessageBlock = {
     id: msg.id ?? `a2a:${localBlockCounter}`,
     kind: 'a2a_message',
     from: msg.from,
+    fromThreadId: msg.fromThreadId,
     to: msg.to,
+    toThreadId: msg.toThreadId,
+    direction: msg.direction,
     summary,
     body: msg.body,
     collapsed: true,

@@ -786,5 +786,111 @@ describe('normalizers & helpers', () => {
       skills: [],
       warnings: [],
     });
+
+    // CP5 ThreadInfo, SessionSnapshot, and a2a_message SessionEvent normalizers
+    const cp5Roster = normalizeThreadRoster({
+      version: 5,
+      threads: [
+        {
+          threadId: 't1',
+          title: 'Orchestrator',
+          workspaceId: 'ws-1',
+          harness: 'agy',
+          cwd: '/repo',
+          branch: 'feat/apexcode',
+          state: 'idle',
+          sessionId: 's1',
+          model: 'pro',
+          error: '',
+          createdAt: '2026-12-09T00:00:00Z',
+          role: 'orchestrator',
+        },
+        {
+          threadId: 't2',
+          title: 'w001 mcp',
+          workspaceId: 'ws-1',
+          harness: 'claude',
+          cwd: '/repo/.apex/workers/001',
+          branch: 'apex/worker-001',
+          state: 'running',
+          sessionId: 's2',
+          model: '',
+          error: '',
+          createdAt: '2026-12-09T00:01:00Z',
+          parentThreadId: 't1',
+          workerId: '001',
+          workerRepoPath: '/repo',
+          role: 'worker',
+        },
+      ],
+    });
+    expect(cp5Roster?.threads[0].role).toBe('orchestrator');
+    expect(cp5Roster?.threads[0].parentThreadId).toBeUndefined();
+    expect(cp5Roster?.threads[1]).toMatchObject({
+      parentThreadId: 't1',
+      workerId: '001',
+      workerRepoPath: '/repo',
+      role: 'worker',
+    });
+
+    const a2aEv = normalizeSessionEvent([
+      {
+        seq: 9,
+        timestamp: '2026-12-09T00:02:00Z',
+        threadId: 't1',
+        kind: 'a2a_message',
+        a2aFrom: 'w001 mcp',
+        a2aFromThreadId: 't2',
+        a2aTo: 'Orchestrator',
+        a2aToThreadId: 't1',
+        a2aDirection: 'incoming',
+        a2aSummary: 'Worker 001 completed',
+        a2aBody: 'All tests passed.',
+      },
+    ]);
+    expect(a2aEv).toMatchObject({
+      seq: 9,
+      kind: 'a2a_message',
+      a2aFrom: 'w001 mcp',
+      a2aFromThreadId: 't2',
+      a2aTo: 'Orchestrator',
+      a2aToThreadId: 't1',
+      a2aDirection: 'incoming',
+      a2aSummary: 'Worker 001 completed',
+      a2aBody: 'All tests passed.',
+    });
+
+    // Invalid a2aDirection value is sanitized to undefined.
+    const badDirEv = normalizeSessionEvent({
+      seq: 10,
+      timestamp: '2026-12-09T00:02:01Z',
+      threadId: 't1',
+      kind: 'a2a_message',
+      a2aFrom: 'peer',
+      a2aDirection: 'sideways',
+      a2aBody: 'hello',
+    });
+    expect(badDirEv?.a2aDirection).toBeUndefined();
+
+    const cp5Snap = normalizeSessionSnapshot({
+      threadId: 't2',
+      workspaceId: 'ws-1',
+      title: 'w001 mcp',
+      state: 'running',
+      parentThreadId: 't1',
+      workerId: '001',
+      workerRepoPath: '/repo',
+      role: 'worker',
+      lastSeq: 9,
+      events: [a2aEv],
+    });
+    expect(cp5Snap).toMatchObject({
+      parentThreadId: 't1',
+      workerId: '001',
+      workerRepoPath: '/repo',
+      role: 'worker',
+    });
+    expect(cp5Snap.events).toHaveLength(1);
+    expect(cp5Snap.events[0].kind).toBe('a2a_message');
   });
 });

@@ -41,7 +41,14 @@
     onRestartThread: (threadId: string) => Promise<void>;
     onQuickLaunchInPane: (paneId: string, harness: string, workspaceId: string) => Promise<void>;
     onDetachThread: (threadId: string) => void;
+    onFocusThread: (threadId: string) => void;
     onOpenLedgerItem: (repoPath: string, agent: string, itemId: number) => void;
+    onOpenWorkerDiff: (
+      repoRoot: string,
+      workerId: string,
+      mode: 'active' | 'split',
+      label?: string,
+    ) => void;
     onUpdateTabLabel: (tabId: string, label: string) => void;
   }
 
@@ -71,7 +78,9 @@
     onRestartThread,
     onQuickLaunchInPane,
     onDetachThread,
+    onFocusThread,
     onOpenLedgerItem,
+    onOpenWorkerDiff,
     onUpdateTabLabel,
   }: Props = $props();
 
@@ -173,7 +182,9 @@
     {onRestartThread}
     {onQuickLaunchInPane}
     {onDetachThread}
+    {onFocusThread}
     {onOpenLedgerItem}
+    {onOpenWorkerDiff}
     {onUpdateTabLabel}
   />
 {:else if node.kind === 'leaf'}
@@ -204,7 +215,9 @@
     {onRestartThread}
     {onQuickLaunchInPane}
     {onDetachThread}
+    {onFocusThread}
     {onOpenLedgerItem}
+    {onOpenWorkerDiff}
     {onUpdateTabLabel}
   />
 {:else}
@@ -241,7 +254,9 @@
         {onRestartThread}
         {onQuickLaunchInPane}
         {onDetachThread}
+        {onFocusThread}
         {onOpenLedgerItem}
+        {onOpenWorkerDiff}
         {onUpdateTabLabel}
       />
     </div>
@@ -290,7 +305,9 @@
         {onRestartThread}
         {onQuickLaunchInPane}
         {onDetachThread}
+        {onFocusThread}
         {onOpenLedgerItem}
+        {onOpenWorkerDiff}
         {onUpdateTabLabel}
       />
     </div>

@@ -42,7 +42,13 @@
   );
 </script>
 
-<div class="block" class:focused class:expanded={!block.collapsed}>
+<div
+  class="block"
+  class:focused
+  class:expanded={!block.collapsed}
+  class:a2a-incoming={block.kind === 'a2a_message' && block.direction !== 'outgoing'}
+  class:a2a-outgoing={block.kind === 'a2a_message' && block.direction === 'outgoing'}
+>
   <button
     type="button"
     class="summary"
@@ -79,9 +85,9 @@
         </span>
       {/if}
     {:else if block.kind === 'a2a_message'}
-      <span class="tag a2a">a2a</span>
-      <span class="a2a-route">
-        ← {block.from}{#if block.to}{' '}→ {block.to}{/if}
+      {@const isOutgoing = block.direction === 'outgoing'}
+      <span class="tag a2a" class:a2a-out={isOutgoing}>
+        [a2a {isOutgoing ? '→' : '←'} {isOutgoing ? (block.to || 'target') : block.from}]
       </span>
       <span class="summary-text muted">{block.summary}</span>
     {/if}
@@ -148,11 +154,21 @@
         {/if}
       {:else if block.kind === 'a2a_message'}
         <div class="detail-row">
+          <span class="label">dir</span>
+          <span class="value">{block.direction === 'outgoing' ? 'outgoing' : 'incoming'}</span>
           <span class="label">from</span>
-          <span class="value">{block.from}</span>
+          <span class="value">
+            {block.from}{#if block.fromThreadId && block.fromThreadId !== block.from}{' '}({block.fromThreadId}){/if}
+          </span>
           {#if block.to}
             <span class="label">to</span>
-            <span class="value">{block.to}</span>
+            <span class="value">
+              {block.to}{#if block.toThreadId && block.toThreadId !== block.to}{' '}({block.toThreadId}){/if}
+            </span>
+          {/if}
+          {#if block.timestamp}
+            <span class="label">at</span>
+            <span class="value">{block.timestamp}</span>
           {/if}
         </div>
         <pre class="pre">{block.body}</pre>
@@ -165,6 +181,14 @@
   .block {
     border-left: 2px solid var(--border);
     background: var(--bg-elevated);
+  }
+
+  .block.a2a-incoming {
+    border-left-color: var(--ok);
+  }
+
+  .block.a2a-outgoing {
+    border-left-color: var(--accent);
   }
 
   .block.focused {
@@ -218,6 +242,12 @@
 
   .tag.a2a {
     color: var(--ok);
+    text-transform: none;
+    font-weight: 600;
+  }
+
+  .tag.a2a.a2a-out {
+    color: var(--accent);
   }
 
   .status {

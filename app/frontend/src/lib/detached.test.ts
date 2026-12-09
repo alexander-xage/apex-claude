@@ -341,4 +341,89 @@ describe('main window detach, re-dock, and sidebar detached lookup', () => {
     expect(leaves[0].tabs).toEqual(['t1']);
     expect(leaves[0].activeTabId).toBe('t1');
   });
+
+  it('preserves CP5 parent/worker metadata, tracks parent window state, and replays a2a_message losslessly', () => {
+    let model = createDetachedThreadModel('w5', 't2');
+
+    model = applyDetachedRoster(model, {
+      version: 1,
+      threads: [
+        makeThreadInfo('t1', { title: 'AGY Orchestrator', role: 'orchestrator' }),
+        makeThreadInfo('t2', {
+          title: 'w001 oauth',
+          parentThreadId: 't1',
+          workerId: '001',
+          workerRepoPath: '/repo',
+          role: 'worker',
+          harness: 'claude',
+        }),
+      ],
+    });
+
+    expect(model.parentInfo?.threadId).toBe('t1');
+    expect(model.parentInfo?.title).toBe('AGY Orchestrator');
+    expect(model.record.info).toMatchObject({
+      parentThreadId: 't1',
+      workerId: '001',
+      workerRepoPath: '/repo',
+      role: 'worker',
+    });
+
+    // Both parent and worker are detached in separate windows
+    model = applyDetachedWindows(model, [
+      { id: 'main', kind: 'main', title: 'ApexCode' },
+      { id: 'w4', kind: 'detached', title: 'AGY Orchestrator — ApexCode', threadId: 't1' },
+      { id: 'w5', kind: 'detached', title: 'w001 oauth — ApexCode', threadId: 't2' },
+    ]);
+    expect(model.windowConfirmed).toBe(true);
+    expect(model.parentDetachedWindow?.id).toBe('w4');
+
+    // Hydrate with an a2a_message brief in snapshot + live incoming a2a_message
+    model = applyDetachedSnapshot(
+      model,
+      makeSnapshot('t2', {
+        title: 'w001 oauth',
+        parentThreadId: 't1',
+        workerId: '001',
+        workerRepoPath: '/repo',
+        role: 'worker',
+        lastSeq: 1,
+        events: [
+          makeEvent('t2', 1, 'a2a_message', {
+            a2aDirection: 'incoming',
+            a2aFrom: 'AGY Orchestrator',
+            a2aFromThreadId: 't1',
+            a2aTo: 'w001 oauth',
+            a2aToThreadId: 't2',
+            a2aBody: 'Implement oauth middleware',
+          }),
+        ],
+      }),
+    );
+
+    expect(model.record.session.blocks).toMatchObject([
+      {
+        kind: 'a2a_message',
+        direction: 'incoming',
+        from: 'AGY Orchestrator',
+        summary: 'Implement oauth middleware',
+      },
+    ]);
+
+    // Parent closes -> parentInfo becomes null while worker stays alive
+    model = applyDetachedRoster(model, {
+      version: 2,
+      threads: [
+        makeThreadInfo('t2', {
+          title: 'w001 oauth',
+          parentThreadId: 't1',
+          workerId: '001',
+          workerRepoPath: '/repo',
+          role: 'worker',
+        }),
+      ],
+    });
+    expect(model.terminated).toBe(false);
+    expect(model.parentInfo).toBeNull();
+  });
 });

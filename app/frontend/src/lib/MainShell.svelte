@@ -42,6 +42,7 @@
   import {
     applyThreadRoster,
     applyThreadSnapshot,
+    clearUnreadA2AForFocused,
     clearUnreadForVisible,
     createInitialThreadsState,
     removeThread,
@@ -104,6 +105,20 @@
     return ids;
   }
 
+  function getFocusedThreadIds(): Set<string> {
+    const ids = new Set<string>();
+    const activeTid = getActiveThreadId(layout);
+    if (activeTid) {
+      ids.add(activeTid);
+    }
+    for (const win of windows) {
+      if (win.kind === 'detached' && win.threadId) {
+        ids.add(win.threadId);
+      }
+    }
+    return ids;
+  }
+
   function syncActiveWorkspace(nextList: Workspace[]): void {
     if (nextList.length === 0) {
       activeWorkspaceId = '';
@@ -122,7 +137,12 @@
     hydratingIds.add(threadId);
     try {
       const snapshot = await client.getThreadSnapshot(threadId);
-      threads = applyThreadSnapshot(threads, snapshot, getSuppressedUnreadIds());
+      threads = applyThreadSnapshot(
+        threads,
+        snapshot,
+        getSuppressedUnreadIds(),
+        getFocusedThreadIds(),
+      );
     } catch (err) {
       globalError = formatError(err);
     } finally {
@@ -171,7 +191,12 @@
   // Subscribe first, then hydrate baseline (race-free ordering).
   $effect(() => {
     const offSession = client.onSessionEvent((ev) => {
-      threads = routeSessionEvent(threads, ev, getSuppressedUnreadIds());
+      threads = routeSessionEvent(
+        threads,
+        ev,
+        getSuppressedUnreadIds(),
+        getFocusedThreadIds(),
+      );
     });
     const offThreads = client.onThreadsChanged((roster) => {
       const applied = applyThreadRoster(threads, roster);
@@ -214,16 +239,24 @@
     };
   });
 
-  // Clear unread indicators (visible panes + detached windows) and hydrate snapshots for visible panes.
+  // Clear unread indicators (visible panes + detached windows), clear A2A pulse on focus,
+  // and hydrate snapshots for visible panes.
   $effect(() => {
     const visible = visibleThreadIds;
+    const activeTid = activeThreadId;
     const suppressed = new Set(visible);
+    const focused = new Set<string>();
+    if (activeTid) {
+      focused.add(activeTid);
+    }
     for (const tid of detachedWindows.keys()) {
       suppressed.add(tid);
+      focused.add(tid);
     }
-    const cleared = clearUnreadForVisible(threads, suppressed);
-    if (cleared !== threads) {
-      threads = cleared;
+    let nextThreads = clearUnreadForVisible(threads, suppressed);
+    nextThreads = clearUnreadA2AForFocused(nextThreads, focused);
+    if (nextThreads !== threads) {
+      threads = nextThreads;
     }
     for (const tid of visible) {
       const rec = threads.byId[tid];
@@ -656,8 +689,10 @@
           onRestartThread={handleRestartThread}
           onQuickLaunchInPane={handleQuickLaunchInPane}
           onDetachThread={(tid) => void handleDetachThread(tid)}
+          onFocusThread={handleFocusThread}
           onOpenLedgerItem={(repoPath, agent, itemId) =>
             handleOpenLedger(repoPath, agent, itemId, 'active')}
+          onOpenWorkerDiff={handleOpenWorkerDiff}
           onUpdateTabLabel={handleUpdateTabLabel}
         />
       </div>
@@ -713,7 +748,7 @@
         <span class="status-detached">↗ {detachedWindows.size} detached</span>
       {/if}
       <span>·</span>
-      <span>CP4</span>
+      <span>CP5</span>
     </div>
   </footer>
 </div>

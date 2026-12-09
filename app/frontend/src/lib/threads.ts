@@ -4,7 +4,13 @@ import {
   hydrateSnapshot,
   type SessionState,
 } from './stream';
-import type { SessionEvent, SessionSnapshot, ThreadInfo, ThreadRoster } from './types';
+import type {
+  SessionEvent,
+  SessionSnapshot,
+  ThreadInfo,
+  ThreadRoster,
+  Workspace,
+} from './types';
 
 export interface ThreadRecord {
   info: ThreadInfo;
@@ -13,6 +19,8 @@ export interface ThreadRecord {
   seenInRoster: boolean;
   bufferedEvents: SessionEvent[];
   unread: boolean;
+  unreadA2A: boolean;
+  unreadA2ACount: number;
 }
 
 export interface ThreadsState {
@@ -29,6 +37,10 @@ export function createInitialThreadsState(): ThreadsState {
   };
 }
 
+export function isIncomingA2AEvent(ev: SessionEvent): boolean {
+  return ev.kind === 'a2a_message' && ev.a2aDirection !== 'outgoing';
+}
+
 export function isUnreadActivityEvent(ev: SessionEvent): boolean {
   switch (ev.kind) {
     case 'agent_chunk':
@@ -41,6 +53,8 @@ export function isUnreadActivityEvent(ev: SessionEvent): boolean {
     case 'error':
     case 'system':
       return true;
+    case 'a2a_message':
+      return isIncomingA2AEvent(ev);
     case 'state':
       return ev.state === 'waiting-permission' || ev.state === 'error';
     case 'user_message':
@@ -138,6 +152,8 @@ export function applyThreadRoster(
         seenInRoster: true,
         bufferedEvents: [],
         unread: false,
+        unreadA2A: false,
+        unreadA2ACount: 0,
       };
     }
   }
@@ -208,6 +224,8 @@ export function upsertThreadInfo(state: ThreadsState, info: ThreadInfo): Threads
         seenInRoster: false,
         bufferedEvents: [],
         unread: false,
+        unreadA2A: false,
+        unreadA2ACount: 0,
       },
     },
   };
@@ -231,13 +249,16 @@ export function removeThread(state: ThreadsState, threadId: string): ThreadsStat
 
 /**
  * Routes a live `session:event` to its owning threadId.
- * Buffers events for threads that are not yet hydrated and tracks unread status
- * relative to `visibleThreadIds` (threads currently displayed in any visible pane).
+ * Buffers events for threads that are not yet hydrated and tracks:
+ * - `unread` relative to `visibleThreadIds` (threads currently displayed in any visible pane)
+ * - `unreadA2A` / `unreadA2ACount` relative to `focusedThreadIds` (defaults to `visibleThreadIds`),
+ *   pulsing on incoming `a2a_message` events until the thread is focused.
  */
 export function routeSessionEvent(
   state: ThreadsState,
   ev: SessionEvent,
   visibleThreadIds: ReadonlySet<string>,
+  focusedThreadIds: ReadonlySet<string> = visibleThreadIds,
 ): ThreadsState {
   const { threadId } = ev;
   if (!threadId) {
@@ -246,6 +267,7 @@ export function routeSessionEvent(
 
   const existing = state.byId[threadId];
   const shouldMarkUnread = !visibleThreadIds.has(threadId) && isUnreadActivityEvent(ev);
+  const shouldMarkUnreadA2A = !focusedThreadIds.has(threadId) && isIncomingA2AEvent(ev);
 
   if (!existing) {
     const info = placeholderInfo(threadId, ev);
@@ -260,6 +282,8 @@ export function routeSessionEvent(
           seenInRoster: false,
           bufferedEvents: [ev],
           unread: shouldMarkUnread,
+          unreadA2A: shouldMarkUnreadA2A,
+          unreadA2ACount: shouldMarkUnreadA2A ? 1 : 0,
         },
       },
     };
@@ -274,6 +298,8 @@ export function routeSessionEvent(
           ...existing,
           bufferedEvents: [...existing.bufferedEvents, ev],
           unread: existing.unread || shouldMarkUnread,
+          unreadA2A: existing.unreadA2A || shouldMarkUnreadA2A,
+          unreadA2ACount: existing.unreadA2ACount + (shouldMarkUnreadA2A ? 1 : 0),
         },
       },
     };
@@ -307,6 +333,8 @@ export function routeSessionEvent(
         info: nextInfo,
         session: nextSession,
         unread: existing.unread || shouldMarkUnread,
+        unreadA2A: existing.unreadA2A || shouldMarkUnreadA2A,
+        unreadA2ACount: existing.unreadA2ACount + (shouldMarkUnreadA2A ? 1 : 0),
       },
     },
   };
@@ -319,6 +347,7 @@ export function applyThreadSnapshot(
   state: ThreadsState,
   snapshot: SessionSnapshot,
   visibleThreadIds: ReadonlySet<string>,
+  focusedThreadIds: ReadonlySet<string> = visibleThreadIds,
 ): ThreadsState {
   const { threadId } = snapshot;
   if (!threadId) {
@@ -342,8 +371,25 @@ export function applyThreadSnapshot(
     error: nextSession.error,
     createdAt: existing?.info.createdAt ?? '',
   };
+  const parentThreadId = snapshot.parentThreadId || existing?.info.parentThreadId;
+  if (parentThreadId) {
+    nextInfo.parentThreadId = parentThreadId;
+  }
+  const workerId = snapshot.workerId || existing?.info.workerId;
+  if (workerId) {
+    nextInfo.workerId = workerId;
+  }
+  const workerRepoPath = snapshot.workerRepoPath || existing?.info.workerRepoPath;
+  if (workerRepoPath) {
+    nextInfo.workerRepoPath = workerRepoPath;
+  }
+  const role = snapshot.role || existing?.info.role;
+  if (role) {
+    nextInfo.role = role;
+  }
 
   const nextOrder = state.order.includes(threadId) ? state.order : [...state.order, threadId];
+  const isFocused = focusedThreadIds.has(threadId);
 
   return {
     ...state,
@@ -357,6 +403,8 @@ export function applyThreadSnapshot(
         seenInRoster: existing?.seenInRoster ?? false,
         bufferedEvents: [],
         unread: visibleThreadIds.has(threadId) ? false : (existing?.unread ?? false),
+        unreadA2A: isFocused ? false : (existing?.unreadA2A ?? false),
+        unreadA2ACount: isFocused ? 0 : (existing?.unreadA2ACount ?? 0),
       },
     },
   };
@@ -379,6 +427,31 @@ export function clearUnreadForVisible(
         nextById = { ...state.byId };
       }
       nextById[id] = { ...rec, unread: false };
+      changed = true;
+    }
+  }
+
+  return changed && nextById ? { ...state, byId: nextById } : state;
+}
+
+/**
+ * Clears the A2A pulse (`unreadA2A` / `unreadA2ACount`) on every currently focused thread
+ * (active pane thread or open detached window).
+ */
+export function clearUnreadA2AForFocused(
+  state: ThreadsState,
+  focusedThreadIds: ReadonlySet<string>,
+): ThreadsState {
+  let changed = false;
+  let nextById: Record<string, ThreadRecord> | null = null;
+
+  for (const id of focusedThreadIds) {
+    const rec = state.byId[id];
+    if (rec && (rec.unreadA2A || rec.unreadA2ACount > 0)) {
+      if (!nextById) {
+        nextById = { ...state.byId };
+      }
+      nextById[id] = { ...rec, unreadA2A: false, unreadA2ACount: 0 };
       changed = true;
     }
   }
@@ -412,4 +485,150 @@ export function updateThreadSession(
       },
     },
   };
+}
+
+export interface ThreadTreeRow {
+  record: ThreadRecord;
+  depth: number;
+  connector: '' | '├─' | '└─';
+  guides: ('│' | ' ')[];
+  isOrphan: boolean;
+  childCount: number;
+}
+
+/**
+ * Builds an ordered display list for the Sidebar Orchestrator -> Worker tree:
+ * - Child threads (`parentThreadId`) are grouped nested beneath their parent in roster order
+ *   with `├─` / `└─` tree connectors.
+ * - Orphan workers (parent closed or absent from the current list) render cleanly at top level
+ *   with `isOrphan: true`.
+ * - Guarded against self-references and parent cycles so every input record is emitted exactly once.
+ */
+export function buildThreadTree(records: ThreadRecord[]): ThreadTreeRow[] {
+  if (records.length === 0) {
+    return [];
+  }
+
+  const byId = new Map<string, ThreadRecord>();
+  for (const rec of records) {
+    byId.set(rec.info.threadId, rec);
+  }
+
+  const childrenByParent = new Map<string, ThreadRecord[]>();
+  const roots: ThreadRecord[] = [];
+
+  for (const rec of records) {
+    const parentId = rec.info.parentThreadId;
+    if (parentId && parentId !== rec.info.threadId && byId.has(parentId)) {
+      let bucket = childrenByParent.get(parentId);
+      if (!bucket) {
+        bucket = [];
+        childrenByParent.set(parentId, bucket);
+      }
+      bucket.push(rec);
+    } else {
+      roots.push(rec);
+    }
+  }
+
+  const rows: ThreadTreeRow[] = [];
+  const visited = new Set<string>();
+
+  function visit(
+    rec: ThreadRecord,
+    depth: number,
+    connector: '' | '├─' | '└─',
+    guides: ('│' | ' ')[],
+    isOrphan: boolean,
+  ): void {
+    const tid = rec.info.threadId;
+    if (visited.has(tid)) {
+      return;
+    }
+    visited.add(tid);
+
+    const children = (childrenByParent.get(tid) ?? []).filter(
+      (child) => !visited.has(child.info.threadId),
+    );
+
+    rows.push({
+      record: rec,
+      depth,
+      connector,
+      guides,
+      isOrphan,
+      childCount: children.length,
+    });
+
+    for (let i = 0; i < children.length; i++) {
+      const child = children[i];
+      const isLast = i === children.length - 1;
+      const nextGuides: ('│' | ' ')[] =
+        depth === 0 ? [] : [...guides, connector === '├─' ? '│' : ' '];
+      visit(child, depth + 1, isLast ? '└─' : '├─', nextGuides, false);
+    }
+  }
+
+  for (const root of roots) {
+    const isOrphan = Boolean(
+      root.info.parentThreadId &&
+        (root.info.parentThreadId === root.info.threadId || !byId.has(root.info.parentThreadId)),
+    );
+    visit(root, 0, '', [], isOrphan);
+  }
+
+  // Emit any cycle members that were unreachable from roots as top-level orphans.
+  for (const rec of records) {
+    if (!visited.has(rec.info.threadId)) {
+      visit(rec, 0, '', [], Boolean(rec.info.parentThreadId));
+    }
+  }
+
+  return rows;
+}
+
+/**
+ * Resolves the canonical repository root that owns a worker thread's worktree so
+ * the frontend can open `ApexService.GetWorkerDiff(repoRoot, workerId)`.
+ */
+export function resolveWorkerRepoRoot(
+  info: ThreadInfo,
+  workspaces: Workspace[],
+): string | null {
+  if (info.workerRepoPath) {
+    return info.workerRepoPath;
+  }
+  const ws = workspaces.find((w) => w.id === info.workspaceId);
+  if (!ws) {
+    return null;
+  }
+  if (ws.repos.length > 0) {
+    if (info.cwd) {
+      const matched = ws.repos.find(
+        (r) => info.cwd === r.path || info.cwd.startsWith(`${r.path}/`),
+      );
+      if (matched) {
+        return matched.path;
+      }
+    }
+    return ws.repos[0].path;
+  }
+  if (ws.kind === 'single-repo' && ws.roots[0]) {
+    return ws.roots[0];
+  }
+  return null;
+}
+
+/**
+ * Counts active child threads whose `parentThreadId` matches `parentThreadId`.
+ */
+export function countChildWorkers(state: ThreadsState, parentThreadId: string): number {
+  let count = 0;
+  for (const id of state.order) {
+    const rec = state.byId[id];
+    if (rec && rec.info.parentThreadId === parentThreadId) {
+      count++;
+    }
+  }
+  return count;
 }
