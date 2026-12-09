@@ -49,7 +49,12 @@ func main() {
 	if err := workspaces.Seed(append([]string{dir}, filepath.SplitList(os.Getenv("APEXCODE_WORKSPACES"))...)...); err != nil {
 		log.Printf("apexcode: seeding workspaces: %v", err)
 	}
+	apex := shell.NewApexService(host, workspaces)
 	sessions := shell.NewSessionManager(host, workspaces)
+	sessions.SetApex(apex)
+	if err := sessions.StartMCPBroker(); err != nil {
+		log.Fatal(err)
+	}
 	// Windows follow threads (CloseThread closes a detached window, RenameThread retitles it); threads never follow
 	// windows, so closing or re-docking a window leaves the agent running.
 	windows.SetThreads(sessions)
@@ -63,7 +68,7 @@ func main() {
 			application.NewService(shell.NewAppService(windows, dir)),
 			application.NewService(shell.NewSessionService(sessions)),
 			application.NewService(shell.NewWorkspaceService(workspaces, sessions)),
-			application.NewService(shell.NewApexService(host, workspaces)),
+			application.NewService(apex),
 		},
 		Assets: application.AssetOptions{Handler: application.AssetFileServerFS(dist)},
 		Mac:    application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},

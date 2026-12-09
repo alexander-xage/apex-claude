@@ -57,9 +57,43 @@ type InitializeResponse struct {
 	AuthMethods       []AuthMethod    `json:"authMethods,omitempty"`
 }
 
+// SupportsHTTPMCP reports whether AgentCapabilities advertises HTTP MCP support (mcpCapabilities.http == true, with
+// mcp_capabilities.http accepted as a snake_case fallback).
+func (r InitializeResponse) SupportsHTTPMCP() bool {
+	if len(r.AgentCapabilities) == 0 {
+		return false
+	}
+	var caps struct {
+		MCP *struct {
+			HTTP bool `json:"http"`
+		} `json:"mcpCapabilities"`
+		MCPSnake *struct {
+			HTTP bool `json:"http"`
+		} `json:"mcp_capabilities"`
+	}
+	if err := json.Unmarshal(r.AgentCapabilities, &caps); err != nil {
+		return false
+	}
+	return (caps.MCP != nil && caps.MCP.HTTP) || (caps.MCPSnake != nil && caps.MCPSnake.HTTP)
+}
+
+// HTTPHeader is one HTTP header attached to an HTTP MCP server in session/new.
+type HTTPHeader struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// McpServer is an ACP v1 HTTP MCP server descriptor passed in NewSessionRequest.McpServers.
+type McpServer struct {
+	Type    string       `json:"type"`
+	Name    string       `json:"name"`
+	URL     string       `json:"url"`
+	Headers []HTTPHeader `json:"headers"`
+}
+
 type NewSessionRequest struct {
-	Cwd        string `json:"cwd"`
-	McpServers []any  `json:"mcpServers"`
+	Cwd        string      `json:"cwd"`
+	McpServers []McpServer `json:"mcpServers"`
 }
 
 type SessionMode struct {

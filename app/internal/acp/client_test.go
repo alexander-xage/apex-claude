@@ -322,6 +322,75 @@ func TestStartFailsForMissingBinary(t *testing.T) {
 	}
 }
 
+func TestNewSessionMCPWireFormatAndCapabilities(t *testing.T) {
+	t.Run("advertises http mcp and serializes exact wire keys without null", func(t *testing.T) {
+		h := &handler{}
+		c, err := acp.Start(fakeAgent(), t.TempDir(), h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Close)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		init, err := c.Initialize(ctx, acp.Implementation{Name: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !init.SupportsHTTPMCP() {
+			t.Fatalf("expected SupportsHTTPMCP() == true, caps=%s", string(init.AgentCapabilities))
+		}
+		_, err = c.NewSession(ctx, t.TempDir(),
+			acp.McpServer{
+				Type: "http",
+				Name: "apexcode",
+				URL:  "http://127.0.0.1:43210/mcp",
+				Headers: []acp.HTTPHeader{
+					{Name: "Authorization", Value: "Bearer secret-tok"},
+				},
+			},
+			acp.McpServer{
+				Type:    "http",
+				Name:    "noheaders",
+				URL:     "http://127.0.0.1:43210/other",
+				Headers: nil,
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prompt(t, c, acptest.PromptInspectMCP)
+		want := `[{"type":"http","name":"apexcode","url":"http://127.0.0.1:43210/mcp","headers":[{"name":"Authorization","value":"Bearer secret-tok"}]},{"type":"http","name":"noheaders","url":"http://127.0.0.1:43210/other","headers":[]}]`
+		if got := h.text(); got != want {
+			t.Fatalf("wire mcpServers:\n got %s\nwant %s", got, want)
+		}
+	})
+
+	t.Run("empty mcpServers marshals as empty array and EnvNoMCPHTTP disables capability", func(t *testing.T) {
+		h := &handler{}
+		c, err := acp.Start(fakeAgent(acptest.EnvNoMCPHTTP+"=1"), t.TempDir(), h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(c.Close)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		init, err := c.Initialize(ctx, acp.Implementation{Name: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if init.SupportsHTTPMCP() {
+			t.Fatalf("expected SupportsHTTPMCP() == false, caps=%s", string(init.AgentCapabilities))
+		}
+		if _, err := c.NewSession(ctx, t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		prompt(t, c, acptest.PromptInspectMCP)
+		if got := h.text(); got != "[]" {
+			t.Fatalf("wire mcpServers = %s, want []", got)
+		}
+	})
+}
+
 func waitFor(t *testing.T, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
