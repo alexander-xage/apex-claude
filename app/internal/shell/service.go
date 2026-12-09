@@ -70,13 +70,22 @@ func (s *AppService) SaveLayout(layoutJSON string) error {
 	return s.store.SaveLayout(layoutJSON)
 }
 
-// SaveUIPrefs validates, persists, and broadcasts UI theme and font-size preferences to all open windows.
+// ZoomApplier is optionally implemented by the native window host to apply WebView zoom across all open windows.
+type ZoomApplier interface {
+	SetAllZoom(scale float64)
+}
+
+// SaveUIPrefs validates, persists, applies native WebView zoom, and broadcasts UI preferences to all open windows.
 func (s *AppService) SaveUIPrefs(prefs UIPrefs) error {
 	if err := s.store.SaveUIPrefs(prefs); err != nil {
 		return err
 	}
+	normalized := normalizeUIPrefs(prefs)
+	if z, ok := s.emitter.(ZoomApplier); ok {
+		z.SetAllZoom(normalized.UIScale)
+	}
 	if s.emitter != nil {
-		s.emitter.Emit(EventUIPrefsChanged, prefs)
+		s.emitter.Emit(EventUIPrefsChanged, normalized)
 	}
 	return nil
 }

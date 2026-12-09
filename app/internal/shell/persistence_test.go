@@ -167,7 +167,7 @@ func TestCP6ExitGatePersistenceRestartAndResumeRoundTrip(t *testing.T) {
 		if err := appSvc1.SaveLayout(layoutBlob); err != nil {
 			t.Fatal(err)
 		}
-		wantPrefs := UIPrefs{Theme: ThemeHighContrast, FontSize: 15}
+		wantPrefs := UIPrefs{Theme: ThemeHighContrast, FontSize: 15, UIScale: 1.5}
 		if err := appSvc1.SaveUIPrefs(wantPrefs); err != nil {
 			t.Fatal(err)
 		}
@@ -233,7 +233,7 @@ func TestCP6ExitGatePersistenceRestartAndResumeRoundTrip(t *testing.T) {
 
 	// 2. Verify UIState (activeWorkspaceId, layoutJson, prefs).
 	ui := appSvc2.GetUIState()
-	if ui.ActiveWorkspaceID != "w2" || ui.LayoutJSON != layoutBlob || ui.Prefs.Theme != ThemeHighContrast || ui.Prefs.FontSize != 15 {
+	if ui.ActiveWorkspaceID != "w2" || ui.LayoutJSON != layoutBlob || ui.Prefs.Theme != ThemeHighContrast || ui.Prefs.FontSize != 15 || ui.Prefs.UIScale != 1.5 {
 		t.Fatalf("restored UIState = %+v", ui)
 	}
 

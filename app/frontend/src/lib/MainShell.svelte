@@ -49,9 +49,12 @@
   import {
     applyUIPrefsToDocument,
     clampFontSize,
+    clampUIScale,
     DEFAULT_FONT_SIZE,
+    DEFAULT_UI_SCALE,
     defaultUIPrefs,
     normalizeUIPrefsValue,
+    stepUIScale,
   } from './prefs';
   import Sidebar from './Sidebar.svelte';
   import type { SessionState } from './stream';
@@ -830,6 +833,18 @@
       case 'reset-font':
         handleUpdateUIPrefs({ ...uiPrefs, fontSize: DEFAULT_FONT_SIZE });
         return;
+      case 'adjust-scale':
+        handleUpdateUIPrefs({
+          ...uiPrefs,
+          uiScale: stepUIScale(uiPrefs.uiScale, action.direction),
+        });
+        return;
+      case 'set-scale':
+        handleUpdateUIPrefs({ ...uiPrefs, uiScale: clampUIScale(action.scale) });
+        return;
+      case 'reset-scale':
+        handleUpdateUIPrefs({ ...uiPrefs, uiScale: DEFAULT_UI_SCALE });
+        return;
       case 'open-health':
         healthOpen = true;
         return;
@@ -846,6 +861,24 @@
       event.preventDefault();
       healthOpen = false;
       paletteOpen = !paletteOpen;
+      return;
+    }
+
+    if (shortcut.kind === 'zoom_in') {
+      event.preventDefault();
+      handleUpdateUIPrefs({ ...uiPrefs, uiScale: stepUIScale(uiPrefs.uiScale, 1) });
+      return;
+    }
+
+    if (shortcut.kind === 'zoom_out') {
+      event.preventDefault();
+      handleUpdateUIPrefs({ ...uiPrefs, uiScale: stepUIScale(uiPrefs.uiScale, -1) });
+      return;
+    }
+
+    if (shortcut.kind === 'zoom_reset') {
+      event.preventDefault();
+      handleUpdateUIPrefs({ ...uiPrefs, uiScale: DEFAULT_UI_SCALE });
       return;
     }
 

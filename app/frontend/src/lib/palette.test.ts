@@ -106,7 +106,7 @@ function makeContext(): PaletteContext {
         },
       },
     ],
-    prefs: { theme: 'dark-tui', fontSize: 13 },
+    prefs: { theme: 'dark-tui', fontSize: 13, uiScale: 1 },
   };
 }
 

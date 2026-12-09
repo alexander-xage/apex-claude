@@ -18,9 +18,17 @@ export type LayoutShortcut =
   | { kind: 'close_tab' }
   | { kind: 'swap_next' }
   | { kind: 'detach_active' }
-  | { kind: 'open_palette' };
+  | { kind: 'open_palette' }
+  | { kind: 'zoom_in' }
+  | { kind: 'zoom_out' }
+  | { kind: 'zoom_reset' };
 
-export type DetachedShortcut = { kind: 'redock' } | { kind: 'terminate' };
+export type DetachedShortcut =
+  | { kind: 'redock' }
+  | { kind: 'terminate' }
+  | { kind: 'zoom_in' }
+  | { kind: 'zoom_out' }
+  | { kind: 'zoom_reset' };
 
 export type PermissionKeyAction =
   | { action: 'respond'; response: PermissionResponse }
@@ -220,6 +228,18 @@ export function resolveLayoutShortcut(event: ShortcutKeyEvent): LayoutShortcut |
     return { kind: 'open_palette' };
   }
 
+  if (event.key === '=' || event.key === '+') {
+    return { kind: 'zoom_in' };
+  }
+
+  if (event.key === '-' || event.key === '_') {
+    return { kind: 'zoom_out' };
+  }
+
+  if (!event.shiftKey && event.key === '0') {
+    return { kind: 'zoom_reset' };
+  }
+
   return null;
 }
 
@@ -227,11 +247,24 @@ export function resolveLayoutShortcut(event: ShortcutKeyEvent): LayoutShortcut |
  * Keyboard shortcuts active inside a free-floating detached thread window.
  * - Cmd/Ctrl+Shift+O: re-dock thread back into the main window (keeps ACP session alive).
  * - Cmd/Ctrl+Shift+W: explicitly terminate the thread (closes ACP process + window).
+ * - Cmd/Ctrl+= / - / 0: zoom UI scale in / out / reset.
  * Plain Cmd/Ctrl+W never terminates the session.
  */
 export function resolveDetachedShortcut(event: ShortcutKeyEvent): DetachedShortcut | null {
   const mod = event.metaKey || event.ctrlKey;
-  if (!mod || event.altKey || !event.shiftKey) {
+  if (!mod || event.altKey) {
+    return null;
+  }
+  if (event.key === '=' || event.key === '+') {
+    return { kind: 'zoom_in' };
+  }
+  if (event.key === '-' || event.key === '_') {
+    return { kind: 'zoom_out' };
+  }
+  if (!event.shiftKey && event.key === '0') {
+    return { kind: 'zoom_reset' };
+  }
+  if (!event.shiftKey) {
     return null;
   }
   const lower = event.key.length === 1 ? event.key.toLowerCase() : event.key;
@@ -247,7 +280,7 @@ export function resolveDetachedShortcut(event: ShortcutKeyEvent): DetachedShortc
 export const HELP_TEXT = [
   'commands: /resume (continue session) · /restart (fresh session) · /stop · /cancel · /clear · /help',
   'prompt: Enter send · Shift+Enter newline · Esc/Ctrl+C cancel turn',
-  'palette & search: Cmd/Ctrl+K command palette · Cmd/Ctrl+F search scrollback',
+  'palette & search: Cmd/Ctrl+K command palette · Cmd/Ctrl+F search scrollback · Cmd/Ctrl+=/-/0 UI zoom',
   'panes: Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom · Cmd/Ctrl+[ ] cycle tabs · Cmd/Ctrl+W close tab · Cmd/Ctrl+Shift+S swap',
   'windows: Cmd/Ctrl+Shift+O pop out / re-dock · Cmd/Ctrl+Shift+W terminate (detached)',
   'stream: j/k or ↑/↓ focus block · Space/Enter toggle block · i or / focus prompt',

@@ -5,6 +5,14 @@ export const DEFAULT_FONT_SIZE = 13;
 export const MIN_FONT_SIZE = 11;
 export const MAX_FONT_SIZE = 18;
 
+export const DEFAULT_UI_SCALE = 1;
+export const MIN_UI_SCALE = 0.75;
+export const MAX_UI_SCALE = 2.5;
+export const UI_SCALE_STEPS: readonly number[] = [
+  0.75, 0.9, 1, 1.15, 1.25, 1.5, 1.75, 2, 2.25, 2.5,
+] as const;
+export const UI_SCALE_PRESETS: readonly number[] = [1, 1.25, 1.5, 1.75, 2] as const;
+
 export const UI_THEMES: readonly UITheme[] = ['dark-tui', 'high-contrast', 'light-tui'] as const;
 
 export const UI_THEME_LABELS: Record<UITheme, string> = {
@@ -25,10 +33,37 @@ export function clampFontSize(value: unknown): number {
   return Math.max(MIN_FONT_SIZE, Math.min(MAX_FONT_SIZE, rounded));
 }
 
+export function clampUIScale(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return DEFAULT_UI_SCALE;
+  }
+  const rounded = Math.round(value * 100) / 100;
+  return Math.max(MIN_UI_SCALE, Math.min(MAX_UI_SCALE, rounded));
+}
+
+export function stepUIScale(current: number, direction: 1 | -1): number {
+  const cur = clampUIScale(current);
+  if (direction > 0) {
+    const next = UI_SCALE_STEPS.find((s) => s > cur + 0.001);
+    return next ?? MAX_UI_SCALE;
+  }
+  for (let i = UI_SCALE_STEPS.length - 1; i >= 0; i--) {
+    if (UI_SCALE_STEPS[i] < cur - 0.001) {
+      return UI_SCALE_STEPS[i];
+    }
+  }
+  return MIN_UI_SCALE;
+}
+
+export function formatUIScalePercent(scale: number): string {
+  return `${Math.round(clampUIScale(scale) * 100)}%`;
+}
+
 export function defaultUIPrefs(): UIPrefs {
   return {
     theme: DEFAULT_THEME,
     fontSize: DEFAULT_FONT_SIZE,
+    uiScale: DEFAULT_UI_SCALE,
   };
 }
 
@@ -40,6 +75,7 @@ export function normalizeUIPrefsValue(raw: unknown): UIPrefs {
   return {
     theme: isUITheme(src.theme) ? src.theme : DEFAULT_THEME,
     fontSize: clampFontSize(src.fontSize),
+    uiScale: clampUIScale(src.uiScale),
   };
 }
 

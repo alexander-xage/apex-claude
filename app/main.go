@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -89,15 +90,20 @@ func main() {
 	})
 	host.app = app
 
+	initialZoom := initialUIScale(stateStore.UIState("").Prefs.UIScale)
+	host.SetZoomValue(initialZoom)
+
 	mainWindow := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:             shell.MainID,
-		Title:            title,
-		Width:            1280,
-		Height:           800,
-		MinWidth:         640,
-		MinHeight:        400,
-		URL:              "/",
-		BackgroundColour: background,
+		Name:               shell.MainID,
+		Title:              title,
+		Width:              1280,
+		Height:             800,
+		MinWidth:           640,
+		MinHeight:          400,
+		URL:                "/",
+		BackgroundColour:   background,
+		Zoom:               initialZoom,
+		ZoomControlEnabled: true,
 	})
 	// Secondary and detached windows are subscribers of the main window's app; closing main quits the app (agents
 	// are stopped by SessionService.ServiceShutdown). Shutdown first, so tearing down detached windows does not
@@ -119,4 +125,17 @@ func workspaceDir() (string, error) {
 		return dir, nil
 	}
 	return os.Getwd()
+}
+
+// initialUIScale returns $APEXCODE_UI_SCALE when set and valid, else the persisted scale (default 1.0).
+func initialUIScale(persisted float64) float64 {
+	if raw := os.Getenv("APEXCODE_UI_SCALE"); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= shell.MinUIScale && v <= shell.MaxUIScale {
+			return v
+		}
+	}
+	if persisted >= shell.MinUIScale && persisted <= shell.MaxUIScale {
+		return persisted
+	}
+	return shell.DefaultUIScale
 }

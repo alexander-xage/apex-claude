@@ -534,6 +534,7 @@ export type UITheme = 'dark-tui' | 'high-contrast' | 'light-tui';
 export interface UIPrefs {
   theme: UITheme;
   fontSize: number;
+  uiScale: number;
 }
 
 export interface UIState {

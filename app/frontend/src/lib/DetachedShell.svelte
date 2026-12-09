@@ -14,9 +14,15 @@
     type DetachedThreadModel,
   } from './detached';
   import type { SessionState } from './stream';
-  import { applyUIPrefsToDocument } from './prefs';
+  import {
+    applyUIPrefsToDocument,
+    DEFAULT_UI_SCALE,
+    defaultUIPrefs,
+    normalizeUIPrefsValue,
+    stepUIScale,
+  } from './prefs';
   import { createSessionEventBatcher, type SessionEventBatcher } from './threads';
-  import type { AgentInfo, WindowInfo } from './types';
+  import type { AgentInfo, UIPrefs, WindowInfo } from './types';
 
   interface Props {
     windowId: string;
@@ -31,6 +37,7 @@
   let error = $state<string | null>(null);
   let redocking = $state(false);
   let terminating = $state(false);
+  let uiPrefs = $state<UIPrefs>(defaultUIPrefs());
   let activeEventBatcher: SessionEventBatcher | null = null;
 
   let record = $derived(model.record);
@@ -167,6 +174,18 @@
       void handleRedock();
     } else if (shortcut.kind === 'terminate') {
       void handleTerminate();
+    } else if (shortcut.kind === 'zoom_in') {
+      const next = { ...uiPrefs, uiScale: stepUIScale(uiPrefs.uiScale, 1) };
+      uiPrefs = next;
+      void client.saveUIPrefs(next).catch(() => {});
+    } else if (shortcut.kind === 'zoom_out') {
+      const next = { ...uiPrefs, uiScale: stepUIScale(uiPrefs.uiScale, -1) };
+      uiPrefs = next;
+      void client.saveUIPrefs(next).catch(() => {});
+    } else if (shortcut.kind === 'zoom_reset') {
+      const next = { ...uiPrefs, uiScale: DEFAULT_UI_SCALE };
+      uiPrefs = next;
+      void client.saveUIPrefs(next).catch(() => {});
     }
   }
 
@@ -208,12 +227,16 @@
       model = applyDetachedWindows(model, wins);
     });
     const offPrefs = client.onUIPrefsChanged((prefs) => {
-      applyUIPrefsToDocument(prefs);
+      uiPrefs = normalizeUIPrefsValue(prefs);
+      applyUIPrefsToDocument(uiPrefs);
     });
 
     void client
       .getUIState()
-      .then((ui) => applyUIPrefsToDocument(ui.prefs))
+      .then((ui) => {
+        uiPrefs = normalizeUIPrefsValue(ui.prefs);
+        applyUIPrefsToDocument(uiPrefs);
+      })
       .catch(() => {});
 
     void hydrate(activeWindowId, activeThreadId);

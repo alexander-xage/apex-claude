@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -14,20 +15,56 @@ import (
 type wailsHost struct {
 	app     *application.App
 	windows *shell.WindowManager // set after construction; receives native closes and bounds changes
+	zoomMu  sync.Mutex
+	zoom    float64
+}
+
+func (h *wailsHost) SetZoomValue(scale float64) {
+	if scale < shell.MinUIScale || scale > shell.MaxUIScale {
+		scale = shell.DefaultUIScale
+	}
+	h.zoomMu.Lock()
+	h.zoom = scale
+	h.zoomMu.Unlock()
+}
+
+func (h *wailsHost) currentZoom() float64 {
+	h.zoomMu.Lock()
+	defer h.zoomMu.Unlock()
+	if h.zoom < shell.MinUIScale || h.zoom > shell.MaxUIScale {
+		return shell.DefaultUIScale
+	}
+	return h.zoom
+}
+
+// SetAllZoom updates the active zoom factor and applies it natively to every open WebView window.
+func (h *wailsHost) SetAllZoom(scale float64) {
+	h.SetZoomValue(scale)
+	if h.app == nil {
+		return
+	}
+	z := h.currentZoom()
+	for _, w := range h.app.Window.GetAll() {
+		if w != nil {
+			w.SetZoom(z)
+		}
+	}
 }
 
 func (h *wailsHost) OpenWindow(spec shell.WindowSpec) error {
 	p := shell.FitBounds(spec.Bounds, h.screens(), spec.Width, spec.Height, spec.MinWidth, spec.MinHeight)
 	opts := application.WebviewWindowOptions{
-		Name:             spec.ID,
-		Title:            spec.Title,
-		Width:            p.Width,
-		Height:           p.Height,
-		MinWidth:         spec.MinWidth,
-		MinHeight:        spec.MinHeight,
-		URL:              spec.URL,
-		BackgroundColour: background,
-		InitialPosition:  application.WindowCentered,
+		Name:               spec.ID,
+		Title:              spec.Title,
+		Width:              p.Width,
+		Height:             p.Height,
+		MinWidth:           spec.MinWidth,
+		MinHeight:          spec.MinHeight,
+		URL:                spec.URL,
+		BackgroundColour:   background,
+		InitialPosition:    application.WindowCentered,
+		Zoom:               h.currentZoom(),
+		ZoomControlEnabled: true,
 	}
 	if s := h.screen(p.ScreenID); s != nil {
 		// With Screen set, WindowXY positions relative to that screen's work area and WindowCentered centers on it.

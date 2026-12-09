@@ -2,8 +2,12 @@ import { formatLedgerId } from './apex';
 import { harnessBadge } from './backend';
 import {
   DEFAULT_FONT_SIZE,
+  DEFAULT_UI_SCALE,
+  formatUIScalePercent,
   MAX_FONT_SIZE,
+  MAX_UI_SCALE,
   MIN_FONT_SIZE,
+  MIN_UI_SCALE,
   UI_THEME_LABELS,
   UI_THEMES,
 } from './prefs';
@@ -28,6 +32,9 @@ export type PaletteAction =
   | { kind: 'set-theme'; theme: UITheme }
   | { kind: 'adjust-font'; delta: number }
   | { kind: 'reset-font' }
+  | { kind: 'adjust-scale'; direction: 1 | -1 }
+  | { kind: 'set-scale'; scale: number }
+  | { kind: 'reset-scale' }
   | { kind: 'open-health' };
 
 export interface PaletteItem {
@@ -329,6 +336,49 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     keywords: 'font size reset default 13px',
     action: { kind: 'reset-font' },
   });
+
+  // 8. Adjust UI scale (4K / HiDPI native WebView zoom)
+  const scalePct = formatUIScalePercent(ctx.prefs.uiScale);
+  items.push({
+    id: 'scale:in',
+    category: 'font',
+    badge: 'ZOOM',
+    title: 'UI scale: Zoom In (Cmd/Ctrl+=)',
+    subtitle: `Current ${scalePct} (max ${formatUIScalePercent(MAX_UI_SCALE)})`,
+    keywords: 'ui scale zoom in larger 4k hidpi dpi +',
+    action: { kind: 'adjust-scale', direction: 1 },
+  });
+  items.push({
+    id: 'scale:out',
+    category: 'font',
+    badge: 'ZOOM',
+    title: 'UI scale: Zoom Out (Cmd/Ctrl+-)',
+    subtitle: `Current ${scalePct} (min ${formatUIScalePercent(MIN_UI_SCALE)})`,
+    keywords: 'ui scale zoom out smaller 4k hidpi dpi -',
+    action: { kind: 'adjust-scale', direction: -1 },
+  });
+  items.push({
+    id: 'scale:reset',
+    category: 'font',
+    badge: 'ZOOM',
+    title: `UI scale: Reset (${formatUIScalePercent(DEFAULT_UI_SCALE)})`,
+    subtitle: `Current ${scalePct}`,
+    keywords: 'ui scale zoom reset 100% default 0',
+    action: { kind: 'reset-scale' },
+  });
+  for (const preset of [1.5, 2] as const) {
+    const label = formatUIScalePercent(preset);
+    items.push({
+      id: `scale:${preset}`,
+      category: 'font',
+      badge: 'ZOOM',
+      title: `UI scale: ${label} (4K / HiDPI)`,
+      subtitle: `Current ${scalePct}`,
+      keywords: `ui scale zoom 4k hidpi ${label}`,
+      active: Math.abs(ctx.prefs.uiScale - preset) < 0.01,
+      action: { kind: 'set-scale', scale: preset },
+    });
+  }
 
   return items;
 }

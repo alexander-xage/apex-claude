@@ -2,9 +2,16 @@
   import { formatError, type BackendClient } from './backend';
   import {
     clampFontSize,
+    clampUIScale,
     DEFAULT_FONT_SIZE,
+    DEFAULT_UI_SCALE,
+    formatUIScalePercent,
     MAX_FONT_SIZE,
+    MAX_UI_SCALE,
     MIN_FONT_SIZE,
+    MIN_UI_SCALE,
+    stepUIScale,
+    UI_SCALE_PRESETS,
     UI_THEME_LABELS,
     UI_THEMES,
   } from './prefs';
@@ -58,6 +65,12 @@
     const clamped = clampFontSize(nextSize);
     if (prefs.fontSize === clamped) return;
     onUpdatePrefs({ ...prefs, fontSize: clamped });
+  }
+
+  function handleSetUIScale(nextScale: number): void {
+    const clamped = clampUIScale(nextScale);
+    if (Math.abs(prefs.uiScale - clamped) < 0.001) return;
+    onUpdatePrefs({ ...prefs, uiScale: clamped });
   }
 
   function statusLabel(status: HarnessHealth['status']): string {
@@ -224,6 +237,59 @@
                 class="mini"
                 disabled={prefs.fontSize === DEFAULT_FONT_SIZE}
                 onclick={() => handleSetFontSize(DEFAULT_FONT_SIZE)}
+              >
+                reset
+              </button>
+            </div>
+          </div>
+
+          <div class="control-row">
+            <span class="control-label">UI scale</span>
+            <div class="font-controls">
+              <button
+                type="button"
+                class="mini"
+                aria-label="Zoom out UI scale"
+                disabled={prefs.uiScale <= MIN_UI_SCALE}
+                onclick={() => handleSetUIScale(stepUIScale(prefs.uiScale, -1))}
+              >
+                −
+              </button>
+              <input
+                type="range"
+                min={MIN_UI_SCALE}
+                max={MAX_UI_SCALE}
+                step="0.05"
+                value={prefs.uiScale}
+                aria-label="UI scale zoom factor"
+                oninput={(e) =>
+                  handleSetUIScale(Number((e.currentTarget as HTMLInputElement).value))}
+              />
+              <button
+                type="button"
+                class="mini"
+                aria-label="Zoom in UI scale"
+                disabled={prefs.uiScale >= MAX_UI_SCALE}
+                onclick={() => handleSetUIScale(stepUIScale(prefs.uiScale, 1))}
+              >
+                +
+              </button>
+              <span class="font-readout">{formatUIScalePercent(prefs.uiScale)}</span>
+              {#each UI_SCALE_PRESETS as preset (preset)}
+                <button
+                  type="button"
+                  class="mini"
+                  class:selected={Math.abs(prefs.uiScale - preset) < 0.01}
+                  onclick={() => handleSetUIScale(preset)}
+                >
+                  {formatUIScalePercent(preset)}
+                </button>
+              {/each}
+              <button
+                type="button"
+                class="mini"
+                disabled={Math.abs(prefs.uiScale - DEFAULT_UI_SCALE) < 0.01}
+                onclick={() => handleSetUIScale(DEFAULT_UI_SCALE)}
               >
                 reset
               </button>

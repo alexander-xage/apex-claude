@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,12 +29,17 @@ const (
 	DefaultFontSize = 13
 	MinFontSize     = 11
 	MaxFontSize     = 18
+
+	DefaultUIScale = 1.0
+	MinUIScale     = 0.75
+	MaxUIScale     = 2.5
 )
 
 // UI validation errors; surfaced to the frontend as promise rejections.
 var (
 	ErrInvalidTheme      = errors.New("invalid theme: must be dark-tui, high-contrast, or light-tui")
 	ErrInvalidFontSize   = errors.New("invalid fontSize: must be between 11 and 18")
+	ErrInvalidUIScale    = errors.New("invalid uiScale: must be between 0.75 and 2.5")
 	ErrInvalidLayoutJSON = errors.New("invalid layoutJson: must be empty or a valid JSON object")
 	ErrLayoutTooLarge    = errors.New("layoutJson exceeds maximum size")
 )
@@ -52,15 +58,16 @@ const (
 // stateSaveDelay debounces high-frequency state and streaming transcript saves.
 var stateSaveDelay = 300 * time.Millisecond
 
-// UIPrefs holds user theme and typography settings shared across windows.
+// UIPrefs holds user theme, typography, and native WebView UI scaling settings shared across windows.
 type UIPrefs struct {
-	Theme    string `json:"theme"`
-	FontSize int    `json:"fontSize"`
+	Theme    string  `json:"theme"`
+	FontSize int     `json:"fontSize"`
+	UIScale  float64 `json:"uiScale,omitempty"`
 }
 
-// DefaultUIPrefs returns the baseline TUI theme and font size.
+// DefaultUIPrefs returns the baseline TUI theme, font size, and UI scale.
 func DefaultUIPrefs() UIPrefs {
-	return UIPrefs{Theme: ThemeDarkTUI, FontSize: DefaultFontSize}
+	return UIPrefs{Theme: ThemeDarkTUI, FontSize: DefaultFontSize, UIScale: DefaultUIScale}
 }
 
 // ValidateUIPrefs checks whether p is a valid user preference payload.
@@ -73,6 +80,9 @@ func ValidateUIPrefs(p UIPrefs) error {
 	if p.FontSize < MinFontSize || p.FontSize > MaxFontSize {
 		return fmt.Errorf("%w: %d", ErrInvalidFontSize, p.FontSize)
 	}
+	if p.UIScale != 0 && (math.IsNaN(p.UIScale) || math.IsInf(p.UIScale, 0) || p.UIScale < MinUIScale || p.UIScale > MaxUIScale) {
+		return fmt.Errorf("%w: %v", ErrInvalidUIScale, p.UIScale)
+	}
 	return nil
 }
 
@@ -84,6 +94,9 @@ func normalizeUIPrefs(p UIPrefs) UIPrefs {
 	}
 	if p.FontSize >= MinFontSize && p.FontSize <= MaxFontSize {
 		out.FontSize = p.FontSize
+	}
+	if !math.IsNaN(p.UIScale) && !math.IsInf(p.UIScale, 0) && p.UIScale >= MinUIScale && p.UIScale <= MaxUIScale {
+		out.UIScale = math.Round(p.UIScale*100) / 100
 	}
 	return out
 }
@@ -422,6 +435,7 @@ func (s *StateStore) SaveUIPrefs(prefs UIPrefs) error {
 	if err := ValidateUIPrefs(prefs); err != nil {
 		return err
 	}
+	prefs = normalizeUIPrefs(prefs)
 	if s == nil {
 		return nil
 	}
