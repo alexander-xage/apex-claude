@@ -1,0 +1,277 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Handler serves what an ACP agent sends the client.
+//
+// SessionUpdate runs on the connection's read goroutine, in wire order, and must not block. RequestPermission runs on
+// its own goroutine and blocks until the user decides; it must return promptly once ctx is cancelled (the agent went
+// away).
+type Handler interface {
+	SessionUpdate(n SessionNotification)
+	RequestPermission(ctx context.Context, req RequestPermissionRequest) (RequestPermissionResponse, error)
+}
+
+// Shutdown timings; tests shorten them.
+var (
+	closeGrace   = 2 * time.Second // after closing stdin, before SIGTERM
+	termGrace    = 3 * time.Second // after SIGTERM, before SIGKILL
+	drainTimeout = 2 * time.Second // after the process exits, for stdout to reach EOF
+)
+
+// Client is one ACP agent child process.
+type Client struct {
+	cmd    *exec.Cmd
+	conn   *Conn
+	stderr *tailBuffer
+
+	done    chan struct{} // closed once the process has exited and stdout is drained
+	waitErr error         // the process's exit error; read only after done
+
+	closeOnce sync.Once
+	closing   chan struct{}
+}
+
+// Start spawns the agent in dir and connects to its stdio. The process is the agent's to end: it exits on its own,
+// or Close ends it.
+func Start(cfg AgentConfig, dir string, h Handler) (*Client, error) {
+	if cfg.Command == "" {
+		return nil, errors.New("acp: agent has no command")
+	}
+	cmd := exec.Command(cfg.Command, cfg.Args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), cfg.Env...)
+	setProcAttr(cmd)
+
+	// Own pipes, not cmd.*Pipe: Wait must not close our read ends or wait on copies that a grandchild holding the
+	// pipes open could stall forever.
+	stdinR, stdinW, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		closeAll(stdinR, stdinW)
+		return nil, err
+	}
+	stderrR, stderrW, err := os.Pipe()
+	if err != nil {
+		closeAll(stdinR, stdinW, stdoutR, stdoutW)
+		return nil, err
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdinR, stdoutW, stderrW
+	if err := cmd.Start(); err != nil {
+		closeAll(stdinR, stdinW, stdoutR, stdoutW, stderrR, stderrW)
+		return nil, fmt.Errorf("acp: start %s: %w", cfg.Command, err)
+	}
+	closeAll(stdinR, stdoutW, stderrW) // the child's ends
+
+	c := &Client{cmd: cmd, stderr: newTailBuffer(8 << 10), done: make(chan struct{}), closing: make(chan struct{})}
+	go func() { _, _ = io.Copy(c.stderr, stderrR); _ = stderrR.Close() }()
+	c.conn = NewConn(stdoutR, stdinW, &rpcAdapter{h: h})
+
+	go func() {
+		c.waitErr = cmd.Wait()
+		select {
+		case <-c.conn.Done():
+		case <-time.After(drainTimeout):
+			_ = stdoutR.Close() // a grandchild still holds stdout; stop reading
+			<-c.conn.Done()
+		}
+		_ = stdoutR.Close()
+		close(c.done)
+	}()
+	return c, nil
+}
+
+// Initialize performs the ACP handshake. fs and terminal are not offered, so the agent uses its own tools.
+func (c *Client) Initialize(ctx context.Context, info Implementation) (InitializeResponse, error) {
+	var resp InitializeResponse
+	err := c.conn.Call(ctx, MethodInitialize, InitializeRequest{
+		ProtocolVersion: ProtocolVersion,
+		ClientInfo:      &info,
+	}, &resp)
+	if err != nil {
+		return resp, fmt.Errorf("initialize: %w", c.explain(err))
+	}
+	if resp.ProtocolVersion != ProtocolVersion {
+		return resp, fmt.Errorf("initialize: agent speaks ACP v%d, want v%d", resp.ProtocolVersion, ProtocolVersion)
+	}
+	return resp, nil
+}
+
+// NewSession opens a session rooted at cwd, with no MCP servers yet.
+func (c *Client) NewSession(ctx context.Context, cwd string) (NewSessionResponse, error) {
+	var resp NewSessionResponse
+	if err := c.conn.Call(ctx, MethodSessionNew, NewSessionRequest{Cwd: cwd, McpServers: []any{}}, &resp); err != nil {
+		var rpcErr *Error
+		if errors.As(err, &rpcErr) && rpcErr.Code == CodeAuthRequired {
+			return resp, fmt.Errorf("session/new: agent needs authentication (log in with the harness's CLI first): %w", err)
+		}
+		return resp, fmt.Errorf("session/new: %w", c.explain(err))
+	}
+	if resp.SessionID == "" {
+		return resp, errors.New("session/new: agent returned no sessionId")
+	}
+	return resp, nil
+}
+
+// Prompt runs one turn and blocks until the agent reports why it stopped. A cancelled turn is not an error: it
+// returns StopCancelled.
+func (c *Client) Prompt(ctx context.Context, sessionID string, prompt []ContentBlock) (StopReason, error) {
+	var resp PromptResponse
+	if err := c.conn.Call(ctx, MethodSessionPrompt, PromptRequest{SessionID: sessionID, Prompt: prompt}, &resp); err != nil {
+		return "", fmt.Errorf("session/prompt: %w", c.explain(err))
+	}
+	return resp.StopReason, nil
+}
+
+// Cancel asks the agent to stop the session's running turn.
+func (c *Client) Cancel(sessionID string) error {
+	return c.conn.Notify(MethodSessionCancel, CancelNotification{SessionID: sessionID})
+}
+
+// Done is closed once the agent process has exited.
+func (c *Client) Done() <-chan struct{} { return c.done }
+
+// ExitErr is the process's exit error, valid once Done is closed.
+func (c *Client) ExitErr() error {
+	<-c.done
+	return c.waitErr
+}
+
+// Stderr is the tail of the agent's stderr.
+func (c *Client) Stderr() string { return c.stderr.String() }
+
+// ExitReason describes how the process ended, with its stderr tail. Valid once Done is closed.
+func (c *Client) ExitReason() string {
+	reason := "exit status 0"
+	if err := c.ExitErr(); err != nil {
+		reason = err.Error()
+	}
+	if tail := strings.TrimSpace(c.Stderr()); tail != "" {
+		reason += ": " + lastLines(tail, 5)
+	}
+	return reason
+}
+
+// Close ends the agent: it closes stdin, then sends SIGTERM after a grace period and SIGKILL after another. It
+// returns once the process has exited, and is safe to call more than once.
+func (c *Client) Close() {
+	c.closeOnce.Do(func() {
+		close(c.closing)
+		_ = c.conn.Close()
+		select {
+		case <-c.done:
+			return
+		case <-time.After(closeGrace):
+		}
+		_ = terminate(c.cmd.Process)
+		select {
+		case <-c.done:
+			return
+		case <-time.After(termGrace):
+		}
+		_ = kill(c.cmd.Process)
+	})
+	<-c.done
+}
+
+// Closing reports whether Close has been called.
+func (c *Client) Closing() bool {
+	select {
+	case <-c.closing:
+		return true
+	default:
+		return false
+	}
+}
+
+// explain adds the agent's exit reason to an error caused by the connection dying under a call.
+func (c *Client) explain(err error) error {
+	if !errors.Is(err, ErrClosed) || c.Closing() {
+		return err
+	}
+	select {
+	case <-c.done:
+		return fmt.Errorf("%w (agent exited: %s)", err, c.ExitReason())
+	case <-time.After(100 * time.Millisecond):
+		return err
+	}
+}
+
+type rpcAdapter struct{ h Handler }
+
+func (a *rpcAdapter) HandleNotification(method string, params json.RawMessage) {
+	if method != MethodSessionUpdate {
+		return
+	}
+	var n SessionNotification
+	if err := json.Unmarshal(params, &n); err != nil {
+		return // a malformed update cannot be shown; skip it rather than kill the session
+	}
+	a.h.SessionUpdate(n)
+}
+
+func (a *rpcAdapter) HandleRequest(ctx context.Context, method string, params json.RawMessage) (any, error) {
+	switch method {
+	case MethodRequestPermission:
+		var req RequestPermissionRequest
+		if err := json.Unmarshal(params, &req); err != nil {
+			return nil, &Error{Code: CodeInvalidParams, Message: err.Error()}
+		}
+		return a.h.RequestPermission(ctx, req)
+	default:
+		return nil, MethodNotFound(method)
+	}
+}
+
+func closeAll(files ...*os.File) {
+	for _, f := range files {
+		_ = f.Close()
+	}
+}
+
+func lastLines(s string, n int) string {
+	lines := strings.Split(s, "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, " | ")
+}
+
+// tailBuffer keeps the last max bytes written to it.
+type tailBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf []byte
+}
+
+func newTailBuffer(max int) *tailBuffer { return &tailBuffer{max: max} }
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - t.max; over > 0 {
+		t.buf = append(t.buf[:0], t.buf[over:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
+}

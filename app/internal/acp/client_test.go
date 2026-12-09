@@ -1,0 +1,334 @@
+package acp_test
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"apex/app/internal/acp"
+	"apex/app/internal/acp/acptest"
+)
+
+func TestMain(m *testing.M) {
+	acptest.Intercept()
+	os.Exit(m.Run())
+}
+
+func fakeAgent(env ...string) acp.AgentConfig {
+	return acp.AgentConfig{ID: "fake", Name: "Fake", Command: acptest.Command(), Args: acptest.Args(), Env: acptest.Env(env...)}
+}
+
+// handler records updates and answers permission requests with answer.
+type handler struct {
+	mu      sync.Mutex
+	updates []acp.SessionUpdate
+	perms   []acp.RequestPermissionRequest
+	answer  func(acp.RequestPermissionRequest) acp.RequestPermissionResponse
+	permCh  chan struct{}
+}
+
+func (h *handler) SessionUpdate(n acp.SessionNotification) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.updates = append(h.updates, n.Update)
+}
+
+func (h *handler) RequestPermission(ctx context.Context, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	h.mu.Lock()
+	h.perms = append(h.perms, req)
+	h.mu.Unlock()
+	if h.permCh != nil {
+		h.permCh <- struct{}{}
+	}
+	if h.answer == nil {
+		<-ctx.Done()
+		return acp.Cancelled(), nil
+	}
+	return h.answer(req), nil
+}
+
+func (h *handler) snapshot() []acp.SessionUpdate {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]acp.SessionUpdate(nil), h.updates...)
+}
+
+func (h *handler) text() string {
+	var b strings.Builder
+	for _, u := range h.snapshot() {
+		if u.Kind == acp.UpdateAgentMessageChunk {
+			b.WriteString(u.Chunk.Display())
+		}
+	}
+	return b.String()
+}
+
+// session starts the fake agent and opens a session.
+func session(t *testing.T, h acp.Handler, env ...string) *acp.Client {
+	t.Helper()
+	c, err := acp.Start(fakeAgent(env...), t.TempDir(), h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	init, err := c.Initialize(ctx, acp.Implementation{Name: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if init.AgentInfo == nil || init.AgentInfo.Name != "Fake ACP Agent" {
+		t.Fatalf("agentInfo = %+v", init.AgentInfo)
+	}
+	sess, err := c.NewSession(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.SessionID != acptest.SessionID || sess.Models.CurrentModelID != "fake-pro" || sess.Modes.CurrentModeID != "default" {
+		t.Fatalf("session = %+v", sess)
+	}
+	return c
+}
+
+func prompt(t *testing.T, c *acp.Client, text string) acp.StopReason {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	reason, err := c.Prompt(ctx, acptest.SessionID, []acp.ContentBlock{acp.TextBlock(text)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reason
+}
+
+func TestStreamingChunksArriveInOrderBeforeTurnEnds(t *testing.T) {
+	h := &handler{}
+	c := session(t, h)
+	if r := prompt(t, c, acptest.PromptStream); r != acp.StopEndTurn {
+		t.Fatalf("stopReason = %q", r)
+	}
+	var kinds []string
+	for _, u := range h.snapshot() {
+		kinds = append(kinds, u.Kind)
+	}
+	want := "agent_thought_chunk agent_thought_chunk agent_message_chunk agent_message_chunk available_commands_update " +
+		"user_message_chunk some_future_kind agent_message_chunk agent_message_chunk current_mode_update"
+	if got := strings.Join(kinds, " "); got != want {
+		t.Fatalf("kinds:\n got %s\nwant %s", got, want)
+	}
+	if got := h.text(); got != "Hello world[image]" {
+		t.Fatalf("text = %q", got)
+	}
+	ups := h.snapshot()
+	if ups[0].Chunk.Text != "Thinking " || ups[9].CurrentModeID != "plan" || len(ups[6].Raw) == 0 {
+		t.Fatalf("decoded wrong: %+v / %+v / %+v", ups[0], ups[9], ups[6])
+	}
+	// Multi-turn on one session.
+	if r := prompt(t, c, "hi"); r != acp.StopEndTurn || !strings.HasSuffix(h.text(), "echo: hi") {
+		t.Fatalf("second turn: %q %q", r, h.text())
+	}
+}
+
+func TestToolCallsUpdatesDiffsAndPlanDecode(t *testing.T) {
+	h := &handler{}
+	c := session(t, h)
+	prompt(t, c, acptest.PromptTool)
+	ups := h.snapshot()
+	if len(ups) != 6 {
+		t.Fatalf("got %d updates", len(ups))
+	}
+	call := ups[0].ToolCall
+	if ups[0].Kind != acp.UpdateToolCall || call.ToolCallID != "t1" || *call.Title != "Edit main.go" || *call.Kind != "edit" ||
+		*call.Status != "pending" || (*call.Locations)[0].Path != "/w/main.go" || *(*call.Locations)[0].Line != 3 ||
+		string(call.RawInput) != `{"path":"/w/main.go"}` {
+		t.Fatalf("tool_call = %+v", call)
+	}
+	if u := ups[1].ToolCall; u.Title != nil || u.Content != nil || *u.Status != "in_progress" {
+		t.Fatalf("partial update decoded absent fields: %+v", u)
+	}
+	done := ups[2].ToolCall
+	content := *done.Content
+	if *done.Status != "completed" || content[0].Type != "diff" || content[0].Path != "/w/main.go" ||
+		*content[0].OldText != "a\n" || content[0].NewText != "b\n" || content[1].Content.Display() != "edited" ||
+		string(done.RawOutput) != `{"ok":true}` {
+		t.Fatalf("completed update = %+v", done)
+	}
+	if ups[3].ToolCall.ToolCallID != "t9" {
+		t.Fatalf("orphan update = %+v", ups[3].ToolCall)
+	}
+	if p := ups[4].Plan; len(p) != 2 || p[0].Content != "step one" || p[0].Priority != "high" || p[1].Status != "pending" {
+		t.Fatalf("plan = %+v", p)
+	}
+}
+
+func TestOneMebibyteChunk(t *testing.T) {
+	h := &handler{}
+	c := session(t, h)
+	prompt(t, c, acptest.PromptBig)
+	if n := len(h.text()); n != acptest.BigSize {
+		t.Fatalf("chunk length = %d, want %d", n, acptest.BigSize)
+	}
+}
+
+func TestPermissionRoundTrip(t *testing.T) {
+	for _, tc := range []struct{ option, want string }{
+		{"allow-once", "allowed:allow-once"},
+		{"allow-always", "allowed:allow-always"},
+		{"reject-once", "rejected:reject-once"},
+	} {
+		t.Run(tc.option, func(t *testing.T) {
+			h := &handler{answer: func(acp.RequestPermissionRequest) acp.RequestPermissionResponse { return acp.Selected(tc.option) }}
+			c := session(t, h)
+			if r := prompt(t, c, acptest.PromptPermission); r != acp.StopEndTurn {
+				t.Fatalf("stopReason = %q", r)
+			}
+			if got := h.text(); got != tc.want {
+				t.Fatalf("text = %q, want %q", got, tc.want)
+			}
+			req := h.perms[0]
+			if req.SessionID != acptest.SessionID || req.ToolCall.ToolCallID != "t2" || len(req.Options) != 4 ||
+				req.Options[1].Kind != acp.OptionAllowAlways || req.Options[2].OptionID != "reject-once" {
+				t.Fatalf("permission request = %+v", req)
+			}
+		})
+	}
+}
+
+func TestCancelEndsTurnWithCancelled(t *testing.T) {
+	h := &handler{}
+	c := session(t, h)
+	res := make(chan acp.StopReason, 1)
+	go func() { res <- prompt(t, c, acptest.PromptHang) }()
+	waitFor(t, func() bool { return h.text() == "working" })
+	if err := c.Cancel(acptest.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-res:
+		if r != acp.StopCancelled {
+			t.Fatalf("stopReason = %q", r)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("turn never ended")
+	}
+}
+
+func TestCancelledPermissionCancelsTurn(t *testing.T) {
+	h := &handler{answer: func(acp.RequestPermissionRequest) acp.RequestPermissionResponse { return acp.Cancelled() }}
+	c := session(t, h)
+	if r := prompt(t, c, acptest.PromptPermission); r != acp.StopCancelled {
+		t.Fatalf("stopReason = %q", r)
+	}
+}
+
+func TestCrashMidTurnFailsPromptWithExitReason(t *testing.T) {
+	h := &handler{}
+	c := session(t, h)
+	_, err := c.Prompt(context.Background(), acptest.SessionID, []acp.ContentBlock{acp.TextBlock(acptest.PromptCrash)})
+	if !errors.Is(err, acp.ErrClosed) {
+		t.Fatalf("err = %v, want ErrClosed", err)
+	}
+	select {
+	case <-c.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("Done never closed")
+	}
+	if err := c.ExitErr(); err == nil || !strings.Contains(err.Error(), "exit status 3") {
+		t.Fatalf("exit err = %v", err)
+	}
+	if r := c.ExitReason(); !strings.Contains(r, "boom: fatal error") {
+		t.Fatalf("exit reason = %q", r)
+	}
+	if !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("prompt error lacks the exit reason: %v", err)
+	}
+}
+
+func TestCrashWhileAskingPermissionCancelsHandlerCtx(t *testing.T) {
+	signal := t.TempDir() + "/go"
+	h := &handler{permCh: make(chan struct{}, 1)} // nil answer: blocks on ctx
+	c := session(t, h, acptest.EnvSignal+"="+signal)
+	errc := make(chan error, 1)
+	go func() {
+		_, err := c.Prompt(context.Background(), acptest.SessionID, []acp.ContentBlock{acp.TextBlock(acptest.PromptPermissionCrash)})
+		errc <- err
+	}()
+	<-h.permCh
+	if err := os.WriteFile(signal, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-errc; !errors.Is(err, acp.ErrClosed) {
+		t.Fatalf("err = %v", err)
+	}
+	<-c.Done()
+}
+
+func TestAuthRequiredIsExplained(t *testing.T) {
+	c, err := acp.Start(fakeAgent(acptest.EnvAuthFail+"=1"), t.TempDir(), &handler{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx := context.Background()
+	if _, err := c.Initialize(ctx, acp.Implementation{Name: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.NewSession(ctx, t.TempDir())
+	var rpcErr *acp.Error
+	if !errors.As(err, &rpcErr) || rpcErr.Code != acp.CodeAuthRequired || !strings.Contains(err.Error(), "authentication") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestCloseIsGracefulAndIdempotent(t *testing.T) {
+	c := session(t, &handler{})
+	start := time.Now()
+	c.Close()
+	c.Close()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("graceful close took %v", d)
+	}
+	if err := c.ExitErr(); err != nil {
+		t.Fatalf("exit err = %v", err)
+	}
+	if _, err := c.Prompt(context.Background(), acptest.SessionID, nil); !errors.Is(err, acp.ErrClosed) {
+		t.Fatalf("prompt after close = %v", err)
+	}
+}
+
+func TestCloseKillsStubbornAgent(t *testing.T) {
+	defer acp.SetShutdownTimings(100*time.Millisecond, 100*time.Millisecond, 500*time.Millisecond)()
+	c := session(t, &handler{}, acptest.EnvStubborn+"=1")
+	done := make(chan struct{})
+	go func() { c.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close never returned for an agent ignoring EOF and SIGTERM")
+	}
+	if err := c.ExitErr(); err == nil || !strings.Contains(err.Error(), "killed") {
+		t.Fatalf("exit err = %v, want killed", err)
+	}
+}
+
+func TestStartFailsForMissingBinary(t *testing.T) {
+	_, err := acp.Start(acp.AgentConfig{Command: "/nonexistent/agent"}, t.TempDir(), &handler{})
+	if err == nil {
+		t.Fatal("want error")
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition never held")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
