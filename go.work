@@ -1,0 +1,8 @@
+// ApexCode (app/) builds against apex's own packages through this workspace. The apex CLI never needs it: its
+// builds and tests run with GOWORK=off, so the CLI stays free of the app's Wails dependency graph.
+go 1.26.0
+
+use (
+	.
+	./app
+)
