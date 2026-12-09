@@ -1,4 +1,7 @@
 <script lang="ts">
+  import antigravityIcon from '../assets/icons/antigravity.svg';
+  import claudeIcon from '../assets/icons/claude.svg';
+  import codexIcon from '../assets/icons/codex.svg';
   import { harnessBadge } from './backend';
   import { shouldSubmitPrompt } from './commands';
   import {
@@ -149,17 +152,11 @@
               onclick={() => (selectedHarness = agent.id)}
             >
               {#if agent.id === 'agy'}
-                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                  <path d="M8 1.5L13.5 13.5L8 10.5L2.5 13.5L8 1.5Z" />
-                </svg>
+                <img src={antigravityIcon} alt="" class="brand-icon" width="16" height="16" draggable="false" />
               {:else if agent.id === 'claude'}
-                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                  <path d="M8 1.5V14.5M1.5 8H14.5M3.4 3.4L12.6 12.6M12.6 3.4L3.4 12.6" />
-                </svg>
+                <img src={claudeIcon} alt="" class="brand-icon" width="16" height="16" draggable="false" />
               {:else}
-                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                  <path d="M3 4.5L6.5 8L3 11.5M8.5 11.5H13" />
-                </svg>
+                <img src={codexIcon} alt="" class="brand-icon codex-icon" width="16" height="16" draggable="false" />
               {/if}
             </button>
           {/each}
@@ -378,6 +375,22 @@
 
   .harness-icon-btn.unavail {
     opacity: 0.45;
+  }
+
+  .brand-icon {
+    width: 16px;
+    height: 16px;
+    display: block;
+    object-fit: contain;
+    pointer-events: none;
+  }
+
+  .codex-icon {
+    filter: invert(1);
+  }
+
+  :global([data-theme='light-tui']) .codex-icon {
+    filter: none;
   }
 
   .compact-select {
