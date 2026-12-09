@@ -872,57 +872,18 @@
 
 <div class="shell">
   <header class="topbar" class:mac-inset={isMac}>
-    <div class="topbar-left">
-      <button
-        type="button"
-        class="topbar-btn sidebar-toggle"
-        class:active-toggle={leftSidebarOpen}
-        title="Toggle left sidebar (Cmd/Ctrl+B)"
-        aria-pressed={leftSidebarOpen}
-        onclick={() => handleToggleSidebar('left')}
-      >
-        ◧
-      </button>
-    </div>
-
+    <div class="topbar-left"></div>
     <div class="topbar-right">
       {#if layout.zoomedPaneId}
         <button
           type="button"
           class="zoom-pill"
           onclick={() => updateLayout((l) => toggleZoom(l, l.zoomedPaneId ?? undefined))}
-          title="Click or press Cmd/Ctrl+Shift+Enter to unzoom"
+          title="Unzoom"
         >
           ZOOMED ⤡
         </button>
       {/if}
-      <button
-        type="button"
-        class="topbar-btn"
-        title="New external window (Cmd/Ctrl+Shift+T)"
-        disabled={windowBusy}
-        onclick={() => void handleSpawnExternalWindow()}
-      >
-        ↗ Window
-      </button>
-      <button
-        type="button"
-        class="topbar-btn"
-        title="Settings (Cmd/Ctrl+K or Cmd/Ctrl+,)"
-        onclick={() => (settingsOpen = !settingsOpen)}
-      >
-        ⚙ Settings
-      </button>
-      <button
-        type="button"
-        class="topbar-btn sidebar-toggle"
-        class:active-toggle={rightSidebarOpen}
-        title="Toggle right sidebar (Cmd/Ctrl+Shift+B)"
-        aria-pressed={rightSidebarOpen}
-        onclick={() => handleToggleSidebar('right')}
-      >
-        ◨
-      </button>
       {#if isLinux}
         <button
           type="button"
@@ -942,43 +903,45 @@
     class:has-left={leftSidebarOpen}
     class:has-right={rightSidebarOpen}
   >
-    {#if leftSidebarOpen}
-      <Sidebar
-        side="left"
-        placement={sidebarPlacement}
-        defaultHarness={uiPrefs.defaultHarness}
-        onMoveSection={handleMoveSidebarSection}
-        {client}
-        {workspaces}
-        {activeWorkspaceId}
-        {workspaceError}
-        {threads}
-        {visibleThreadIds}
-        {detachedWindows}
-        {activeThreadId}
-        {agents}
-        {windows}
-        {apexRevision}
-        {lastApexEvent}
-        {focusRefreshTick}
-        onSelectWorkspace={handleSelectWorkspace}
-        onAddWorkspace={handleAddWorkspace}
-        onRemoveWorkspace={handleRemoveWorkspace}
-        onPinWorkspace={handlePinWorkspace}
-        onDismissWorkspaceError={() => (workspaceError = null)}
-        onLaunchThread={handleLaunchThread}
-        onFocusThread={handleFocusThread}
-        onSplitOpenThread={handleSplitOpenThread}
-        onDetachThread={handleDetachThread}
-        onRedockThread={handleRedockThread}
-        onFocusDetachedThread={handleFocusDetachedThread}
-        onCloseThread={handleCloseThread}
-        onFocusWindow={handleFocusWindow}
-        onCloseWindow={handleCloseWindow}
-        onOpenLedger={handleOpenLedger}
-        onOpenWorkerDiff={handleOpenWorkerDiff}
-      />
-    {/if}
+    <Sidebar
+      side="left"
+      collapsed={!leftSidebarOpen}
+      placement={sidebarPlacement}
+      defaultHarness={uiPrefs.defaultHarness}
+      onToggleCollapse={() => handleToggleSidebar('left')}
+      onMoveSection={handleMoveSidebarSection}
+      onSpawnWindow={() => void handleSpawnExternalWindow()}
+      onOpenSettings={() => (settingsOpen = !settingsOpen)}
+      {client}
+      {workspaces}
+      {activeWorkspaceId}
+      {workspaceError}
+      {threads}
+      {visibleThreadIds}
+      {detachedWindows}
+      {activeThreadId}
+      {agents}
+      {windows}
+      {apexRevision}
+      {lastApexEvent}
+      {focusRefreshTick}
+      onSelectWorkspace={handleSelectWorkspace}
+      onAddWorkspace={handleAddWorkspace}
+      onRemoveWorkspace={handleRemoveWorkspace}
+      onPinWorkspace={handlePinWorkspace}
+      onDismissWorkspaceError={() => (workspaceError = null)}
+      onLaunchThread={handleLaunchThread}
+      onFocusThread={handleFocusThread}
+      onSplitOpenThread={handleSplitOpenThread}
+      onDetachThread={handleDetachThread}
+      onRedockThread={handleRedockThread}
+      onFocusDetachedThread={handleFocusDetachedThread}
+      onCloseThread={handleCloseThread}
+      onFocusWindow={handleFocusWindow}
+      onCloseWindow={handleCloseWindow}
+      onOpenLedger={handleOpenLedger}
+      onOpenWorkerDiff={handleOpenWorkerDiff}
+    />
 
     <main class="stage">
       <div class="pane-tabbar" role="tablist" aria-label="Open tabs">
@@ -1106,43 +1069,45 @@
       </div>
     </main>
 
-    {#if rightSidebarOpen}
-      <Sidebar
-        side="right"
-        placement={sidebarPlacement}
-        defaultHarness={uiPrefs.defaultHarness}
-        onMoveSection={handleMoveSidebarSection}
-        {client}
-        {workspaces}
-        {activeWorkspaceId}
-        {workspaceError}
-        {threads}
-        {visibleThreadIds}
-        {detachedWindows}
-        {activeThreadId}
-        {agents}
-        {windows}
-        {apexRevision}
-        {lastApexEvent}
-        {focusRefreshTick}
-        onSelectWorkspace={handleSelectWorkspace}
-        onAddWorkspace={handleAddWorkspace}
-        onRemoveWorkspace={handleRemoveWorkspace}
-        onPinWorkspace={handlePinWorkspace}
-        onDismissWorkspaceError={() => (workspaceError = null)}
-        onLaunchThread={handleLaunchThread}
-        onFocusThread={handleFocusThread}
-        onSplitOpenThread={handleSplitOpenThread}
-        onDetachThread={handleDetachThread}
-        onRedockThread={handleRedockThread}
-        onFocusDetachedThread={handleFocusDetachedThread}
-        onCloseThread={handleCloseThread}
-        onFocusWindow={handleFocusWindow}
-        onCloseWindow={handleCloseWindow}
-        onOpenLedger={handleOpenLedger}
-        onOpenWorkerDiff={handleOpenWorkerDiff}
-      />
-    {/if}
+    <Sidebar
+      side="right"
+      collapsed={!rightSidebarOpen}
+      placement={sidebarPlacement}
+      defaultHarness={uiPrefs.defaultHarness}
+      onToggleCollapse={() => handleToggleSidebar('right')}
+      onMoveSection={handleMoveSidebarSection}
+      onSpawnWindow={() => void handleSpawnExternalWindow()}
+      onOpenSettings={() => (settingsOpen = !settingsOpen)}
+      {client}
+      {workspaces}
+      {activeWorkspaceId}
+      {workspaceError}
+      {threads}
+      {visibleThreadIds}
+      {detachedWindows}
+      {activeThreadId}
+      {agents}
+      {windows}
+      {apexRevision}
+      {lastApexEvent}
+      {focusRefreshTick}
+      onSelectWorkspace={handleSelectWorkspace}
+      onAddWorkspace={handleAddWorkspace}
+      onRemoveWorkspace={handleRemoveWorkspace}
+      onPinWorkspace={handlePinWorkspace}
+      onDismissWorkspaceError={() => (workspaceError = null)}
+      onLaunchThread={handleLaunchThread}
+      onFocusThread={handleFocusThread}
+      onSplitOpenThread={handleSplitOpenThread}
+      onDetachThread={handleDetachThread}
+      onRedockThread={handleRedockThread}
+      onFocusDetachedThread={handleFocusDetachedThread}
+      onCloseThread={handleCloseThread}
+      onFocusWindow={handleFocusWindow}
+      onCloseWindow={handleCloseWindow}
+      onOpenLedger={handleOpenLedger}
+      onOpenWorkerDiff={handleOpenWorkerDiff}
+    />
   </div>
 
   <footer class="statusline">
@@ -1411,17 +1376,17 @@
 
   .body {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: 16px minmax(0, 1fr) 16px;
     flex: 1;
     min-height: 0;
   }
 
   .body.has-left {
-    grid-template-columns: 268px minmax(0, 1fr);
+    grid-template-columns: 268px minmax(0, 1fr) 16px;
   }
 
   .body.has-right {
-    grid-template-columns: minmax(0, 1fr) 268px;
+    grid-template-columns: 16px minmax(0, 1fr) 268px;
   }
 
   .body.has-left.has-right {

@@ -231,7 +231,7 @@
   <header class="pane-bar">
     <div class="tabs" role="tablist" aria-label={`Tabs in ${pane.id}`}>
       {#if pane.tabs.length === 0}
-        <span class="tab selected empty-tab">New Tab</span>
+        <span class="pane-plain-title">New Tab</span>
       {:else}
         {#each pane.tabs as tabId (tabId)}
           {@const tab = tabForId(tabId)}
@@ -576,13 +576,20 @@
     color: var(--fg-dim);
   }
 
+  .pane-plain-title {
+    color: var(--fg-muted);
+    font-size: 11px;
+    padding: 3px 8px;
+    user-select: none;
+  }
+
   .tab {
     display: flex;
     align-items: center;
     gap: 5px;
-    padding: 0 6px 0 8px;
-    border-right: 1px solid var(--border);
-    background: var(--bg-elevated);
+    padding: 3px 8px;
+    border: none;
+    background: transparent;
     color: var(--fg-muted);
     font-size: 11px;
     cursor: pointer;
@@ -593,14 +600,13 @@
   }
 
   .tab:hover {
-    background: var(--bg-hover);
     color: var(--fg);
   }
 
   .tab.selected {
-    background: var(--bg);
+    background: transparent;
     color: var(--fg);
-    box-shadow: inset 0 2px 0 var(--accent);
+    font-weight: 600;
   }
 
   .tab-badge {

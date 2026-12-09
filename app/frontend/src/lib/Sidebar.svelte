@@ -21,9 +21,13 @@
 
   interface Props {
     side: SidebarSide;
+    collapsed: boolean;
     placement: SidebarPlacement;
     defaultHarness?: string;
+    onToggleCollapse: () => void;
     onMoveSection: (section: SidebarSectionId, target: SidebarSide) => void;
+    onSpawnWindow: () => void;
+    onOpenSettings: () => void;
     client: BackendClient;
     workspaces: Workspace[];
     activeWorkspaceId: string;
@@ -68,9 +72,13 @@
 
   let {
     side,
+    collapsed,
     placement,
     defaultHarness = '',
+    onToggleCollapse,
     onMoveSection,
+    onSpawnWindow,
+    onOpenSettings,
     client,
     workspaces,
     activeWorkspaceId,
@@ -249,11 +257,63 @@
   }
 </script>
 
+{#if collapsed}
+  <button
+    type="button"
+    class="sidebar-rail"
+    class:sidebar-rail-right={side === 'right'}
+    title={side === 'left' ? 'Open left sidebar (Cmd/Ctrl+B)' : 'Open right sidebar (Cmd/Ctrl+Shift+B)'}
+    aria-label={side === 'left' ? 'Open left sidebar' : 'Open right sidebar'}
+    onclick={onToggleCollapse}
+  >
+    <span class="rail-glyph" aria-hidden="true">{side === 'left' ? '›' : '‹'}</span>
+  </button>
+{:else}
 <aside
   class="sidebar"
   class:sidebar-right={side === 'right'}
   aria-label={side === 'left' ? 'Left sidebar' : 'Right sidebar'}
 >
+  <div class="sidebar-top">
+    {#if side === 'left'}
+      <button
+        type="button"
+        class="sidebar-top-btn"
+        title="Settings (Cmd/Ctrl+K)"
+        onclick={onOpenSettings}
+      >
+        ⚙ Settings
+      </button>
+      <button
+        type="button"
+        class="sidebar-top-btn"
+        title="Collapse left sidebar (Cmd/Ctrl+B)"
+        aria-label="Collapse left sidebar"
+        onclick={onToggleCollapse}
+      >
+        ‹
+      </button>
+    {:else}
+      <button
+        type="button"
+        class="sidebar-top-btn"
+        title="Collapse right sidebar (Cmd/Ctrl+Shift+B)"
+        aria-label="Collapse right sidebar"
+        onclick={onToggleCollapse}
+      >
+        ›
+      </button>
+      <button
+        type="button"
+        class="sidebar-top-btn"
+        title="New external window (Cmd/Ctrl+Shift+T)"
+        onclick={onSpawnWindow}
+      >
+        + Window
+      </button>
+    {/if}
+  </div>
+
   {#if !hasAnySection}
     <div class="muted empty-sidebar">Empty</div>
   {/if}
@@ -719,6 +779,15 @@
       <div class="head-actions">
         <button
           type="button"
+          class="head-btn"
+          title="New external window (Cmd/Ctrl+Shift+T)"
+          aria-label="New external window"
+          onclick={onSpawnWindow}
+        >
+          +
+        </button>
+        <button
+          type="button"
           class="head-btn move-btn"
           title={moveTitle}
           aria-label={`Move Windows to ${otherSide} sidebar`}
@@ -777,8 +846,62 @@
   </section>
   {/if}
 </aside>
+{/if}
 
 <style>
+  .sidebar-rail {
+    width: 100%;
+    height: 100%;
+    padding: 0;
+    border: none;
+    border-right: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--fg-dim);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .sidebar-rail.sidebar-rail-right {
+    border-right: none;
+    border-left: 1px solid var(--border);
+  }
+
+  .sidebar-rail:hover {
+    background: var(--bg-hover);
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .rail-glyph {
+    font-size: 13px;
+    line-height: 1;
+  }
+
+  .sidebar-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .sidebar-top-btn {
+    font-size: 11px;
+    padding: 2px 6px;
+    color: var(--fg-muted);
+    background: transparent;
+    border-color: transparent;
+  }
+
+  .sidebar-top-btn:hover {
+    color: var(--fg);
+    border-color: var(--border);
+    background: var(--bg-hover);
+  }
+
   .sidebar {
     border-right: 1px solid var(--border);
     background: var(--bg-elevated);
