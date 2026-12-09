@@ -231,7 +231,7 @@
   <header class="pane-bar">
     <div class="tabs" role="tablist" aria-label={`Tabs in ${pane.id}`}>
       {#if pane.tabs.length === 0}
-        <span class="empty-tab">empty pane</span>
+        <span class="tab selected empty-tab">New Tab</span>
       {:else}
         {#each pane.tabs as tabId (tabId)}
           {@const tab = tabForId(tabId)}

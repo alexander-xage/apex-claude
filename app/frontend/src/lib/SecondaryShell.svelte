@@ -1,7 +1,21 @@
 <script lang="ts">
-  import { formatError, type BackendClient } from './backend';
-  import { applyUIPrefsToDocument } from './prefs';
-  import type { WindowInfo, WorkspaceInfo } from './types';
+  import { formatError, harnessBadge, type BackendClient } from './backend';
+  import ChatCanvas from './ChatCanvas.svelte';
+  import LauncherPane from './LauncherPane.svelte';
+  import { applyUIPrefsToDocument, defaultUIPrefs } from './prefs';
+  import type { SessionState } from './stream';
+  import {
+    applyThreadRoster,
+    applyThreadSnapshot,
+    createInitialThreadsState,
+    createSessionEventBatcher,
+    routeSessionEvents,
+    updateThreadSession,
+    upsertThreadInfo,
+    type SessionEventBatcher,
+    type ThreadsState,
+  } from './threads';
+  import type { AgentInfo, UIPrefs, Workspace } from './types';
 
   interface Props {
     windowId: string;
@@ -10,138 +24,201 @@
 
   let { windowId, client }: Props = $props();
 
-  let workspace = $state<WorkspaceInfo | null>(null);
-  let windows = $state<WindowInfo[]>([]);
+  let isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
+  let workspaces = $state<Workspace[]>([]);
+  let activeWorkspaceId = $state('');
+  let agents = $state<AgentInfo[]>([]);
+  let threads = $state<ThreadsState>(createInitialThreadsState());
+  let activeThreadId = $state<string | null>(null);
+  let uiPrefs = $state<UIPrefs>(defaultUIPrefs());
   let error = $state<string | null>(null);
-  let closing = $state(false);
+  let activeEventBatcher: SessionEventBatcher | null = null;
 
-  let selfWindow = $derived(windows.find((w) => w.id === windowId) ?? null);
-  let title = $derived(selfWindow?.title ?? `Window ${windowId}`);
+  let activeThread = $derived(activeThreadId ? (threads.byId[activeThreadId] ?? null) : null);
+  let title = $derived(activeThread?.info.title ?? 'New Tab');
+  let badge = $derived(
+    activeThread
+      ? harnessBadge(activeThread.session.harness || activeThread.info.harness || 'agy', agents)
+      : '',
+  );
+
+  async function ensureHydrated(tid: string): Promise<void> {
+    if (!tid || threads.byId[tid]?.hydrated) return;
+    try {
+      const snap = await client.getThreadSnapshot(tid);
+      activeEventBatcher?.flush();
+      threads = applyThreadSnapshot(threads, snap, new Set([tid]), new Set([tid]));
+    } catch (err) {
+      error = formatError(err);
+    }
+  }
 
   async function load(): Promise<void> {
     error = null;
     try {
-      const [ws, wins] = await Promise.all([client.getWorkspaceInfo(), client.listWindows()]);
-      workspace = ws;
-      windows = wins;
+      const [wsList, agentList, roster, ui] = await Promise.all([
+        client.listWorkspaces(),
+        client.listAgents().catch(() => [] as AgentInfo[]),
+        client.listThreads(),
+        client.getUIState().catch(() => null),
+      ]);
+      workspaces = wsList;
+      if (ui) {
+        uiPrefs = ui.prefs;
+        applyUIPrefsToDocument(uiPrefs);
+        if (ui.activeWorkspaceId && wsList.some((w) => w.id === ui.activeWorkspaceId)) {
+          activeWorkspaceId = ui.activeWorkspaceId;
+        }
+      }
+      if (!activeWorkspaceId && wsList.length > 0) {
+        activeWorkspaceId = wsList[0].id;
+      }
+      agents = agentList;
+      threads = applyThreadRoster(threads, roster).state;
     } catch (err) {
       error = formatError(err);
     }
   }
 
-  async function handleFocusMain(): Promise<void> {
+  async function handleQuickLaunch(
+    _paneId: string,
+    harness: string,
+    workspaceId: string,
+    customTitle?: string,
+  ): Promise<void> {
     error = null;
-    try {
-      await client.focusWindow('main');
-    } catch (err) {
-      error = formatError(err);
-    }
+    const info = await client.createThread({ workspaceId, harness, title: customTitle });
+    threads = upsertThreadInfo(threads, info);
+    activeThreadId = info.threadId;
+    void ensureHydrated(info.threadId);
   }
 
-  async function handleClose(): Promise<void> {
-    if (closing) return;
-    closing = true;
-    error = null;
-    try {
-      await client.closeWindow(windowId);
-    } catch (err) {
-      error = formatError(err);
-      closing = false;
-    }
+  function handleOpenThread(_paneId: string, tid: string): void {
+    activeThreadId = tid;
+    void ensureHydrated(tid);
+  }
+
+  async function handleResume(tid: string): Promise<void> {
+    const info = await client.resumeThread(tid);
+    threads = upsertThreadInfo(threads, info);
+    void ensureHydrated(tid);
+  }
+
+  async function handleRestart(tid: string): Promise<void> {
+    const info = await client.restartThread(tid);
+    threads = upsertThreadInfo(threads, info);
+    void ensureHydrated(tid);
+  }
+
+  function handleUpdateSession(tid: string, updater: (s: SessionState) => SessionState): void {
+    threads = updateThreadSession(threads, tid, updater);
   }
 
   $effect(() => {
-    document.title = `ApexCode — ${title}`;
+    document.title = `${title} — ApexCode`;
   });
 
   $effect(() => {
-    const off = client.onWindowsChanged((next) => {
-      windows = next;
+    const batcher = createSessionEventBatcher({
+      onFlush: (batch) => {
+        const focus = activeThreadId ? new Set([activeThreadId]) : new Set<string>();
+        threads = routeSessionEvents(threads, batch, focus, focus);
+      },
+    });
+    activeEventBatcher = batcher;
+
+    const offSession = client.onSessionEvent((ev) => batcher.push(ev));
+    const offThreads = client.onThreadsChanged((roster) => {
+      batcher.flush();
+      const applied = applyThreadRoster(threads, roster);
+      threads = applied.state;
+      if (activeThreadId && !(activeThreadId in threads.byId)) {
+        activeThreadId = null;
+      }
+    });
+    const offWorkspaces = client.onWorkspacesChanged((wsList) => {
+      workspaces = wsList;
+      if (!activeWorkspaceId && wsList.length > 0) activeWorkspaceId = wsList[0].id;
     });
     const offPrefs = client.onUIPrefsChanged((prefs) => {
+      uiPrefs = prefs;
       applyUIPrefsToDocument(prefs);
     });
-    void client
-      .getUIState()
-      .then((ui) => applyUIPrefsToDocument(ui.prefs))
-      .catch(() => {});
+
     void load();
     return () => {
-      off();
+      batcher.dispose();
+      activeEventBatcher = null;
+      offSession();
+      offThreads();
+      offWorkspaces();
       offPrefs();
     };
   });
 </script>
 
-<div class="detached">
-  <header class="topbar">
+<div class="secondary-shell">
+  <header class="topbar" class:mac-inset={isMac}>
     <div class="heading">
-      <span class="glyph" aria-hidden="true">↗</span>
-      <span class="title">{title}</span>
-      <span class="badge">[{windowId}]</span>
+      {#if activeThread}
+        <span class="dot state-{activeThread.session.runState}" aria-hidden="true"></span>
+        <span class="pill">{badge}</span>
+      {/if}
+      <span class="title truncate">{title}</span>
     </div>
-
-    <div class="actions">
-      <button type="button" onclick={() => void handleFocusMain()}>Focus Main</button>
-      <button type="button" class="danger" onclick={() => void handleClose()} disabled={closing}>
-        Close / Re-dock
-      </button>
+    <div class="hint">
+      {#if activeThread}
+        / commands · <button type="button" class="link-btn" onclick={() => (activeThreadId = null)}>New Tab</button>
+      {:else}
+        New Tab
+      {/if}
     </div>
   </header>
 
+  {#if error}
+    <div class="error-bar" role="alert">
+      <span class="truncate">[err] {error}</span>
+      <button type="button" onclick={() => (error = null)}>dismiss</button>
+    </div>
+  {/if}
+
   <main class="stage">
-    {#if error}
-      <div class="error-bar" role="alert">
-        <span>[err] {error}</span>
-        <button type="button" onclick={() => (error = null)}>dismiss</button>
-      </div>
+    {#if activeThreadId && activeThread}
+      <ChatCanvas
+        {client}
+        threadId={activeThreadId}
+        thread={activeThread}
+        {agents}
+        focused={true}
+        showSystemLogs={Boolean(uiPrefs.showSystemLogs)}
+        minimalChrome={true}
+        onUpdateSession={handleUpdateSession}
+        onResumeThread={handleResume}
+        onRestartThread={handleRestart}
+      />
+    {:else}
+      <LauncherPane
+        paneId={windowId}
+        {workspaces}
+        {activeWorkspaceId}
+        {threads}
+        {agents}
+        defaultHarness={uiPrefs.defaultHarness}
+        onSelectWorkspace={(id) => (activeWorkspaceId = id)}
+        onOpenThreadInPane={handleOpenThread}
+        onQuickLaunchInPane={handleQuickLaunch}
+      />
     {/if}
-
-    <section class="card">
-      <div class="card-head">
-        <span>DETACHED WINDOW // {windowId}</span>
-        <span class="meta">secondary</span>
-      </div>
-      <div class="body">
-        <div class="muted">&gt; Secondary OS window connected to Go backend.</div>
-        <div class="dim">
-          Closing this window notifies the Main Window roster (re-dock flow wires in CP3).
-        </div>
-      </div>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <span>WORKSPACE</span>
-        <span class="meta">{workspace?.layout ?? '—'}</span>
-      </div>
-      {#if workspace}
-        <dl class="kv">
-          <dt>root</dt>
-          <dd>{workspace.root}</dd>
-          <dt>state</dt>
-          <dd>{workspace.state}</dd>
-          <dt>framing</dt>
-          <dd>{workspace.framing}</dd>
-        </dl>
-      {:else}
-        <div class="muted pad">resolving workspace…</div>
-      {/if}
-    </section>
   </main>
-
-  <footer class="statusline">
-    <span>[secondary:{windowId}]</span>
-    <span class="truncate" title={workspace?.root ?? ''}>{workspace?.root ?? '—'}</span>
-  </footer>
 </div>
 
 <style>
-  .detached {
+  .secondary-shell {
     display: flex;
     flex-direction: column;
     height: 100%;
     width: 100%;
+    background: var(--bg);
   }
 
   .topbar {
@@ -150,52 +227,82 @@
     justify-content: space-between;
     gap: 10px;
     padding: 6px 12px;
+    min-height: 36px;
     background: var(--bg-elevated);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
+    --wails-draggable: drag;
+  }
+
+  .topbar.mac-inset {
+    padding-left: 78px;
   }
 
   .heading {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 7px;
     min-width: 0;
-  }
-
-  .glyph {
-    color: var(--accent);
+    flex: 1;
   }
 
   .title {
     font-weight: 600;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .badge {
-    color: var(--fg-muted);
     font-size: 12px;
   }
 
-  .actions {
-    display: flex;
-    gap: 6px;
-    flex-shrink: 0;
+  .pill {
+    font-size: 10px;
+    border: 1px solid var(--border);
+    padding: 0 4px;
+    color: var(--accent);
   }
 
-  .danger:hover:not(:disabled) {
-    border-color: var(--err);
-    color: var(--err);
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--fg-dim);
+  }
+
+  .dot.state-idle {
+    background: var(--ok);
+  }
+
+  .dot.state-running,
+  .dot.state-starting {
+    background: var(--accent);
+  }
+
+  .dot.state-waiting-permission {
+    background: var(--warn);
+  }
+
+  .dot.state-error {
+    background: var(--err);
+  }
+
+  .hint {
+    color: var(--fg-dim);
+    font-size: 11px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .link-btn {
+    --wails-draggable: no-drag;
+    font-size: 11px;
+    padding: 1px 6px;
   }
 
   .stage {
-    padding: 12px;
     flex: 1;
-    overflow-y: auto;
+    min-height: 0;
+    min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 12px;
   }
 
   .error-bar {
@@ -203,61 +310,10 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    border: 1px solid var(--err);
+    border-bottom: 1px solid var(--err);
     color: var(--err);
-    padding: 6px 10px;
+    padding: 4px 10px;
     background: rgba(248, 81, 73, 0.08);
-  }
-
-  .card {
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-  }
-
-  .card-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--border);
-    color: var(--fg-muted);
-    font-size: 11px;
-    letter-spacing: 0.05em;
-  }
-
-  .body {
-    padding: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .kv {
-    display: grid;
-    grid-template-columns: 80px minmax(0, 1fr);
-    gap: 4px 12px;
-    margin: 0;
-    padding: 10px;
-  }
-
-  .kv dt {
-    color: var(--fg-muted);
-  }
-
-  .kv dd {
-    margin: 0;
-    word-break: break-all;
-  }
-
-  .statusline {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 4px 12px;
-    background: var(--bg-elevated);
-    border-top: 1px solid var(--border);
-    color: var(--fg-muted);
     font-size: 12px;
     flex-shrink: 0;
   }
@@ -266,22 +322,5 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .meta {
-    color: var(--fg-dim);
-    font-size: 11px;
-  }
-
-  .muted {
-    color: var(--fg-muted);
-  }
-
-  .dim {
-    color: var(--fg-dim);
-  }
-
-  .pad {
-    padding: 10px;
   }
 </style>

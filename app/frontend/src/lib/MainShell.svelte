@@ -316,21 +316,6 @@
         updateAllLayouts((l) => pruneDetachedFromLayout(l, winList));
       }
 
-      // If starting with an empty single tab & single pane and existing roster threads, open the first docked thread.
-      const leaves = listLeaves(layout.root);
-      const detachedMap = detachedWindowByThreadId(winList);
-      if (
-        tabStrip.tabs.length === 1 &&
-        leaves.length === 1 &&
-        leaves[0].tabs.length === 0 &&
-        threads.order.length > 0
-      ) {
-        const firstDocked = threads.order.find((id) => !detachedMap.has(id));
-        if (firstDocked) {
-          updateLayout((l) => openThreadInPane(l, leaves[0].id, firstDocked));
-        }
-      }
-
       if (isInitialHydration) {
         lastSavedLayoutJson = serializeTabStrip(tabStrip);
         pendingLayoutJson = null;
