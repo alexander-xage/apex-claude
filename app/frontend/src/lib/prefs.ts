@@ -142,10 +142,10 @@ export function applyUIPrefsToDocument(prefs: UIPrefs, root?: HTMLElement | null
   }
   const normalized = normalizeUIPrefsValue(prefs);
   const scale = clampUIScale(normalized.uiScale);
-  // Freeze macOS traffic-light inset (84pt), topbar thickness (38pt), and topbar font size (12pt)
-  // in native OS points regardless of WebView zoom level (0.75x - 2.5x).
-  const macInsetPx = (84 / scale).toFixed(2);
-  const topbarHeightPx = (38 / scale).toFixed(2);
+  // Freeze macOS traffic-light inset (76pt), compact topbar thickness (28pt, matching MacTitleBarHidden),
+  // and topbar font size (12pt) in native OS points regardless of WebView zoom level (0.75x - 2.5x).
+  const macInsetPx = (76 / scale).toFixed(2);
+  const topbarHeightPx = (28 / scale).toFixed(2);
   const topbarFontPx = (12 / scale).toFixed(2);
   target.dataset.theme = normalized.theme;
   target.style.setProperty('--tui-font-size', `${normalized.fontSize}px`);
