@@ -1,0 +1,76 @@
+// Command apexcode is the ApexCode desktop shell: a Wails v3 app whose Go side imports apex's own packages.
+package main
+
+import (
+	"embed"
+	"io/fs"
+	"log"
+	"os"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
+
+	"apex/app/internal/shell"
+)
+
+// The frontend build output. frontend/dist/.gitkeep is tracked so this compiles before the first npm build.
+//
+//go:embed all:frontend/dist
+var assets embed.FS
+
+var background = application.NewRGB(13, 14, 16)
+
+const title = "ApexCode"
+
+func init() {
+	application.RegisterEvent[[]shell.WindowInfo](shell.EventWindowsChanged)
+}
+
+func main() {
+	dist, err := fs.Sub(assets, "frontend/dist")
+	if err != nil {
+		log.Fatal(err)
+	}
+	dir, err := workspaceDir()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	host := &wailsHost{}
+	windows := shell.NewWindowManager(host, title)
+	host.windows = windows
+
+	app := application.New(application.Options{
+		Name:        title,
+		Description: "Native desktop shell for Apex",
+		Services:    []application.Service{application.NewService(shell.NewAppService(windows, dir))},
+		Assets:      application.AssetOptions{Handler: application.AssetFileServerFS(dist)},
+		Mac:         application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
+	})
+	host.app = app
+
+	mainWindow := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:             shell.MainID,
+		Title:            title,
+		Width:            1280,
+		Height:           800,
+		MinWidth:         640,
+		MinHeight:        400,
+		URL:              "/",
+		BackgroundColour: background,
+	})
+	// Secondary windows are subscribers of the main window's app; closing main ends the app.
+	mainWindow.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { app.Quit() })
+
+	if err := app.Run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// workspaceDir is where the workspace is resolved from: $APEXCODE_WORKSPACE, else the working directory.
+func workspaceDir() (string, error) {
+	if dir := os.Getenv("APEXCODE_WORKSPACE"); dir != "" {
+		return dir, nil
+	}
+	return os.Getwd()
+}
