@@ -200,6 +200,8 @@ type CreateThreadRequest struct {
 	Scratch     bool   `json:"scratch,omitempty"`
 	Harness     string `json:"harness,omitempty"`
 	AccountID   string `json:"accountId,omitempty"`
+	Model       string `json:"model,omitempty"`
+	Effort      string `json:"effort,omitempty"`
 	Title       string `json:"title,omitempty"`
 	Cwd         string `json:"cwd,omitempty"`
 }
@@ -216,6 +218,7 @@ type ThreadInfo struct {
 	State          RunState `json:"state"`
 	SessionID      string   `json:"sessionId"`
 	Model          string   `json:"model"`
+	Effort         string   `json:"effort,omitempty"`
 	Error          string   `json:"error"`
 	Recovering     bool     `json:"recovering,omitempty"`
 	CrashCount     int      `json:"crashCount,omitempty"`

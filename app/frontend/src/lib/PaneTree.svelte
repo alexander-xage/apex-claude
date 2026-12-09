@@ -13,7 +13,7 @@
   import PaneTree from './PaneTree.svelte';
   import type { SessionState } from './stream';
   import type { ThreadsState } from './threads';
-  import type { AgentInfo, ApexChangedEvent, Workspace } from './types';
+  import type { AgentInfo, ApexChangedEvent, QuickLaunchOptions, Workspace } from './types';
 
   interface Props {
     node: LayoutNode;
@@ -43,13 +43,7 @@
     onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
     onResumeThread: (threadId: string) => Promise<void>;
     onRestartThread: (threadId: string) => Promise<void>;
-    onQuickLaunchInPane: (
-      paneId: string,
-      harness: string,
-      workspaceId: string,
-      title?: string,
-      scratch?: boolean,
-    ) => Promise<void>;
+    onQuickLaunchInPane: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onSelectWorkspace: (id: string) => void;
     onOpenSettings: () => void;

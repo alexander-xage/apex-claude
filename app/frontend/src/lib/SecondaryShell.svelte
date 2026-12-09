@@ -15,7 +15,7 @@
     type SessionEventBatcher,
     type ThreadsState,
   } from './threads';
-  import type { AgentInfo, UIPrefs, Workspace } from './types';
+  import type { AgentInfo, QuickLaunchOptions, UIPrefs, Workspace } from './types';
 
   interface Props {
     windowId: string;
@@ -80,15 +80,35 @@
     }
   }
 
-  async function handleQuickLaunch(
-    _paneId: string,
-    harness: string,
-    workspaceId: string,
-    customTitle?: string,
-    scratch = false,
-  ): Promise<void> {
+  const pendingInitialPrompts = new Map<string, string>();
+
+  $effect(() => {
+    for (const [tid, text] of pendingInitialPrompts) {
+      const rec = threads.byId[tid];
+      if (!rec) continue;
+      if (rec.session.runState === 'idle') {
+        pendingInitialPrompts.delete(tid);
+        void client.sendPrompt(tid, text).catch((err) => {
+          error = formatError(err);
+        });
+      } else if (rec.session.runState === 'error' || rec.session.runState === 'stopped') {
+        pendingInitialPrompts.delete(tid);
+      }
+    }
+  });
+
+  async function handleQuickLaunch(_paneId: string, opts: QuickLaunchOptions): Promise<void> {
     error = null;
-    const info = await client.createThread({ workspaceId, scratch, harness, title: customTitle });
+    const info = await client.createThread({
+      workspaceId: opts.workspaceId,
+      scratch: opts.scratch,
+      harness: opts.harness,
+      model: opts.model,
+      effort: opts.effort,
+    });
+    if (opts.initialPrompt) {
+      pendingInitialPrompts.set(info.threadId, opts.initialPrompt);
+    }
     threads = upsertThreadInfo(threads, info);
     activeThreadId = info.threadId;
     void ensureHydrated(info.threadId);

@@ -307,6 +307,7 @@ func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, erro
 	}
 	t := m.newThread("t"+n, wsID, title)
 	t.setAccountID(req.AccountID)
+	t.setModelAndEffort(req.Model, req.Effort)
 	m.threads[t.id] = t
 	m.order = append(m.order, t)
 	m.starts.Add(1)
@@ -552,7 +553,13 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 	t.id, t.workspaceID, t.title = id, workspaceID, title
 	t.createdAt = m.now().UTC().Format(time.RFC3339)
 	t.lookup = func(harnessID string) (acp.AgentConfig, error) {
-		return m.resolveAgent(harnessID, t.getAccountID())
+		cfg, err := m.resolveAgent(harnessID, t.getAccountID())
+		if err != nil {
+			return cfg, err
+		}
+		reqModel, reqEffort := t.getModelAndEffort()
+		cfg, _, _ = ApplyModelAndEffort(cfg, reqModel, reqEffort)
+		return cfg, nil
 	}
 	t.branch, t.now = m.branch, m.now
 	t.backoff, t.after = m.backoff, m.after

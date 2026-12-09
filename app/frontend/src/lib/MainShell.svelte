@@ -81,6 +81,7 @@
     AgentInfo,
     ApexChangedEvent,
     CreateThreadRequest,
+    QuickLaunchOptions,
     SidebarSectionId,
     SidebarSide,
     UIPrefs,
@@ -154,6 +155,7 @@
 
   const hydratingIds = new Set<string>();
   const detachingIds = new Set<string>();
+  const pendingInitialPrompts = new Map<string, string>();
   let activeEventBatcher: SessionEventBatcher | null = null;
 
   let visibleThreadIds = $derived(getVisibleThreadIds(layout));
@@ -527,16 +529,38 @@
     }
   }
 
+  // Drain any queued initial prompt once its newly launched thread reaches idle.
+  $effect(() => {
+    for (const [tid, text] of pendingInitialPrompts) {
+      const rec = threads.byId[tid];
+      if (!rec) continue;
+      if (rec.session.runState === 'idle') {
+        pendingInitialPrompts.delete(tid);
+        void client.sendPrompt(tid, text).catch((err) => {
+          globalError = formatError(err);
+        });
+      } else if (rec.session.runState === 'error' || rec.session.runState === 'stopped') {
+        pendingInitialPrompts.delete(tid);
+      }
+    }
+  });
+
   async function handleQuickLaunchInPane(
     paneId: string,
-    harness: string,
-    workspaceId: string,
-    title?: string,
-    scratch = false,
+    opts: QuickLaunchOptions,
   ): Promise<void> {
     globalError = null;
     try {
-      const info = await client.createThread({ workspaceId, scratch, harness, title });
+      const info = await client.createThread({
+        workspaceId: opts.workspaceId,
+        scratch: opts.scratch,
+        harness: opts.harness,
+        model: opts.model,
+        effort: opts.effort,
+      });
+      if (opts.initialPrompt) {
+        pendingInitialPrompts.set(info.threadId, opts.initialPrompt);
+      }
       threads = upsertThreadInfo(threads, info);
       updateLayout((l) => openThreadInPane(l, paneId, info.threadId));
       void ensureHydrated(info.threadId);

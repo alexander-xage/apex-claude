@@ -1,7 +1,14 @@
 <script lang="ts">
   import { harnessBadge } from './backend';
+  import { shouldSubmitPrompt } from './commands';
+  import {
+    effortsForHarness,
+    modelsForHarness,
+    splitModelAndEffort,
+    type EffortLevel,
+  } from './models';
   import type { ThreadsState } from './threads';
-  import type { AgentInfo, Workspace } from './types';
+  import type { AgentInfo, QuickLaunchOptions, Workspace } from './types';
 
   interface Props {
     paneId: string;
@@ -12,13 +19,7 @@
     defaultHarness?: string;
     onSelectWorkspace: (id: string) => void;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
-    onQuickLaunchInPane: (
-      paneId: string,
-      harness: string,
-      workspaceId: string,
-      title?: string,
-      scratch?: boolean,
-    ) => Promise<void>;
+    onQuickLaunchInPane: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
   }
 
   let {
@@ -33,9 +34,12 @@
     onQuickLaunchInPane,
   }: Props = $props();
 
+  let promptText = $state('');
   let launchMode = $state<'workspace' | 'scratch'>('workspace');
   let selectedWorkspaceId = $state('');
   let selectedHarness = $state('agy');
+  let selectedModel = $state('');
+  let selectedEffort = $state<EffortLevel>('');
   let launching = $state(false);
   let launchError = $state<string | null>(null);
 
@@ -55,6 +59,18 @@
     }
   });
 
+  let modelOptions = $derived(modelsForHarness(selectedHarness));
+  let effortOptions = $derived(effortsForHarness(selectedHarness));
+
+  $effect(() => {
+    if (!modelOptions.some((m) => m.value === selectedModel)) {
+      selectedModel = '';
+    }
+    if (!effortOptions.some((e) => e.value === selectedEffort)) {
+      selectedEffort = '';
+    }
+  });
+
   let workspaceNameById = $derived.by(() => {
     const map: Record<string, string> = {};
     for (const w of workspaces) map[w.id] = w.name;
@@ -65,105 +81,153 @@
     threads.order.map((id) => threads.byId[id]).filter((r): r is NonNullable<typeof r> => Boolean(r)),
   );
 
-  async function handleLaunch(e: SubmitEvent): Promise<void> {
-    e.preventDefault();
+  async function submitLaunch(): Promise<void> {
     const isScratch = launchMode === 'scratch';
     if (launching || (!isScratch && !selectedWorkspaceId)) return;
     launching = true;
     launchError = null;
     try {
-      await onQuickLaunchInPane(
-        paneId,
-        selectedHarness,
-        isScratch ? '' : selectedWorkspaceId,
-        undefined,
-        isScratch,
-      );
+      const { model, effort } = splitModelAndEffort(selectedModel, selectedEffort);
+      const initialPrompt = promptText.trim() || undefined;
+      await onQuickLaunchInPane(paneId, {
+        harness: selectedHarness,
+        workspaceId: isScratch ? '' : selectedWorkspaceId,
+        scratch: isScratch,
+        model: model || undefined,
+        effort: effort || undefined,
+        initialPrompt,
+      });
+      promptText = '';
     } catch (err) {
       launchError = err instanceof Error ? err.message : String(err);
     } finally {
       launching = false;
     }
   }
+
+  function handleKeydown(event: KeyboardEvent): void {
+    if (shouldSubmitPrompt(event)) {
+      event.preventDefault();
+      void submitLaunch();
+    }
+  }
 </script>
 
 <div class="launcher">
   <div class="launcher-inner">
-    <div class="launcher-grid">
-      <!-- Launch a new thread -->
-      <section class="card launch-card">
-        <div class="card-title">New Thread</div>
-        <form class="launch-form" onsubmit={handleLaunch}>
-          <div class="field">
-            <span class="label">Scope</span>
-            <div class="harness-row" role="tablist" aria-label="Thread scope">
-              <button
-                type="button"
-                class="harness-pill"
-                class:selected={launchMode === 'workspace'}
-                onclick={() => (launchMode = 'workspace')}
-              >
-                In Workspace
-              </button>
-              <button
-                type="button"
-                class="harness-pill"
-                class:selected={launchMode === 'scratch'}
-                onclick={() => (launchMode = 'scratch')}
-              >
-                Scratch
-              </button>
-            </div>
-          </div>
+    <!-- Clean TUI prompt box -->
+    <form
+      class="prompt-card"
+      onsubmit={(e) => {
+        e.preventDefault();
+        void submitLaunch();
+      }}
+    >
+      <div class="prompt-input-row">
+        <span class="prompt-glyph" aria-hidden="true">&gt;</span>
+        <textarea
+          bind:value={promptText}
+          rows="2"
+          placeholder="Message…"
+          aria-label="Prompt"
+          disabled={launching}
+          onkeydown={handleKeydown}
+        ></textarea>
+      </div>
 
-          {#if launchMode === 'workspace'}
-            <label class="field">
-              <span class="label">Workspace</span>
-              <select
-                bind:value={selectedWorkspaceId}
-                disabled={launching || workspaces.length === 0}
-              >
-                {#each workspaces as ws (ws.id)}
-                  <option value={ws.id}>{ws.name}</option>
-                {/each}
-              </select>
-            </label>
-          {/if}
+      <div class="controls-bar">
+        <!-- Harness icon selector -->
+        <div class="icon-group" role="radiogroup" aria-label="Harness">
+          {#each agents as agent (agent.id)}
+            <button
+              type="button"
+              class="harness-icon-btn"
+              class:selected={selectedHarness === agent.id}
+              class:unavail={!agent.available}
+              aria-label={agent.name}
+              title={agent.available ? agent.name : `${agent.name} (${agent.detail || 'not installed'})`}
+              onclick={() => (selectedHarness = agent.id)}
+            >
+              {#if agent.id === 'agy'}
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <path d="M8 1.5L13.5 13.5L8 10.5L2.5 13.5L8 1.5Z" />
+                </svg>
+              {:else if agent.id === 'claude'}
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <path d="M8 1.5V14.5M1.5 8H14.5M3.4 3.4L12.6 12.6M12.6 3.4L3.4 12.6" />
+                </svg>
+              {:else}
+                <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <path d="M3 4.5L6.5 8L3 11.5M8.5 11.5H13" />
+                </svg>
+              {/if}
+            </button>
+          {/each}
+        </div>
 
-          <div class="field">
-            <span class="label">Harness</span>
-            <div class="harness-row" role="radiogroup" aria-label="Agent harness">
-              {#each agents as agent (agent.id)}
-                <button
-                  type="button"
-                  class="harness-pill"
-                  class:selected={selectedHarness === agent.id}
-                  class:unavail={!agent.available}
-                  onclick={() => (selectedHarness = agent.id)}
-                  title={agent.available ? agent.name : `${agent.name} (${agent.detail || 'unavailable'})`}
-                >
-                  <span class="dot" class:ok={agent.available} aria-hidden="true"></span>
-                  <span>{agent.badge || agent.id.toUpperCase()}</span>
-                  <span class="agent-name">{agent.name}</span>
-                </button>
-              {/each}
-            </div>
-          </div>
+        <!-- Model selector -->
+        <select
+          class="compact-select"
+          bind:value={selectedModel}
+          aria-label="Model"
+          disabled={launching}
+        >
+          {#each modelOptions as m (m.value)}
+            <option value={m.value}>{m.value ? m.label : 'Model: Default'}</option>
+          {/each}
+        </select>
 
-          {#if launchError}
-            <div class="err">[err] {launchError}</div>
-          {/if}
+        <!-- Effort selector -->
+        <select
+          class="compact-select"
+          bind:value={selectedEffort}
+          aria-label="Effort"
+          disabled={launching}
+        >
+          {#each effortOptions as ef (ef.value)}
+            <option value={ef.value}>{ef.value ? `Effort: ${ef.label}` : 'Effort: Default'}</option>
+          {/each}
+        </select>
 
+        <!-- Scope selector -->
+        <div class="scope-group">
           <button
-            type="submit"
-            class="launch-btn"
-            disabled={launching || (launchMode === 'workspace' && !selectedWorkspaceId)}
+            type="button"
+            class="scope-btn"
+            class:selected={launchMode === 'workspace'}
+            onclick={() => (launchMode = 'workspace')}
           >
-            {launching ? 'Starting…' : 'Launch'}
+            Workspace
           </button>
-        </form>
-      </section>
+          <button
+            type="button"
+            class="scope-btn"
+            class:selected={launchMode === 'scratch'}
+            onclick={() => (launchMode = 'scratch')}
+          >
+            Scratch
+          </button>
+          {#if launchMode === 'workspace' && workspaces.length > 0}
+            <select
+              class="compact-select ws-select"
+              bind:value={selectedWorkspaceId}
+              aria-label="Workspace"
+              disabled={launching}
+            >
+              {#each workspaces as ws (ws.id)}
+                <option value={ws.id}>{ws.name}</option>
+              {/each}
+            </select>
+          {/if}
+        </div>
+      </div>
 
+      {#if launchError}
+        <div class="err">[err] {launchError}</div>
+      {/if}
+    </form>
+
+    <div class="launcher-grid">
       <!-- Active Workspaces -->
       <section class="card">
         <div class="card-title">Workspaces</div>
@@ -179,6 +243,7 @@
                   class="list-btn"
                   class:active
                   onclick={() => {
+                    launchMode = 'workspace';
                     selectedWorkspaceId = ws.id;
                     onSelectWorkspace(ws.id);
                   }}
@@ -193,7 +258,7 @@
       </section>
 
       <!-- Active Threads -->
-      <section class="card threads-card">
+      <section class="card">
         <div class="card-title">Threads</div>
         {#if orderedThreads.length === 0}
           <div class="muted">None</div>
@@ -229,26 +294,125 @@
     overscroll-behavior: contain;
     display: flex;
     justify-content: center;
-    padding: 20px 18px;
+    padding: 24px 18px;
   }
 
   .launcher-inner {
     width: 100%;
-    max-width: 780px;
+    max-width: 760px;
     display: flex;
     flex-direction: column;
     gap: 14px;
   }
 
-  .launcher-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-    gap: 12px;
+  .prompt-card {
+    border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
   }
 
-  .launch-card,
-  .threads-card {
-    grid-column: 1 / -1;
+  .prompt-input-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .prompt-glyph {
+    color: var(--accent);
+    padding-top: 4px;
+    font-weight: 600;
+  }
+
+  textarea {
+    flex: 1;
+    min-width: 0;
+    resize: none;
+    border: none;
+    background: transparent;
+    color: var(--fg);
+    padding: 3px 0;
+    font: inherit;
+    outline: none;
+  }
+
+  .controls-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+  }
+
+  .icon-group,
+  .scope-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .scope-group {
+    margin-left: auto;
+  }
+
+  .harness-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 26px;
+    padding: 0;
+    color: var(--fg-muted);
+    background: var(--bg);
+    border: 1px solid var(--border);
+  }
+
+  .harness-icon-btn.selected {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: rgba(88, 166, 255, 0.12);
+  }
+
+  .harness-icon-btn.unavail {
+    opacity: 0.45;
+  }
+
+  .compact-select {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--fg);
+    padding: 3px 6px;
+    font-size: 11px;
+    font-family: inherit;
+    height: 26px;
+  }
+
+  .ws-select {
+    max-width: 140px;
+  }
+
+  .scope-btn {
+    height: 26px;
+    padding: 0 8px;
+    font-size: 11px;
+    color: var(--fg-muted);
+    background: var(--bg);
+    border: 1px solid var(--border);
+  }
+
+  .scope-btn.selected {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: rgba(88, 166, 255, 0.1);
+  }
+
+  .launcher-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 12px;
   }
 
   .card {
@@ -264,69 +428,6 @@
     color: var(--fg-muted);
     font-size: 11px;
     letter-spacing: 0.06em;
-  }
-
-  .launch-form {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .field {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .label {
-    color: var(--fg-dim);
-    font-size: 11px;
-  }
-
-  select {
-    background: var(--bg);
-    border: 1px solid var(--border);
-    color: var(--fg);
-    padding: 5px 8px;
-    font: inherit;
-  }
-
-  .harness-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .harness-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 9px;
-    font-size: 12px;
-  }
-
-  .harness-pill.selected {
-    border-color: var(--accent);
-    color: var(--accent);
-    background: rgba(88, 166, 255, 0.1);
-  }
-
-  .harness-pill.unavail {
-    opacity: 0.55;
-  }
-
-  .agent-name {
-    color: var(--fg-muted);
-    font-size: 11px;
-  }
-
-  .launch-btn {
-    align-self: flex-start;
-    border-color: var(--accent);
-    color: var(--accent);
-    background: rgba(88, 166, 255, 0.1);
-    padding: 5px 14px;
-    font-weight: 600;
   }
 
   .item-list {
@@ -375,7 +476,7 @@
   .meta {
     color: var(--fg-dim);
     font-size: 11px;
-    max-width: 240px;
+    max-width: 160px;
   }
 
   .glyph {
@@ -391,7 +492,6 @@
     flex-shrink: 0;
   }
 
-  .dot.ok,
   .dot.state-idle {
     background: var(--ok);
   }

@@ -102,6 +102,8 @@ type thread struct {
 	title          string
 	userRenamed    bool
 	accountID      string
+	requestedModel string
+	effort         string
 	parentThreadID string
 	workerID       string
 	workerRepoPath string
@@ -241,7 +243,7 @@ func (t *thread) info() ThreadInfo {
 	defer t.mu.Unlock()
 	return ThreadInfo{
 		ThreadID: t.id, Title: t.title, WorkspaceID: t.workspaceID, Harness: t.harness, AccountID: t.accountID, Cwd: t.cwd,
-		Branch: t.branchName, State: t.state, SessionID: t.sessionID, Model: t.model, Error: t.errMsg,
+		Branch: t.branchName, State: t.state, SessionID: t.sessionID, Model: t.model, Effort: t.effort, Error: t.errMsg,
 		Recovering: t.recovering, CrashCount: t.crashCount,
 		CreatedAt: t.createdAt, ParentThreadID: t.parentThreadID, WorkerID: t.workerID,
 		WorkerRepoPath: t.workerRepoPath, Role: t.role,
@@ -258,6 +260,23 @@ func (t *thread) getAccountID() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.accountID
+}
+
+func (t *thread) setModelAndEffort(rawModel, rawEffort string) {
+	model, effort := SplitModelAndEffort(rawModel, rawEffort)
+	t.mu.Lock()
+	t.requestedModel = model
+	t.effort = effort
+	if model != "" && t.model == "" {
+		t.model = model
+	}
+	t.mu.Unlock()
+}
+
+func (t *thread) getModelAndEffort() (string, string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.requestedModel, t.effort
 }
 
 // setTitle renames the thread explicitly (blocks future agent auto-renames).

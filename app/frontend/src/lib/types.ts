@@ -106,8 +106,19 @@ export interface CreateThreadRequest {
   scratch?: boolean;
   harness?: string;
   accountId?: string;
+  model?: string;
+  effort?: string;
   title?: string;
   cwd?: string;
+}
+
+export interface QuickLaunchOptions {
+  harness: string;
+  workspaceId: string;
+  scratch?: boolean;
+  model?: string;
+  effort?: string;
+  initialPrompt?: string;
 }
 
 export type ThreadRole = 'orchestrator' | 'worker' | string;
@@ -125,6 +136,7 @@ export interface ThreadInfo {
   state: RunState;
   sessionId: string;
   model: string;
+  effort?: string;
   error: string;
   createdAt: string;
   parentThreadId?: string;
