@@ -24,6 +24,7 @@ const title = "ApexCode"
 
 func init() {
 	application.RegisterEvent[[]shell.WindowInfo](shell.EventWindowsChanged)
+	application.RegisterEvent[shell.SessionEvent](shell.EventSession)
 }
 
 func main() {
@@ -39,13 +40,17 @@ func main() {
 	host := &wailsHost{}
 	windows := shell.NewWindowManager(host, title)
 	host.windows = windows
+	sessions := shell.NewSessionManager(host, dir)
 
 	app := application.New(application.Options{
 		Name:        title,
 		Description: "Native desktop shell for Apex",
-		Services:    []application.Service{application.NewService(shell.NewAppService(windows, dir))},
-		Assets:      application.AssetOptions{Handler: application.AssetFileServerFS(dist)},
-		Mac:         application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
+		Services: []application.Service{
+			application.NewService(shell.NewAppService(windows, dir)),
+			application.NewService(shell.NewSessionService(sessions)),
+		},
+		Assets: application.AssetOptions{Handler: application.AssetFileServerFS(dist)},
+		Mac:    application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 	})
 	host.app = app
 

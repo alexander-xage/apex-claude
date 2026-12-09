@@ -1,0 +1,308 @@
+package acp
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+// ProtocolVersion is the ACP major version this client speaks.
+const ProtocolVersion = 1
+
+// ACP method names.
+const (
+	MethodInitialize        = "initialize"
+	MethodSessionNew        = "session/new"
+	MethodSessionPrompt     = "session/prompt"
+	MethodSessionCancel     = "session/cancel"
+	MethodSessionUpdate     = "session/update"
+	MethodRequestPermission = "session/request_permission"
+)
+
+// CodeAuthRequired is the JSON-RPC error code an ACP agent returns when it needs the user to authenticate first.
+const CodeAuthRequired = -32000
+
+// Implementation names a client or agent in the initialize handshake.
+type Implementation struct {
+	Name    string `json:"name"`
+	Title   string `json:"title,omitempty"`
+	Version string `json:"version,omitempty"`
+}
+
+type FSCapabilities struct {
+	ReadTextFile  bool `json:"readTextFile"`
+	WriteTextFile bool `json:"writeTextFile"`
+}
+
+type ClientCapabilities struct {
+	FS       FSCapabilities `json:"fs"`
+	Terminal bool           `json:"terminal"`
+}
+
+type InitializeRequest struct {
+	ProtocolVersion    int                `json:"protocolVersion"`
+	ClientCapabilities ClientCapabilities `json:"clientCapabilities"`
+	ClientInfo         *Implementation    `json:"clientInfo,omitempty"`
+}
+
+type AuthMethod struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+type InitializeResponse struct {
+	ProtocolVersion   int             `json:"protocolVersion"`
+	AgentCapabilities json.RawMessage `json:"agentCapabilities,omitempty"`
+	AgentInfo         *Implementation `json:"agentInfo,omitempty"`
+	AuthMethods       []AuthMethod    `json:"authMethods,omitempty"`
+}
+
+type NewSessionRequest struct {
+	Cwd        string `json:"cwd"`
+	McpServers []any  `json:"mcpServers"`
+}
+
+type SessionMode struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+type SessionModeState struct {
+	CurrentModeID  string        `json:"currentModeId"`
+	AvailableModes []SessionMode `json:"availableModes,omitempty"`
+}
+
+type ModelInfo struct {
+	ModelID string `json:"modelId"`
+	Name    string `json:"name"`
+}
+
+type SessionModelState struct {
+	CurrentModelID  string      `json:"currentModelId"`
+	AvailableModels []ModelInfo `json:"availableModels,omitempty"`
+}
+
+type NewSessionResponse struct {
+	SessionID string             `json:"sessionId"`
+	Modes     *SessionModeState  `json:"modes,omitempty"`
+	Models    *SessionModelState `json:"models,omitempty"`
+}
+
+// EmbeddedResource is the resource of a "resource" content block.
+type EmbeddedResource struct {
+	URI      string `json:"uri"`
+	Text     string `json:"text,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+// ContentBlock is an ACP content block: text, image, audio, resource_link or resource.
+type ContentBlock struct {
+	Type     string            `json:"type"`
+	Text     string            `json:"text,omitempty"`
+	Data     string            `json:"data,omitempty"`
+	MimeType string            `json:"mimeType,omitempty"`
+	URI      string            `json:"uri,omitempty"`
+	Name     string            `json:"name,omitempty"`
+	Resource *EmbeddedResource `json:"resource,omitempty"`
+}
+
+// TextBlock is a text content block.
+func TextBlock(text string) ContentBlock { return ContentBlock{Type: "text", Text: text} }
+
+// Display renders a block as text; non-text blocks become a bracketed placeholder.
+func (b ContentBlock) Display() string {
+	switch b.Type {
+	case "text":
+		return b.Text
+	case "resource_link":
+		return fmt.Sprintf("[resource: %s]", b.URI)
+	case "resource":
+		if b.Resource != nil {
+			if b.Resource.Text != "" {
+				return b.Resource.Text
+			}
+			return fmt.Sprintf("[resource: %s]", b.Resource.URI)
+		}
+		return "[resource]"
+	case "":
+		return ""
+	default:
+		return "[" + b.Type + "]"
+	}
+}
+
+type PromptRequest struct {
+	SessionID string         `json:"sessionId"`
+	Prompt    []ContentBlock `json:"prompt"`
+}
+
+// StopReason is why a prompt turn ended.
+type StopReason string
+
+const (
+	StopEndTurn         StopReason = "end_turn"
+	StopMaxTokens       StopReason = "max_tokens"
+	StopMaxTurnRequests StopReason = "max_turn_requests"
+	StopRefusal         StopReason = "refusal"
+	StopCancelled       StopReason = "cancelled"
+)
+
+type PromptResponse struct {
+	StopReason StopReason `json:"stopReason"`
+}
+
+type CancelNotification struct {
+	SessionID string `json:"sessionId"`
+}
+
+type ToolCallLocation struct {
+	Path string `json:"path"`
+	Line *int   `json:"line,omitempty"`
+}
+
+// ToolCallContent is one item of a tool call's content: "content" (a block), "diff" or "terminal".
+type ToolCallContent struct {
+	Type       string        `json:"type"`
+	Content    *ContentBlock `json:"content,omitempty"`
+	Path       string        `json:"path,omitempty"`
+	OldText    *string       `json:"oldText,omitempty"`
+	NewText    string        `json:"newText,omitempty"`
+	TerminalID string        `json:"terminalId,omitempty"`
+}
+
+// ToolCallUpdate carries a tool call or a patch to one. Nil fields were absent on the wire; present fields replace.
+type ToolCallUpdate struct {
+	ToolCallID string              `json:"toolCallId"`
+	Title      *string             `json:"title,omitempty"`
+	Kind       *string             `json:"kind,omitempty"`
+	Status     *string             `json:"status,omitempty"`
+	Content    *[]ToolCallContent  `json:"content,omitempty"`
+	Locations  *[]ToolCallLocation `json:"locations,omitempty"`
+	RawInput   json.RawMessage     `json:"rawInput,omitempty"`
+	RawOutput  json.RawMessage     `json:"rawOutput,omitempty"`
+}
+
+type PlanEntry struct {
+	Content  string `json:"content"`
+	Priority string `json:"priority,omitempty"`
+	Status   string `json:"status"`
+}
+
+// Session update kinds.
+const (
+	UpdateUserMessageChunk  = "user_message_chunk"
+	UpdateAgentMessageChunk = "agent_message_chunk"
+	UpdateAgentThoughtChunk = "agent_thought_chunk"
+	UpdateToolCall          = "tool_call"
+	UpdateToolCallUpdate    = "tool_call_update"
+	UpdatePlan              = "plan"
+	UpdateCurrentMode       = "current_mode_update"
+)
+
+// SessionUpdate is the decoded "update" of a session/update notification. Kind is the wire's sessionUpdate; exactly
+// the fields for that kind are set. Unknown kinds keep only Kind and Raw.
+type SessionUpdate struct {
+	Kind          string
+	Chunk         *ContentBlock   // *_message_chunk, agent_thought_chunk
+	ToolCall      *ToolCallUpdate // tool_call, tool_call_update
+	Plan          []PlanEntry     // plan
+	CurrentModeID string          // current_mode_update
+	Raw           json.RawMessage
+}
+
+func (u *SessionUpdate) UnmarshalJSON(b []byte) error {
+	var head struct {
+		SessionUpdate string `json:"sessionUpdate"`
+	}
+	if err := json.Unmarshal(b, &head); err != nil {
+		return err
+	}
+	*u = SessionUpdate{Kind: head.SessionUpdate, Raw: append(json.RawMessage(nil), b...)}
+	switch u.Kind {
+	case UpdateUserMessageChunk, UpdateAgentMessageChunk, UpdateAgentThoughtChunk:
+		var v struct {
+			Content ContentBlock `json:"content"`
+		}
+		if err := json.Unmarshal(b, &v); err != nil {
+			return fmt.Errorf("%s: %w", u.Kind, err)
+		}
+		u.Chunk = &v.Content
+	case UpdateToolCall, UpdateToolCallUpdate:
+		var v ToolCallUpdate
+		if err := json.Unmarshal(b, &v); err != nil {
+			return fmt.Errorf("%s: %w", u.Kind, err)
+		}
+		u.ToolCall = &v
+	case UpdatePlan:
+		var v struct {
+			Entries []PlanEntry `json:"entries"`
+		}
+		if err := json.Unmarshal(b, &v); err != nil {
+			return fmt.Errorf("%s: %w", u.Kind, err)
+		}
+		u.Plan = v.Entries
+		if u.Plan == nil {
+			u.Plan = []PlanEntry{}
+		}
+	case UpdateCurrentMode:
+		var v struct {
+			CurrentModeID string `json:"currentModeId"`
+		}
+		if err := json.Unmarshal(b, &v); err != nil {
+			return fmt.Errorf("%s: %w", u.Kind, err)
+		}
+		u.CurrentModeID = v.CurrentModeID
+	}
+	return nil
+}
+
+type SessionNotification struct {
+	SessionID string        `json:"sessionId"`
+	Update    SessionUpdate `json:"update"`
+}
+
+// Permission option kinds.
+const (
+	OptionAllowOnce    = "allow_once"
+	OptionAllowAlways  = "allow_always"
+	OptionRejectOnce   = "reject_once"
+	OptionRejectAlways = "reject_always"
+)
+
+type PermissionOption struct {
+	OptionID string `json:"optionId"`
+	Name     string `json:"name"`
+	Kind     string `json:"kind"`
+}
+
+type RequestPermissionRequest struct {
+	SessionID string             `json:"sessionId"`
+	ToolCall  ToolCallUpdate     `json:"toolCall"`
+	Options   []PermissionOption `json:"options"`
+}
+
+// Permission outcomes.
+const (
+	OutcomeSelected  = "selected"
+	OutcomeCancelled = "cancelled"
+)
+
+type PermissionOutcome struct {
+	Outcome  string `json:"outcome"`
+	OptionID string `json:"optionId,omitempty"`
+}
+
+type RequestPermissionResponse struct {
+	Outcome PermissionOutcome `json:"outcome"`
+}
+
+// Selected is the response choosing optionID.
+func Selected(optionID string) RequestPermissionResponse {
+	return RequestPermissionResponse{Outcome: PermissionOutcome{Outcome: OutcomeSelected, OptionID: optionID}}
+}
+
+// Cancelled is the response for a permission request whose turn was cancelled.
+func Cancelled() RequestPermissionResponse {
+	return RequestPermissionResponse{Outcome: PermissionOutcome{Outcome: OutcomeCancelled}}
+}
