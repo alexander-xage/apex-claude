@@ -36,7 +36,6 @@
   let launchMode = $state<'workspace' | 'scratch'>('workspace');
   let selectedWorkspaceId = $state('');
   let selectedHarness = $state('agy');
-  let customTitle = $state('');
   let launching = $state(false);
   let launchError = $state<string | null>(null);
 
@@ -77,10 +76,9 @@
         paneId,
         selectedHarness,
         isScratch ? '' : selectedWorkspaceId,
-        customTitle.trim() || undefined,
+        undefined,
         isScratch,
       );
-      customTitle = '';
     } catch (err) {
       launchError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -151,16 +149,6 @@
               {/each}
             </div>
           </div>
-
-          <label class="field">
-            <span class="label">Title</span>
-            <input
-              type="text"
-              bind:value={customTitle}
-              placeholder="optional"
-              disabled={launching}
-            />
-          </label>
 
           {#if launchError}
             <div class="err">[err] {launchError}</div>
@@ -295,8 +283,7 @@
     font-size: 11px;
   }
 
-  select,
-  input {
+  select {
     background: var(--bg);
     border: 1px solid var(--border);
     color: var(--fg);

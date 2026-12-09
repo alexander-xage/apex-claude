@@ -124,7 +124,6 @@
   let launchMode = $state<'workspace' | 'scratch'>('workspace');
   let launchWorkspaceId = $state('');
   let launchHarness = $state('agy');
-  let launchTitle = $state('');
   let launching = $state(false);
   let launchError = $state<string | null>(null);
 
@@ -304,18 +303,14 @@
     launching = true;
     launchError = null;
     try {
-      const ok = await onLaunchThread(
+      await onLaunchThread(
         {
           workspaceId: wsId,
           scratch: isScratch,
           harness: launchHarness,
-          title: launchTitle.trim() || undefined,
         },
         mode,
       );
-      if (ok) {
-        launchTitle = '';
-      }
     } catch (err) {
       launchError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -696,14 +691,6 @@
           </button>
         {/each}
       </div>
-
-      <input
-        type="text"
-        bind:value={launchTitle}
-        placeholder="thread title (optional)"
-        aria-label="New thread title"
-        disabled={launching}
-      />
 
       {#if launchError}
         <div class="inline-err" role="alert">
