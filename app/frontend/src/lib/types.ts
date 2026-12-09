@@ -597,6 +597,7 @@ export interface HarnessAccount {
   label: string;
   configDir: string;
   authStatus: 'ready' | 'auth-needed';
+  authDetail?: string;
   hasApiKey: boolean;
   active: boolean;
   createdAt: string;

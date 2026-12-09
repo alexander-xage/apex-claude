@@ -35,6 +35,7 @@ type HarnessAccount struct {
 	Label      string `json:"label"`
 	ConfigDir  string `json:"configDir"`
 	AuthStatus string `json:"authStatus"` // "ready" | "auth-needed"
+	AuthDetail string `json:"authDetail,omitempty"`
 	HasAPIKey  bool   `json:"hasApiKey"`
 	Active     bool   `json:"active"`
 	CreatedAt  string `json:"createdAt"`
@@ -98,7 +99,7 @@ var managedHarnessSpecs = []harnessSpec{
 		npmPackage:  "@zed-industries/claude-agent-acp",
 		binRelPath:  filepath.Join("node_modules", ".bin", "claude-agent-acp"),
 		authEnvKey:  "ANTHROPIC_API_KEY",
-		signInCmd:   "claude login",
+		signInCmd:   "claude auth login",
 	},
 	{
 		id:          "codex",
@@ -148,11 +149,12 @@ type harnessRegistryFile struct {
 
 // HarnessManager owns ApexCode-managed harness installations and isolated per-harness account profiles.
 type HarnessManager struct {
-	root    string
-	emitter Emitter
-	now     func() time.Time
-	runCmd  func(ctx context.Context, name string, args ...string) ([]byte, error)
-	openGUI func(cmd string) error
+	root      string
+	emitter   Emitter
+	now       func() time.Time
+	runCmd    func(ctx context.Context, name string, args ...string) ([]byte, error)
+	openGUI   func(cmd string) error
+	probeAuth func(harnessID, accDir string) (bool, string)
 
 	mu             sync.Mutex
 	nextAccountID  int
@@ -173,6 +175,7 @@ func NewHarnessManager(stateDir string, emitter Emitter) *HarnessManager {
 		now:            time.Now,
 		runCmd:         defaultRunCmd,
 		openGUI:        defaultLaunchTerminal,
+		probeAuth:      defaultProbeAccountAuth,
 		installs:       map[string]persistedHarnessInstall{},
 		activeAccounts: map[string]string{},
 	}
@@ -332,8 +335,13 @@ func (m *HarnessManager) ListHarnesses() []ManagedHarnessStatus {
 			accDir := m.accountDir(spec.id, a.ID)
 			hasKey := accountHasAPIKey(accDir)
 			status := "auth-needed"
-			if hasKey || accountHasCredentials(spec.id, accDir) {
+			authDetail := ""
+			if hasKey {
 				status = "ready"
+				authDetail = "api key"
+			} else if ok, detail := m.probeAuth(spec.id, accDir); ok {
+				status = "ready"
+				authDetail = detail
 			}
 			accounts = append(accounts, HarnessAccount{
 				ID:         a.ID,
@@ -341,6 +349,7 @@ func (m *HarnessManager) ListHarnesses() []ManagedHarnessStatus {
 				Label:      a.Label,
 				ConfigDir:  accDir,
 				AuthStatus: status,
+				AuthDetail: authDetail,
 				HasAPIKey:  hasKey,
 				Active:     a.ID == activeID,
 				CreatedAt:  a.CreatedAt,
@@ -696,17 +705,7 @@ func (m *HarnessManager) LaunchAccountSignIn(harnessID, accountID string) (SignI
 	if accDir != "" {
 		_ = os.MkdirAll(accDir, 0o700)
 	}
-	envPairs := accountEnvPairs(spec.id, accDir)
-	signIn := spec.signInCmd
-	if spec.id == "agy" && binPath != "" {
-		signIn = shellQuote(binPath)
-	}
-	var parts []string
-	for _, kv := range envPairs {
-		k, v, _ := strings.Cut(kv, "=")
-		parts = append(parts, fmt.Sprintf("%s=%s", k, shellQuote(v)))
-	}
-	fullCmd := strings.TrimSpace(strings.Join(parts, " ") + " " + signIn)
+	fullCmd := buildSignInCommand(spec, binPath, accDir)
 
 	if err := m.openGUI(fullCmd); err != nil {
 		return SignInResult{
@@ -768,12 +767,14 @@ func (m *HarnessManager) ResolveLaunch(harnessID, accountID string) (acp.AgentCo
 	for k, v := range readAccountEnvFile(accDir) {
 		env = append(env, k+"="+v)
 	}
+	args := append([]string(nil), spec.defaultArgs...)
+	args = append(args, accountArgs(spec.id, accDir)...)
 	return acp.AgentConfig{
 		ID:      spec.id,
 		Name:    spec.name,
 		Badge:   spec.badge,
 		Command: binPath,
-		Args:    append([]string(nil), spec.defaultArgs...),
+		Args:    args,
 		Env:     env,
 	}, nil
 }
@@ -784,13 +785,75 @@ func accountEnvPairs(harnessID, accDir string) []string {
 	}
 	switch harnessID {
 	case "claude":
-		return []string{"CLAUDE_CONFIG_DIR=" + accDir, "XDG_CONFIG_HOME=" + accDir}
+		return []string{"CLAUDE_CONFIG_DIR=" + accDir}
 	case "codex":
-		return []string{"CODEX_HOME=" + accDir, "XDG_CONFIG_HOME=" + accDir}
+		return []string{"CODEX_HOME=" + accDir}
 	case "agy":
-		return []string{"GEMINI_CONFIG_DIR=" + accDir, "XDG_CONFIG_HOME=" + accDir}
+		return nil
 	default:
 		return []string{"XDG_CONFIG_HOME=" + accDir}
+	}
+}
+
+func accountArgs(harnessID, accDir string) []string {
+	if accDir == "" {
+		return nil
+	}
+	if harnessID == "agy" {
+		return []string{
+			"--gemini-dir", accDir,
+			"--app-data-dir", filepath.Join(accDir, "antigravity-cli"),
+		}
+	}
+	return nil
+}
+
+func buildSignInCommand(spec harnessSpec, binPath, accDir string) string {
+	switch spec.id {
+	case "agy":
+		bin := binPath
+		if bin == "" {
+			if p, err := acp.Resolve("agy", acp.FallbackDirs()); err == nil {
+				bin = p
+			} else {
+				bin = "agy"
+			}
+		}
+		// Official Antigravity ACP terminal auth: agy acp --gemini-dir <dir> --app-data-dir <dir>/antigravity-cli --login
+		args := []string{shellQuote(bin), "acp"}
+		if accDir != "" {
+			args = append(args,
+				"--gemini-dir", shellQuote(accDir),
+				"--app-data-dir", shellQuote(filepath.Join(accDir, "antigravity-cli")),
+			)
+		}
+		args = append(args, "--login")
+		return strings.Join(args, " ")
+
+	case "claude":
+		// Official Claude Code auth: CLAUDE_CONFIG_DIR=<dir> claude auth login
+		cmd := "npx -y @anthropic-ai/claude-code auth login"
+		if p, err := acp.Resolve("claude", acp.FallbackDirs()); err == nil {
+			cmd = shellQuote(p) + " auth login"
+		}
+		if accDir != "" {
+			return fmt.Sprintf("CLAUDE_CONFIG_DIR=%s %s", shellQuote(accDir), cmd)
+		}
+		return cmd
+
+	case "codex":
+		// Official Codex CLI auth: CODEX_HOME=<dir> codex login
+		cmd := "npx -y @openai/codex login"
+		if p, err := acp.Resolve("codex", acp.FallbackDirs()); err == nil {
+			cmd = shellQuote(p) + " login"
+		}
+		if accDir != "" {
+			return fmt.Sprintf("CODEX_HOME=%s %s", shellQuote(accDir), cmd)
+		}
+		return cmd
+
+	default:
+		return spec.signInCmd
 	}
 }
 
@@ -818,37 +881,114 @@ func accountHasAPIKey(accDir string) bool {
 	return false
 }
 
-func accountHasCredentials(harnessID, accDir string) bool {
+func defaultProbeAccountAuth(harnessID, accDir string) (bool, string) {
 	if accDir == "" {
-		return false
-	}
-	hasAny := func(paths ...string) bool {
-		for _, p := range paths {
-			if _, err := os.Stat(p); err == nil {
-				return true
-			}
-		}
-		return false
+		return false, ""
 	}
 	switch harnessID {
-	case "claude":
-		return hasAny(
-			filepath.Join(accDir, ".credentials.json"),
-			filepath.Join(accDir, "settings.json"),
-			filepath.Join(accDir, ".claude.json"),
-		)
-	case "codex":
-		return hasAny(filepath.Join(accDir, "auth.json"))
 	case "agy":
-		return hasAny(
-			filepath.Join(accDir, "oauth_creds.json"),
-			filepath.Join(accDir, "google_accounts.json"),
-			filepath.Join(accDir, "antigravity-cli"),
-			filepath.Join(accDir, "agy"),
-		)
+		return probeAgyAuth(accDir)
+	case "claude":
+		return probeClaudeAuth(accDir)
+	case "codex":
+		return probeCodexAuth(accDir)
 	default:
-		return false
+		return false, ""
 	}
+}
+
+func probeAgyAuth(accDir string) (bool, string) {
+	// Official Antigravity ACP auth state written by `agy acp --login`.
+	statePath := filepath.Join(accDir, "antigravity-cli", "cache", "acp-auth-state.json")
+	if data, err := os.ReadFile(statePath); err == nil {
+		var st struct {
+			MethodID string `json:"methodId"`
+		}
+		if json.Unmarshal(data, &st) == nil && strings.TrimSpace(st.MethodID) != "" {
+			return true, strings.TrimSpace(st.MethodID)
+		}
+	}
+	// Fallback files written by Google OAuth / Antigravity CLI inside --gemini-dir / --app-data-dir.
+	for _, p := range []string{
+		filepath.Join(accDir, "oauth_creds.json"),
+		filepath.Join(accDir, "google_accounts.json"),
+		filepath.Join(accDir, "antigravity-cli", "jetski_state.pbtxt"),
+	} {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Size() > 2 {
+			return true, "oauth"
+		}
+	}
+	return false, ""
+}
+
+func probeClaudeAuth(accDir string) (bool, string) {
+	// On macOS, Claude Code stores OAuth tokens in the macOS Keychain keyed by CLAUDE_CONFIG_DIR,
+	// so `claude auth status` is the official source of truth.
+	if claudePath, err := acp.Resolve("claude", acp.FallbackDirs()); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, claudePath, "auth", "status")
+		cmd.Env = append(os.Environ(), "CLAUDE_CONFIG_DIR="+accDir, "NO_COLOR=1")
+		if out, err := cmd.Output(); err == nil {
+			var st struct {
+				LoggedIn   bool   `json:"loggedIn"`
+				Email      string `json:"email"`
+				AuthMethod string `json:"authMethod"`
+			}
+			if json.Unmarshal(out, &st) == nil && st.LoggedIn {
+				if st.Email != "" {
+					return true, st.Email
+				}
+				if st.AuthMethod != "" {
+					return true, st.AuthMethod
+				}
+				return true, "oauth"
+			}
+		}
+	}
+	// Linux/Windows & fallback file-based credentials.
+	credPath := filepath.Join(accDir, ".credentials.json")
+	if fi, err := os.Stat(credPath); err == nil && !fi.IsDir() && fi.Size() > 2 {
+		return true, "credentials"
+	}
+	return false, ""
+}
+
+func probeCodexAuth(accDir string) (bool, string) {
+	// Official Codex credentials file at $CODEX_HOME/auth.json.
+	authPath := filepath.Join(accDir, "auth.json")
+	if data, err := os.ReadFile(authPath); err == nil && len(data) > 2 {
+		var st struct {
+			OpenAIAPIKey string         `json:"OPENAI_API_KEY"`
+			AuthMode     string         `json:"auth_mode"`
+			Tokens       map[string]any `json:"tokens"`
+		}
+		if json.Unmarshal(data, &st) == nil {
+			if strings.TrimSpace(st.OpenAIAPIKey) != "" {
+				return true, "api key"
+			}
+			if len(st.Tokens) > 0 {
+				if st.AuthMode != "" {
+					return true, st.AuthMode
+				}
+				return true, "chatgpt"
+			}
+		}
+	}
+	// Fallback when Codex uses OS keyring storage (`codex login status`).
+	if codexPath, err := acp.Resolve("codex", acp.FallbackDirs()); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, codexPath, "login", "status")
+		cmd.Env = append(os.Environ(), "CODEX_HOME="+accDir, "NO_COLOR=1")
+		if out, err := cmd.CombinedOutput(); err == nil {
+			line := strings.TrimSpace(string(out))
+			if line != "" && !strings.Contains(strings.ToLower(line), "not logged in") {
+				return true, "chatgpt"
+			}
+		}
+	}
+	return false, ""
 }
 
 func copyExecutableAtomic(src, dst string) error {

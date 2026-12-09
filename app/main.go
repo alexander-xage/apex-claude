@@ -55,7 +55,7 @@ func main() {
 	workspaces := shell.NewWorkspaceRegistry(host)
 	restoredWorkspaces := workspaces.AttachStore(stateStore)
 	var seedDirs []string
-	if os.Getenv("APEXCODE_WORKSPACE") != "" || !restoredWorkspaces {
+	if dir != "" && (os.Getenv("APEXCODE_WORKSPACE") != "" || !restoredWorkspaces) {
 		seedDirs = append(seedDirs, dir)
 	}
 	seedDirs = append(seedDirs, filepath.SplitList(os.Getenv("APEXCODE_WORKSPACES"))...)
@@ -130,13 +130,21 @@ func main() {
 	}
 }
 
-// workspaceDir is the default workspace's directory: $APEXCODE_WORKSPACE, else the working directory. More
-// workspaces are seeded from $APEXCODE_WORKSPACES, a path list.
+// workspaceDir is the default workspace's directory: $APEXCODE_WORKSPACE, else the working directory
+// (ignoring filesystem root such as "/" when launched as a macOS .app bundle).
 func workspaceDir() (string, error) {
 	if dir := os.Getenv("APEXCODE_WORKSPACE"); dir != "" {
 		return dir, nil
 	}
-	return os.Getwd()
+	dir, err := os.Getwd()
+	if err != nil {
+		return "", nil
+	}
+	clean := filepath.Clean(dir)
+	if clean == filepath.Dir(clean) {
+		return "", nil
+	}
+	return clean, nil
 }
 
 // initialUIScale returns $APEXCODE_UI_SCALE when set and valid, else the persisted scale (default 1.0).

@@ -155,7 +155,11 @@ func (r *WorkspaceRegistry) AttachStore(s *StateStore) bool {
 		}
 	}
 	hasAny := len(r.list) > 0
+	pruned := ok && len(restored) < len(wf.Workspaces)
 	r.mu.Unlock()
+	if pruned {
+		s.MarkWorkspacesDirty()
+	}
 	return ok && hasAny
 }
 
@@ -170,6 +174,9 @@ func (r *WorkspaceRegistry) Seed(dirs ...string) error {
 		root := dir
 		if top, ok := r.toplevel(dir); ok {
 			root = top
+		}
+		if isFilesystemRoot(root) {
+			continue
 		}
 		if _, err := r.add(AddWorkspaceRequest{Roots: []string{root}}); err != nil && !errors.Is(err, ErrDuplicateWorkspace) {
 			errs = append(errs, err)
@@ -536,11 +543,20 @@ func cleanPersistedRoots(in []string) []string {
 		if err != nil {
 			resolved = filepath.Clean(p)
 		}
+		if isFilesystemRoot(resolved) {
+			continue
+		}
 		if !slices.Contains(out, resolved) {
 			out = append(out, resolved)
 		}
 	}
 	return out
+}
+
+// isFilesystemRoot reports whether p is a filesystem root (e.g. "/" on Unix or "C:\" on Windows).
+func isFilesystemRoot(p string) bool {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	return clean != "" && clean == filepath.Dir(clean)
 }
 
 // canonicalDir is p cleaned and with symlinks resolved; it must be an existing directory.

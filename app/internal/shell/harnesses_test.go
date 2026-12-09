@@ -113,3 +113,75 @@ func TestHarnessManagerInstallAndMultiAccountIsolation(t *testing.T) {
 		t.Fatalf("ResolveLaunch after uninstall = %v, want ErrHarnessNotInstalled", err)
 	}
 }
+
+func TestHarnessAuthCommandsAndProbes(t *testing.T) {
+	stateDir := t.TempDir()
+	mgr := NewHarnessManager(stateDir, nil)
+
+	// Stub agy binary install.
+	fakeAgy := filepath.Join(t.TempDir(), "agy")
+	if err := os.WriteFile(fakeAgy, []byte("#!/bin/sh\necho 1.5.27\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var launchedCmd string
+	mgr.openGUI = func(cmd string) error {
+		launchedCmd = cmd
+		return nil
+	}
+	st, err := mgr.InstallHarness(context.Background(), "agy", fakeAgy)
+	if err != nil {
+		t.Fatalf("InstallHarness(agy): %v", err)
+	}
+	acc := st.Accounts[0]
+
+	// LaunchAccountSignIn for agy must use `acp --gemini-dir <accDir> --app-data-dir <accDir>/antigravity-cli --login`.
+	if _, err := mgr.LaunchAccountSignIn("agy", acc.ID); err != nil {
+		t.Fatalf("LaunchAccountSignIn(agy): %v", err)
+	}
+	for _, want := range []string{" acp ", "--gemini-dir", acc.ConfigDir, "--app-data-dir", "--login"} {
+		if !strings.Contains(launchedCmd, want) {
+			t.Fatalf("agy sign-in cmd %q missing %q", launchedCmd, want)
+		}
+	}
+
+	// ResolveLaunch for agy must pass --gemini-dir and --app-data-dir so ACP sessions use the isolated account.
+	cfg, err := mgr.ResolveLaunch("agy", acc.ID)
+	if err != nil {
+		t.Fatalf("ResolveLaunch(agy): %v", err)
+	}
+	argsJoined := strings.Join(cfg.Args, " ")
+	if !strings.Contains(argsJoined, "--gemini-dir "+acc.ConfigDir) || !strings.Contains(argsJoined, "--app-data-dir "+filepath.Join(acc.ConfigDir, "antigravity-cli")) {
+		t.Fatalf("agy ResolveLaunch args = %v", cfg.Args)
+	}
+
+	// Before auth file exists, probeAgyAuth must be false.
+	if ok, _ := probeAgyAuth(acc.ConfigDir); ok {
+		t.Fatal("probeAgyAuth = true before auth state written")
+	}
+	// Write official acp-auth-state.json and verify probeAgyAuth returns ready.
+	cacheDir := filepath.Join(acc.ConfigDir, "antigravity-cli", "cache")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "acp-auth-state.json"), []byte(`{"methodId":"google-oauth"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, detail := probeAgyAuth(acc.ConfigDir); !ok || detail != "google-oauth" {
+		t.Fatalf("probeAgyAuth = (%v, %q), want (true, google-oauth)", ok, detail)
+	}
+
+	// Codex auth.json probe: empty JSON is not ready; valid tokens JSON is ready.
+	codexDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := probeCodexAuth(codexDir); ok {
+		t.Fatal("probeCodexAuth = true for empty auth.json")
+	}
+	if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{"auth_mode":"chatgpt","tokens":{"access_token":"tok"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, detail := probeCodexAuth(codexDir); !ok || detail != "chatgpt" {
+		t.Fatalf("probeCodexAuth = (%v, %q), want (true, chatgpt)", ok, detail)
+	}
+}

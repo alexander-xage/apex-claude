@@ -89,6 +89,20 @@
     });
   });
 
+  // Re-probe auth status automatically when returning from Terminal after interactive sign-in.
+  $effect(() => {
+    if (!open || activeTab !== 'harnesses') return;
+    const onFocus = (): void => {
+      if (!loading) {
+        void refreshHarnesses();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+    };
+  });
+
   function beginInstall(h: ManagedHarnessStatus): void {
     error = null;
     signInNotice = null;
@@ -579,7 +593,11 @@
                                     class:status-ready={acc.authStatus === 'ready'}
                                     class:status-auth-needed={acc.authStatus !== 'ready'}
                                   >
-                                    {acc.authStatus === 'ready' ? 'Ready' : 'Sign in needed'}
+                                    {acc.authStatus === 'ready'
+                                      ? acc.authDetail
+                                        ? `Ready · ${acc.authDetail}`
+                                        : 'Ready'
+                                      : 'Sign in needed'}
                                   </span>
                                   <div class="btn-group">
                                     <button

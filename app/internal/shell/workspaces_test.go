@@ -315,3 +315,30 @@ func TestWorkspaceServiceDelegates(t *testing.T) {
 		t.Fatalf("remove unknown err = %v", err)
 	}
 }
+
+func TestWorkspaceRegistrySkipsAndPrunesFilesystemRoot(t *testing.T) {
+	reg, _ := newTestRegistry(t)
+	if err := reg.Seed("/"); err != nil {
+		t.Fatalf("Seed(/): %v", err)
+	}
+	if got := reg.List(); len(got) != 0 {
+		t.Fatalf("Seed(/) added workspace: %+v", got)
+	}
+
+	// Simulate a persisted workspaces.json containing "/" and verify AttachStore prunes it.
+	stateDir := t.TempDir()
+	raw := `{"version":1,"nextId":2,"activeWorkspaceId":"w2","workspaces":[{"id":"w2","name":"/","roots":["/"],"pinned":false}]}`
+	if err := os.WriteFile(filepath.Join(stateDir, "workspaces.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store := NewStateStore(stateDir)
+	defer store.Close()
+
+	reg2, _ := newTestRegistry(t)
+	if restored := reg2.AttachStore(store); restored {
+		t.Fatalf("AttachStore restored root workspace: %+v", reg2.List())
+	}
+	if got := reg2.List(); len(got) != 0 {
+		t.Fatalf("AttachStore left root workspace: %+v", got)
+	}
+}
