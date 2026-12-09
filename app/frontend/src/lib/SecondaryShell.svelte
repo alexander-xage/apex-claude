@@ -168,9 +168,7 @@
     </div>
     <div class="hint">
       {#if activeThread}
-        / commands · <button type="button" class="link-btn" onclick={() => (activeThreadId = null)}>New Tab</button>
-      {:else}
-        New Tab
+        <button type="button" class="link-btn" onclick={() => (activeThreadId = null)}>New Tab</button>
       {/if}
     </div>
   </header>

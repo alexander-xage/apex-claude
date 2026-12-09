@@ -16,7 +16,6 @@
     updateActiveTabLayout,
     updateAllTabLayouts,
     type TabStripState,
-    type WorkspaceTab,
   } from './tabs';
   import { resolveLayoutShortcut } from './commands';
   import {
@@ -48,6 +47,7 @@
     workerDiffTab,
     type DropZone,
     type LayoutState,
+    type LeafNode,
     type SplitDirection,
   } from './layout';
   import PaneTree from './PaneTree.svelte';
@@ -128,19 +128,23 @@
     tabStrip = updateAllTabLayouts(tabStrip, updater);
   }
 
-  function workspaceTabLabel(tab: WorkspaceTab): string {
-    if (tab.title) return tab.title;
-    const t = getActiveTab(tab.layout);
-    if (t?.kind === 'thread') {
-      return threads.byId[t.threadId]?.info.title ?? t.threadId;
+  function leafTabLabel(tabLayout: LayoutState, leaf: LeafNode): string {
+    const activeId = leaf.activeTabId;
+    if (!activeId) return 'New Tab';
+    const meta = tabLayout.tabsById?.[activeId];
+    if (!meta || meta.kind === 'thread') {
+      const tid = meta?.kind === 'thread' ? meta.threadId : activeId;
+      return threads.byId[tid]?.info.title ?? tid;
     }
-    if (t?.kind === 'ledger') {
-      return t.label ?? `#${formatLedgerId(t.itemId)}`;
+    if (meta.kind === 'ledger') {
+      return meta.label ?? `#${formatLedgerId(meta.itemId)}`;
     }
-    if (t?.kind === 'worker-diff') {
-      return t.label ?? `diff:${t.workerId}`;
-    }
-    return 'New Tab';
+    return meta.label ?? `diff:${meta.workerId}`;
+  }
+
+  function handleSelectPagePane(tabId: string, paneId: string): void {
+    tabStrip = selectWorkspaceTab(tabStrip, tabId);
+    updateLayout((l) => setActivePane(l, paneId));
   }
 
   let lastSavedLayoutJson = '';
@@ -879,53 +883,6 @@
       >
         ◧
       </button>
-
-      <div class="tabstrip" role="tablist" aria-label="Workspace tabs">
-        {#each tabStrip.tabs as tab (tab.id)}
-          {@const selected = tab.id === tabStrip.activeTabId}
-          {@const splitCount = listLeaves(tab.layout.root).length}
-          <div
-            class="ws-tab"
-            class:selected
-            role="tab"
-            aria-selected={selected}
-            tabindex={selected ? 0 : -1}
-            onclick={() => (tabStrip = selectWorkspaceTab(tabStrip, tab.id))}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                tabStrip = selectWorkspaceTab(tabStrip, tab.id);
-              }
-            }}
-          >
-            <span class="ws-tab-label truncate">{workspaceTabLabel(tab)}</span>
-            {#if splitCount > 1}
-              <span class="ws-tab-splits" title={`${splitCount} split panes`}>{splitCount}</span>
-            {/if}
-            <button
-              type="button"
-              class="ws-tab-close"
-              title="Close tab (Cmd/Ctrl+W)"
-              aria-label={`Close tab ${workspaceTabLabel(tab)}`}
-              onclick={(e) => {
-                e.stopPropagation();
-                tabStrip = closeWorkspaceTab(tabStrip, tab.id);
-              }}
-            >
-              ×
-            </button>
-          </div>
-        {/each}
-        <button
-          type="button"
-          class="ws-tab-add"
-          title="New tab (Cmd/Ctrl+T)"
-          aria-label="New tab"
-          onclick={() => (tabStrip = addWorkspaceTab(tabStrip))}
-        >
-          +
-        </button>
-      </div>
     </div>
 
     <div class="topbar-right">
@@ -1024,6 +981,82 @@
     {/if}
 
     <main class="stage">
+      <div class="pane-tabbar" role="tablist" aria-label="Open tabs">
+        {#each tabStrip.tabs as tab (tab.id)}
+          {@const pageSelected = tab.id === tabStrip.activeTabId}
+          {@const leaves = listLeaves(tab.layout.root)}
+          {#if leaves.length > 1}
+            <div class="tab-group" class:selected={pageSelected}>
+              {#each leaves as leaf (leaf.id)}
+                {@const paneSelected = pageSelected && tab.layout.activePaneId === leaf.id}
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={paneSelected}
+                  class="group-tab"
+                  class:pane-selected={paneSelected}
+                  onclick={() => handleSelectPagePane(tab.id, leaf.id)}
+                >
+                  <span class="ws-tab-label truncate">{leafTabLabel(tab.layout, leaf)}</span>
+                </button>
+              {/each}
+              <button
+                type="button"
+                class="ws-tab-close group-close"
+                title="Close split group"
+                aria-label="Close split group"
+                onclick={(e) => {
+                  e.stopPropagation();
+                  tabStrip = closeWorkspaceTab(tabStrip, tab.id);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          {:else}
+            {@const singleLeaf = leaves[0]}
+            {@const singleLabel = singleLeaf ? leafTabLabel(tab.layout, singleLeaf) : 'New Tab'}
+            <div
+              class="ws-tab"
+              class:selected={pageSelected}
+              role="tab"
+              aria-selected={pageSelected}
+              tabindex={pageSelected ? 0 : -1}
+              onclick={() => (tabStrip = selectWorkspaceTab(tabStrip, tab.id))}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  tabStrip = selectWorkspaceTab(tabStrip, tab.id);
+                }
+              }}
+            >
+              <span class="ws-tab-label truncate">{singleLabel}</span>
+              <button
+                type="button"
+                class="ws-tab-close"
+                title="Close tab (Cmd/Ctrl+W)"
+                aria-label={`Close ${singleLabel}`}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  tabStrip = closeWorkspaceTab(tabStrip, tab.id);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          {/if}
+        {/each}
+        <button
+          type="button"
+          class="ws-tab-add"
+          title="New Tab (Cmd/Ctrl+T)"
+          aria-label="New Tab"
+          onclick={() => (tabStrip = addWorkspaceTab(tabStrip))}
+        >
+          +
+        </button>
+      </div>
+
       {#if globalError}
         <div class="error-bar" role="alert">
           <span class="truncate">[err] {globalError}</span>
@@ -1227,18 +1260,54 @@
     flex-shrink: 0;
   }
 
-  .topbar button,
-  .ws-tab {
+  .topbar button {
     --wails-draggable: no-drag;
   }
 
-  .tabstrip {
+  .pane-tabbar {
     display: flex;
     align-items: center;
-    gap: 3px;
+    gap: 10px;
+    padding: 2px 2px 4px;
     min-width: 0;
     overflow-x: auto;
     scrollbar-width: none;
+    flex-shrink: 0;
+  }
+
+  .tab-group {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    flex-shrink: 0;
+  }
+
+  .tab-group.selected {
+    border-color: var(--accent);
+    background: rgba(88, 166, 255, 0.08);
+  }
+
+  .group-tab {
+    display: inline-flex;
+    align-items: center;
+    max-width: 160px;
+    padding: 3px 8px;
+    border: none;
+    border-right: 1px solid var(--border);
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .group-tab.pane-selected {
+    color: var(--fg);
+    background: rgba(88, 166, 255, 0.14);
+  }
+
+  .group-close {
+    padding: 2px 6px;
   }
 
   .ws-tab {
@@ -1248,7 +1317,7 @@
     max-width: 190px;
     padding: 3px 8px;
     border: 1px solid var(--border);
-    background: var(--bg);
+    background: var(--bg-elevated);
     color: var(--fg-muted);
     font-size: 12px;
     cursor: pointer;
@@ -1266,13 +1335,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .ws-tab-splits {
-    font-size: 10px;
-    color: var(--accent);
-    border: 1px solid var(--border);
-    padding: 0 3px;
   }
 
   .ws-tab-close {

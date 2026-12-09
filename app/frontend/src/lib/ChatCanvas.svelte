@@ -877,7 +877,6 @@
         {/if}
         <span class="state-label state-text-{displayStateClass}">{displayStateLabel}</span>
       </div>
-      <div class="head-hint">/ commands · ⌘F find</div>
     </header>
   {/if}
 
@@ -999,19 +998,16 @@
           <div class="empty">
             <div class="muted">
               {#if isRecovering}
-                &gt; Recovering <code>{session.harness || thread.info.harness}</code> in <code>{session.cwd || thread.info.cwd || 'workspace'}</code>…
+                &gt; Recovering…
               {:else if session.runState === 'starting'}
-                &gt; Starting <code>{session.harness || thread.info.harness}</code> in <code>{session.cwd || thread.info.cwd || 'workspace'}</code>…
+                &gt; Starting…
               {:else if isRecoveryExhausted}
-                &gt; Thread <code>{threadId}</code> crashed {session.crashCount} {session.crashCount === 1 ? 'time' : 'times'} (auto-recovery paused). Run <code>/resume</code> or <code>/restart</code>.
+                &gt; Crashed · /resume or /restart
               {:else if session.runState === 'stopped' || session.runState === 'error'}
-                &gt; Thread <code>{threadId}</code> is {session.runState}. Run <code>/resume</code> or <code>/restart</code>.
+                &gt; {session.runState} · /resume or /restart
               {:else}
-                &gt; Ready ({badge} · <code>{session.cwd || thread.info.cwd}</code>). Send a prompt or type <code>/</code> for commands &amp; skills.
+                &gt; Ready
               {/if}
-            </div>
-            <div class="dim">
-              Enter send · Shift+Enter newline · / commands &amp; skills · Cmd/Ctrl+F search · Cmd/Ctrl+K settings
             </div>
           </div>
         {:else}
@@ -1720,12 +1716,6 @@
 
   .muted {
     color: var(--fg-muted);
-  }
-
-  .head-hint {
-    color: var(--fg-dim);
-    font-size: 11px;
-    flex-shrink: 0;
   }
 
   .notice-bar {

@@ -266,27 +266,21 @@
           </section>
 
           <section class="section">
-            <div class="section-title">CHAT & TUI BEHAVIOR</div>
+            <div class="section-title">Chat</div>
 
             <div class="pref-row">
-              <div class="pref-desc">
-                <span class="pref-label">[SYS] Status Logs</span>
-                <span class="hint">Off by default: only [SYS] error messages appear in chat</span>
-              </div>
+              <span class="pref-label">[SYS] Logs</span>
               <button
                 type="button"
                 class:selected={Boolean(prefs.showSystemLogs)}
                 onclick={() => onUpdatePrefs({ ...prefs, showSystemLogs: !prefs.showSystemLogs })}
               >
-                {prefs.showSystemLogs ? 'Show all [SYS]' : 'Errors only'}
+                {prefs.showSystemLogs ? 'All' : 'Errors only'}
               </button>
             </div>
 
             <div class="pref-row">
-              <div class="pref-desc">
-                <span class="pref-label">Default ACP Harness</span>
-                <span class="hint">Pre-selected harness when launching new threads</span>
-              </div>
+              <span class="pref-label">Default Harness</span>
               <div class="btn-group">
                 {#each agents as agent (agent.id)}
                   <button
@@ -302,9 +296,9 @@
           </section>
         {:else if activeTab === 'sidebars'}
           <section class="section">
-            <div class="section-title">SIDEBAR VISIBILITY</div>
+            <div class="section-title">Sidebars</div>
             <div class="pref-row">
-              <span class="pref-label">Left Sidebar (⌘B)</span>
+              <span class="pref-label">Left</span>
               <button
                 type="button"
                 class:selected={!prefs.leftSidebarCollapsed}
@@ -315,7 +309,7 @@
               </button>
             </div>
             <div class="pref-row">
-              <span class="pref-label">Right Sidebar (⌘⇧B)</span>
+              <span class="pref-label">Right</span>
               <button
                 type="button"
                 class:selected={!prefs.rightSidebarCollapsed}
@@ -328,7 +322,7 @@
           </section>
 
           <section class="section">
-            <div class="section-title">SUBCATEGORY PLACEMENT</div>
+            <div class="section-title">Placement</div>
             {#each SIDEBAR_SECTIONS as sec (sec)}
               <div class="pref-row">
                 <span class="pref-label">{SIDEBAR_SECTION_LABELS[sec]}</span>
@@ -530,20 +524,9 @@
     flex-wrap: wrap;
   }
 
-  .pref-desc {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
   .pref-label {
     font-size: 12px;
     color: var(--fg);
-  }
-
-  .hint {
-    font-size: 11px;
-    color: var(--fg-dim);
   }
 
   .btn-group,

@@ -255,16 +255,14 @@
   aria-label={side === 'left' ? 'Left sidebar' : 'Right sidebar'}
 >
   {#if !hasAnySection}
-    <div class="muted empty-sidebar">
-      no panels on {side} — use {side === 'left' ? '←' : '→'} or Settings (⌘,)
-    </div>
+    <div class="muted empty-sidebar">Empty</div>
   {/if}
 
   <!-- WORKSPACES -->
   {#if showWorkspaces}
   <section class="panel">
     <div class="section-head">
-      <span>▾ WORKSPACES ({workspaces.length})</span>
+      <span>▾ Workspaces</span>
       <div class="head-actions">
         <button
           type="button"
@@ -391,7 +389,7 @@
   {#if showThreads}
   <section class="panel">
     <div class="section-head">
-      <span>▾ NEW THREAD</span>
+      <span>▾ New Thread</span>
       <div class="head-actions">
         <button
           type="button"
@@ -480,7 +478,7 @@
   <!-- LIVE THREAD ROSTER -->
   <section class="panel threads-panel">
     <div class="section-head">
-      <span>▾ LIVE THREADS ({rosterThreads.length})</span>
+      <span>▾ Threads</span>
       <div class="filter-toggle" role="group" aria-label="Filter threads">
         <button
           type="button"
@@ -681,7 +679,7 @@
   {#if showApex}
   <section class="panel">
     <div class="section-head">
-      <span>▾ APEX</span>
+      <span>▾ Apex</span>
       <div class="head-actions">
         <button
           type="button"
@@ -716,7 +714,7 @@
         aria-expanded={windowsExpanded}
         onclick={() => (windowsExpanded = !windowsExpanded)}
       >
-        <span>{windowsExpanded ? '▾' : '▸'} WINDOWS ({windows.length})</span>
+        <span>{windowsExpanded ? '▾' : '▸'} Windows</span>
       </button>
       <div class="head-actions">
         <button

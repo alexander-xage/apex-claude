@@ -250,7 +250,6 @@
       {/if}
       <span class="state-label state-text-{displayStateClass}">{displayStateLabel}</span>
     </div>
-    <div class="tui-hint">/ commands · ⌘⇧O redock</div>
   </header>
 
   {#if error}
@@ -305,11 +304,7 @@
       <span>perm: {session.permissionMode || 'ask'}</span>
     </div>
     <div class="status-right">
-      <span>[detached:{windowId}]</span>
-      <span>·</span>
-      <span>Cmd/Ctrl+Shift+O re-dock</span>
-      <span>·</span>
-      <span>Cmd/Ctrl+Shift+W terminate</span>
+      <span>{windowId}</span>
     </div>
   </footer>
 </div>
@@ -338,12 +333,6 @@
 
   .topbar.mac-inset {
     padding-left: 78px;
-  }
-
-  .tui-hint {
-    color: var(--fg-dim);
-    font-size: 11px;
-    flex-shrink: 0;
   }
 
   .heading {

@@ -87,18 +87,13 @@
 
 <div class="launcher">
   <div class="launcher-inner">
-    <div class="launcher-head">
-      <span class="launcher-title">NEW TAB</span>
-      <span class="launcher-hint">⌘T new tab · ⌘⇧T new window · ⌘D split · ⌘K settings</span>
-    </div>
-
     <div class="launcher-grid">
       <!-- Launch a new thread -->
       <section class="card launch-card">
-        <div class="card-title">LAUNCH NEW THREAD</div>
+        <div class="card-title">New Thread</div>
         <form class="launch-form" onsubmit={handleLaunch}>
           <label class="field">
-            <span class="label">workspace</span>
+            <span class="label">Workspace</span>
             <select
               bind:value={selectedWorkspaceId}
               disabled={launching || workspaces.length === 0}
@@ -110,7 +105,7 @@
           </label>
 
           <div class="field">
-            <span class="label">agent harness</span>
+            <span class="label">Harness</span>
             <div class="harness-row" role="radiogroup" aria-label="Agent harness">
               {#each agents as agent (agent.id)}
                 <button
@@ -130,11 +125,11 @@
           </div>
 
           <label class="field">
-            <span class="label">title (optional — Claude self-names; use /rename anytime)</span>
+            <span class="label">Title</span>
             <input
               type="text"
               bind:value={customTitle}
-              placeholder="leave blank for default"
+              placeholder="optional"
               disabled={launching}
             />
           </label>
@@ -148,16 +143,16 @@
             class="launch-btn"
             disabled={launching || !selectedWorkspaceId}
           >
-            {launching ? 'starting…' : 'Launch Thread'}
+            {launching ? 'Starting…' : 'Launch'}
           </button>
         </form>
       </section>
 
       <!-- Active Workspaces -->
       <section class="card">
-        <div class="card-title">WORKSPACES ({workspaces.length})</div>
+        <div class="card-title">Workspaces</div>
         {#if workspaces.length === 0}
-          <div class="muted">No workspaces registered</div>
+          <div class="muted">None</div>
         {:else}
           <ul class="item-list">
             {#each workspaces as ws (ws.id)}
@@ -174,7 +169,6 @@
                 >
                   <span class="glyph">{active ? '●' : '○'}</span>
                   <span class="truncate item-name">{ws.name}</span>
-                  <span class="meta truncate">{ws.roots[0] ?? ''}</span>
                 </button>
               </li>
             {/each}
@@ -184,9 +178,9 @@
 
       <!-- Active Threads -->
       <section class="card threads-card">
-        <div class="card-title">OPEN EXISTING THREAD ({orderedThreads.length})</div>
+        <div class="card-title">Threads</div>
         {#if orderedThreads.length === 0}
-          <div class="muted">No active threads yet — launch one to get started</div>
+          <div class="muted">None</div>
         {:else}
           <ul class="item-list">
             {#each orderedThreads as rec (rec.info.threadId)}
@@ -228,27 +222,6 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
-  }
-
-  .launcher-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 12px;
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 6px;
-  }
-
-  .launcher-title {
-    color: var(--fg);
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    font-size: 12px;
-  }
-
-  .launcher-hint {
-    color: var(--fg-dim);
-    font-size: 11px;
   }
 
   .launcher-grid {
