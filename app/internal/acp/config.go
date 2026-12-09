@@ -11,28 +11,42 @@ import (
 
 // AgentConfig is how to launch one ACP harness.
 type AgentConfig struct {
-	ID      string   // registry id, e.g. "agy"
-	Name    string   // display name
-	Command string   // binary name or path
-	Args    []string // arguments that select ACP over stdio
-	Env     []string // extra KEY=VALUE pairs on top of the app's environment
+	ID         string   // registry id, e.g. "agy"
+	Name       string   // display name
+	Badge      string   // three-letter sidebar badge, e.g. "AGY"
+	Command    string   // binary name or path
+	Args       []string // arguments that select ACP over stdio
+	Env        []string // extra KEY=VALUE pairs on top of the app's environment
+	Alternates []Launch // tried in order when Command does not resolve
 }
 
-// DefaultAgent is the harness StartSession uses when none is named.
+// Launch is one candidate command line for a harness.
+type Launch struct {
+	Command string
+	Args    []string
+}
+
+// DefaultAgent is the harness a thread uses when none is named.
 const DefaultAgent = "agy"
 
 // EnvCommandOverride replaces the default agent's command line (split on spaces) for development.
+// EnvCommandOverride + "_" + upper-case id (e.g. APEXCODE_ACP_COMMAND_CLAUDE) does the same for any harness.
+// Overrides come from the environment only; the frontend can never name a command.
 const EnvCommandOverride = "APEXCODE_ACP_COMMAND"
 
 // ErrUnknownAgent is returned for an id that is not in the registry.
 var ErrUnknownAgent = errors.New("unknown agent")
 
-// registry is the CP1 harness list: Antigravity only. Claude, Codex and Gemini ACP join in CP2/CP6.
+// registry is the harness list. Each entry's commands are tried in order; the first that resolves wins.
 var registry = []AgentConfig{
-	{ID: "agy", Name: "Antigravity", Command: "agy", Args: []string{"acp", "--stdio"}},
+	{ID: "agy", Name: "Antigravity", Badge: "AGY", Command: "agy", Args: []string{"acp", "--stdio"}},
+	{ID: "claude", Name: "Claude Code", Badge: "CLD", Command: "claude-agent-acp",
+		Alternates: []Launch{{Command: "claude-code-acp"}}},
+	{ID: "codex", Name: "Codex", Badge: "CDX", Command: "codex-acp"},
+	{ID: "gemini", Name: "Gemini CLI", Badge: "GEM", Command: "gemini", Args: []string{"--experimental-acp"}},
 }
 
-// Agents returns the registry, with the dev override applied.
+// Agents returns the registry, with the dev overrides applied.
 func Agents() []AgentConfig {
 	out := make([]AgentConfig, 0, len(registry))
 	for _, a := range registry {
@@ -41,7 +55,8 @@ func Agents() []AgentConfig {
 	return out
 }
 
-// Lookup returns the agent with id ("" is DefaultAgent), its command resolved to an executable path.
+// Lookup returns the agent with id ("" is DefaultAgent), its command resolved to an executable path. When no
+// candidate resolves it returns the config with an error naming every command it tried.
 func Lookup(id string) (AgentConfig, error) {
 	if id == "" {
 		id = DefaultAgent
@@ -50,22 +65,33 @@ func Lookup(id string) (AgentConfig, error) {
 		if a.ID != id {
 			continue
 		}
-		path, err := Resolve(a.Command, FallbackDirs())
-		if err != nil {
-			return a, err
+		candidates := append([]Launch{{Command: a.Command, Args: a.Args}}, a.Alternates...)
+		var tried []string
+		for _, c := range candidates {
+			path, err := Resolve(c.Command, FallbackDirs())
+			if err != nil {
+				tried = append(tried, c.Command)
+				continue
+			}
+			a.Command, a.Args, a.Alternates = path, append([]string(nil), c.Args...), nil
+			return a, nil
 		}
-		a.Command = path
-		return a, nil
+		return a, fmt.Errorf("%s not found on PATH or in %s", strings.Join(tried, ", "),
+			strings.Join(FallbackDirs(), ", "))
 	}
 	return AgentConfig{}, fmt.Errorf("%w: %q", ErrUnknownAgent, id)
 }
 
+// OverrideEnv is the environment variable that overrides harness id's command line.
+func OverrideEnv(id string) string { return EnvCommandOverride + "_" + strings.ToUpper(id) }
+
 func withOverride(a AgentConfig) AgentConfig {
-	if a.ID != DefaultAgent {
-		return a
+	fields := strings.Fields(os.Getenv(OverrideEnv(a.ID)))
+	if len(fields) == 0 && a.ID == DefaultAgent {
+		fields = strings.Fields(os.Getenv(EnvCommandOverride))
 	}
-	if fields := strings.Fields(os.Getenv(EnvCommandOverride)); len(fields) > 0 {
-		a.Command, a.Args = fields[0], fields[1:]
+	if len(fields) > 0 {
+		a.Command, a.Args, a.Alternates = fields[0], fields[1:], nil
 	}
 	return a
 }
