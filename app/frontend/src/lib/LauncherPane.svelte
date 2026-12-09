@@ -17,6 +17,7 @@
       harness: string,
       workspaceId: string,
       title?: string,
+      scratch?: boolean,
     ) => Promise<void>;
   }
 
@@ -32,6 +33,7 @@
     onQuickLaunchInPane,
   }: Props = $props();
 
+  let launchMode = $state<'workspace' | 'scratch'>('workspace');
   let selectedWorkspaceId = $state('');
   let selectedHarness = $state('agy');
   let customTitle = $state('');
@@ -66,15 +68,17 @@
 
   async function handleLaunch(e: SubmitEvent): Promise<void> {
     e.preventDefault();
-    if (launching || !selectedWorkspaceId) return;
+    const isScratch = launchMode === 'scratch';
+    if (launching || (!isScratch && !selectedWorkspaceId)) return;
     launching = true;
     launchError = null;
     try {
       await onQuickLaunchInPane(
         paneId,
         selectedHarness,
-        selectedWorkspaceId,
+        isScratch ? '' : selectedWorkspaceId,
         customTitle.trim() || undefined,
+        isScratch,
       );
       customTitle = '';
     } catch (err) {
@@ -92,17 +96,41 @@
       <section class="card launch-card">
         <div class="card-title">New Thread</div>
         <form class="launch-form" onsubmit={handleLaunch}>
-          <label class="field">
-            <span class="label">Workspace</span>
-            <select
-              bind:value={selectedWorkspaceId}
-              disabled={launching || workspaces.length === 0}
-            >
-              {#each workspaces as ws (ws.id)}
-                <option value={ws.id}>{ws.name}</option>
-              {/each}
-            </select>
-          </label>
+          <div class="field">
+            <span class="label">Scope</span>
+            <div class="harness-row" role="tablist" aria-label="Thread scope">
+              <button
+                type="button"
+                class="harness-pill"
+                class:selected={launchMode === 'workspace'}
+                onclick={() => (launchMode = 'workspace')}
+              >
+                In Workspace
+              </button>
+              <button
+                type="button"
+                class="harness-pill"
+                class:selected={launchMode === 'scratch'}
+                onclick={() => (launchMode = 'scratch')}
+              >
+                Scratch
+              </button>
+            </div>
+          </div>
+
+          {#if launchMode === 'workspace'}
+            <label class="field">
+              <span class="label">Workspace</span>
+              <select
+                bind:value={selectedWorkspaceId}
+                disabled={launching || workspaces.length === 0}
+              >
+                {#each workspaces as ws (ws.id)}
+                  <option value={ws.id}>{ws.name}</option>
+                {/each}
+              </select>
+            </label>
+          {/if}
 
           <div class="field">
             <span class="label">Harness</span>
@@ -141,7 +169,7 @@
           <button
             type="submit"
             class="launch-btn"
-            disabled={launching || !selectedWorkspaceId}
+            disabled={launching || (launchMode === 'workspace' && !selectedWorkspaceId)}
           >
             {launching ? 'Starting…' : 'Launch'}
           </button>

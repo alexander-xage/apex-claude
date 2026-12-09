@@ -197,6 +197,7 @@ type StartSessionRequest struct {
 // "<agent name> <n>".
 type CreateThreadRequest struct {
 	WorkspaceID string `json:"workspaceId"`
+	Scratch     bool   `json:"scratch,omitempty"`
 	Harness     string `json:"harness,omitempty"`
 	AccountID   string `json:"accountId,omitempty"`
 	Title       string `json:"title,omitempty"`

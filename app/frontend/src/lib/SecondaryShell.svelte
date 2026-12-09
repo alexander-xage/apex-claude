@@ -85,9 +85,10 @@
     harness: string,
     workspaceId: string,
     customTitle?: string,
+    scratch = false,
   ): Promise<void> {
     error = null;
-    const info = await client.createThread({ workspaceId, harness, title: customTitle });
+    const info = await client.createThread({ workspaceId, scratch, harness, title: customTitle });
     threads = upsertThreadInfo(threads, info);
     activeThreadId = info.threadId;
     void ensureHydrated(info.threadId);

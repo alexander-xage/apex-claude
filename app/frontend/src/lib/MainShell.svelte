@@ -532,10 +532,11 @@
     harness: string,
     workspaceId: string,
     title?: string,
+    scratch = false,
   ): Promise<void> {
     globalError = null;
     try {
-      const info = await client.createThread({ workspaceId, harness, title });
+      const info = await client.createThread({ workspaceId, scratch, harness, title });
       threads = upsertThreadInfo(threads, info);
       updateLayout((l) => openThreadInPane(l, paneId, info.threadId));
       void ensureHydrated(info.threadId);

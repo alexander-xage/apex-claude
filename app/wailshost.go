@@ -149,3 +149,14 @@ func (h *wailsHost) SetWindowTitle(id, title string) error {
 }
 
 func (h *wailsHost) Emit(event string, data any) { h.app.Event.Emit(event, data) }
+
+func (h *wailsHost) PickFolder(title string) (string, error) {
+	if h.app == nil {
+		return "", fmt.Errorf("application not initialized")
+	}
+	return h.app.Dialog.OpenFile().
+		SetTitle(title).
+		CanChooseDirectories(true).
+		CanChooseFiles(false).
+		PromptForSingleSelection()
+}

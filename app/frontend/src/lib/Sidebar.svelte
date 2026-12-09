@@ -110,13 +110,18 @@
     onOpenWorkerDiff,
   }: Props = $props();
 
-  // Add workspace form state
+  // Add workspace form state (Folder picker or Clone from Git)
   let showAddWorkspace = $state(false);
+  let addWsMode = $state<'folder' | 'git'>('folder');
   let newWsName = $state('');
   let newWsRoots = $state('');
+  let cloneGitUrl = $state('');
+  let cloneParentDir = $state('');
   let addingWs = $state(false);
+  let addWsLocalError = $state<string | null>(null);
 
-  // Quick-launch thread form state
+  // Quick-launch thread form state (In Workspace or Workspaceless Scratch)
+  let launchMode = $state<'workspace' | 'scratch'>('workspace');
   let launchWorkspaceId = $state('');
   let launchHarness = $state('agy');
   let launchTitle = $state('');
@@ -185,6 +190,31 @@
 
   let treeRows = $derived(buildThreadTree(rosterThreads));
 
+  // Child windows grouped per workspace (detached thread windows belonging to that workspace).
+  let workspaceChildWindows = $derived.by(() => {
+    const map: Record<string, WindowInfo[]> = {};
+    for (const win of windows) {
+      if (win.kind !== 'detached' || !win.threadId) continue;
+      const wsId = threads.byId[win.threadId]?.info.workspaceId;
+      if (!wsId) continue;
+      if (!map[wsId]) map[wsId] = [];
+      map[wsId].push(win);
+    }
+    return map;
+  });
+
+  // External windows box: only external (non-main) windows not owned as a workspace child window.
+  let externalWindows = $derived(
+    windows.filter((win) => {
+      if (win.kind === 'main') return false;
+      if (win.kind === 'detached' && win.threadId) {
+        const wsId = threads.byId[win.threadId]?.info.workspaceId;
+        if (wsId && workspaces.some((w) => w.id === wsId)) return false;
+      }
+      return true;
+    }),
+  );
+
   function workspaceKindBadge(ws: Workspace): string {
     switch (ws.kind) {
       case 'single-repo':
@@ -196,9 +226,51 @@
     }
   }
 
+  async function handlePickFolder(target: 'add' | 'clone'): Promise<void> {
+    addWsLocalError = null;
+    try {
+      const picked = await client.pickFolder(
+        target === 'add' ? 'Select Workspace Folder' : 'Select Clone Destination',
+      );
+      if (!picked) return;
+      if (target === 'add') {
+        newWsRoots = picked;
+      } else {
+        cloneParentDir = picked;
+      }
+    } catch (err) {
+      addWsLocalError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
   async function handleAddWorkspaceSubmit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (addingWs) return;
+    addWsLocalError = null;
+
+    if (addWsMode === 'git') {
+      const url = cloneGitUrl.trim();
+      if (!url) return;
+      addingWs = true;
+      try {
+        const ws = await client.cloneWorkspace({
+          url,
+          parentDir: cloneParentDir.trim() || undefined,
+          name: newWsName.trim() || undefined,
+        });
+        onSelectWorkspace(ws.id);
+        cloneGitUrl = '';
+        cloneParentDir = '';
+        newWsName = '';
+        showAddWorkspace = false;
+      } catch (err) {
+        addWsLocalError = err instanceof Error ? err.message : String(err);
+      } finally {
+        addingWs = false;
+      }
+      return;
+    }
+
     const roots = newWsRoots
       .split(/[\n,]/)
       .map((s) => s.trim())
@@ -223,9 +295,10 @@
 
   async function handleLaunch(mode: 'active' | 'split'): Promise<void> {
     if (launching) return;
-    const wsId = launchWorkspaceId || activeWorkspaceId || workspaces[0]?.id;
-    if (!wsId) {
-      launchError = 'Add or select a workspace first.';
+    const isScratch = launchMode === 'scratch';
+    const wsId = isScratch ? '' : launchWorkspaceId || activeWorkspaceId || workspaces[0]?.id || '';
+    if (!isScratch && !wsId) {
+      launchError = 'Select a workspace or choose Scratch.';
       return;
     }
     launching = true;
@@ -234,6 +307,7 @@
       const ok = await onLaunchThread(
         {
           workspaceId: wsId,
+          scratch: isScratch,
           harness: launchHarness,
           title: launchTitle.trim() || undefined,
         },
@@ -356,27 +430,105 @@
 
     {#if showAddWorkspace}
       <form class="mini-form" onsubmit={handleAddWorkspaceSubmit}>
-        <input
-          type="text"
-          bind:value={newWsRoots}
-          placeholder="/abs/path (comma-sep for multi-repo)"
-          aria-label="Workspace root path or paths"
-          disabled={addingWs}
-          required
-        />
+        <div class="mode-tabs" role="tablist" aria-label="Workspace source">
+          <button
+            type="button"
+            class="mini"
+            class:accent={addWsMode === 'folder'}
+            onclick={() => {
+              addWsMode = 'folder';
+              addWsLocalError = null;
+            }}
+          >
+            Folder
+          </button>
+          <button
+            type="button"
+            class="mini"
+            class:accent={addWsMode === 'git'}
+            onclick={() => {
+              addWsMode = 'git';
+              addWsLocalError = null;
+            }}
+          >
+            Clone Git
+          </button>
+        </div>
+
+        {#if addWsMode === 'folder'}
+          <div class="form-row">
+            <input
+              type="text"
+              class="grow"
+              bind:value={newWsRoots}
+              placeholder="Select folder…"
+              aria-label="Workspace folder"
+              disabled={addingWs}
+              required
+            />
+            <button
+              type="button"
+              class="mini"
+              disabled={addingWs}
+              onclick={() => void handlePickFolder('add')}
+            >
+              Browse…
+            </button>
+          </div>
+        {:else}
+          <input
+            type="text"
+            bind:value={cloneGitUrl}
+            placeholder="https://github.com/org/repo.git"
+            aria-label="Git repository URL"
+            disabled={addingWs}
+            required
+          />
+          <div class="form-row">
+            <input
+              type="text"
+              class="grow"
+              bind:value={cloneParentDir}
+              placeholder="Destination (default ~/Documents/GitHub)"
+              aria-label="Clone destination directory"
+              disabled={addingWs}
+            />
+            <button
+              type="button"
+              class="mini"
+              disabled={addingWs}
+              onclick={() => void handlePickFolder('clone')}
+            >
+              Browse…
+            </button>
+          </div>
+        {/if}
+
         <input
           type="text"
           bind:value={newWsName}
-          placeholder="name (optional)"
+          placeholder="Name (optional)"
           aria-label="Workspace name"
           disabled={addingWs}
         />
+
+        {#if addWsLocalError}
+          <div class="inline-err" role="alert">
+            <span>[err] {addWsLocalError}</span>
+            <button type="button" class="icon-btn" onclick={() => (addWsLocalError = null)}>×</button>
+          </div>
+        {/if}
+
         <div class="form-row">
-          <button type="submit" class="mini accent" disabled={addingWs || !newWsRoots.trim()}>
-            {addingWs ? 'adding…' : 'add workspace'}
+          <button
+            type="submit"
+            class="mini accent"
+            disabled={addingWs || (addWsMode === 'folder' ? !newWsRoots.trim() : !cloneGitUrl.trim())}
+          >
+            {addingWs ? (addWsMode === 'git' ? 'Cloning…' : 'Adding…') : addWsMode === 'git' ? 'Clone' : 'Add'}
           </button>
           <button type="button" class="mini" onclick={() => (showAddWorkspace = false)}>
-            cancel
+            Cancel
           </button>
         </div>
       </form>
@@ -423,6 +575,32 @@
               </button>
             </div>
           </li>
+          {#if (workspaceChildWindows[ws.id]?.length ?? 0) > 0}
+            <li class="ws-children">
+              {#each workspaceChildWindows[ws.id] as cwin (cwin.id)}
+                <div class="win-item child-win">
+                  <button
+                    type="button"
+                    class="win-main"
+                    title={`Focus ${cwin.title}`}
+                    onclick={() => void onFocusWindow(cwin.id)}
+                  >
+                    <span class="glyph active-glyph" aria-hidden="true">↳</span>
+                    <span class="truncate name">{cwin.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-btn redock"
+                    title="Re-dock"
+                    aria-label={`Re-dock ${cwin.title}`}
+                    onclick={() => void onCloseWindow(cwin.id)}
+                  >
+                    ↙
+                  </button>
+                </div>
+              {/each}
+            </li>
+          {/if}
           {#if active && ws.repos.length > 0}
             <li class="ws-repos">
               {#each ws.repos as repo (repo.path)}
@@ -470,15 +648,36 @@
         void handleLaunch('active');
       }}
     >
-      <select
-        bind:value={launchWorkspaceId}
-        aria-label="Target workspace"
-        disabled={launching || workspaces.length === 0}
-      >
-        {#each workspaces as ws (ws.id)}
-          <option value={ws.id}>{ws.name} ({workspaceKindBadge(ws)})</option>
-        {/each}
-      </select>
+      <div class="mode-tabs" role="tablist" aria-label="Thread scope">
+        <button
+          type="button"
+          class="mini"
+          class:accent={launchMode === 'workspace'}
+          onclick={() => (launchMode = 'workspace')}
+        >
+          Workspace
+        </button>
+        <button
+          type="button"
+          class="mini"
+          class:accent={launchMode === 'scratch'}
+          onclick={() => (launchMode = 'scratch')}
+        >
+          Scratch
+        </button>
+      </div>
+
+      {#if launchMode === 'workspace'}
+        <select
+          bind:value={launchWorkspaceId}
+          aria-label="Target workspace"
+          disabled={launching || workspaces.length === 0}
+        >
+          {#each workspaces as ws (ws.id)}
+            <option value={ws.id}>{ws.name} ({workspaceKindBadge(ws)})</option>
+          {/each}
+        </select>
+      {/if}
 
       <div class="harness-picker" role="radiogroup" aria-label="Harness">
         {#each agents as agent (agent.id)}
@@ -517,7 +716,7 @@
         <button
           type="submit"
           class="mini accent grow"
-          disabled={launching || !launchWorkspaceId}
+          disabled={launching || (launchMode === 'workspace' && !launchWorkspaceId)}
           title="Launch new thread in active pane"
         >
           {launching ? 'launching…' : '+ Launch'}
@@ -525,7 +724,7 @@
         <button
           type="button"
           class="mini"
-          disabled={launching || !launchWorkspaceId}
+          disabled={launching || (launchMode === 'workspace' && !launchWorkspaceId)}
           title="Launch new thread in a split pane"
           onclick={() => void handleLaunch('split')}
         >
@@ -799,11 +998,11 @@
     </div>
 
     {#if windowsExpanded}
-      {#if windows.length === 0}
-        <div class="muted">none</div>
+      {#if externalWindows.length === 0}
+        <div class="muted">None</div>
       {:else}
         <ul class="list">
-          {#each windows as win (win.id)}
+          {#each externalWindows as win (win.id)}
             <li class="win-item">
               <button
                 type="button"
@@ -812,7 +1011,7 @@
                 onclick={() => void onFocusWindow(win.id)}
               >
                 <span class="glyph" class:active-glyph={win.kind === 'detached'} aria-hidden="true">
-                  {win.kind === 'main' ? '●' : '↗'}
+                  ↗
                 </span>
                 <span class="truncate name">{win.title}</span>
               </button>
@@ -821,17 +1020,17 @@
                   <button
                     type="button"
                     class="icon-btn redock"
-                    title="Re-dock window into Main"
+                    title="Re-dock"
                     aria-label={`Re-dock ${win.title}`}
                     onclick={() => void onCloseWindow(win.id)}
                   >
                     ↙
                   </button>
-                {:else if win.kind === 'secondary'}
+                {:else}
                   <button
                     type="button"
                     class="icon-btn danger"
-                    title="Close secondary window"
+                    title="Close window"
                     onclick={() => void onCloseWindow(win.id)}
                   >
                     ×
@@ -943,6 +1142,22 @@
 
   .section-toggle-inline:hover {
     color: var(--fg);
+  }
+
+  .mode-tabs {
+    display: flex;
+    gap: 4px;
+  }
+
+  .ws-children {
+    padding-left: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .child-win {
+    font-size: 11px;
   }
 
   .win-main {

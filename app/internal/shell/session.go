@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -240,20 +242,26 @@ func (m *SessionManager) Agents() []AgentInfo {
 	return out
 }
 
-// CreateThread validates the harness, workspace and cwd, adds a thread to the roster and starts it in the
-// background. It returns at once with the thread starting; a failed start ends in the error state.
+// CreateThread validates the harness, workspace (or scratch dir) and cwd, adds a thread to the roster and starts it in
+// the background. It returns at once with the thread starting; a failed start ends in the error state.
 func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, error) {
 	cfg, err := m.resolveAgent(req.Harness, req.AccountID)
 	if err != nil {
 		return ThreadInfo{}, err
 	}
-	roots, err := m.workspaces.roots(req.WorkspaceID)
-	if err != nil {
-		return ThreadInfo{}, err
-	}
-	cwd, err := withinRoots(req.Cwd, roots)
-	if err != nil {
-		return ThreadInfo{}, err
+	wsID := strings.TrimSpace(req.WorkspaceID)
+	var cwd string
+	if !req.Scratch {
+		roots, err := m.workspaces.roots(wsID)
+		if err != nil {
+			return ThreadInfo{}, err
+		}
+		cwd, err = withinRoots(req.Cwd, roots)
+		if err != nil {
+			return ThreadInfo{}, err
+		}
+	} else {
+		wsID = ""
 	}
 	harness := cfg.ID
 	if harness == "" {
@@ -266,8 +274,8 @@ func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, erro
 		err = ErrShuttingDown
 	case len(m.order) >= maxThreads:
 		err = fmt.Errorf("%w: the limit is %d; close one first", ErrTooManyThreads, maxThreads)
-	case !m.workspaces.has(req.WorkspaceID): // atomic with RemoveWorkspace, which holds regMu
-		err = fmt.Errorf("%w: %q", ErrUnknownWorkspace, req.WorkspaceID)
+	case !req.Scratch && !m.workspaces.has(wsID): // atomic with RemoveWorkspace, which holds regMu
+		err = fmt.Errorf("%w: %q", ErrUnknownWorkspace, wsID)
 	}
 	if err != nil {
 		m.regMu.Unlock()
@@ -275,11 +283,29 @@ func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, erro
 	}
 	m.nextID++
 	n := strconv.Itoa(m.nextID)
+	if req.Scratch {
+		scratchBase := ""
+		if m.store != nil && m.store.Dir() != "" {
+			scratchBase = filepath.Join(m.store.Dir(), "scratch", "t"+n)
+			if mkErr := os.MkdirAll(scratchBase, 0o700); mkErr != nil {
+				m.regMu.Unlock()
+				return ThreadInfo{}, fmt.Errorf("create scratch directory: %w", mkErr)
+			}
+			cwd = scratchBase
+		} else {
+			tmpDir, mkErr := os.MkdirTemp("", "apexcode-scratch-t"+n+"-")
+			if mkErr != nil {
+				m.regMu.Unlock()
+				return ThreadInfo{}, fmt.Errorf("create scratch directory: %w", mkErr)
+			}
+			cwd = tmpDir
+		}
+	}
 	title := strings.TrimSpace(req.Title)
 	if title == "" {
 		title = cfg.Name + " " + n
 	}
-	t := m.newThread("t"+n, req.WorkspaceID, title)
+	t := m.newThread("t"+n, wsID, title)
 	t.setAccountID(req.AccountID)
 	m.threads[t.id] = t
 	m.order = append(m.order, t)

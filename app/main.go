@@ -79,6 +79,8 @@ func main() {
 
 	appService := shell.NewAppService(windows, dir)
 	appService.SetStateStore(stateStore, workspaces, host)
+	wsService := shell.NewWorkspaceService(workspaces, sessions)
+	wsService.SetFolderPicker(host)
 
 	app := application.New(application.Options{
 		Name:        title,
@@ -86,7 +88,7 @@ func main() {
 		Services: []application.Service{
 			application.NewService(appService),
 			application.NewService(shell.NewSessionService(sessions)),
-			application.NewService(shell.NewWorkspaceService(workspaces, sessions)),
+			application.NewService(wsService),
 			application.NewService(apex),
 			application.NewService(shell.NewHarnessService(harnesses)),
 		},

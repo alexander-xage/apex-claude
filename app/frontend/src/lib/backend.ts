@@ -7,6 +7,7 @@ import type {
   ApexChangedScope,
   ApexErrorCode,
   ApexRepoOverview,
+  CloneWorkspaceRequest,
   CreateThreadRequest,
   DiffFileStat,
   GitPolicy,
@@ -108,6 +109,8 @@ export const SESSION_METHODS = {
 export const WORKSPACE_METHODS = {
   listWorkspaces: `${WORKSPACE_SERVICE_FQN}.ListWorkspaces`,
   addWorkspace: `${WORKSPACE_SERVICE_FQN}.AddWorkspace`,
+  pickFolder: `${WORKSPACE_SERVICE_FQN}.PickFolder`,
+  cloneWorkspace: `${WORKSPACE_SERVICE_FQN}.CloneWorkspace`,
   removeWorkspace: `${WORKSPACE_SERVICE_FQN}.RemoveWorkspace`,
   pinWorkspace: `${WORKSPACE_SERVICE_FQN}.PinWorkspace`,
   renameWorkspace: `${WORKSPACE_SERVICE_FQN}.RenameWorkspace`,
@@ -173,6 +176,8 @@ export interface BackendClient {
   // WorkspaceService (CP2 + CP6)
   listWorkspaces(): Promise<Workspace[]>;
   addWorkspace(req: AddWorkspaceRequest): Promise<Workspace>;
+  pickFolder(title?: string): Promise<string>;
+  cloneWorkspace(req: CloneWorkspaceRequest): Promise<Workspace>;
   removeWorkspace(id: string): Promise<void>;
   pinWorkspace(id: string, pinned: boolean): Promise<void>;
   renameWorkspace(id: string, name: string): Promise<void>;
@@ -1171,6 +1176,20 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
 
     async addWorkspace(req: AddWorkspaceRequest): Promise<Workspace> {
       const result = await adapter.callByName(WORKSPACE_METHODS.addWorkspace, req);
+      const ws = normalizeWorkspace(result);
+      if (!ws) {
+        throw new Error('Invalid workspace response from backend');
+      }
+      return ws;
+    },
+
+    async pickFolder(title = 'Select Workspace Folder'): Promise<string> {
+      const result = await adapter.callByName(WORKSPACE_METHODS.pickFolder, title);
+      return asString(unwrapEventData(result));
+    },
+
+    async cloneWorkspace(req: CloneWorkspaceRequest): Promise<Workspace> {
+      const result = await adapter.callByName(WORKSPACE_METHODS.cloneWorkspace, req);
       const ws = normalizeWorkspace(result);
       if (!ws) {
         throw new Error('Invalid workspace response from backend');

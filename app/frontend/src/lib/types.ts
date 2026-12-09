@@ -60,6 +60,12 @@ export interface AddWorkspaceRequest {
   roots: string[];
 }
 
+export interface CloneWorkspaceRequest {
+  url: string;
+  parentDir?: string;
+  name?: string;
+}
+
 // --- CP1 + CP2: Multi-thread ACP types ---
 
 export type RunState =
@@ -97,6 +103,7 @@ export interface AgentInfo {
 
 export interface CreateThreadRequest {
   workspaceId: string;
+  scratch?: boolean;
   harness?: string;
   accountId?: string;
   title?: string;

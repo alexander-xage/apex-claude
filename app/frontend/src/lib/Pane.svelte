@@ -55,6 +55,7 @@
       harness: string,
       workspaceId: string,
       title?: string,
+      scratch?: boolean,
     ) => Promise<void>;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onSelectWorkspace: (id: string) => void;
