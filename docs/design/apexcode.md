@@ -120,7 +120,7 @@ Each checkpoint is a self-contained, testable milestone. No checkpoint advances 
 | **`v1.0.0`** | All + soak | `stable` | General availability; stable `.apex/` + ACP + MCP contract. |
 
 ### Distribution & Update Mechanics
-- **macOS (primary):** Universal binary (Apple Silicon + Intel) `ApexCode.app` / `.dmg` signed & notarized, distributed via GitHub Releases and a **Homebrew Cask** (`brew install --cask apexcode`).
+- **macOS (primary):** Apple Silicon (`arm64`, M-series only; no Intel support) `ApexCode.app` / `.dmg` signed & notarized, distributed via GitHub Releases and a **Homebrew Cask** (`brew install --cask apexcode`).
 - **Linux:** `.AppImage` + `.deb` (WebKitGTK).
 - **Windows:** NSIS/MSI installer (Edge WebView2 runtime).
 - **Release hygiene:**

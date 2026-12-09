@@ -1,13 +1,14 @@
 # Release workflow for ApexCode desktop installers and SHA-256 checksums.
 #
 # Verification status:
-# - Verified locally in CI/dev container: Go unit & -race tests (`GOWORK=off go test -race ./...` and
-#   `cd app && go vet -tags purego ./... && go test -race -tags purego ./...`), 8-thread streaming soak test
-#   (`make app-soak`), Linux purego Go binary compilation (`cd app && CGO_ENABLED=0 go build -trimpath -tags purego .`),
-#   and Svelte/TypeScript typechecks + Vitest + production bundle (`cd app/frontend && npm run check && npm test && npm run build`).
-# - Unverified until this release workflow runs on GitHub Actions OS runners: macOS universal (`arm64`+`amd64`)
-#   `.app`/`.dmg` and optional Apple Developer ID codesign/notarization (`macos-latest`), Ubuntu 24.04 native cgo
-#   GTK4/WebKitGTK 6.0 `.deb`/`.AppImage` (`ubuntu-24.04`), and Windows WebView2 NSIS installer (`windows-latest`).
+# - Verified locally on macOS Apple Silicon (darwin/arm64) and Linux: Go unit & -race tests
+#   (`GOWORK=off go test -race ./...` and `cd app && go vet ./... && go test -race ./...`), 8-thread streaming soak
+#   test (`make app-soak`), native Apple Silicon `darwin/arm64` binary + `.app` + `.dmg` packaging
+#   (`make app-build`, `make app-package-darwin`), Linux purego compilation, and Svelte/TypeScript typechecks +
+#   Vitest + production bundle (`cd app/frontend && npm run check && npm test && npm run build`).
+# - Unverified until this release workflow runs on GitHub Actions OS runners: optional Apple Developer ID
+#   codesign/notarization (`macos-latest`), Ubuntu 24.04 native cgo GTK4/WebKitGTK 6.0 `.deb`/`.AppImage`
+#   (`ubuntu-24.04`), and Windows WebView2 NSIS installer (`windows-latest`).
 
 name: Release ApexCode
 
@@ -58,7 +59,7 @@ jobs:
         run: cd app/frontend && npm ci && npm run check && npm test && npm run build
 
   package-darwin:
-    name: Package macOS Universal (.app & .dmg)
+    name: Package macOS Apple Silicon (arm64 .app & .dmg)
     needs: verify
     runs-on: macos-latest
     steps:
@@ -97,18 +98,17 @@ jobs:
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VER}" app/build/darwin/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VER}" app/build/darwin/Info.plist
 
-      - name: Build frontend & universal macOS bundle
+      - name: Build frontend & Apple Silicon macOS bundle (arm64)
         run: |
           make app-frontend
           cd app
           mkdir -p bin
-          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=12.0 \
-            go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode-arm64 .
-          CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 MACOSX_DEPLOYMENT_TARGET=12.0 \
-            go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode-amd64 .
-          lipo -create -output bin/apexcode bin/apexcode-amd64 bin/apexcode-arm64
-          rm -f bin/apexcode-amd64 bin/apexcode-arm64
-          lipo -info bin/apexcode
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=13.0 \
+            CGO_CFLAGS=-mmacosx-version-min=13.0 CGO_LDFLAGS=-mmacosx-version-min=13.0 \
+            go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode .
+          ARCHS="$(lipo -archs bin/apexcode)"
+          echo "Built macOS binary archs: ${ARCHS}"
+          test "${ARCHS}" = "arm64"
 
           rm -rf bin/ApexCode.app
           mkdir -p bin/ApexCode.app/Contents/MacOS bin/ApexCode.app/Contents/Resources
@@ -166,8 +166,8 @@ jobs:
           set -euo pipefail
           VER="${{ steps.meta.outputs.version }}"
           mkdir -p dist
-          DMG_OUT="dist/ApexCode-${VER}-darwin-universal.dmg"
-          TAR_OUT="dist/ApexCode-${VER}-darwin-universal.app.tar.gz"
+          DMG_OUT="dist/ApexCode-${VER}-darwin-arm64.dmg"
+          TAR_OUT="dist/ApexCode-${VER}-darwin-arm64.app.tar.gz"
 
           STAGE="$(mktemp -d)"
           trap 'rm -rf "$STAGE"' EXIT
@@ -191,7 +191,7 @@ jobs:
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: apexcode-darwin-universal
+          name: apexcode-darwin-arm64
           path: dist/*
           if-no-files-found: error
 

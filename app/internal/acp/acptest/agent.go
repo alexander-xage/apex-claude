@@ -129,7 +129,9 @@ func (a *agent) run() {
 		}
 		if err != nil {
 			if os.Getenv(EnvStubborn) == "1" {
-				select {}
+				for {
+					time.Sleep(time.Hour)
+				}
 			}
 			return
 		}

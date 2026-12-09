@@ -122,3 +122,12 @@ remove_style() {
   f=$(style_file)
   if [ -f "$f" ] && style_marked "$f"; then rm -f "$f" || die 1 "cannot remove $f"; fi
 }
+
+app_marked() { [ -f "$1/Contents/Resources/$APEX_MARK" ]; }
+
+remove_app() {
+  for p in "$1" "$2"; do
+    [ -n "$p" ] || continue
+    if [ -d "$p" ] && app_marked "$p"; then rm -rf "$p" || die 1 "cannot remove $p"; fi
+  done
+}

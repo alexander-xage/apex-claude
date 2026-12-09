@@ -19,6 +19,8 @@ Usage: scripts/install.sh [options]
   --config-dir DIR        Claude config root (default $CLAUDE_CONFIG_DIR or ~/.claude)
   --with-output-style[=no|yes]   install (or remove) the Apex output style
   --with-claude-mods[=no|yes]    install (or remove) the token-spend and usage-footer mods
+  --with-app[=no|yes]            install (or remove) ApexCode.app (macOS Apple Silicon arm64 only)
+  --app-dir DIR                  where ApexCode.app goes (default /Applications)
   --check-ponytail        require the ponytail plugin
   --custom, --interactive ask for each choice
   --yes, --non-interactive  never ask
@@ -33,11 +35,11 @@ EOF
 }
 usage_err() { echo "error: $*" >&2; echo "run scripts/install.sh --help" >&2; exit 64; }
 
-WORKFLOW= HARNESS= SKILLS_DIR= PREFIX= CONFIG_DIR= STYLE= MODS= BIN=
+WORKFLOW= HARNESS= SKILLS_DIR= PREFIX= CONFIG_DIR= STYLE= MODS= APP= APP_DIR= BIN=
 PONYTAIL=0 CHECK=0 MODE= # MODE: ask, yes, or empty (ask only on a terminal)
 while [ $# -gt 0 ]; do
   case $1 in
-    --workflow | --harness | --skills-dir | --prefix | --config-dir | --bin)
+    --workflow | --harness | --skills-dir | --prefix | --config-dir | --app-dir | --bin)
       [ $# -ge 2 ] || usage_err "$1 needs a value"
       case $1 in
         --workflow) WORKFLOW=$2 ;;
@@ -45,6 +47,7 @@ while [ $# -gt 0 ]; do
         --skills-dir) SKILLS_DIR=$2 ;;
         --prefix) PREFIX=$2 ;;
         --config-dir) CONFIG_DIR=$2 ;;
+        --app-dir) APP_DIR=$2 ;;
         --bin) BIN=$2 ;;
       esac
       shift
@@ -53,7 +56,9 @@ while [ $# -gt 0 ]; do
     --with-output-style=no) STYLE=no ;;
     --with-claude-mods | --with-claude-mods=yes) MODS=yes ;;
     --with-claude-mods=no) MODS=no ;;
-    --with-output-style=* | --with-claude-mods=*) usage_err "$1: use =yes or =no" ;;
+    --with-app | --with-app=yes) APP=yes ;;
+    --with-app=no) APP=no ;;
+    --with-output-style=* | --with-claude-mods=* | --with-app=*) usage_err "$1: use =yes or =no" ;;
     --check-ponytail) PONYTAIL=1 ;;
     --custom | --interactive) [ "$MODE" = yes ] || MODE=ask ;; # --yes wins, as in install.ps1
     --yes | --non-interactive) MODE=yes ;;
@@ -66,6 +71,10 @@ done
 
 apex_resolve_env
 PREFIX=${PREFIX:-$HOME/.local/bin}
+APP_DIR=${APP_DIR:-/Applications}
+APP_DEST=$APP_DIR/ApexCode.app
+HOST_OS=${APEX_UNAME_S:-$(uname -s 2>/dev/null)}
+HOST_ARCH=${APEX_UNAME_M:-$(uname -m 2>/dev/null)}
 [ -z "$WORKFLOW" ] || valid_workflow "$WORKFLOW" || usage_err "unknown workflow '$WORKFLOW' (orchestration, multi-agent, both)"
 [ -n "$(conf_skills orchestration)" ] && [ -n "$(conf_skills multi-agent)" ] || die 1 "$APEX_CONF does not list both workflows"
 # A skills directory without an explicit harness means custom; beside one, it adds custom.
@@ -164,6 +173,7 @@ EOF
   echo "  apex:     $BIN_DEST"
   [ -z "$STYLE" ] || echo "  output style: $STYLE"
   [ -z "$MODS" ] || echo "  claude mods:  $MODS"
+  [ -z "$APP" ] || echo "  apexcode app: $APP ($APP_DEST)"
   ask "Proceed? [Y/n] "
   case $REPLY in n | N | no | NO | No) echo "aborted; nothing written"; exit 1 ;; esac
 fi
@@ -197,6 +207,21 @@ if [ "$MODS" = yes ]; then
   for m in $APEX_MODS; do
     if foreign_mod "$m"; then die 1 "another $m plugin is installed; uninstall it first: claude plugin uninstall <$m@marketplace>"; fi
   done
+fi
+if [ "$APP" = yes ]; then
+  if [ "$HOST_OS" != Darwin ]; then
+    die 1 "--with-app is supported on macOS Apple Silicon (M-series, arm64) only; use make app-package-linux or app-package-windows on $HOST_OS"
+  fi
+  if [ "$HOST_ARCH" != arm64 ]; then
+    die 1 "ApexCode on macOS requires Apple Silicon (M-series, arm64); Intel ($HOST_ARCH) is not supported"
+  fi
+  command -v go >/dev/null 2>&1 || die 2 "go is not on PATH; --with-app needs Go to build ApexCode"
+  command -v npm >/dev/null 2>&1 || die 2 "npm is not on PATH; --with-app needs Node.js/npm to build ApexCode"
+  command -v codesign >/dev/null 2>&1 || die 2 "codesign is not on PATH; install Xcode Command Line Tools"
+  [ -f "$REPO/app/go.mod" ] || die 1 "app/go.mod is missing from $REPO"
+  if [ -e "$APP_DEST" ] && ! app_marked "$APP_DEST"; then
+    die 1 "$APP_DEST exists and was not installed by apex; move it first"
+  fi
 fi
 if [ "$CHECK" = 1 ]; then echo "[ok] preflight passed; nothing written"; exit 0; fi
 
@@ -239,11 +264,41 @@ if [ "$MODS" = yes ]; then
   for m in $APEX_MODS; do claude plugin install "$m@apex" || die 1 "claude plugin install $m@apex failed"; done
 elif [ "$MODS" = no ]; then remove_mods; fi
 
+# ApexCode desktop app (macOS Apple Silicon arm64 only): touched only when asked for.
+INSTALLED_APP=$(mf_get app)
+if [ "$APP" = yes ]; then
+  mkdir -p "$APP_DIR" || die 1 "cannot create $APP_DIR"
+  (cd "$REPO/app/frontend" && if [ -f package-lock.json ]; then npm ci; else npm install; fi && npm run build) || die 1 "ApexCode frontend build failed"
+  (cd "$REPO/app" && mkdir -p bin && \
+    CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=13.0 CGO_CFLAGS=-mmacosx-version-min=13.0 CGO_LDFLAGS=-mmacosx-version-min=13.0 \
+    go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode .) || die 1 "ApexCode Go build failed"
+  APP_STAGE=$(mktemp -d "${TMPDIR:-/tmp}/apexcode-app.XXXXXX") || die 1 "cannot create staging dir"
+  mkdir -p "$APP_STAGE/ApexCode.app/Contents/MacOS" "$APP_STAGE/ApexCode.app/Contents/Resources" || { rm -rf "$APP_STAGE"; die 1 "cannot stage ApexCode.app"; }
+  cp "$REPO/app/bin/apexcode" "$APP_STAGE/ApexCode.app/Contents/MacOS/apexcode" && \
+    cp "$REPO/app/build/darwin/Info.plist" "$APP_STAGE/ApexCode.app/Contents/Info.plist" && \
+    cp "$REPO/app/build/darwin/icons.icns" "$APP_STAGE/ApexCode.app/Contents/Resources/icons.icns" || { rm -rf "$APP_STAGE"; die 1 "cannot copy ApexCode bundle assets"; }
+  if [ -f "$REPO/app/build/darwin/Assets.car" ]; then
+    cp "$REPO/app/build/darwin/Assets.car" "$APP_STAGE/ApexCode.app/Contents/Resources/Assets.car" || { rm -rf "$APP_STAGE"; die 1 "cannot copy Assets.car"; }
+  fi
+  : >"$APP_STAGE/ApexCode.app/Contents/Resources/$APEX_MARK" || { rm -rf "$APP_STAGE"; die 1 "cannot mark ApexCode.app"; }
+  xattr -cr "$APP_STAGE/ApexCode.app" && \
+    codesign --force --deep --sign - "$APP_STAGE/ApexCode.app" && \
+    codesign --verify --deep --strict "$APP_STAGE/ApexCode.app" || { rm -rf "$APP_STAGE"; die 1 "codesign failed for ApexCode.app"; }
+  if [ -n "$INSTALLED_APP" ] && [ "$INSTALLED_APP" != "$APP_DEST" ]; then remove_app "$INSTALLED_APP"; fi
+  rm -rf "$APP_DEST" && mv "$APP_STAGE/ApexCode.app" "$APP_DEST" || { rm -rf "$APP_STAGE"; die 1 "cannot install ApexCode.app to $APP_DEST"; }
+  rm -rf "$APP_STAGE"
+  INSTALLED_APP=$APP_DEST
+elif [ "$APP" = no ]; then
+  remove_app "$INSTALLED_APP" "$APP_DEST"
+  INSTALLED_APP=
+fi
+
 # Manifest: written to a temp file and renamed, so it is never half written.
 mkdir -p "$(dirname "$MANIFEST")" || die 1 "cannot create $(dirname "$MANIFEST")"
 tmp=$MANIFEST.tmp.$$
 {
   printf 'version\t1\nworkflow\t%s\nbin\t%s\nconfig\t%s\n' "$WORKFLOW" "$BIN_DEST" "$CONFIG_DIR"
+  [ -z "$INSTALLED_APP" ] || printf 'app\t%s\n' "$INSTALLED_APP"
   while IFS=$TAB read -r h d; do printf 'skills\t%s\t%s\n' "$h" "$d"; done <<EOF
 $TARGETS
 EOF

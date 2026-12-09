@@ -800,3 +800,78 @@ func TestRealRepoConsistency(t *testing.T) {
 		}
 	}
 }
+
+func TestWithAppAppleSiliconChecks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX sh installer test")
+	}
+	sh := runner{name: "sh", exe: "/bin/sh"}
+
+	t.Run("rejects Intel macOS", func(t *testing.T) {
+		f := newFx(t, sh)
+		f.extraEnv = []string{"APEX_UNAME_S=Darwin", "APEX_UNAME_M=x86_64"}
+		code, out := f.install("--yes", "--check", "--with-app", "--app-dir", filepath.Join(f.home, "Applications"))
+		f.expect(code, out, 1)
+		if !strings.Contains(out, "Apple Silicon") || !strings.Contains(out, "Intel") {
+			t.Fatalf("unexpected output:\n%s", out)
+		}
+	})
+
+	t.Run("rejects non-macOS", func(t *testing.T) {
+		f := newFx(t, sh)
+		f.extraEnv = []string{"APEX_UNAME_S=Linux", "APEX_UNAME_M=x86_64"}
+		code, out := f.install("--yes", "--check", "--with-app", "--app-dir", filepath.Join(f.home, "Applications"))
+		f.expect(code, out, 1)
+		if !strings.Contains(out, "Apple Silicon") {
+			t.Fatalf("unexpected output:\n%s", out)
+		}
+	})
+
+	t.Run("preflight passes on Apple Silicon and respects ownership mark", func(t *testing.T) {
+		f := newFx(t, sh)
+		write(t, filepath.Join(f.repo, "app", "go.mod"), "module apex/app\n")
+		toolDir := t.TempDir()
+		for _, tool := range []string{"go", "npm", "codesign"} {
+			p := filepath.Join(toolDir, tool)
+			write(t, p, "#!/bin/sh\nexit 0\n")
+			if err := os.Chmod(p, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		appDir := filepath.Join(f.home, "Applications")
+		f.extraEnv = []string{
+			"PATH=" + toolDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+			"APEX_UNAME_S=Darwin",
+			"APEX_UNAME_M=arm64",
+		}
+
+		code, out := f.install("--yes", "--check", "--with-app", "--app-dir", appDir)
+		f.expect(code, out, 0)
+
+		// Unmarked existing ApexCode.app must be refused.
+		unmarked := filepath.Join(appDir, "ApexCode.app")
+		write(t, filepath.Join(unmarked, "Contents", "Info.plist"), "<plist/>")
+		code, out = f.install("--yes", "--check", "--with-app", "--app-dir", appDir)
+		f.expect(code, out, 1)
+		if !strings.Contains(out, "not installed by apex") {
+			t.Fatalf("unexpected output:\n%s", out)
+		}
+
+		// Uninstall must leave unmarked bundle untouched.
+		code, out = f.uninstall("--app-dir", appDir)
+		f.expect(code, out, 0)
+		if !exists(unmarked) {
+			t.Fatalf("uninstall removed unmarked %s", unmarked)
+		}
+
+		// Marked bundle passes preflight and is removed by uninstall.
+		write(t, filepath.Join(unmarked, "Contents", "Resources", ".apex-installed"), "")
+		code, out = f.install("--yes", "--check", "--with-app", "--app-dir", appDir)
+		f.expect(code, out, 0)
+		code, out = f.uninstall("--app-dir", appDir)
+		f.expect(code, out, 0)
+		if exists(unmarked) {
+			t.Fatalf("uninstall left marked %s behind", unmarked)
+		}
+	})
+}

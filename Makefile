@@ -2,13 +2,15 @@
 # Unset variables are not forwarded, so the scripts own every default (see scripts/install.sh --help).
 #   WORKFLOW=orchestration|multi-agent|both   HARNESS=agents,claude,codex,gemini,t3,custom   SKILLS_DIR=DIR
 #   PREFIX=DIR   CONFIG_DIR=DIR (alias CLAUDE_DIR)   WITH_OUTPUT_STYLE=yes|no   WITH_CLAUDE_MODS=yes|no
+#   WITH_APP=yes|no (macOS Apple Silicon arm64 only)   APP_DIR=DIR (default /Applications)
 #   CHECK_PONYTAIL=1   YES=1   BIN=FILE
 CONFIG_DIR ?= $(CLAUDE_DIR)
 flag = $(if $($(1)),$(2) "$($(1))")
 onoff = $(if $($(1)),$(2)=$(if $(filter no 0 false,$($(1))),no,yes))
-COMMON = $(call flag,PREFIX,--prefix) $(call flag,CONFIG_DIR,--config-dir) $(call flag,SKILLS_DIR,--skills-dir)
+COMMON = $(call flag,PREFIX,--prefix) $(call flag,CONFIG_DIR,--config-dir) $(call flag,SKILLS_DIR,--skills-dir) $(call flag,APP_DIR,--app-dir)
 INSTALL_ARGS = $(COMMON) $(call flag,WORKFLOW,--workflow) $(call flag,HARNESS,--harness) \
   $(call onoff,WITH_OUTPUT_STYLE,--with-output-style) $(call onoff,WITH_CLAUDE_MODS,--with-claude-mods) \
+  $(call onoff,WITH_APP,--with-app) \
   $(if $(CHECK_PONYTAIL),--check-ponytail) $(if $(YES),--yes) $(call flag,BIN,--bin)
 
 .PHONY: build test install install-custom install-orchestration install-multi-agent uninstall check
@@ -48,49 +50,54 @@ test:
 APP_TAGS ?= $(shell [ "$$(uname -s)" = Linux ] && ! pkg-config --exists gtk4 webkitgtk-6.0 2>/dev/null && echo purego)
 APP_GO_TAGS = $(if $(APP_TAGS),-tags $(APP_TAGS))
 APP_CGO = $(if $(filter purego,$(subst $(comma), ,$(APP_TAGS))),CGO_ENABLED=0)
+APP_DARWIN_ENV = $(if $(filter Darwin,$(shell uname -s)),CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=13.0 CGO_CFLAGS=-mmacosx-version-min=13.0 CGO_LDFLAGS=-mmacosx-version-min=13.0)
 comma := ,
 
 app-frontend:
 	cd app/frontend && if [ -f package-lock.json ]; then npm ci; else npm install; fi && npm run build
 
 app-test:
-	cd app && go vet $(APP_GO_TAGS) ./... && go test -race $(APP_GO_TAGS) ./...
+	cd app && $(APP_DARWIN_ENV) go vet $(APP_GO_TAGS) ./... && $(APP_DARWIN_ENV) go test -race $(APP_GO_TAGS) ./...
 	@if [ -f app/frontend/package.json ]; then cd app/frontend && npm run check && npm test; else echo "skipped frontend checks: app/frontend/package.json missing"; fi
 
 app-build: app-frontend
-	cd app && $(APP_CGO) go build -trimpath $(APP_GO_TAGS) -o ../bin/apexcode .
+	@if [ "$$(uname -s)" = "Darwin" ] && [ "$$(uname -m)" != "arm64" ]; then \
+		echo "ApexCode on macOS requires Apple Silicon (M-series, arm64); Intel Macs are not supported" >&2; exit 1; \
+	fi
+	cd app && $(APP_DARWIN_ENV) $(APP_CGO) go build -trimpath $(APP_GO_TAGS) -o ../bin/apexcode .
 
 app-soak:
-	cd app && APEXCODE_SOAK_DURATION="$${APEXCODE_SOAK_DURATION:-30s}" go test -v -race $(APP_GO_TAGS) -run TestEightThreadStreamingSoak ./internal/shell
+	cd app && $(APP_DARWIN_ENV) APEXCODE_SOAK_DURATION="$${APEXCODE_SOAK_DURATION:-30s}" go test -v -race $(APP_GO_TAGS) -run TestEightThreadStreamingSoak ./internal/shell
 
 app-dev:
 	cd app && wails3 dev -config ./build/config.yml
 
 # Platform installer packaging targets. Native installers require OS-specific toolchains (see docs/apexcode.md):
-# - macOS: macOS host with Xcode Command Line Tools (lipo, codesign, hdiutil), plus optional wails3 CLI.
+# - macOS: Apple Silicon (M-series, arm64) host with Xcode Command Line Tools (codesign, hdiutil), plus optional wails3 CLI. Intel Macs are not supported.
 # - Linux: wails3 CLI + libgtk-4-dev, libwebkitgtk-6.0-dev, libx11-dev (Ubuntu 24.04+ / Debian 13+).
 # - Windows: wails3 CLI + NSIS (makensis).
 app-package-darwin: app-frontend
 	@set -e; \
-	if command -v wails3 >/dev/null 2>&1 && [ "$$(uname -s)" = "Darwin" ]; then \
-		cd app && wails3 task darwin:package:universal:dmg; \
-	elif [ "$$(uname -s)" = "Darwin" ]; then \
+	if [ "$$(uname -s)" != "Darwin" ]; then \
+		echo "app-package-darwin requires a macOS Apple Silicon (arm64) host (codesign, hdiutil)" >&2; exit 1; \
+	fi; \
+	if [ "$$(uname -m)" != "arm64" ]; then \
+		echo "app-package-darwin requires Apple Silicon (M-series, arm64); Intel Macs are not supported" >&2; exit 1; \
+	fi; \
+	if command -v wails3 >/dev/null 2>&1; then \
+		cd app && ARCH=arm64 wails3 task darwin:package:dmg; \
+	else \
 		cd app && mkdir -p bin && \
-		CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=12.0 go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode-arm64 . && \
-		CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 MACOSX_DEPLOYMENT_TARGET=12.0 go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode-amd64 . && \
-		lipo -create -output bin/apexcode bin/apexcode-amd64 bin/apexcode-arm64 && \
-		rm -f bin/apexcode-amd64 bin/apexcode-arm64 && \
+		CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=13.0 CGO_CFLAGS=-mmacosx-version-min=13.0 CGO_LDFLAGS=-mmacosx-version-min=13.0 go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode . && \
 		rm -rf bin/ApexCode.app && mkdir -p bin/ApexCode.app/Contents/MacOS bin/ApexCode.app/Contents/Resources && \
 		cp bin/apexcode bin/ApexCode.app/Contents/MacOS/apexcode && \
 		cp build/darwin/Info.plist bin/ApexCode.app/Contents/Info.plist && \
 		cp build/darwin/icons.icns bin/ApexCode.app/Contents/Resources/icons.icns && \
 		if [ -f build/darwin/Assets.car ]; then cp build/darwin/Assets.car bin/ApexCode.app/Contents/Resources/Assets.car; fi && \
-		xattr -cr bin/ApexCode.app && codesign --force --deep --sign - bin/ApexCode.app && \
+		xattr -cr bin/ApexCode.app && codesign --force --deep --sign - bin/ApexCode.app && codesign --verify --deep --strict bin/ApexCode.app && \
 		STAGE="$$(mktemp -d)" && cp -R bin/ApexCode.app "$$STAGE/ApexCode.app" && ln -s /Applications "$$STAGE/Applications" && \
-		hdiutil create -volname "ApexCode" -srcfolder "$$STAGE" -ov -format UDZO bin/ApexCode-darwin-universal.dmg && \
+		hdiutil create -volname "ApexCode" -srcfolder "$$STAGE" -ov -format UDZO bin/ApexCode-darwin-arm64.dmg && \
 		rm -rf "$$STAGE"; \
-	else \
-		echo "app-package-darwin requires a macOS host (lipo, codesign, hdiutil)" >&2; exit 1; \
 	fi
 
 app-package-linux: app-frontend

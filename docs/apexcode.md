@@ -10,7 +10,7 @@ The standalone `apex` CLI (`make build`, `GOWORK=off`) remains unchanged for hea
 
 ### OS WebView Runtimes
 ApexCode uses the host operating system's native WebView engine (no bundled Chromium):
-- **macOS 12.0+ (Monterey or later):** Built-in `WKWebView` (Apple Silicon `arm64` and Intel `amd64`).
+- **macOS 13.0+ (Ventura or later, Apple Silicon M-series `arm64` only):** Built-in `WKWebView`. Intel (`amd64` / `x86_64`) Macs are not supported.
 - **Linux (Ubuntu 24.04+ / Debian 13+ / Fedora 40+):** GTK4 + WebKitGTK 6.0 runtime (`libgtk-4-1` and `libwebkitgtk-6.0-4` on Debian/Ubuntu; `gtk4` and `webkitgtk6.0` on Fedora/RHEL).
   - *Legacy distros (Ubuntu 22.04 / Debian 12):* Compile from source with `APP_TAGS=gtk3` (`libgtk-3-0-dev` and `libwebkit2gtk-4.1-dev`).
 - **Windows 10 (1809+) / Windows 11:** Microsoft Edge `WebView2` runtime (bundled on Windows 11; automatically bootstrapped by the NSIS installer if missing).
@@ -33,7 +33,7 @@ Authenticate each harness once in a terminal before launching sessions in ApexCo
 
 ### Prebuilt Release Artifacts
 Tagged releases (`v*`) built by `.github/workflows/release-apexcode.yml` publish platform installers alongside `SHA256SUMS.txt`:
-- **macOS (Universal `arm64` + `amd64`):** `ApexCode-<version>-darwin-universal.dmg` (drag `ApexCode.app` to `/Applications`)
+- **macOS (Apple Silicon `arm64` only):** `ApexCode-<version>-darwin-arm64.dmg` (drag `ApexCode.app` to `/Applications`)
 - **Linux (`x86_64`):** `ApexCode-<version>-linux-x86_64.AppImage` (`chmod +x` and run) and `apexcode_<version>_linux_amd64.deb` (`sudo apt install ./apexcode_<version>_linux_amd64.deb`)
 - **Windows (`amd64`):** `ApexCode-<version>-windows-amd64-installer.exe` (NSIS installer)
 
@@ -63,8 +63,11 @@ make app-soak
 
 ### Platform Packaging Targets
 ```bash
-# macOS (requires macOS host with Xcode Command Line Tools: lipo, codesign, hdiutil)
+# macOS Apple Silicon (requires M-series arm64 host with Xcode Command Line Tools: codesign, hdiutil)
 make app-package-darwin
+
+# Or install CLI + skills + ApexCode.app directly on Apple Silicon macOS (default /Applications; override with APP_DIR=DIR)
+WITH_APP=yes make install
 
 # Linux .deb + .AppImage (requires wails3 v3.1.0 + GTK4/WebKitGTK 6.0 + X11 dev headers)
 make app-package-linux
@@ -74,14 +77,14 @@ make app-package-windows
 ```
 
 ### Verification Matrix
-- **Verified locally (Linux CI/dev environment):**
-  - `GOWORK=off go test -race ./...` (standalone `apex` CLI)
-  - `cd app && go vet -tags purego ./... && go test -race -tags purego ./...` (ACP client, MCP broker, multi-pane/window shell, state persistence, crash recovery supervisor, and 8-thread streaming soak test)
+- **Verified locally (macOS Apple Silicon `darwin/arm64` and Linux CI/dev environment):**
+  - `GOWORK=off go test -race ./...` (standalone `apex` CLI + installer tests)
+  - `make app-test` (native `darwin/arm64` cgo and Linux `purego`: Go vet + `-race` tests for ACP client, MCP broker, multi-pane/window shell, state persistence, crash recovery supervisor, plus Svelte/TS checks and Vitest suite)
   - `make app-soak` (8-thread `-race` streaming soak test)
+  - `make app-build` and `make app-package-darwin` (native Apple Silicon `darwin/arm64` `ApexCode.app` + ad-hoc codesign + `ApexCode-darwin-arm64.dmg`)
   - `cd app && CGO_ENABLED=0 go build -trimpath -tags purego .` (Linux `purego` Go binary compilation)
-  - `cd app/frontend && npm run check && npm test && npm run build` (Svelte/TS checks, virtualized scrollback & RAF stream batching Vitest suite, production asset bundle)
-- **Unverified until the release workflow runs on CI runners (macOS universal/notarize, Linux AppImage/deb, Windows NSIS):**
-  - macOS universal `lipo` `.app`/`.dmg` packaging (`macos-latest`) and optional Apple Developer ID codesigning + notarization (gated on `MACOS_CERTIFICATE_*` and `APPLE_NOTARY_*` repository secrets; falls back to ad-hoc signing when unset)
+- **Unverified until the release workflow runs on CI runners (Developer ID notarization, Linux AppImage/deb, Windows NSIS):**
+  - macOS Apple Developer ID codesigning + notarization (`macos-latest`, gated on `MACOS_CERTIFICATE_*` and `APPLE_NOTARY_*` repository secrets; falls back to ad-hoc signing when unset)
   - Linux native `cgo` GTK4/WebKitGTK 6.0 `.deb` and `.AppImage` assembly (`ubuntu-24.04`)
   - Windows NSIS installer compilation (`windows-latest`)
 
