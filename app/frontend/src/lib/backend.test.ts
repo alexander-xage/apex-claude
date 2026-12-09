@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  APEX_METHODS,
+  APEX_SERVICE_FQN,
   APP_SERVICE_FQN,
   EVENTS,
   METHODS,
@@ -10,17 +12,25 @@ import {
   createWailsBackend,
   formatError,
   harnessBadge,
+  normalizeApexChangedEvent,
+  normalizeMergeWorkerResult,
   normalizeRedockEvent,
+  normalizeRepoOverview,
   normalizeSessionEvent,
   normalizeSessionSnapshot,
+  normalizeSkillListResult,
   normalizeThreadRoster,
   normalizeWindowInfo,
   normalizeWindowList,
+  normalizeWorkerDiff,
+  normalizeWorkerListResult,
   normalizeWorkspaceList,
+  parseApexError,
   type WailsAdapter,
 } from './backend';
 import type {
   AgentInfo,
+  ApexChangedEvent,
   PermissionResponse,
   RedockEvent,
   SessionEvent,
@@ -130,6 +140,32 @@ describe('createWailsBackend', () => {
     expect(EVENTS.sessionEvent).toBe('session:event');
     expect(EVENTS.threadsChanged).toBe('threads:changed');
     expect(EVENTS.workspacesChanged).toBe('workspaces:changed');
+    expect(EVENTS.apexChanged).toBe('apex:changed');
+
+    expect(APEX_SERVICE_FQN).toBe('apex/app/internal/shell.ApexService');
+    expect(APEX_METHODS.getRepoOverview).toBe('apex/app/internal/shell.ApexService.GetRepoOverview');
+    expect(APEX_METHODS.listLedgerItems).toBe('apex/app/internal/shell.ApexService.ListLedgerItems');
+    expect(APEX_METHODS.getLedgerItem).toBe('apex/app/internal/shell.ApexService.GetLedgerItem');
+    expect(APEX_METHODS.addLedgerItem).toBe('apex/app/internal/shell.ApexService.AddLedgerItem');
+    expect(APEX_METHODS.startLedgerItem).toBe('apex/app/internal/shell.ApexService.StartLedgerItem');
+    expect(APEX_METHODS.closeLedgerItem).toBe('apex/app/internal/shell.ApexService.CloseLedgerItem');
+    expect(APEX_METHODS.reopenLedgerItem).toBe(
+      'apex/app/internal/shell.ApexService.ReopenLedgerItem',
+    );
+    expect(APEX_METHODS.retitleLedgerItem).toBe(
+      'apex/app/internal/shell.ApexService.RetitleLedgerItem',
+    );
+    expect(APEX_METHODS.listWorkers).toBe('apex/app/internal/shell.ApexService.ListWorkers');
+    expect(APEX_METHODS.getWorker).toBe('apex/app/internal/shell.ApexService.GetWorker');
+    expect(APEX_METHODS.spawnWorker).toBe('apex/app/internal/shell.ApexService.SpawnWorker');
+    expect(APEX_METHODS.getWorkerDiff).toBe('apex/app/internal/shell.ApexService.GetWorkerDiff');
+    expect(APEX_METHODS.mergeWorker).toBe('apex/app/internal/shell.ApexService.MergeWorker');
+    expect(APEX_METHODS.removeWorker).toBe('apex/app/internal/shell.ApexService.RemoveWorker');
+    expect(APEX_METHODS.pruneWorkers).toBe('apex/app/internal/shell.ApexService.PruneWorkers');
+    expect(APEX_METHODS.listSkills).toBe('apex/app/internal/shell.ApexService.ListSkills');
+    expect(APEX_METHODS.getSkill).toBe('apex/app/internal/shell.ApexService.GetSkill');
+    expect(APEX_METHODS.watchRepo).toBe('apex/app/internal/shell.ApexService.WatchRepo');
+    expect(APEX_METHODS.unwatchRepo).toBe('apex/app/internal/shell.ApexService.UnwatchRepo');
   });
 
   it('invokes AppService methods (GetWorkspaceInfo and window controls)', async () => {
@@ -435,6 +471,235 @@ describe('createWailsBackend', () => {
     expect(listenerCount(EVENTS.windowsChanged)).toBe(0);
     expect(listenerCount(EVENTS.windowRedocked)).toBe(0);
   });
+
+  it('invokes all CP4 ApexService RPCs and subscribes to apex:changed', async () => {
+    const { adapter, callByName, emit, listenerCount } = makeMockAdapter();
+    const client = createWailsBackend(adapter);
+
+    const overviewRaw = {
+      root: '/work/repo',
+      name: 'repo',
+      isGit: true,
+      branch: 'feat/apexcode',
+      hasApex: true,
+      layout: 'apex',
+      statePath: '/work/repo/.apex',
+      workersEnabled: true,
+      agents: [
+        {
+          agent: 'main',
+          layout: 'apex',
+          dir: '/work/repo/.apex/ledger/main',
+          perTicket: false,
+          concurrent: false,
+          ticket: '',
+          counts: { open: 2, inProgress: 1, closed: 4 },
+        },
+      ],
+      gitPolicy: {
+        path: '/work/repo/.apex/git.md',
+        exists: true,
+        rows: [{ key: 'Worker merge', value: 'on request' }],
+        workerMerge: 'on-request',
+        conventional: true,
+        markdown: '# Git',
+      },
+      tiers: {
+        path: '/work/repo/.apex/tiers.md',
+        exists: true,
+        tables: [{ heading: 'Tiers', columns: ['Tier', 'Model'], rows: [['fast', 'haiku']] }],
+        knownTiers: ['fast', 'standard'],
+        markdown: '# Tiers',
+      },
+    };
+
+    const itemDetail = {
+      id: 5,
+      title: 'CP4 environment',
+      kind: 'task',
+      status: 'open',
+      created: '2026-12-09',
+      agent: 'main',
+      path: '/work/repo/.apex/ledger/main/005.md',
+      body: '## Goal\nShip CP4',
+    };
+
+    const workerRaw = {
+      id: '001',
+      slug: 'auth-fix',
+      state: 'active',
+      branch: 'worker/001-auth-fix',
+      base: 'feat/apexcode',
+      baseSha: 'abc123',
+      skills: ['go-dev'],
+      item: '005',
+      created: '2026-12-09T00:00:00Z',
+      external: false,
+      worktreePath: '/work/repo/.apex/workers/001',
+      worktreeState: 'ok',
+      head: 'def456',
+      dirty: 0,
+      ahead: 2,
+      behind: 0,
+    };
+
+    callByName
+      .mockResolvedValueOnce(overviewRaw)
+      .mockResolvedValueOnce({
+        root: '/work/repo',
+        agent: 'main',
+        dir: '/work/repo/.apex/ledger/main',
+        ticket: '',
+        items: [itemDetail],
+        counts: { open: 1, inProgress: 0, closed: 0 },
+      })
+      .mockResolvedValueOnce(itemDetail)
+      .mockResolvedValueOnce(itemDetail)
+      .mockResolvedValueOnce({ ...itemDetail, status: 'in-progress' })
+      .mockResolvedValueOnce({ ...itemDetail, status: 'closed', reason: 'done: shipped' })
+      .mockResolvedValueOnce({ ...itemDetail, status: 'open' })
+      .mockResolvedValueOnce({ ...itemDetail, title: 'Renamed' })
+      .mockResolvedValueOnce({
+        root: '/work/repo',
+        enabled: true,
+        workers: [workerRaw],
+        counts: { active: 1, merged: 0, removed: 0 },
+      })
+      .mockResolvedValueOnce(workerRaw)
+      .mockResolvedValueOnce(workerRaw)
+      .mockResolvedValueOnce({
+        worker: workerRaw,
+        from: 'abc123',
+        to: 'def456',
+        files: [{ path: 'a.go', status: 'M', additions: 3, deletions: 1, binary: false }],
+        diff: 'diff --git a/a.go b/a.go\n@@ -1 +1 @@\n-old\n+new\n',
+        diffBytes: 48,
+        truncated: false,
+        filesTruncated: false,
+        workingTree: { files: null, diff: '', truncated: false },
+      })
+      .mockResolvedValueOnce({
+        merged: false,
+        conflict: true,
+        conflictFiles: ['a.go', 'b.go'],
+        policy: overviewRaw.gitPolicy,
+      })
+      .mockResolvedValueOnce({ ...workerRaw, state: 'removed' })
+      .mockResolvedValueOnce({ removed: ['002'], skipped: null })
+      .mockResolvedValueOnce({
+        skills: [
+          {
+            name: 'go-dev',
+            ref: 'go-dev',
+            description: 'Go helper',
+            kind: 'worker-skill',
+            tier: 'standard',
+            tags: ['go'],
+            triggers: null,
+            inputs: null,
+            outputs: null,
+            verify: null,
+            requires: null,
+            path: '/work/repo/.agents/skills/go-dev/SKILL.md',
+            source: 'repo',
+            domain: '',
+            shadows: null,
+            issues: null,
+          },
+        ],
+        warnings: null,
+      })
+      .mockResolvedValueOnce({
+        name: 'go-dev',
+        ref: 'go-dev',
+        description: 'Go helper',
+        kind: 'worker-skill',
+        source: 'repo',
+        body: '# Go Dev',
+      })
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined);
+
+    const overview = await client.getRepoOverview('/work/repo');
+    expect(overview.root).toBe('/work/repo');
+    expect(overview.gitPolicy.conventional).toBe(true);
+    expect(overview.tiers.tables).toHaveLength(1);
+
+    const list = await client.listLedgerItems('/work/repo', 'main');
+    expect(list.items).toHaveLength(1);
+    await expect(client.getLedgerItem('/work/repo', 'main', 5)).resolves.toMatchObject({ id: 5 });
+    await expect(
+      client.addLedgerItem('/work/repo', 'main', 'task', 'CP4 environment'),
+    ).resolves.toMatchObject({ id: 5 });
+    await expect(client.startLedgerItem('/work/repo', 'main', 5)).resolves.toMatchObject({
+      status: 'in-progress',
+    });
+    await expect(
+      client.closeLedgerItem('/work/repo', 'main', 5, 'done: shipped'),
+    ).resolves.toMatchObject({ status: 'closed', reason: 'done: shipped' });
+    await expect(client.reopenLedgerItem('/work/repo', 'main', 5)).resolves.toMatchObject({
+      status: 'open',
+    });
+    await expect(
+      client.retitleLedgerItem('/work/repo', 'main', 5, 'Renamed'),
+    ).resolves.toMatchObject({ title: 'Renamed' });
+
+    const workers = await client.listWorkers('/work/repo', ['active']);
+    expect(workers.workers[0].id).toBe('001');
+    await expect(client.getWorker('/work/repo', '001')).resolves.toMatchObject({ id: '001' });
+    await expect(
+      client.spawnWorker({ repoPath: '/work/repo', slug: 'auth-fix', skills: ['go-dev'], item: '005' }),
+    ).resolves.toMatchObject({ id: '001' });
+    const diff = await client.getWorkerDiff('/work/repo', '001');
+    expect(diff.files).toHaveLength(1);
+    expect(diff.workingTree.files).toEqual([]);
+
+    const mergeRes = await client.mergeWorker({
+      repoPath: '/work/repo',
+      id: '001',
+      message: 'feat(auth-fix): merge worker 001',
+    });
+    expect(mergeRes.conflict).toBe(true);
+    expect(mergeRes.conflictFiles).toEqual(['a.go', 'b.go']);
+
+    await expect(
+      client.removeWorker({ repoPath: '/work/repo', id: '001', force: true, purge: false }),
+    ).resolves.toMatchObject({ state: 'removed' });
+    await expect(client.pruneWorkers('/work/repo')).resolves.toEqual({
+      removed: ['002'],
+      skipped: [],
+    });
+
+    const skills = await client.listSkills('/work/repo', 'go', 25);
+    expect(skills.skills[0].ref).toBe('go-dev');
+    expect(skills.warnings).toEqual([]);
+    await expect(client.getSkill('/work/repo', 'go-dev')).resolves.toMatchObject({
+      body: '# Go Dev',
+    });
+
+    await client.watchRepo('/work/repo');
+    await client.unwatchRepo('/work/repo');
+
+    expect(callByName).toHaveBeenCalledWith(APEX_METHODS.listWorkers, '/work/repo', ['active']);
+    expect(callByName).toHaveBeenCalledWith(APEX_METHODS.listSkills, '/work/repo', 'go', 25);
+    expect(callByName).toHaveBeenCalledWith(APEX_METHODS.watchRepo, '/work/repo');
+    expect(callByName).toHaveBeenCalledWith(APEX_METHODS.unwatchRepo, '/work/repo');
+
+    // Event subscription for apex:changed
+    const apexEvents: ApexChangedEvent[] = [];
+    const offApex = client.onApexChanged((ev) => apexEvents.push(ev));
+    emit(EVENTS.apexChanged, { repoPath: '/work/repo', scope: 'ledger' });
+    emit(EVENTS.apexChanged, [{ repoPath: '/work/repo', scope: 'workers' }]);
+    emit(EVENTS.apexChanged, { repoPath: '/work/repo', scope: 'invalid' });
+    emit(EVENTS.apexChanged, { repoPath: '', scope: 'all' });
+
+    expect(apexEvents).toEqual([
+      { repoPath: '/work/repo', scope: 'ledger' },
+      { repoPath: '/work/repo', scope: 'workers' },
+    ]);
+    offApex();
+    expect(listenerCount(EVENTS.apexChanged)).toBe(0);
+  });
 });
 
 describe('normalizers & helpers', () => {
@@ -478,5 +743,48 @@ describe('normalizers & helpers', () => {
     expect(formatError('plain')).toBe('plain');
     expect(formatError({ message: 'workspace in use' })).toBe('workspace in use');
     expect(formatError(null)).toBe('Unexpected backend error');
+
+    // CP4 error parsing & nil-slice normalizers
+    expect(parseApexError(new Error('[workers-disabled] workers not enabled'))).toEqual({
+      code: 'workers-disabled',
+      message: 'workers not enabled',
+      raw: '[workers-disabled] workers not enabled',
+    });
+    expect(parseApexError('[policy] Conventional Commits required')).toEqual({
+      code: 'policy',
+      message: 'Conventional Commits required',
+      raw: '[policy] Conventional Commits required',
+    });
+    expect(parseApexError('[unknown-code] something')).toEqual({
+      code: null,
+      message: '[unknown-code] something',
+      raw: '[unknown-code] something',
+    });
+    expect(normalizeApexChangedEvent(null)).toBeNull();
+    expect(normalizeRepoOverview(null)).toMatchObject({
+      root: '',
+      isGit: false,
+      hasApex: false,
+      workersEnabled: false,
+      agents: [],
+    });
+    expect(normalizeWorkerListResult({ enabled: false, workers: null })).toMatchObject({
+      enabled: false,
+      workers: [],
+    });
+    expect(normalizeWorkerDiff(null)).toMatchObject({
+      files: [],
+      diff: '',
+      workingTree: { files: [], diff: '', truncated: false },
+    });
+    expect(normalizeMergeWorkerResult({ conflict: true, conflictFiles: null })).toMatchObject({
+      merged: false,
+      conflict: true,
+      conflictFiles: [],
+    });
+    expect(normalizeSkillListResult({ skills: null, warnings: null })).toEqual({
+      skills: [],
+      warnings: [],
+    });
   });
 });

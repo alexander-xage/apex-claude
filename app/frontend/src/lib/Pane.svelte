@@ -1,13 +1,25 @@
 <script lang="ts">
+  import { formatLedgerId } from './apex';
   import { harnessBadge, type BackendClient } from './backend';
   import ChatCanvas from './ChatCanvas.svelte';
-  import { THREAD_DRAG_MIME, type DropZone, type LeafNode, type SplitDirection } from './layout';
+  import DiffPane from './DiffPane.svelte';
+  import {
+    isDetachableTab,
+    THREAD_DRAG_MIME,
+    threadTab,
+    type DropZone,
+    type LeafNode,
+    type PaneTab,
+    type SplitDirection,
+  } from './layout';
+  import LedgerPane from './LedgerPane.svelte';
   import type { SessionState } from './stream';
   import type { ThreadsState } from './threads';
-  import type { AgentInfo, Workspace } from './types';
+  import type { AgentInfo, ApexChangedEvent, Workspace } from './types';
 
   interface Props {
     pane: LeafNode;
+    tabsById: Record<string, PaneTab>;
     isActive: boolean;
     isZoomed: boolean;
     canClose: boolean;
@@ -18,9 +30,11 @@
     activeWorkspaceId: string;
     agents: AgentInfo[];
     client: BackendClient;
+    apexRevision: number;
+    lastApexEvent: ApexChangedEvent | null;
     onFocus: (paneId: string) => void;
-    onActivateTab: (paneId: string, threadId: string) => void;
-    onCloseTab: (paneId: string, threadId: string) => void;
+    onActivateTab: (paneId: string, tabId: string) => void;
+    onCloseTab: (paneId: string, tabId: string) => void;
     onClosePane: (paneId: string) => void;
     onSplit: (paneId: string, direction: SplitDirection) => void;
     onSwap: (paneId: string) => void;
@@ -30,10 +44,13 @@
     onRestartThread: (threadId: string) => Promise<void>;
     onQuickLaunchInPane: (paneId: string, harness: string, workspaceId: string) => Promise<void>;
     onDetachThread: (threadId: string) => void;
+    onOpenLedgerItem: (repoPath: string, agent: string, itemId: number) => void;
+    onUpdateTabLabel: (tabId: string, label: string) => void;
   }
 
   let {
     pane,
+    tabsById,
     isActive,
     isZoomed,
     canClose,
@@ -44,6 +61,8 @@
     activeWorkspaceId,
     agents,
     client,
+    apexRevision,
+    lastApexEvent,
     onFocus,
     onActivateTab,
     onCloseTab,
@@ -56,13 +75,22 @@
     onRestartThread,
     onQuickLaunchInPane,
     onDetachThread,
+    onOpenLedgerItem,
+    onUpdateTabLabel,
   }: Props = $props();
 
   let paneEl: HTMLElement | undefined = $state();
   let dropZone = $state<DropZone | null>(null);
   let launchingHarness = $state<string | null>(null);
 
-  let activeThread = $derived(pane.activeTabId ? (threads.byId[pane.activeTabId] ?? null) : null);
+  function tabForId(tabId: string): PaneTab {
+    return tabsById[tabId] ?? threadTab(tabId);
+  }
+
+  let activeTab = $derived(pane.activeTabId ? tabForId(pane.activeTabId) : null);
+  let activeThread = $derived(
+    activeTab?.kind === 'thread' ? (threads.byId[activeTab.threadId] ?? null) : null,
+  );
   let targetWorkspaceId = $derived(activeWorkspaceId || workspaces[0]?.id || '');
 
   function computeDropZone(event: DragEvent): DropZone {
@@ -170,57 +198,122 @@
       {#if pane.tabs.length === 0}
         <span class="empty-tab">empty pane</span>
       {:else}
-        {#each pane.tabs as tabThreadId (tabThreadId)}
-          {@const rec = threads.byId[tabThreadId]}
-          {@const isSelected = pane.activeTabId === tabThreadId}
-          <div
-            class="tab"
-            class:selected={isSelected}
-            role="tab"
-            aria-selected={isSelected}
-            tabindex={isSelected ? 0 : -1}
-            draggable="true"
-            ondragstart={(e) => handleTabDragStart(e, tabThreadId)}
-            onclick={() => onActivateTab(pane.id, tabThreadId)}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                onActivateTab(pane.id, tabThreadId);
-              }
-            }}
-          >
-            <span
-              class="dot state-{rec?.session.runState ?? rec?.info.state ?? 'stopped'}"
-              aria-hidden="true"
-            ></span>
-            <span class="tab-badge">
-              {harnessBadge(rec?.info.harness ?? 'agy', agents)}
-            </span>
-            <span class="tab-title" title={rec?.info.title ?? tabThreadId}>
-              {rec?.info.title ?? tabThreadId}
-            </span>
-            {#if rec?.unread && !isSelected}
-              <span class="unread-dot" title="Unread activity" aria-label="Unread"></span>
-            {/if}
-            <button
-              type="button"
-              class="tab-close"
-              title="Close tab (Cmd/Ctrl+W)"
-              aria-label={`Close tab ${rec?.info.title ?? tabThreadId}`}
-              onclick={(e) => {
-                e.stopPropagation();
-                onCloseTab(pane.id, tabThreadId);
+        {#each pane.tabs as tabId (tabId)}
+          {@const tab = tabForId(tabId)}
+          {@const isSelected = pane.activeTabId === tabId}
+          {#if tab.kind === 'thread'}
+            {@const rec = threads.byId[tab.threadId]}
+            <div
+              class="tab"
+              class:selected={isSelected}
+              role="tab"
+              aria-selected={isSelected}
+              tabindex={isSelected ? 0 : -1}
+              draggable="true"
+              ondragstart={(e) => handleTabDragStart(e, tab.threadId)}
+              onclick={() => onActivateTab(pane.id, tabId)}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onActivateTab(pane.id, tabId);
+                }
               }}
             >
-              ×
-            </button>
-          </div>
+              <span
+                class="dot state-{rec?.session.runState ?? rec?.info.state ?? 'stopped'}"
+                aria-hidden="true"
+              ></span>
+              <span class="tab-badge">
+                {harnessBadge(rec?.info.harness ?? 'agy', agents)}
+              </span>
+              <span class="tab-title" title={rec?.info.title ?? tab.threadId}>
+                {rec?.info.title ?? tab.threadId}
+              </span>
+              {#if rec?.unread && !isSelected}
+                <span class="unread-dot" title="Unread activity" aria-label="Unread"></span>
+              {/if}
+              <button
+                type="button"
+                class="tab-close"
+                title="Close tab (Cmd/Ctrl+W)"
+                aria-label={`Close tab ${rec?.info.title ?? tab.threadId}`}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(pane.id, tabId);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          {:else if tab.kind === 'ledger'}
+            {@const title = tab.label ?? `#${formatLedgerId(tab.itemId)} (${tab.agent})`}
+            <div
+              class="tab tab-inspector"
+              class:selected={isSelected}
+              role="tab"
+              aria-selected={isSelected}
+              tabindex={isSelected ? 0 : -1}
+              onclick={() => onActivateTab(pane.id, tabId)}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onActivateTab(pane.id, tabId);
+                }
+              }}
+            >
+              <span class="tab-badge badge-ledger">LDG</span>
+              <span class="tab-title" {title}>{title}</span>
+              <button
+                type="button"
+                class="tab-close"
+                title="Close tab (Cmd/Ctrl+W)"
+                aria-label={`Close tab ${title}`}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(pane.id, tabId);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          {:else}
+            {@const title = tab.label ?? `w${tab.workerId}`}
+            <div
+              class="tab tab-inspector"
+              class:selected={isSelected}
+              role="tab"
+              aria-selected={isSelected}
+              tabindex={isSelected ? 0 : -1}
+              onclick={() => onActivateTab(pane.id, tabId)}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  onActivateTab(pane.id, tabId);
+                }
+              }}
+            >
+              <span class="tab-badge badge-diff">DIFF</span>
+              <span class="tab-title" {title}>{title}</span>
+              <button
+                type="button"
+                class="tab-close"
+                title="Close tab (Cmd/Ctrl+W)"
+                aria-label={`Close tab ${title}`}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(pane.id, tabId);
+                }}
+              >
+                ×
+              </button>
+            </div>
+          {/if}
         {/each}
       {/if}
     </div>
 
     <div class="pane-actions">
-      {#if pane.activeTabId}
+      {#if isDetachableTab(activeTab)}
         <button
           type="button"
           class="pane-btn"
@@ -228,8 +321,8 @@
           aria-label="Detach thread"
           onclick={(e) => {
             e.stopPropagation();
-            if (pane.activeTabId) {
-              onDetachThread(pane.activeTabId);
+            if (isDetachableTab(activeTab)) {
+              onDetachThread(activeTab.threadId);
             }
           }}
         >
@@ -307,16 +400,36 @@
   </header>
 
   <div class="pane-body">
-    {#if pane.activeTabId && activeThread}
+    {#if activeTab?.kind === 'thread' && activeThread}
       <ChatCanvas
         {client}
-        threadId={pane.activeTabId}
+        threadId={activeTab.threadId}
         thread={activeThread}
         {agents}
         focused={isActive}
         {onUpdateSession}
         {onRestartThread}
         onFocusPane={() => onFocus(pane.id)}
+      />
+    {:else if activeTab?.kind === 'ledger'}
+      <LedgerPane
+        {client}
+        repoPath={activeTab.repoPath}
+        agent={activeTab.agent}
+        itemId={activeTab.itemId}
+        {apexRevision}
+        {lastApexEvent}
+        onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
+      />
+    {:else if activeTab?.kind === 'worker-diff'}
+      <DiffPane
+        {client}
+        repoPath={activeTab.repoPath}
+        workerId={activeTab.workerId}
+        {apexRevision}
+        {lastApexEvent}
+        {onOpenLedgerItem}
+        onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
       />
     {:else}
       <div class="empty-pane">
@@ -444,6 +557,14 @@
     font-size: 10px;
     color: var(--accent);
     flex-shrink: 0;
+  }
+
+  .tab-badge.badge-ledger {
+    color: var(--ok);
+  }
+
+  .tab-badge.badge-diff {
+    color: var(--warn);
   }
 
   .tab-title {

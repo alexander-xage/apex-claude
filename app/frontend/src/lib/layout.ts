@@ -2,6 +2,33 @@ export type SplitDirection = 'horizontal' | 'vertical';
 export type FocusDirection = 'left' | 'right' | 'up' | 'down';
 export type DropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
 
+export type PaneTabKind = 'thread' | 'ledger' | 'worker-diff';
+
+export interface ThreadPaneTab {
+  kind: 'thread';
+  id: string;
+  threadId: string;
+}
+
+export interface LedgerPaneTab {
+  kind: 'ledger';
+  id: string;
+  repoPath: string;
+  agent: string;
+  itemId: number;
+  label?: string;
+}
+
+export interface WorkerDiffPaneTab {
+  kind: 'worker-diff';
+  id: string;
+  repoPath: string;
+  workerId: string;
+  label?: string;
+}
+
+export type PaneTab = ThreadPaneTab | LedgerPaneTab | WorkerDiffPaneTab;
+
 export interface LeafNode {
   kind: 'leaf';
   id: string;
@@ -25,6 +52,12 @@ export interface LayoutState {
   activePaneId: string;
   zoomedPaneId: string | null;
   nextId: number;
+  /**
+   * Metadata map for non-thread (inspectable) pane tabs keyed by tab ID.
+   * Optional so persisted or legacy CP2/CP3 layouts without `tabsById` load seamlessly:
+   * any tab ID absent from `tabsById` resolves as a `thread` tab with `threadId === tabId`.
+   */
+  tabsById?: Record<string, PaneTab>;
 }
 
 export interface Rect {
@@ -48,6 +81,111 @@ export function clampRatio(ratio: number): number {
   return Math.max(MIN_SPLIT_RATIO, Math.min(MAX_SPLIT_RATIO, ratio));
 }
 
+export function threadTab(threadId: string): ThreadPaneTab {
+  return { kind: 'thread', id: threadId, threadId };
+}
+
+export function ledgerTabId(repoPath: string, agent: string, itemId: number): string {
+  return `ledger:${encodeURIComponent(repoPath)}:${encodeURIComponent(agent)}:${itemId}`;
+}
+
+export function ledgerTab(
+  repoPath: string,
+  agent: string,
+  itemId: number,
+  label?: string,
+): LedgerPaneTab {
+  const tab: LedgerPaneTab = {
+    kind: 'ledger',
+    id: ledgerTabId(repoPath, agent, itemId),
+    repoPath,
+    agent,
+    itemId,
+  };
+  if (label) {
+    tab.label = label;
+  }
+  return tab;
+}
+
+export function workerDiffTabId(repoPath: string, workerId: string): string {
+  return `worker-diff:${encodeURIComponent(repoPath)}:${encodeURIComponent(workerId)}`;
+}
+
+export function workerDiffTab(
+  repoPath: string,
+  workerId: string,
+  label?: string,
+): WorkerDiffPaneTab {
+  const tab: WorkerDiffPaneTab = {
+    kind: 'worker-diff',
+    id: workerDiffTabId(repoPath, workerId),
+    repoPath,
+    workerId,
+  };
+  if (label) {
+    tab.label = label;
+  }
+  return tab;
+}
+
+export function resolveTab(state: LayoutState, tabId: string): PaneTab {
+  const registered = state.tabsById?.[tabId];
+  if (registered) {
+    return registered;
+  }
+  return threadTab(tabId);
+}
+
+export function isDetachableTab(tab: PaneTab | null | undefined): tab is ThreadPaneTab {
+  return Boolean(tab && tab.kind === 'thread');
+}
+
+function registerTab(
+  tabsById: Record<string, PaneTab> | undefined,
+  tab: PaneTab,
+): Record<string, PaneTab> {
+  const current = tabsById ?? {};
+  if (tab.kind === 'thread') {
+    if (tab.id in current) {
+      const next = { ...current };
+      delete next[tab.id];
+      return next;
+    }
+    return current;
+  }
+  return { ...current, [tab.id]: tab };
+}
+
+function gcTabsById(
+  root: LayoutNode,
+  tabsById: Record<string, PaneTab> | undefined,
+): Record<string, PaneTab> {
+  if (!tabsById) {
+    return {};
+  }
+  const keys = Object.keys(tabsById);
+  if (keys.length === 0) {
+    return {};
+  }
+  const live = new Set<string>();
+  for (const leaf of listLeaves(root)) {
+    for (const tabId of leaf.tabs) {
+      live.add(tabId);
+    }
+  }
+  let changed = false;
+  const next: Record<string, PaneTab> = {};
+  for (const key of keys) {
+    if (live.has(key)) {
+      next[key] = tabsById[key];
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? next : tabsById;
+}
+
 export function createInitialLayout(initialThreadId?: string): LayoutState {
   const leaf: LeafNode = {
     kind: 'leaf',
@@ -60,6 +198,7 @@ export function createInitialLayout(initialThreadId?: string): LayoutState {
     activePaneId: leaf.id,
     zoomedPaneId: null,
     nextId: 2,
+    tabsById: {},
   };
 }
 
@@ -77,43 +216,54 @@ export function listLeaves(node: LayoutNode): LeafNode[] {
   return [...listLeaves(node.first), ...listLeaves(node.second)];
 }
 
-export function findPaneContainingThread(node: LayoutNode, threadId: string): LeafNode | null {
+export function findPaneContainingTab(node: LayoutNode, tabId: string): LeafNode | null {
   if (node.kind === 'leaf') {
-    return node.tabs.includes(threadId) ? node : null;
+    return node.tabs.includes(tabId) ? node : null;
   }
-  return (
-    findPaneContainingThread(node.first, threadId) ??
-    findPaneContainingThread(node.second, threadId)
-  );
+  return findPaneContainingTab(node.first, tabId) ?? findPaneContainingTab(node.second, tabId);
+}
+
+export function findPaneContainingThread(node: LayoutNode, threadId: string): LeafNode | null {
+  return findPaneContainingTab(node, threadId);
 }
 
 export function getActivePane(state: LayoutState): LeafNode {
   return findLeaf(state.root, state.activePaneId) ?? listLeaves(state.root)[0];
 }
 
+export function getActiveTab(state: LayoutState): PaneTab | null {
+  const activeTabId = getActivePane(state).activeTabId;
+  return activeTabId ? resolveTab(state, activeTabId) : null;
+}
+
 export function getActiveThreadId(state: LayoutState): string | null {
-  return getActivePane(state).activeTabId;
+  const tab = getActiveTab(state);
+  return tab?.kind === 'thread' ? tab.threadId : null;
 }
 
 /**
  * Returns the set of threadIds currently displayed on screen.
+ * Only `thread` tabs are included — inspectable tabs (`ledger`, `worker-diff`) are excluded.
  * When zoomed, only the zoomed pane's active tab is visible; otherwise every leaf's active tab is visible.
  */
 export function getVisibleThreadIds(state: LayoutState): Set<string> {
   const visible = new Set<string>();
+  const addIfThread = (tabId: string | null): void => {
+    if (!tabId) return;
+    const tab = resolveTab(state, tabId);
+    if (tab.kind === 'thread') {
+      visible.add(tab.threadId);
+    }
+  };
   if (state.zoomedPaneId) {
     const zoomed = findLeaf(state.root, state.zoomedPaneId);
     if (zoomed) {
-      if (zoomed.activeTabId) {
-        visible.add(zoomed.activeTabId);
-      }
+      addIfThread(zoomed.activeTabId);
       return visible;
     }
   }
   for (const leaf of listLeaves(state.root)) {
-    if (leaf.activeTabId) {
-      visible.add(leaf.activeTabId);
-    }
+    addIfThread(leaf.activeTabId);
   }
   return visible;
 }
@@ -247,6 +397,7 @@ export function setActivePane(state: LayoutState, paneId: string): LayoutState {
 
 export interface SplitOptions {
   threadId?: string;
+  tab?: PaneTab;
   place?: 'first' | 'second';
   ratio?: number;
 }
@@ -262,11 +413,14 @@ export function splitPane(
     return state;
   }
 
+  const initialTab = options.tab ?? (options.threadId ? threadTab(options.threadId) : null);
+  const initialTabId = initialTab ? initialTab.id : null;
+
   const newLeaf: LeafNode = {
     kind: 'leaf',
     id: `p${state.nextId}`,
-    tabs: options.threadId ? [options.threadId] : [],
-    activeTabId: options.threadId ?? null,
+    tabs: initialTabId ? [initialTabId] : [],
+    activeTabId: initialTabId,
   };
 
   const splitNode: SplitNode = {
@@ -278,11 +432,14 @@ export function splitPane(
     second: options.place === 'first' ? target : newLeaf,
   };
 
+  const nextTabsById = initialTab ? registerTab(state.tabsById, initialTab) : (state.tabsById ?? {});
+
   return {
     root: replaceLeaf(state.root, paneId, splitNode),
     activePaneId: newLeaf.id,
     zoomedPaneId: null,
     nextId: state.nextId + 2,
+    tabsById: nextTabsById,
   };
 }
 
@@ -294,25 +451,22 @@ export function setSplitRatio(state: LayoutState, splitId: string, ratio: number
   return { ...state, root: nextRoot };
 }
 
-export function openThreadInPane(
-  state: LayoutState,
-  paneId: string,
-  threadId: string,
-): LayoutState {
+export function openTabInPane(state: LayoutState, paneId: string, tab: PaneTab): LayoutState {
   const target = findLeaf(state.root, paneId);
   if (!target) {
     return state;
   }
 
+  const tabId = tab.id;
   const nextRoot = mapLeaves(state.root, (leaf) => {
     if (leaf.id !== paneId) {
       return leaf;
     }
-    const tabs = leaf.tabs.includes(threadId) ? leaf.tabs : [...leaf.tabs, threadId];
-    if (tabs === leaf.tabs && leaf.activeTabId === threadId) {
+    const tabs = leaf.tabs.includes(tabId) ? leaf.tabs : [...leaf.tabs, tabId];
+    if (tabs === leaf.tabs && leaf.activeTabId === tabId) {
       return leaf;
     }
-    return { ...leaf, tabs, activeTabId: threadId };
+    return { ...leaf, tabs, activeTabId: tabId };
   });
 
   const nextZoom =
@@ -323,7 +477,28 @@ export function openThreadInPane(
     root: nextRoot,
     activePaneId: paneId,
     zoomedPaneId: nextZoom,
+    tabsById: registerTab(state.tabsById, tab),
   };
+}
+
+/**
+ * Focuses the pane/tab if `tab.id` is already open anywhere in the tree;
+ * otherwise opens it as a tab in the currently active pane.
+ */
+export function focusOrOpenTab(state: LayoutState, tab: PaneTab): LayoutState {
+  const existing = findPaneContainingTab(state.root, tab.id);
+  if (existing) {
+    return openTabInPane(state, existing.id, tab);
+  }
+  return openTabInPane(state, state.activePaneId, tab);
+}
+
+export function openThreadInPane(
+  state: LayoutState,
+  paneId: string,
+  threadId: string,
+): LayoutState {
+  return openTabInPane(state, paneId, threadTab(threadId));
 }
 
 /**
@@ -331,23 +506,15 @@ export function openThreadInPane(
  * otherwise opens it as a tab in the currently active pane.
  */
 export function focusOrOpenThread(state: LayoutState, threadId: string): LayoutState {
-  const existing = findPaneContainingThread(state.root, threadId);
-  if (existing) {
-    return openThreadInPane(state, existing.id, threadId);
-  }
-  return openThreadInPane(state, state.activePaneId, threadId);
+  return focusOrOpenTab(state, threadTab(threadId));
 }
 
-export function activateTab(
-  state: LayoutState,
-  paneId: string,
-  threadId: string,
-): LayoutState {
+export function activateTab(state: LayoutState, paneId: string, tabId: string): LayoutState {
   const target = findLeaf(state.root, paneId);
-  if (!target || !target.tabs.includes(threadId)) {
+  if (!target || !target.tabs.includes(tabId)) {
     return state;
   }
-  return openThreadInPane(state, paneId, threadId);
+  return openTabInPane(state, paneId, resolveTab(state, tabId));
 }
 
 export function cycleTab(state: LayoutState, paneId: string, delta: 1 | -1): LayoutState {
@@ -370,11 +537,13 @@ export function closePane(state: LayoutState, paneId: string): LayoutState {
     if (state.root.tabs.length === 0 && state.root.activeTabId === null && !state.zoomedPaneId) {
       return state;
     }
+    const nextRoot: LeafNode = { ...state.root, tabs: [], activeTabId: null };
     return {
       ...state,
-      root: { ...state.root, tabs: [], activeTabId: null },
+      root: nextRoot,
       activePaneId: state.root.id,
       zoomedPaneId: null,
+      tabsById: gcTabsById(nextRoot, state.tabsById),
     };
   }
 
@@ -400,31 +569,34 @@ export function closePane(state: LayoutState, paneId: string): LayoutState {
     root: res.node,
     activePaneId: nextActive,
     zoomedPaneId: nextZoom,
+    tabsById: gcTabsById(res.node, state.tabsById),
   };
 }
 
-export function closeTab(state: LayoutState, paneId: string, threadId: string): LayoutState {
+export function closeTab(state: LayoutState, paneId: string, tabId: string): LayoutState {
   const target = findLeaf(state.root, paneId);
-  if (!target || !target.tabs.includes(threadId)) {
+  if (!target || !target.tabs.includes(tabId)) {
     return state;
   }
 
-  const idx = target.tabs.indexOf(threadId);
-  const nextTabs = target.tabs.filter((id) => id !== threadId);
+  const idx = target.tabs.indexOf(tabId);
+  const nextTabs = target.tabs.filter((id) => id !== tabId);
 
   if (nextTabs.length === 0) {
     if (state.root.kind === 'leaf') {
+      const nextRoot: LeafNode = { ...target, tabs: [], activeTabId: null };
       return {
         ...state,
-        root: { ...target, tabs: [], activeTabId: null },
+        root: nextRoot,
         zoomedPaneId: null,
+        tabsById: gcTabsById(nextRoot, state.tabsById),
       };
     }
     return closePane(state, paneId);
   }
 
   const nextActiveTab =
-    target.activeTabId === threadId
+    target.activeTabId === tabId
       ? nextTabs[Math.min(idx, nextTabs.length - 1)]
       : target.activeTabId;
 
@@ -432,7 +604,7 @@ export function closeTab(state: LayoutState, paneId: string, threadId: string): 
     leaf.id === paneId ? { ...leaf, tabs: nextTabs, activeTabId: nextActiveTab } : leaf,
   );
 
-  return { ...state, root: nextRoot };
+  return { ...state, root: nextRoot, tabsById: gcTabsById(nextRoot, state.tabsById) };
 }
 
 /**
@@ -628,16 +800,33 @@ export function dropThreadOnPane(
 }
 
 /**
- * Removes all tabs referencing `threadId` across the tree, collapsing any non-root leaves
+ * Removes all tabs whose resolved `PaneTab` matches `predicate`, collapsing any non-root leaves
  * that become empty so no orphan/empty split panes remain.
  */
-export function pruneThread(state: LayoutState, threadId: string): LayoutState {
+export function pruneTabsMatching(
+  state: LayoutState,
+  predicate: (tab: PaneTab) => boolean,
+): LayoutState {
   let next = state;
   const leaves = listLeaves(next.root);
   for (const leaf of leaves) {
-    if (leaf.tabs.includes(threadId)) {
-      next = closeTab(next, leaf.id, threadId);
+    for (const tabId of [...leaf.tabs]) {
+      if (predicate(resolveTab(next, tabId))) {
+        next = closeTab(next, leaf.id, tabId);
+      }
     }
   }
   return next;
+}
+
+export function pruneTab(state: LayoutState, tabId: string): LayoutState {
+  return pruneTabsMatching(state, (tab) => tab.id === tabId);
+}
+
+/**
+ * Removes all `thread` tabs referencing `threadId` across the tree, ignoring inspectable
+ * (`ledger`, `worker-diff`) tabs, and collapsing any non-root leaves that become empty.
+ */
+export function pruneThread(state: LayoutState, threadId: string): LayoutState {
+  return pruneTabsMatching(state, (tab) => tab.kind === 'thread' && tab.threadId === threadId);
 }

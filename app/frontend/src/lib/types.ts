@@ -245,3 +245,256 @@ export interface SessionSnapshot {
   pendingPermissions: PermissionRequest[];
   events: SessionEvent[];
 }
+
+// --- CP4: Inherent Apex Environment (ApexService) ---
+
+export type ApexErrorCode =
+  | 'usage'
+  | 'not-found'
+  | 'transition'
+  | 'corrupt'
+  | 'conflict'
+  | 'env'
+  | 'outside-workspace'
+  | 'not-git'
+  | 'workers-disabled'
+  | 'policy';
+
+export interface ParsedApexError {
+  code: ApexErrorCode | null;
+  message: string;
+  raw: string;
+}
+
+export type ApexChangedScope = 'ledger' | 'workers' | 'all';
+
+export interface ApexChangedEvent {
+  repoPath: string;
+  scope: ApexChangedScope;
+}
+
+export interface LedgerCounts {
+  open: number;
+  inProgress: number;
+  closed: number;
+}
+
+export interface AgentLedger {
+  agent: string;
+  layout: string;
+  dir: string;
+  perTicket: boolean;
+  concurrent: boolean;
+  ticket: string;
+  counts: LedgerCounts;
+  error?: string;
+}
+
+export interface GitPolicyRow {
+  key: string;
+  value: string;
+}
+
+export type WorkerMergePolicy = 'on-request' | 'after-verification' | string;
+
+export interface GitPolicy {
+  path: string;
+  exists: boolean;
+  rows: GitPolicyRow[];
+  workerMerge: WorkerMergePolicy;
+  conventional: boolean;
+  markdown: string;
+}
+
+export interface TiersTable {
+  heading: string;
+  columns: string[];
+  rows: string[][];
+}
+
+export interface TiersDoc {
+  path: string;
+  exists: boolean;
+  tables: TiersTable[];
+  knownTiers: string[];
+  markdown: string;
+}
+
+export interface ApexRepoOverview {
+  root: string;
+  name: string;
+  isGit: boolean;
+  branch: string;
+  hasApex: boolean;
+  layout: string;
+  statePath: string;
+  workersEnabled: boolean;
+  agents: AgentLedger[];
+  gitPolicy: GitPolicy;
+  tiers: TiersDoc;
+}
+
+export type LedgerItemKind = 'task' | 'followup';
+export type LedgerItemStatus = 'open' | 'in-progress' | 'closed';
+
+export interface LedgerItem {
+  id: number;
+  title: string;
+  kind: LedgerItemKind | string;
+  status: LedgerItemStatus | string;
+  created: string;
+  closed?: string;
+  reason?: string;
+}
+
+export interface LedgerItemDetail extends LedgerItem {
+  agent: string;
+  path: string;
+  body: string;
+}
+
+export interface LedgerItemList {
+  root: string;
+  agent: string;
+  dir: string;
+  ticket: string;
+  items: LedgerItem[];
+  counts: LedgerCounts;
+}
+
+export type WorkerState = 'active' | 'merged' | 'removed';
+export type WorktreeState = 'ok' | 'missing' | 'drift' | 'branch' | '';
+
+export interface WorkerCounts {
+  active: number;
+  merged: number;
+  removed: number;
+}
+
+export interface WorkerInfo {
+  id: string;
+  slug: string;
+  state: WorkerState | string;
+  branch: string;
+  base: string;
+  baseSha: string;
+  skills: string[];
+  item?: string;
+  created: string;
+  merged?: string;
+  mergedSha?: string;
+  removed?: string;
+  external: boolean;
+  worktreePath: string;
+  worktreeState: WorktreeState;
+  head: string;
+  dirty: number;
+  ahead: number;
+  behind: number;
+  liveError?: string;
+}
+
+export interface WorkerListResult {
+  root: string;
+  enabled: boolean;
+  workers: WorkerInfo[];
+  counts: WorkerCounts;
+}
+
+export interface SpawnWorkerRequest {
+  repoPath: string;
+  slug: string;
+  base?: string;
+  skills?: string[];
+  item?: string;
+}
+
+export type DiffFileStatus = 'A' | 'M' | 'D' | 'R' | 'C' | 'T';
+
+export interface DiffFileStat {
+  path: string;
+  oldPath?: string;
+  status: DiffFileStatus | string;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+}
+
+export interface WorkingTreeFile {
+  path: string;
+  status: string;
+}
+
+export interface WorkingTreeDiff {
+  files: WorkingTreeFile[];
+  diff: string;
+  truncated: boolean;
+}
+
+export interface WorkerDiff {
+  worker: WorkerInfo;
+  from: string;
+  to: string;
+  files: DiffFileStat[];
+  diff: string;
+  diffBytes: number;
+  truncated: boolean;
+  filesTruncated: boolean;
+  workingTree: WorkingTreeDiff;
+}
+
+export interface MergeWorkerRequest {
+  repoPath: string;
+  id: string;
+  message: string;
+}
+
+export interface MergeWorkerResult {
+  merged: boolean;
+  worker?: WorkerInfo;
+  mergedSha?: string;
+  conflict: boolean;
+  conflictFiles: string[];
+  policy: GitPolicy;
+}
+
+export interface RemoveWorkerRequest {
+  repoPath: string;
+  id: string;
+  force: boolean;
+  purge: boolean;
+}
+
+export interface PruneWorkersResult {
+  removed: string[];
+  skipped: string[];
+}
+
+export interface SkillSummary {
+  name: string;
+  ref: string;
+  description: string;
+  kind: string;
+  tags: string[];
+  triggers: string[];
+  tier?: string;
+  inputs: string[];
+  outputs: string[];
+  verify: string[];
+  requires: string[];
+  path: string;
+  source: string;
+  domain: string;
+  shadows: string[];
+  score?: number;
+  issues: string[];
+}
+
+export interface SkillDetail extends SkillSummary {
+  body: string;
+}
+
+export interface SkillListResult {
+  skills: SkillSummary[];
+  warnings: string[];
+}

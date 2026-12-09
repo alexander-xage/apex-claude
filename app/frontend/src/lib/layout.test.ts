@@ -13,19 +13,30 @@ import {
   dropThreadOnPane,
   findLeaf,
   focusDirection,
+  focusOrOpenTab,
   focusOrOpenThread,
   getActivePane,
+  getActiveTab,
   getActiveThreadId,
   getVisibleThreadIds,
+  isDetachableTab,
+  ledgerTab,
+  ledgerTabId,
   listLeaves,
+  openTabInPane,
   openThreadInPane,
+  pruneTab,
+  pruneTabsMatching,
   pruneThread,
+  resolveTab,
   setActivePane,
   setSplitRatio,
   splitPane,
   swapActiveWithNext,
   swapPanes,
   toggleZoom,
+  workerDiffTab,
+  workerDiffTabId,
   type LayoutNode,
   type LayoutState,
 } from './layout';
@@ -292,5 +303,99 @@ describe('layout binary split-pane tree', () => {
     state = dropThreadOnPane(state, p3, 't6', 'top');
     assertTreeInvariants(state);
     expect(listLeaves(state.root)).toHaveLength(4);
+  });
+
+  it('supports multi-kind inspectable tabs while preserving thread and detach invariants', () => {
+    let state = createInitialLayout('t1');
+    const ldg = ledgerTab('/repo', 'main', 5, '#005 CP4');
+    const diff = workerDiffTab('/repo', '001', 'w001 auth-fix');
+
+    expect(ldg.id).toBe(ledgerTabId('/repo', 'main', 5));
+    expect(diff.id).toBe(workerDiffTabId('/repo', '001'));
+
+    // Open ledger tab in active pane alongside thread t1
+    state = focusOrOpenTab(state, ldg);
+    assertTreeInvariants(state);
+    expect(getActivePane(state).tabs).toEqual(['t1', ldg.id]);
+    expect(getActiveTab(state)).toEqual(ldg);
+    expect(isDetachableTab(getActiveTab(state))).toBe(false);
+    // Active tab is ledger -> active thread ID is null and visible threads exclude it
+    expect(getActiveThreadId(state)).toBeNull();
+    expect(getVisibleThreadIds(state)).toEqual(new Set());
+
+    // Open worker-diff tab in a split pane
+    state = splitPane(state, 'p1', 'horizontal', { tab: diff });
+    assertTreeInvariants(state);
+    const p2 = state.activePaneId;
+    expect(getActiveTab(state)).toEqual(diff);
+    expect(isDetachableTab(getActiveTab(state))).toBe(false);
+    expect(getActiveThreadId(state)).toBeNull();
+    expect(getVisibleThreadIds(state)).toEqual(new Set());
+
+    // Re-opening an already open ledger tab focuses p1 without duplicating
+    state = focusOrOpenTab(state, ldg);
+    expect(state.activePaneId).toBe('p1');
+    expect(findLeaf(state.root, 'p1')?.tabs).toEqual(['t1', ldg.id]);
+    expect(findLeaf(state.root, p2)?.tabs).toEqual([diff.id]);
+
+    // Switching back to t1 restores thread visibility and detachability
+    state = activateTab(state, 'p1', 't1');
+    expect(getActiveThreadId(state)).toBe('t1');
+    expect(isDetachableTab(getActiveTab(state))).toBe(true);
+    expect(getVisibleThreadIds(state)).toEqual(new Set(['t1']));
+
+    // pruneThread ignores non-thread tabs (ledger & worker-diff survive untouched)
+    state = pruneThread(state, 't1');
+    state = pruneThread(state, ldg.id);
+    state = pruneThread(state, diff.id);
+    assertTreeInvariants(state);
+    expect(findLeaf(state.root, 'p1')?.tabs).toEqual([ldg.id]);
+    expect(findLeaf(state.root, p2)?.tabs).toEqual([diff.id]);
+
+    // pruneTab removes an inspectable tab and GCs tabsById
+    state = pruneTab(state, diff.id);
+    assertTreeInvariants(state);
+    expect(listLeaves(state.root)).toHaveLength(1);
+    expect(state.tabsById?.[diff.id]).toBeUndefined();
+    expect(state.tabsById?.[ldg.id]).toEqual(ldg);
+
+    // pruneTabsMatching cleans remaining ledger tabs for a repo
+    state = pruneTabsMatching(state, (t) => t.kind === 'ledger' && t.repoPath === '/repo');
+    assertTreeInvariants(state);
+    expect(getActivePane(state).tabs).toEqual([]);
+    expect(state.tabsById).toEqual({});
+  });
+
+  it('loads legacy/persisted layouts without tabsById cleanly', () => {
+    const legacy: LayoutState = {
+      root: {
+        kind: 'leaf',
+        id: 'p1',
+        tabs: ['t1', 't2'],
+        activeTabId: 't2',
+      },
+      activePaneId: 'p1',
+      zoomedPaneId: null,
+      nextId: 2,
+    };
+
+    expect(resolveTab(legacy, 't1')).toEqual({ kind: 'thread', id: 't1', threadId: 't1' });
+    expect(getActiveTab(legacy)).toEqual({ kind: 'thread', id: 't2', threadId: 't2' });
+    expect(getActiveThreadId(legacy)).toBe('t2');
+    expect(isDetachableTab(getActiveTab(legacy))).toBe(true);
+    expect(getVisibleThreadIds(legacy)).toEqual(new Set(['t2']));
+
+    // Opening a ledger tab on a legacy layout initializes tabsById seamlessly
+    const ldg = ledgerTab('/repo', 'main', 1);
+    let next = openTabInPane(legacy, 'p1', ldg);
+    assertTreeInvariants(next);
+    expect(next.tabsById?.[ldg.id]).toEqual(ldg);
+    expect(getActiveThreadId(next)).toBeNull();
+
+    // Closing t2 and pruning t1 leaves ledger tab intact
+    next = closeTab(next, 'p1', 't2');
+    next = pruneThread(next, 't1');
+    assertTreeInvariants(next);
+    expect(getActivePane(next).tabs).toEqual([ldg.id]);
   });
 });

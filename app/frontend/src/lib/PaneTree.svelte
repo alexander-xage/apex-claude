@@ -6,16 +6,18 @@
     listLeaves,
     type DropZone,
     type LayoutNode,
+    type PaneTab,
     type SplitDirection,
   } from './layout';
   import Pane from './Pane.svelte';
   import PaneTree from './PaneTree.svelte';
   import type { SessionState } from './stream';
   import type { ThreadsState } from './threads';
-  import type { AgentInfo, Workspace } from './types';
+  import type { AgentInfo, ApexChangedEvent, Workspace } from './types';
 
   interface Props {
     node: LayoutNode;
+    tabsById: Record<string, PaneTab>;
     activePaneId: string;
     zoomedPaneId: string | null;
     totalLeafCount?: number;
@@ -24,9 +26,11 @@
     activeWorkspaceId: string;
     agents: AgentInfo[];
     client: BackendClient;
+    apexRevision: number;
+    lastApexEvent: ApexChangedEvent | null;
     onFocusPane: (paneId: string) => void;
-    onActivateTab: (paneId: string, threadId: string) => void;
-    onCloseTab: (paneId: string, threadId: string) => void;
+    onActivateTab: (paneId: string, tabId: string) => void;
+    onCloseTab: (paneId: string, tabId: string) => void;
     onClosePane: (paneId: string) => void;
     onSplitPane: (paneId: string, direction: SplitDirection) => void;
     onResizeSplit: (splitId: string, ratio: number) => void;
@@ -37,10 +41,13 @@
     onRestartThread: (threadId: string) => Promise<void>;
     onQuickLaunchInPane: (paneId: string, harness: string, workspaceId: string) => Promise<void>;
     onDetachThread: (threadId: string) => void;
+    onOpenLedgerItem: (repoPath: string, agent: string, itemId: number) => void;
+    onUpdateTabLabel: (tabId: string, label: string) => void;
   }
 
   let {
     node,
+    tabsById,
     activePaneId,
     zoomedPaneId,
     totalLeafCount,
@@ -49,6 +56,8 @@
     activeWorkspaceId,
     agents,
     client,
+    apexRevision,
+    lastApexEvent,
     onFocusPane,
     onActivateTab,
     onCloseTab,
@@ -62,6 +71,8 @@
     onRestartThread,
     onQuickLaunchInPane,
     onDetachThread,
+    onOpenLedgerItem,
+    onUpdateTabLabel,
   }: Props = $props();
 
   let splitEl: HTMLDivElement | undefined = $state();
@@ -137,6 +148,7 @@
 {#if zoomedLeaf}
   <Pane
     pane={zoomedLeaf}
+    {tabsById}
     isActive={zoomedLeaf.id === activePaneId}
     isZoomed={true}
     canClose={leafCount > 1 || zoomedLeaf.tabs.length > 0}
@@ -147,6 +159,8 @@
     {activeWorkspaceId}
     {agents}
     {client}
+    {apexRevision}
+    {lastApexEvent}
     onFocus={onFocusPane}
     {onActivateTab}
     {onCloseTab}
@@ -159,10 +173,13 @@
     {onRestartThread}
     {onQuickLaunchInPane}
     {onDetachThread}
+    {onOpenLedgerItem}
+    {onUpdateTabLabel}
   />
 {:else if node.kind === 'leaf'}
   <Pane
     pane={node}
+    {tabsById}
     isActive={node.id === activePaneId}
     isZoomed={zoomedPaneId === node.id}
     canClose={leafCount > 1 || node.tabs.length > 0}
@@ -173,6 +190,8 @@
     {activeWorkspaceId}
     {agents}
     {client}
+    {apexRevision}
+    {lastApexEvent}
     onFocus={onFocusPane}
     {onActivateTab}
     {onCloseTab}
@@ -185,6 +204,8 @@
     {onRestartThread}
     {onQuickLaunchInPane}
     {onDetachThread}
+    {onOpenLedgerItem}
+    {onUpdateTabLabel}
   />
 {:else}
   <div
@@ -196,6 +217,7 @@
     <div class="slot" style="flex: 0 0 calc({node.ratio * 100}% - 3px);">
       <PaneTree
         node={node.first}
+        {tabsById}
         {activePaneId}
         zoomedPaneId={null}
         totalLeafCount={leafCount}
@@ -204,6 +226,8 @@
         {activeWorkspaceId}
         {agents}
         {client}
+        {apexRevision}
+        {lastApexEvent}
         {onFocusPane}
         {onActivateTab}
         {onCloseTab}
@@ -217,6 +241,8 @@
         {onRestartThread}
         {onQuickLaunchInPane}
         {onDetachThread}
+        {onOpenLedgerItem}
+        {onUpdateTabLabel}
       />
     </div>
 
@@ -240,6 +266,7 @@
     <div class="slot slot-second">
       <PaneTree
         node={node.second}
+        {tabsById}
         {activePaneId}
         zoomedPaneId={null}
         totalLeafCount={leafCount}
@@ -248,6 +275,8 @@
         {activeWorkspaceId}
         {agents}
         {client}
+        {apexRevision}
+        {lastApexEvent}
         {onFocusPane}
         {onActivateTab}
         {onCloseTab}
@@ -261,6 +290,8 @@
         {onRestartThread}
         {onQuickLaunchInPane}
         {onDetachThread}
+        {onOpenLedgerItem}
+        {onUpdateTabLabel}
       />
     </div>
   </div>

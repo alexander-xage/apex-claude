@@ -1,16 +1,19 @@
 <script lang="ts">
-  import { harnessBadge } from './backend';
+  import ApexDrawers from './ApexDrawers.svelte';
+  import { harnessBadge, type BackendClient } from './backend';
   import { THREAD_DRAG_MIME } from './layout';
   import type { ThreadsState } from './threads';
   import type {
     AddWorkspaceRequest,
     AgentInfo,
+    ApexChangedEvent,
     CreateThreadRequest,
     WindowInfo,
     Workspace,
   } from './types';
 
   interface Props {
+    client: BackendClient;
     workspaces: Workspace[];
     activeWorkspaceId: string;
     workspaceError: string | null;
@@ -20,6 +23,9 @@
     activeThreadId: string | null;
     agents: AgentInfo[];
     windows: WindowInfo[];
+    apexRevision: number;
+    lastApexEvent: ApexChangedEvent | null;
+    focusRefreshTick: number;
     onSelectWorkspace: (id: string) => void;
     onAddWorkspace: (req: AddWorkspaceRequest) => Promise<boolean>;
     onRemoveWorkspace: (id: string) => Promise<void>;
@@ -34,9 +40,23 @@
     onCloseThread: (threadId: string) => Promise<void>;
     onFocusWindow: (id: string) => Promise<void>;
     onCloseWindow: (id: string) => Promise<void>;
+    onOpenLedger: (
+      repoRoot: string,
+      agent: string,
+      itemId: number,
+      mode: 'active' | 'split',
+      label?: string,
+    ) => void;
+    onOpenWorkerDiff: (
+      repoRoot: string,
+      workerId: string,
+      mode: 'active' | 'split',
+      label?: string,
+    ) => void;
   }
 
   let {
+    client,
     workspaces,
     activeWorkspaceId,
     workspaceError,
@@ -46,6 +66,9 @@
     activeThreadId,
     agents,
     windows,
+    apexRevision,
+    lastApexEvent,
+    focusRefreshTick,
     onSelectWorkspace,
     onAddWorkspace,
     onRemoveWorkspace,
@@ -60,6 +83,8 @@
     onCloseThread,
     onFocusWindow,
     onCloseWindow,
+    onOpenLedger,
+    onOpenWorkerDiff,
   }: Props = $props();
 
   // Add workspace form state
@@ -96,6 +121,10 @@
       launchHarness = firstAvail.id;
     }
   });
+
+  let activeWorkspace = $derived(
+    workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
+  );
 
   let workspaceNameById = $derived.by(() => {
     const map = new Map<string, string>();
@@ -512,6 +541,17 @@
     {/if}
   </section>
 
+  <!-- APEX AGENTIC STATE DRAWERS (CP4: Ledger, Worktrees, Skills & Tiers) -->
+  <ApexDrawers
+    {client}
+    {activeWorkspace}
+    {apexRevision}
+    {lastApexEvent}
+    {focusRefreshTick}
+    {onOpenLedger}
+    {onOpenWorkerDiff}
+  />
+
   <!-- WINDOWS (preserved from CP0/CP1) -->
   <section class="panel">
     <button
@@ -591,7 +631,7 @@
   }
 
   .threads-panel {
-    flex: 1;
+    flex: 0 1 auto;
     min-height: 0;
   }
 

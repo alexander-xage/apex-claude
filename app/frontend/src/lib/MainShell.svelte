@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { formatLedgerId } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
   import { resolveLayoutShortcut } from './commands';
   import {
@@ -14,10 +15,13 @@
     cycleTab,
     dropThreadOnPane,
     focusDirection,
+    focusOrOpenTab,
     focusOrOpenThread,
     getActivePane,
+    getActiveTab,
     getActiveThreadId,
     getVisibleThreadIds,
+    ledgerTab,
     listLeaves,
     openThreadInPane,
     pruneThread,
@@ -27,6 +31,7 @@
     swapActiveWithNext,
     swapPanes,
     toggleZoom,
+    workerDiffTab,
     type DropZone,
     type LayoutState,
     type SplitDirection,
@@ -48,6 +53,7 @@
   import type {
     AddWorkspaceRequest,
     AgentInfo,
+    ApexChangedEvent,
     CreateThreadRequest,
     WindowInfo,
     Workspace,
@@ -71,12 +77,16 @@
   let loading = $state(true);
   let windowBusy = $state(false);
   let globalError = $state<string | null>(null);
+  let apexRevision = $state(0);
+  let lastApexEvent = $state<ApexChangedEvent | null>(null);
+  let focusRefreshTick = $state(0);
 
   const hydratingIds = new Set<string>();
   const detachingIds = new Set<string>();
 
   let visibleThreadIds = $derived(getVisibleThreadIds(layout));
   let detachedWindows = $derived(detachedWindowByThreadId(windows));
+  let activeTab = $derived(getActiveTab(layout));
   let activeThreadId = $derived(getActiveThreadId(layout));
   let activeThread = $derived(activeThreadId ? (threads.byId[activeThreadId] ?? null) : null);
   let activeWorkspace = $derived(
@@ -181,6 +191,15 @@
     const offRedocked = client.onWindowRedocked((ev) => {
       layout = applyRedockEvent(layout, threads, ev);
     });
+    const offApex = client.onApexChanged((ev) => {
+      lastApexEvent = ev;
+      apexRevision += 1;
+    });
+
+    const onWindowFocus = (): void => {
+      focusRefreshTick += 1;
+    };
+    window.addEventListener('focus', onWindowFocus);
 
     void refreshAll();
 
@@ -190,6 +209,8 @@
       offWorkspaces();
       offWindows();
       offRedocked();
+      offApex();
+      window.removeEventListener('focus', onWindowFocus);
     };
   });
 
@@ -413,6 +434,51 @@
     layout = dropThreadOnPane(layout, paneId, threadId, zone);
   }
 
+  // --- Apex inspectable pane handlers (CP4) ---
+
+  function handleOpenLedger(
+    repoRoot: string,
+    agent: string,
+    itemId: number,
+    mode: 'active' | 'split',
+    label?: string,
+  ): void {
+    const tab = ledgerTab(repoRoot, agent, itemId, label);
+    if (mode === 'split') {
+      layout = splitPane(layout, layout.activePaneId, 'horizontal', { tab });
+    } else {
+      layout = focusOrOpenTab(layout, tab);
+    }
+  }
+
+  function handleOpenWorkerDiff(
+    repoRoot: string,
+    workerId: string,
+    mode: 'active' | 'split',
+    label?: string,
+  ): void {
+    const tab = workerDiffTab(repoRoot, workerId, label);
+    if (mode === 'split') {
+      layout = splitPane(layout, layout.activePaneId, 'horizontal', { tab });
+    } else {
+      layout = focusOrOpenTab(layout, tab);
+    }
+  }
+
+  function handleUpdateTabLabel(tabId: string, label: string): void {
+    const existing = layout.tabsById?.[tabId];
+    if (!existing || existing.kind === 'thread' || existing.label === label) {
+      return;
+    }
+    layout = {
+      ...layout,
+      tabsById: {
+        ...(layout.tabsById ?? {}),
+        [tabId]: { ...existing, label },
+      },
+    };
+  }
+
   // --- Window handlers (CP0/CP1) ---
 
   async function handleSpawnWindow(event: SubmitEvent): Promise<void> {
@@ -525,6 +591,7 @@
 
   <div class="body">
     <Sidebar
+      {client}
       {workspaces}
       {activeWorkspaceId}
       {workspaceError}
@@ -534,6 +601,9 @@
       {activeThreadId}
       {agents}
       {windows}
+      {apexRevision}
+      {lastApexEvent}
+      {focusRefreshTick}
       onSelectWorkspace={(id) => (activeWorkspaceId = id)}
       onAddWorkspace={handleAddWorkspace}
       onRemoveWorkspace={handleRemoveWorkspace}
@@ -548,6 +618,8 @@
       onCloseThread={handleCloseThread}
       onFocusWindow={handleFocusWindow}
       onCloseWindow={handleCloseWindow}
+      onOpenLedger={handleOpenLedger}
+      onOpenWorkerDiff={handleOpenWorkerDiff}
     />
 
     <main class="stage">
@@ -561,6 +633,7 @@
       <div class="pane-stage">
         <PaneTree
           node={layout.root}
+          tabsById={layout.tabsById ?? {}}
           activePaneId={layout.activePaneId}
           zoomedPaneId={layout.zoomedPaneId}
           {threads}
@@ -568,6 +641,8 @@
           {activeWorkspaceId}
           {agents}
           {client}
+          {apexRevision}
+          {lastApexEvent}
           onFocusPane={handleFocusPane}
           onActivateTab={handleActivateTab}
           onCloseTab={handleCloseTab}
@@ -581,6 +656,9 @@
           onRestartThread={handleRestartThread}
           onQuickLaunchInPane={handleQuickLaunchInPane}
           onDetachThread={(tid) => void handleDetachThread(tid)}
+          onOpenLedgerItem={(repoPath, agent, itemId) =>
+            handleOpenLedger(repoPath, agent, itemId, 'active')}
+          onUpdateTabLabel={handleUpdateTabLabel}
         />
       </div>
     </main>
@@ -606,6 +684,14 @@
         </span>
         <span>·</span>
         <span>perm: {activeThread.session.permissionMode || 'ask'}</span>
+      {:else if activeTab?.kind === 'ledger'}
+        <span class="status-harness">[LEDGER · {activeTab.agent} · #{formatLedgerId(activeTab.itemId)}]</span>
+        <span>·</span>
+        <span class="truncate" title={activeTab.repoPath}>{activeTab.repoPath}</span>
+      {:else if activeTab?.kind === 'worker-diff'}
+        <span class="status-harness">[DIFF · worker {activeTab.workerId}]</span>
+        <span>·</span>
+        <span class="truncate" title={activeTab.repoPath}>{activeTab.repoPath}</span>
       {:else if activeWorkspace}
         <span class="status-harness">[{activeWorkspace.name}]</span>
         <span>·</span>
@@ -627,7 +713,7 @@
         <span class="status-detached">↗ {detachedWindows.size} detached</span>
       {/if}
       <span>·</span>
-      <span>CP3</span>
+      <span>CP4</span>
     </div>
   </footer>
 </div>

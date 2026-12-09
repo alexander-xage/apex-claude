@@ -2,17 +2,47 @@ import { Call, Events } from '@wailsio/runtime';
 import type {
   AddWorkspaceRequest,
   AgentInfo,
+  AgentLedger,
+  ApexChangedEvent,
+  ApexChangedScope,
+  ApexErrorCode,
+  ApexRepoOverview,
   CreateThreadRequest,
+  DiffFileStat,
+  GitPolicy,
+  GitPolicyRow,
+  LedgerCounts,
+  LedgerItem,
+  LedgerItemDetail,
+  LedgerItemList,
+  MergeWorkerRequest,
+  MergeWorkerResult,
+  ParsedApexError,
   PermissionResponse,
+  PruneWorkersResult,
   RedockEvent,
   RedockReason,
+  RemoveWorkerRequest,
   RunState,
   SessionEvent,
   SessionSnapshot,
+  SkillDetail,
+  SkillListResult,
+  SkillSummary,
+  SpawnWorkerRequest,
   ThreadInfo,
   ThreadRoster,
+  TiersDoc,
+  TiersTable,
   WindowInfo,
   WindowKind,
+  WorkerCounts,
+  WorkerDiff,
+  WorkerInfo,
+  WorkerListResult,
+  WorkingTreeDiff,
+  WorkingTreeFile,
+  WorktreeState,
   Workspace,
   WorkspaceInfo,
   WorkspaceKind,
@@ -22,6 +52,7 @@ import type {
 export const APP_SERVICE_FQN = 'apex/app/internal/shell.AppService';
 export const SESSION_SERVICE_FQN = 'apex/app/internal/shell.SessionService';
 export const WORKSPACE_SERVICE_FQN = 'apex/app/internal/shell.WorkspaceService';
+export const APEX_SERVICE_FQN = 'apex/app/internal/shell.ApexService';
 
 export const METHODS = {
   getWorkspaceInfo: `${APP_SERVICE_FQN}.GetWorkspaceInfo`,
@@ -57,12 +88,35 @@ export const WORKSPACE_METHODS = {
   renameWorkspace: `${WORKSPACE_SERVICE_FQN}.RenameWorkspace`,
 } as const;
 
+export const APEX_METHODS = {
+  getRepoOverview: `${APEX_SERVICE_FQN}.GetRepoOverview`,
+  listLedgerItems: `${APEX_SERVICE_FQN}.ListLedgerItems`,
+  getLedgerItem: `${APEX_SERVICE_FQN}.GetLedgerItem`,
+  addLedgerItem: `${APEX_SERVICE_FQN}.AddLedgerItem`,
+  startLedgerItem: `${APEX_SERVICE_FQN}.StartLedgerItem`,
+  closeLedgerItem: `${APEX_SERVICE_FQN}.CloseLedgerItem`,
+  reopenLedgerItem: `${APEX_SERVICE_FQN}.ReopenLedgerItem`,
+  retitleLedgerItem: `${APEX_SERVICE_FQN}.RetitleLedgerItem`,
+  listWorkers: `${APEX_SERVICE_FQN}.ListWorkers`,
+  getWorker: `${APEX_SERVICE_FQN}.GetWorker`,
+  spawnWorker: `${APEX_SERVICE_FQN}.SpawnWorker`,
+  getWorkerDiff: `${APEX_SERVICE_FQN}.GetWorkerDiff`,
+  mergeWorker: `${APEX_SERVICE_FQN}.MergeWorker`,
+  removeWorker: `${APEX_SERVICE_FQN}.RemoveWorker`,
+  pruneWorkers: `${APEX_SERVICE_FQN}.PruneWorkers`,
+  listSkills: `${APEX_SERVICE_FQN}.ListSkills`,
+  getSkill: `${APEX_SERVICE_FQN}.GetSkill`,
+  watchRepo: `${APEX_SERVICE_FQN}.WatchRepo`,
+  unwatchRepo: `${APEX_SERVICE_FQN}.UnwatchRepo`,
+} as const;
+
 export const EVENTS = {
   windowsChanged: 'windows:changed',
   windowRedocked: 'window:redocked',
   sessionEvent: 'session:event',
   threadsChanged: 'threads:changed',
   workspacesChanged: 'workspaces:changed',
+  apexChanged: 'apex:changed',
 } as const;
 
 export interface WailsAdapter {
@@ -106,6 +160,43 @@ export interface BackendClient {
   getThreadSnapshot(threadId: string): Promise<SessionSnapshot>;
   onSessionEvent(handler: (event: SessionEvent) => void): () => void;
   onThreadsChanged(handler: (roster: ThreadRoster) => void): () => void;
+
+  // ApexService (CP4)
+  getRepoOverview(repoPath: string): Promise<ApexRepoOverview>;
+  listLedgerItems(repoPath: string, agent: string): Promise<LedgerItemList>;
+  getLedgerItem(repoPath: string, agent: string, id: number): Promise<LedgerItemDetail>;
+  addLedgerItem(
+    repoPath: string,
+    agent: string,
+    kind: string,
+    title: string,
+  ): Promise<LedgerItemDetail>;
+  startLedgerItem(repoPath: string, agent: string, id: number): Promise<LedgerItemDetail>;
+  closeLedgerItem(
+    repoPath: string,
+    agent: string,
+    id: number,
+    reason: string,
+  ): Promise<LedgerItemDetail>;
+  reopenLedgerItem(repoPath: string, agent: string, id: number): Promise<LedgerItemDetail>;
+  retitleLedgerItem(
+    repoPath: string,
+    agent: string,
+    id: number,
+    title: string,
+  ): Promise<LedgerItemDetail>;
+  listWorkers(repoPath: string, states?: string[]): Promise<WorkerListResult>;
+  getWorker(repoPath: string, id: string): Promise<WorkerInfo>;
+  spawnWorker(req: SpawnWorkerRequest): Promise<WorkerInfo>;
+  getWorkerDiff(repoPath: string, id: string): Promise<WorkerDiff>;
+  mergeWorker(req: MergeWorkerRequest): Promise<MergeWorkerResult>;
+  removeWorker(req: RemoveWorkerRequest): Promise<WorkerInfo>;
+  pruneWorkers(repoPath: string): Promise<PruneWorkersResult>;
+  listSkills(repoPath: string, query?: string, limit?: number): Promise<SkillListResult>;
+  getSkill(repoPath: string, ref: string): Promise<SkillDetail>;
+  watchRepo(repoPath: string): Promise<void>;
+  unwatchRepo(repoPath: string): Promise<void>;
+  onApexChanged(handler: (event: ApexChangedEvent) => void): () => void;
 }
 
 const DEFAULT_BADGES: Record<string, string> = {
@@ -372,6 +463,431 @@ export function formatError(err: unknown): string {
   return 'Unexpected backend error';
 }
 
+const APEX_ERROR_CODES: ReadonlySet<ApexErrorCode> = new Set<ApexErrorCode>([
+  'usage',
+  'not-found',
+  'transition',
+  'corrupt',
+  'conflict',
+  'env',
+  'outside-workspace',
+  'not-git',
+  'workers-disabled',
+  'policy',
+]);
+
+/**
+ * Parses backend `[code] message` rejection strings from `ApexService`.
+ */
+export function parseApexError(err: unknown): ParsedApexError {
+  const raw = formatError(err);
+  const match = /^\[([a-z-]+)\]\s*(.*)$/s.exec(raw.trim());
+  if (match && APEX_ERROR_CODES.has(match[1] as ApexErrorCode)) {
+    return {
+      code: match[1] as ApexErrorCode,
+      message: match[2].trim() || raw,
+      raw,
+    };
+  }
+  return { code: null, message: raw, raw };
+}
+
+function asString(v: unknown, fallback = ''): string {
+  return typeof v === 'string' ? v : fallback;
+}
+
+function asNumber(v: unknown, fallback = 0): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
+function asStringArray(v: unknown): string[] {
+  if (!Array.isArray(v)) return [];
+  return v.filter((item): item is string => typeof item === 'string');
+}
+
+function isApexChangedScope(value: unknown): value is ApexChangedScope {
+  return value === 'ledger' || value === 'workers' || value === 'all';
+}
+
+export function normalizeApexChangedEvent(raw: unknown): ApexChangedEvent | null {
+  const candidate = unwrapEventData(raw);
+  if (!isRecord(candidate)) return null;
+  if (
+    typeof candidate.repoPath !== 'string' ||
+    candidate.repoPath.length === 0 ||
+    !isApexChangedScope(candidate.scope)
+  ) {
+    return null;
+  }
+  return {
+    repoPath: candidate.repoPath,
+    scope: candidate.scope,
+  };
+}
+
+function normalizeLedgerCounts(raw: unknown): LedgerCounts {
+  const src = isRecord(raw) ? raw : {};
+  return {
+    open: asNumber(src.open),
+    inProgress: asNumber(src.inProgress),
+    closed: asNumber(src.closed),
+  };
+}
+
+function normalizeAgentLedger(raw: unknown): AgentLedger | null {
+  if (!isRecord(raw) || typeof raw.agent !== 'string' || !raw.agent) {
+    return null;
+  }
+  const out: AgentLedger = {
+    agent: raw.agent,
+    layout: asString(raw.layout),
+    dir: asString(raw.dir),
+    perTicket: Boolean(raw.perTicket),
+    concurrent: Boolean(raw.concurrent),
+    ticket: asString(raw.ticket),
+    counts: normalizeLedgerCounts(raw.counts),
+  };
+  if (typeof raw.error === 'string' && raw.error.length > 0) {
+    out.error = raw.error;
+  }
+  return out;
+}
+
+export function normalizeGitPolicy(raw: unknown): GitPolicy {
+  const src = isRecord(raw) ? raw : {};
+  const rows: GitPolicyRow[] = Array.isArray(src.rows)
+    ? src.rows
+        .filter((r): r is Record<string, unknown> => isRecord(r) && typeof r.key === 'string')
+        .map((r) => ({ key: asString(r.key), value: asString(r.value) }))
+    : [];
+  return {
+    path: asString(src.path),
+    exists: Boolean(src.exists),
+    rows,
+    workerMerge: asString(src.workerMerge, 'on-request'),
+    conventional: Boolean(src.conventional),
+    markdown: asString(src.markdown),
+  };
+}
+
+function normalizeTiersTable(raw: unknown): TiersTable | null {
+  if (!isRecord(raw)) return null;
+  const columns = asStringArray(raw.columns);
+  const rows: string[][] = Array.isArray(raw.rows)
+    ? raw.rows
+        .filter((r): r is unknown[] => Array.isArray(r))
+        .map((r) => r.map((cell) => asString(cell)))
+    : [];
+  return {
+    heading: asString(raw.heading),
+    columns,
+    rows,
+  };
+}
+
+export function normalizeTiersDoc(raw: unknown): TiersDoc {
+  const src = isRecord(raw) ? raw : {};
+  const tables = Array.isArray(src.tables)
+    ? src.tables.map(normalizeTiersTable).filter((t): t is TiersTable => t !== null)
+    : [];
+  return {
+    path: asString(src.path),
+    exists: Boolean(src.exists),
+    tables,
+    knownTiers: asStringArray(src.knownTiers),
+    markdown: asString(src.markdown),
+  };
+}
+
+export function normalizeRepoOverview(raw: unknown): ApexRepoOverview {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  const agents = Array.isArray(src.agents)
+    ? src.agents.map(normalizeAgentLedger).filter((a): a is AgentLedger => a !== null)
+    : [];
+  return {
+    root: asString(src.root),
+    name: asString(src.name),
+    isGit: Boolean(src.isGit),
+    branch: asString(src.branch),
+    hasApex: Boolean(src.hasApex),
+    layout: asString(src.layout),
+    statePath: asString(src.statePath),
+    workersEnabled: Boolean(src.workersEnabled),
+    agents,
+    gitPolicy: normalizeGitPolicy(src.gitPolicy),
+    tiers: normalizeTiersDoc(src.tiers),
+  };
+}
+
+export function normalizeLedgerItem(raw: unknown): LedgerItem | null {
+  if (!isRecord(raw) || typeof raw.id !== 'number') {
+    return null;
+  }
+  const out: LedgerItem = {
+    id: raw.id,
+    title: asString(raw.title),
+    kind: asString(raw.kind, 'task'),
+    status: asString(raw.status, 'open'),
+    created: asString(raw.created),
+  };
+  if (typeof raw.closed === 'string' && raw.closed.length > 0) {
+    out.closed = raw.closed;
+  }
+  if (typeof raw.reason === 'string' && raw.reason.length > 0) {
+    out.reason = raw.reason;
+  }
+  return out;
+}
+
+export function normalizeLedgerItemDetail(raw: unknown): LedgerItemDetail | null {
+  const candidate = unwrapEventData(raw);
+  const base = normalizeLedgerItem(candidate);
+  if (!base || !isRecord(candidate)) {
+    return null;
+  }
+  return {
+    ...base,
+    agent: asString(candidate.agent),
+    path: asString(candidate.path),
+    body: asString(candidate.body),
+  };
+}
+
+export function normalizeLedgerItemList(raw: unknown): LedgerItemList {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  const items = Array.isArray(src.items)
+    ? src.items.map(normalizeLedgerItem).filter((it): it is LedgerItem => it !== null)
+    : [];
+  return {
+    root: asString(src.root),
+    agent: asString(src.agent),
+    dir: asString(src.dir),
+    ticket: asString(src.ticket),
+    items,
+    counts: normalizeLedgerCounts(src.counts),
+  };
+}
+
+function isWorktreeState(v: unknown): v is WorktreeState {
+  return v === 'ok' || v === 'missing' || v === 'drift' || v === 'branch' || v === '';
+}
+
+export function normalizeWorkerInfo(raw: unknown): WorkerInfo | null {
+  const candidate = unwrapEventData(raw);
+  if (!isRecord(candidate) || typeof candidate.id !== 'string' || !candidate.id) {
+    return null;
+  }
+  const out: WorkerInfo = {
+    id: candidate.id,
+    slug: asString(candidate.slug),
+    state: asString(candidate.state, 'active'),
+    branch: asString(candidate.branch),
+    base: asString(candidate.base),
+    baseSha: asString(candidate.baseSha),
+    skills: asStringArray(candidate.skills),
+    created: asString(candidate.created),
+    external: Boolean(candidate.external),
+    worktreePath: asString(candidate.worktreePath),
+    worktreeState: isWorktreeState(candidate.worktreeState) ? candidate.worktreeState : '',
+    head: asString(candidate.head),
+    dirty: asNumber(candidate.dirty),
+    ahead: asNumber(candidate.ahead),
+    behind: asNumber(candidate.behind),
+  };
+  if (typeof candidate.item === 'string' && candidate.item.length > 0) {
+    out.item = candidate.item;
+  }
+  if (typeof candidate.merged === 'string' && candidate.merged.length > 0) {
+    out.merged = candidate.merged;
+  }
+  if (typeof candidate.mergedSha === 'string' && candidate.mergedSha.length > 0) {
+    out.mergedSha = candidate.mergedSha;
+  }
+  if (typeof candidate.removed === 'string' && candidate.removed.length > 0) {
+    out.removed = candidate.removed;
+  }
+  if (typeof candidate.liveError === 'string' && candidate.liveError.length > 0) {
+    out.liveError = candidate.liveError;
+  }
+  return out;
+}
+
+function normalizeWorkerCounts(raw: unknown): WorkerCounts {
+  const src = isRecord(raw) ? raw : {};
+  return {
+    active: asNumber(src.active),
+    merged: asNumber(src.merged),
+    removed: asNumber(src.removed),
+  };
+}
+
+export function normalizeWorkerListResult(raw: unknown): WorkerListResult {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  const workers = Array.isArray(src.workers)
+    ? src.workers.map(normalizeWorkerInfo).filter((w): w is WorkerInfo => w !== null)
+    : [];
+  return {
+    root: asString(src.root),
+    enabled: Boolean(src.enabled),
+    workers,
+    counts: normalizeWorkerCounts(src.counts),
+  };
+}
+
+function normalizeDiffFileStat(raw: unknown): DiffFileStat | null {
+  if (!isRecord(raw) || typeof raw.path !== 'string') {
+    return null;
+  }
+  const stat: DiffFileStat = {
+    path: raw.path,
+    status: asString(raw.status, 'M'),
+    additions: asNumber(raw.additions),
+    deletions: asNumber(raw.deletions),
+    binary: Boolean(raw.binary),
+  };
+  if (typeof raw.oldPath === 'string' && raw.oldPath.length > 0) {
+    stat.oldPath = raw.oldPath;
+  }
+  return stat;
+}
+
+function normalizeWorkingTreeDiff(raw: unknown): WorkingTreeDiff {
+  const src = isRecord(raw) ? raw : {};
+  const files: WorkingTreeFile[] = Array.isArray(src.files)
+    ? src.files
+        .filter((f): f is Record<string, unknown> => isRecord(f) && typeof f.path === 'string')
+        .map((f) => ({ path: asString(f.path), status: asString(f.status) }))
+    : [];
+  return {
+    files,
+    diff: asString(src.diff),
+    truncated: Boolean(src.truncated),
+  };
+}
+
+export function normalizeWorkerDiff(raw: unknown): WorkerDiff {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  const worker = normalizeWorkerInfo(src.worker) ?? {
+    id: '',
+    slug: '',
+    state: 'active',
+    branch: '',
+    base: '',
+    baseSha: '',
+    skills: [],
+    created: '',
+    external: false,
+    worktreePath: '',
+    worktreeState: '',
+    head: '',
+    dirty: 0,
+    ahead: 0,
+    behind: 0,
+  };
+  const files = Array.isArray(src.files)
+    ? src.files.map(normalizeDiffFileStat).filter((f): f is DiffFileStat => f !== null)
+    : [];
+  return {
+    worker,
+    from: asString(src.from),
+    to: asString(src.to),
+    files,
+    diff: asString(src.diff),
+    diffBytes: asNumber(src.diffBytes),
+    truncated: Boolean(src.truncated),
+    filesTruncated: Boolean(src.filesTruncated),
+    workingTree: normalizeWorkingTreeDiff(src.workingTree),
+  };
+}
+
+export function normalizeMergeWorkerResult(raw: unknown): MergeWorkerResult {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  const out: MergeWorkerResult = {
+    merged: Boolean(src.merged),
+    conflict: Boolean(src.conflict),
+    conflictFiles: asStringArray(src.conflictFiles),
+    policy: normalizeGitPolicy(src.policy),
+  };
+  const worker = normalizeWorkerInfo(src.worker);
+  if (worker) {
+    out.worker = worker;
+  }
+  if (typeof src.mergedSha === 'string' && src.mergedSha.length > 0) {
+    out.mergedSha = src.mergedSha;
+  }
+  return out;
+}
+
+export function normalizePruneWorkersResult(raw: unknown): PruneWorkersResult {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  return {
+    removed: asStringArray(src.removed),
+    skipped: asStringArray(src.skipped),
+  };
+}
+
+export function normalizeSkillSummary(raw: unknown): SkillSummary | null {
+  if (!isRecord(raw) || typeof raw.name !== 'string' || !raw.name) {
+    return null;
+  }
+  const domain = asString(raw.domain);
+  const ref = asString(raw.ref) || (domain ? `${domain}/${raw.name}` : raw.name);
+  const out: SkillSummary = {
+    name: raw.name,
+    ref,
+    description: asString(raw.description),
+    kind: asString(raw.kind, 'skill'),
+    tags: asStringArray(raw.tags),
+    triggers: asStringArray(raw.triggers),
+    inputs: asStringArray(raw.inputs),
+    outputs: asStringArray(raw.outputs),
+    verify: asStringArray(raw.verify),
+    requires: asStringArray(raw.requires),
+    path: asString(raw.path),
+    source: asString(raw.source),
+    domain,
+    shadows: asStringArray(raw.shadows),
+    issues: asStringArray(raw.issues),
+  };
+  if (typeof raw.tier === 'string' && raw.tier.length > 0) {
+    out.tier = raw.tier;
+  }
+  if (typeof raw.score === 'number' && Number.isFinite(raw.score)) {
+    out.score = raw.score;
+  }
+  return out;
+}
+
+export function normalizeSkillDetail(raw: unknown): SkillDetail | null {
+  const candidate = unwrapEventData(raw);
+  const base = normalizeSkillSummary(candidate);
+  if (!base || !isRecord(candidate)) {
+    return null;
+  }
+  return {
+    ...base,
+    body: asString(candidate.body),
+  };
+}
+
+export function normalizeSkillListResult(raw: unknown): SkillListResult {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  const skills = Array.isArray(src.skills)
+    ? src.skills.map(normalizeSkillSummary).filter((s): s is SkillSummary => s !== null)
+    : [];
+  return {
+    skills,
+    warnings: asStringArray(src.warnings),
+  };
+}
+
 const defaultAdapter: WailsAdapter = {
   callByName: (methodName, ...args) => Call.ByName(methodName, ...args),
   onEvent: (eventName, callback) => Events.On(eventName, (ev) => callback({ data: ev.data })),
@@ -539,6 +1055,195 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
     onThreadsChanged(handler: (roster: ThreadRoster) => void): () => void {
       return adapter.onEvent(EVENTS.threadsChanged, (event) => {
         const parsed = normalizeThreadRoster(event.data);
+        if (parsed) {
+          handler(parsed);
+        }
+      });
+    },
+
+    // --- ApexService (CP4) ---
+
+    async getRepoOverview(repoPath: string): Promise<ApexRepoOverview> {
+      const result = await adapter.callByName(APEX_METHODS.getRepoOverview, repoPath);
+      return normalizeRepoOverview(result);
+    },
+
+    async listLedgerItems(repoPath: string, agent: string): Promise<LedgerItemList> {
+      const result = await adapter.callByName(APEX_METHODS.listLedgerItems, repoPath, agent);
+      return normalizeLedgerItemList(result);
+    },
+
+    async getLedgerItem(repoPath: string, agent: string, id: number): Promise<LedgerItemDetail> {
+      const result = await adapter.callByName(APEX_METHODS.getLedgerItem, repoPath, agent, id);
+      const item = normalizeLedgerItemDetail(result);
+      if (!item) {
+        throw new Error('Invalid ledger item response from backend');
+      }
+      return item;
+    },
+
+    async addLedgerItem(
+      repoPath: string,
+      agent: string,
+      kind: string,
+      title: string,
+    ): Promise<LedgerItemDetail> {
+      const result = await adapter.callByName(
+        APEX_METHODS.addLedgerItem,
+        repoPath,
+        agent,
+        kind,
+        title,
+      );
+      const item = normalizeLedgerItemDetail(result);
+      if (!item) {
+        throw new Error('Invalid ledger item response from backend');
+      }
+      return item;
+    },
+
+    async startLedgerItem(
+      repoPath: string,
+      agent: string,
+      id: number,
+    ): Promise<LedgerItemDetail> {
+      const result = await adapter.callByName(APEX_METHODS.startLedgerItem, repoPath, agent, id);
+      const item = normalizeLedgerItemDetail(result);
+      if (!item) {
+        throw new Error('Invalid ledger item response from backend');
+      }
+      return item;
+    },
+
+    async closeLedgerItem(
+      repoPath: string,
+      agent: string,
+      id: number,
+      reason: string,
+    ): Promise<LedgerItemDetail> {
+      const result = await adapter.callByName(
+        APEX_METHODS.closeLedgerItem,
+        repoPath,
+        agent,
+        id,
+        reason,
+      );
+      const item = normalizeLedgerItemDetail(result);
+      if (!item) {
+        throw new Error('Invalid ledger item response from backend');
+      }
+      return item;
+    },
+
+    async reopenLedgerItem(
+      repoPath: string,
+      agent: string,
+      id: number,
+    ): Promise<LedgerItemDetail> {
+      const result = await adapter.callByName(APEX_METHODS.reopenLedgerItem, repoPath, agent, id);
+      const item = normalizeLedgerItemDetail(result);
+      if (!item) {
+        throw new Error('Invalid ledger item response from backend');
+      }
+      return item;
+    },
+
+    async retitleLedgerItem(
+      repoPath: string,
+      agent: string,
+      id: number,
+      title: string,
+    ): Promise<LedgerItemDetail> {
+      const result = await adapter.callByName(
+        APEX_METHODS.retitleLedgerItem,
+        repoPath,
+        agent,
+        id,
+        title,
+      );
+      const item = normalizeLedgerItemDetail(result);
+      if (!item) {
+        throw new Error('Invalid ledger item response from backend');
+      }
+      return item;
+    },
+
+    async listWorkers(repoPath: string, states: string[] = []): Promise<WorkerListResult> {
+      const result = await adapter.callByName(APEX_METHODS.listWorkers, repoPath, states);
+      return normalizeWorkerListResult(result);
+    },
+
+    async getWorker(repoPath: string, id: string): Promise<WorkerInfo> {
+      const result = await adapter.callByName(APEX_METHODS.getWorker, repoPath, id);
+      const worker = normalizeWorkerInfo(result);
+      if (!worker) {
+        throw new Error('Invalid worker response from backend');
+      }
+      return worker;
+    },
+
+    async spawnWorker(req: SpawnWorkerRequest): Promise<WorkerInfo> {
+      const result = await adapter.callByName(APEX_METHODS.spawnWorker, req);
+      const worker = normalizeWorkerInfo(result);
+      if (!worker) {
+        throw new Error('Invalid worker response from backend');
+      }
+      return worker;
+    },
+
+    async getWorkerDiff(repoPath: string, id: string): Promise<WorkerDiff> {
+      const result = await adapter.callByName(APEX_METHODS.getWorkerDiff, repoPath, id);
+      return normalizeWorkerDiff(result);
+    },
+
+    async mergeWorker(req: MergeWorkerRequest): Promise<MergeWorkerResult> {
+      const result = await adapter.callByName(APEX_METHODS.mergeWorker, req);
+      return normalizeMergeWorkerResult(result);
+    },
+
+    async removeWorker(req: RemoveWorkerRequest): Promise<WorkerInfo> {
+      const result = await adapter.callByName(APEX_METHODS.removeWorker, req);
+      const worker = normalizeWorkerInfo(result);
+      if (!worker) {
+        throw new Error('Invalid worker response from backend');
+      }
+      return worker;
+    },
+
+    async pruneWorkers(repoPath: string): Promise<PruneWorkersResult> {
+      const result = await adapter.callByName(APEX_METHODS.pruneWorkers, repoPath);
+      return normalizePruneWorkersResult(result);
+    },
+
+    async listSkills(
+      repoPath: string,
+      query = '',
+      limit = 50,
+    ): Promise<SkillListResult> {
+      const result = await adapter.callByName(APEX_METHODS.listSkills, repoPath, query, limit);
+      return normalizeSkillListResult(result);
+    },
+
+    async getSkill(repoPath: string, ref: string): Promise<SkillDetail> {
+      const result = await adapter.callByName(APEX_METHODS.getSkill, repoPath, ref);
+      const detail = normalizeSkillDetail(result);
+      if (!detail) {
+        throw new Error('Invalid skill response from backend');
+      }
+      return detail;
+    },
+
+    async watchRepo(repoPath: string): Promise<void> {
+      await adapter.callByName(APEX_METHODS.watchRepo, repoPath);
+    },
+
+    async unwatchRepo(repoPath: string): Promise<void> {
+      await adapter.callByName(APEX_METHODS.unwatchRepo, repoPath);
+    },
+
+    onApexChanged(handler: (event: ApexChangedEvent) => void): () => void {
+      return adapter.onEvent(EVENTS.apexChanged, (event) => {
+        const parsed = normalizeApexChangedEvent(event.data);
         if (parsed) {
           handler(parsed);
         }
