@@ -268,17 +268,6 @@ func checkAuthHint(id string, getenv func(string) string, homeDir, configDir str
 		}
 		return false, "no OpenAI API key or ~/.codex/auth.json detected; run codex login or set OPENAI_API_KEY"
 
-	case "gemini":
-		if hasEnv("GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_GENAI_USE_VERTEXAI") ||
-			hasPath(
-				joinIf(homeDir, ".gemini", "oauth_creds.json"),
-				joinIf(homeDir, ".gemini", "google_accounts.json"),
-				joinIf(configDir, "gcloud", "application_default_credentials.json"),
-			) {
-			return true, ""
-		}
-		return false, "no GEMINI_API_KEY or ~/.gemini credentials detected; authenticate with gemini in a terminal"
-
 	default:
 		return true, ""
 	}

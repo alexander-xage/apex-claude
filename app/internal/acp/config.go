@@ -43,7 +43,6 @@ var registry = []AgentConfig{
 	{ID: "claude", Name: "Claude Code", Badge: "CLD", Command: "claude-agent-acp",
 		Alternates: []Launch{{Command: "claude-code-acp"}}},
 	{ID: "codex", Name: "Codex", Badge: "CDX", Command: "codex-acp"},
-	{ID: "gemini", Name: "Gemini CLI", Badge: "GEM", Command: "gemini", Args: []string{"--experimental-acp"}},
 }
 
 // Agents returns the registry, with the dev overrides applied.

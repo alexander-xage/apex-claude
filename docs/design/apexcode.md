@@ -1,6 +1,6 @@
 # ApexCode — Architecture, Checkpoints, Release & Use Plan
 
-**ApexCode** is the native-WebView desktop application for Apex, living in the `apex-claude` monorepo (`app/` via `go.work`). It is built on **Wails v3 (Go + native OS WebView)** + **Svelte (Vite/TypeScript)**, directly imports `apex`'s Go packages (`internal/layout`, `internal/ledger`, `internal/worker`, `internal/skills`), speaks **ACP** to all harnesses (`agy acp`, Claude ACP, Codex ACP, Gemini ACP), and embeds an **in-process MCP broker** for native A2A and worker orchestration.
+**ApexCode** is the native-WebView desktop application for Apex, living in the `apex-claude` monorepo (`app/` via `go.work`). It is built on **Wails v3 (Go + native OS WebView)** + **Svelte (Vite/TypeScript)**, directly imports `apex`'s Go packages (`internal/layout`, `internal/ledger`, `internal/worker`, `internal/skills`), speaks **ACP** to all harnesses (`agy acp`, Claude ACP, Codex ACP), and embeds an **in-process MCP broker** for native A2A and worker orchestration.
 
 ---
 
@@ -60,7 +60,7 @@ flowchart TB
   subgraph HARNESS["ACP Child Processes"]
     H1["agy acp (Top-Level Orchestrator)"]
     H2["claude-acp (Worker / Peer)"]
-    H3["codex-acp / gemini-acp (Worker / Peer)"]
+    H3["codex-acp (Worker / Peer)"]
   end
 
   MW <--> WM
@@ -98,7 +98,7 @@ Each checkpoint is a self-contained, testable milestone. No checkpoint advances 
 | **CP3** | **Free-Floating Detached Windows** | Implement `WindowManager` detach/re-dock flow: pop any pane/thread into a dedicated OS window (`window-id` ↔ `session-id`), persist window bounds per monitor, re-dock back into main pane tree, and show detached badge in sidebar (clicking badge focuses the OS window). | Detach an actively streaming thread to a second monitor mid-turn, approve a permission prompt there, and re-dock it without dropping a single token or restarting the ACP process. |
 | **CP4** | **Inherent Apex Environment** | Wire `internal/layout`, `internal/ledger`, `internal/worker`, and `internal/skills` into sidebar drawers + inspectable panes: live ledger list/detail, worktree status (`ahead`/`dirty`), inline diff viewer, `apex worker merge` / `remove` / `prune` actions (respecting `.apex/git.md`), and skill/tier selector. | Create a ledger item, spawn a worker worktree, view its diff in a pane, and merge it back — all reflected identically by running `apex list` and `apex worker list` in a terminal. |
 | **CP5** | **In-Process MCP Broker & Native A2A** | Build Go Streamable HTTP MCP server injected via ACP `session/new` (`mcpServers`); expose `list_sessions`, `send_message`, `delegate_worker`, `worker_status`; implement idle-session wakeup via `session/prompt` and busy-session queueing; render Orchestrator → Worker trees and A2A message markers in sidebar & TUI stream. | Top-level AGY Orchestrator spawns a Claude/Codex worker in a worktree via MCP, worker reports back and wakes the idle AGY session automatically, and two top-level threads exchange live A2A messages. |
-| **CP6** | **Persistence, Resume & Multi-Harness Polish** | Implement `session/load` / transcript replay on app restart; save/restore workspace pane layouts; add harness registry & health checks (`agy acp`, Claude, Codex, Gemini) with auth status; polish TUI ergonomics (search in scrollback, copy code blocks, theme/font tuning). | Quit and relaunch app: workspace layout, sidebar roster, and prior session scrollback restore cleanly; resuming a thread continues the conversation seamlessly. |
+| **CP6** | **Persistence, Resume & Multi-Harness Polish** | Implement `session/load` / transcript replay on app restart; save/restore workspace pane layouts; add harness registry & health checks (`agy acp`, Claude, Codex) with auth status; polish TUI ergonomics (search in scrollback, copy code blocks, theme/font tuning). | Quit and relaunch app: workspace layout, sidebar roster, and prior session scrollback restore cleanly; resuming a thread continues the conversation seamlessly. |
 | **CP7** | **Hardening, Perf & Packaging** | Profile memory/CPU under 8+ concurrent streaming panes (virtualized TUI scrollback, ring-buffer caps); add crash recovery for dead ACP children; build signed macOS `.app`/`.dmg` (and Linux/Windows targets); write operator docs. | 30-minute soak test with 8 active panes stays responsive (<16ms frame budget, bounded memory); clean install from packaged `.dmg` works on a fresh user profile. |
 
 ---
@@ -162,7 +162,7 @@ Each checkpoint is a self-contained, testable milestone. No checkpoint advances 
 1. **Multi-Harness Orchestration (Single Monitor)**
    - Select a **Workspace** in the sidebar (single-repo or multi-repo) → launch an **Orchestrator** thread (`agy acp`) in Pane 1.
    - Orchestrator picks a ledger item and calls `delegate_worker` via the in-process MCP server (targeting the relevant repo inside the workspace when multi-repo).
-   - App automatically creates the worktree (`apex worker spawn`), spawns the chosen harness (Claude/Codex/Gemini) in ACP, nests it under `orch` in the sidebar, and optionally opens it in a split pane.
+   - App automatically creates the worktree (`apex worker spawn`), spawns the chosen harness (Claude/Codex) in ACP, nests it under `orch` in the sidebar, and optionally opens it in a split pane.
    - Operator watches streaming TUI output, approves any gated tool permission with one keystroke, inspects the diff in a side pane, and triggers `apex worker merge` when verified.
 
 2. **Multi-Monitor War Room (Detached Windows)**

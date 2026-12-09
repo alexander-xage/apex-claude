@@ -741,7 +741,6 @@ describe('normalizers & helpers', () => {
     expect(harnessBadge('agy')).toBe('AGY');
     expect(harnessBadge('claude')).toBe('CLD');
     expect(harnessBadge('codex')).toBe('CDX');
-    expect(harnessBadge('gemini')).toBe('GEM');
     expect(formatError(new Error('boom'))).toBe('boom');
     expect(formatError('plain')).toBe('plain');
     expect(formatError({ message: 'workspace in use' })).toBe('workspace in use');

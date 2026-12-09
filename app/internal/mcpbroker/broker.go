@@ -708,7 +708,7 @@ func toolDefinitions() []toolDefinition {
 					},
 					"harness": map[string]any{
 						"type":        "string",
-						"description": "Optional ACP harness id (agy, claude, codex, gemini).",
+						"description": "Optional ACP harness id (agy, claude, codex).",
 					},
 					"title": map[string]any{
 						"type":        "string",

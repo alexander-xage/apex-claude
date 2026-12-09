@@ -23,7 +23,6 @@ ApexCode launches registered ACP harnesses from your `PATH` (falling back to `~/
 | `agy` *(default)* | `AGY` | Antigravity | `agy acp --stdio` | `APEXCODE_ACP_COMMAND` or `APEXCODE_ACP_COMMAND_AGY` |
 | `claude` | `CLD` | Claude Code | `claude-agent-acp` *(fallback: `claude-code-acp`)* | `APEXCODE_ACP_COMMAND_CLAUDE` |
 | `codex` | `CDX` | Codex | `codex-acp` | `APEXCODE_ACP_COMMAND_CODEX` |
-| `gemini` | `GEM` | Gemini CLI | `gemini --experimental-acp` | `APEXCODE_ACP_COMMAND_GEMINI` |
 
 Authenticate each harness once in a terminal before launching sessions in ApexCode. Use the **Harness Health** check (`Cmd/Ctrl+K` → *Check Harness Health*, or the sidebar health button) to inspect binary resolution, version, and non-intrusive auth status (`ready`, `missing`, `auth-needed`, `error`).
 
@@ -174,7 +173,7 @@ ApexCode runs an in-process Streamable HTTP MCP server bound strictly to `127.0.
 Injected MCP tools on the `apexcode` server:
 1. `list_sessions` — Discover live threads in the current or specified `workspaceId` (including role, harness, state, and parent/worker hierarchy).
 2. `send_message` — Send a direct A2A message (`to` by `threadId` or unique thread title, `body`, optional `summary`). Idle recipients wake immediately via ACP `session/prompt`; busy or starting/recovering recipients queue messages in a bounded FIFO inbox (64 messages) and drain them automatically as turns finish.
-3. `delegate_worker` — Create an isolated git worktree via `apex worker spawn`, launch the chosen ACP harness (`agy`, `claude`, `codex`, `gemini`) inside that worktree, nest the worker under the calling Orchestrator in the sidebar, and dispatch its initial brief. When the brief turn completes, the worker automatically delivers a completion report (including branch `ahead`/`dirty` counts) back to wake the parent Orchestrator (with anti-ping-pong suppression if the worker already called `send_message` to its parent).
+3. `delegate_worker` — Create an isolated git worktree via `apex worker spawn`, launch the chosen ACP harness (`agy`, `claude`, `codex`) inside that worktree, nest the worker under the calling Orchestrator in the sidebar, and dispatch its initial brief. When the brief turn completes, the worker automatically delivers a completion report (including branch `ahead`/`dirty` counts) back to wake the parent Orchestrator (with anti-ping-pong suppression if the worker already called `send_message` to its parent).
 4. `worker_status` — Inspect delegated workers' run state, git `ahead`/`dirty` status, worktree path, and latest captured output tail.
 
 ---
@@ -208,7 +207,7 @@ If an established ACP child process exits unexpectedly (e.g., harness crash or O
 - **"not found on PATH" in Harness Health:**
   GUI apps on macOS/Linux often inherit a minimal `PATH`. Either symlink your harness binary into `~/.local/bin` or `/opt/homebrew/bin` (searched automatically by ApexCode), launch `apexcode` from an interactive shell, or set `APEXCODE_ACP_COMMAND_<HARNESS>=/full/path/to/binary`.
 - **Authentication required (`-32000`) on session start:**
-  Auto-recovery intentionally will not retry auth failures. Run the harness CLI in a terminal to log in (e.g., `agy`, `claude`, `codex`, `gemini`), verify status in **Harness Health**, and click **Resume**.
+  Auto-recovery intentionally will not retry auth failures. Run the harness CLI in a terminal to log in (e.g., `agy`, `claude`, `codex`), verify status in **Harness Health**, and click **Resume**.
 - **Blank WebView window on Linux with proprietary NVIDIA drivers:**
   Wails v3 automatically sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` when an NVIDIA GPU is detected. If using a hybrid GPU setup where blank rendering persists, export `WEBKIT_DISABLE_DMABUF_RENDERER=1` before launching `apexcode`.
 - **Resetting corrupted local UI layout without losing `.apex/` state:**

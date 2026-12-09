@@ -640,7 +640,7 @@ func TestAgentsReportsAvailability(t *testing.T) {
 	for _, a := range NewSessionManager(&recorder{}, NewWorkspaceRegistry(&recorder{})).Agents() {
 		ids = append(ids, a.ID+"/"+a.Badge)
 	}
-	if got := strings.Join(ids, ","); got != "agy/AGY,claude/CLD,codex/CDX,gemini/GEM" {
+	if got := strings.Join(ids, ","); got != "agy/AGY,claude/CLD,codex/CDX" {
 		t.Fatalf("registry agents = %s", got)
 	}
 }

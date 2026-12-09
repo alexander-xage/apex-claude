@@ -28,7 +28,7 @@ func TestResolveSearchesFallbackDirsAfterPath(t *testing.T) {
 }
 
 func TestRegistryAndOverride(t *testing.T) {
-	for _, id := range []string{"agy", "claude", "codex", "gemini"} {
+	for _, id := range []string{"agy", "claude", "codex"} {
 		t.Setenv(OverrideEnv(id), "")
 	}
 	t.Setenv(EnvCommandOverride, "")
@@ -37,17 +37,14 @@ func TestRegistryAndOverride(t *testing.T) {
 	for _, a := range agents {
 		ids, badges = append(ids, a.ID), append(badges, a.Badge)
 	}
-	if got := strings.Join(ids, ","); got != "agy,claude,codex,gemini" {
+	if got := strings.Join(ids, ","); got != "agy,claude,codex" {
 		t.Fatalf("registry ids = %s", got)
 	}
-	if got := strings.Join(badges, ","); got != "AGY,CLD,CDX,GEM" {
+	if got := strings.Join(badges, ","); got != "AGY,CLD,CDX" {
 		t.Fatalf("badges = %s", got)
 	}
 	if agents[0].Command != "agy" || len(agents[0].Args) != 2 || agents[0].Args[0] != "acp" || agents[0].Args[1] != "--stdio" {
 		t.Fatalf("agy = %+v", agents[0])
-	}
-	if agents[3].Command != "gemini" || len(agents[3].Args) != 1 || agents[3].Args[0] != "--experimental-acp" {
-		t.Fatalf("gemini = %+v", agents[3])
 	}
 	t.Setenv(EnvCommandOverride, "/bin/sh -c true")
 	a, err := Lookup("")

@@ -139,7 +139,7 @@
           {/if}
 
           {#if loading && healthRows.length === 0}
-            <div class="muted">Probing agy, claude, codex, gemini…</div>
+            <div class="muted">Probing agy, claude, codex…</div>
           {:else if healthRows.length === 0}
             <div class="muted">No harness status reported.</div>
           {:else}

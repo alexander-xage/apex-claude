@@ -197,7 +197,7 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     category: 'health',
     badge: 'HEALTH',
     title: 'Open Harness Health & Appearance',
-    subtitle: 'Check agy, claude, codex, gemini status · theme & font settings',
+    subtitle: 'Check agy, claude, codex status · theme & font settings',
     keywords: 'harness health status auth settings preferences appearance version',
     action: { kind: 'open-health' },
   });
@@ -242,7 +242,6 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
             { id: 'agy', name: 'Antigravity', badge: 'AGY', available: true },
             { id: 'claude', name: 'Claude', badge: 'CLD', available: true },
             { id: 'codex', name: 'Codex', badge: 'CDX', available: true },
-            { id: 'gemini', name: 'Gemini', badge: 'GEM', available: true },
           ];
     for (const agent of harnessList) {
       items.push({

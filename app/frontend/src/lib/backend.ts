@@ -224,7 +224,6 @@ const DEFAULT_BADGES: Record<string, string> = {
   agy: 'AGY',
   claude: 'CLD',
   codex: 'CDX',
-  gemini: 'GEM',
 };
 
 export function harnessBadge(harness: string, agents?: AgentInfo[]): string {
