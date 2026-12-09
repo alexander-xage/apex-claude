@@ -1,6 +1,8 @@
 <script lang="ts">
   import { formatLedgerId } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
+  import ContextMenu from './ContextMenu.svelte';
+  import { openContextMenu, type ContextMenuItem } from './contextMenu';
   import SettingsModal from './SettingsModal.svelte';
   import {
     addWorkspaceTab,
@@ -907,12 +909,166 @@
         return;
     }
   }
+
+  function handleTabContextMenu(event: MouseEvent, tabId: string): void {
+    const tab = tabStrip.tabs.find((t) => t.id === tabId);
+    if (!tab) return;
+    const leaves = listLeaves(tab.layout.root);
+    const mod = isMac ? '⌘' : 'Ctrl+';
+    const items: ContextMenuItem[] = [
+      {
+        label: 'New Tab',
+        shortcut: `${mod}T`,
+        action: () => {
+          tabStrip = addWorkspaceTab(tabStrip);
+        },
+      },
+      {
+        label: 'New External Window',
+        shortcut: `⇧${mod}T`,
+        action: () => {
+          void handleSpawnExternalWindow();
+        },
+      },
+      { kind: 'separator' },
+      {
+        label: 'Split Right',
+        shortcut: `${mod}D`,
+        action: () => {
+          tabStrip = selectWorkspaceTab(tabStrip, tabId);
+          updateLayout((l) => splitPane(l, l.activePaneId, 'horizontal'));
+        },
+      },
+      {
+        label: 'Split Down',
+        shortcut: `⇧${mod}D`,
+        action: () => {
+          tabStrip = selectWorkspaceTab(tabStrip, tabId);
+          updateLayout((l) => splitPane(l, l.activePaneId, 'vertical'));
+        },
+      },
+    ];
+    if (leaves.length > 1) {
+      items.push({
+        label: tab.layout.zoomedPaneId ? 'Unzoom Pane' : 'Zoom Active Pane',
+        shortcut: `⇧${mod}↵`,
+        action: () => {
+          tabStrip = selectWorkspaceTab(tabStrip, tabId);
+          updateLayout((l) => toggleZoom(l));
+        },
+      });
+    }
+    items.push(
+      { kind: 'separator' },
+      {
+        label: 'Close Tab',
+        shortcut: `${mod}W`,
+        danger: true,
+        action: () => {
+          tabStrip = closeWorkspaceTab(tabStrip, tabId);
+        },
+      },
+    );
+    if (tabStrip.tabs.length > 1) {
+      items.push({
+        label: 'Close Other Tabs',
+        danger: true,
+        action: () => {
+          const keep = tabStrip.tabs.find((t) => t.id === tabId);
+          if (keep) {
+            tabStrip = { ...tabStrip, tabs: [keep], activeTabId: keep.id };
+          }
+        },
+      });
+    }
+    openContextMenu(event, items);
+  }
+
+  function handleTopbarContextMenu(event: MouseEvent): void {
+    const mod = isMac ? '⌘' : 'Ctrl+';
+    openContextMenu(event, [
+      {
+        label: 'New Tab',
+        shortcut: `${mod}T`,
+        action: () => {
+          tabStrip = addWorkspaceTab(tabStrip);
+        },
+      },
+      {
+        label: 'New External Window',
+        shortcut: `⇧${mod}T`,
+        action: () => {
+          void handleSpawnExternalWindow();
+        },
+      },
+      { kind: 'separator' },
+      {
+        label: leftSidebarOpen ? 'Hide Left Sidebar' : 'Show Left Sidebar',
+        shortcut: `${mod}B`,
+        action: () => handleToggleSidebar('left'),
+      },
+      {
+        label: rightSidebarOpen ? 'Hide Right Sidebar' : 'Show Right Sidebar',
+        shortcut: `⇧${mod}B`,
+        action: () => handleToggleSidebar('right'),
+      },
+      { kind: 'separator' },
+      {
+        label: 'Settings',
+        shortcut: `${mod},`,
+        action: () => {
+          settingsOpen = true;
+        },
+      },
+    ]);
+  }
+
+  function handleStatuslineContextMenu(event: MouseEvent): void {
+    const mod = isMac ? '⌘' : 'Ctrl+';
+    openContextMenu(event, [
+      {
+        label: leftSidebarOpen ? 'Hide Left Sidebar' : 'Show Left Sidebar',
+        shortcut: `${mod}B`,
+        action: () => handleToggleSidebar('left'),
+      },
+      {
+        label: rightSidebarOpen ? 'Hide Right Sidebar' : 'Show Right Sidebar',
+        shortcut: `⇧${mod}B`,
+        action: () => handleToggleSidebar('right'),
+      },
+      { kind: 'separator' },
+      {
+        label: 'Zoom In',
+        shortcut: `${mod}+`,
+        action: () => handleUpdateUIPrefs({ ...uiPrefs, uiScale: stepUIScale(uiPrefs.uiScale, 1) }),
+      },
+      {
+        label: 'Zoom Out',
+        shortcut: `${mod}-`,
+        action: () => handleUpdateUIPrefs({ ...uiPrefs, uiScale: stepUIScale(uiPrefs.uiScale, -1) }),
+      },
+      {
+        label: 'Reset Zoom',
+        shortcut: `${mod}0`,
+        action: () => handleUpdateUIPrefs({ ...uiPrefs, uiScale: DEFAULT_UI_SCALE }),
+      },
+      { kind: 'separator' },
+      {
+        label: 'Settings',
+        shortcut: `${mod},`,
+        action: () => {
+          settingsOpen = true;
+        },
+      },
+    ]);
+  }
 </script>
 
 <svelte:window onkeydown={handleShellKeydown} />
 
 <div class="shell">
-  <header class="topbar" class:mac-inset={isMac}>
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <header class="topbar" class:mac-inset={isMac} oncontextmenu={handleTopbarContextMenu}>
     <div class="ghostty-tab-track" role="tablist" aria-label="Open tabs">
       {#each tabStrip.tabs as tab, idx (tab.id)}
         {@const pageSelected = tab.id === tabStrip.activeTabId}
@@ -930,6 +1086,7 @@
           aria-selected={pageSelected}
           tabindex={pageSelected ? 0 : -1}
           onclick={() => (tabStrip = selectWorkspaceTab(tabStrip, tab.id))}
+          oncontextmenu={(e) => handleTabContextMenu(e, tab.id)}
           onkeydown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
@@ -1153,7 +1310,8 @@
     />
   </div>
 
-  <footer class="statusline">
+  <!-- svelte-ignore a11y_no_static_element_interactions -->
+  <footer class="statusline" oncontextmenu={handleStatuslineContextMenu}>
     <div class="status-left">
       {#if activeThread}
         <span class="status-harness">
@@ -1225,6 +1383,8 @@
   onUpdatePrefs={handleUpdateUIPrefs}
   onClose={() => (settingsOpen = false)}
 />
+
+<ContextMenu />
 
 <style>
   .shell {

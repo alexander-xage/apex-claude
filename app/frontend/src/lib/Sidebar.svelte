@@ -1,6 +1,7 @@
 <script lang="ts">
   import ApexDrawers from './ApexDrawers.svelte';
   import { harnessBadge, type BackendClient } from './backend';
+  import { copyText, openContextMenu, type ContextMenuItem } from './contextMenu';
   import { THREAD_DRAG_MIME } from './layout';
   import {
     buildThreadTree,
@@ -324,6 +325,139 @@
     event.dataTransfer.setData('text/plain', threadId);
     event.dataTransfer.effectAllowed = 'move';
   }
+
+  function handleSectionHeadContextMenu(event: MouseEvent, section: SidebarSectionId): void {
+    openContextMenu(event, [
+      {
+        label: `Move to ${otherSide === 'left' ? 'Left' : 'Right'} Sidebar`,
+        action: () => onMoveSection(section, otherSide),
+      },
+      {
+        label: `Collapse ${side === 'left' ? 'Left' : 'Right'} Sidebar`,
+        action: () => onToggleCollapse(),
+      },
+      { kind: 'separator' },
+      {
+        label: 'Settings',
+        action: () => onOpenSettings(),
+      },
+    ]);
+  }
+
+  function handleWorkspaceContextMenu(event: MouseEvent, ws: Workspace): void {
+    const items: ContextMenuItem[] = [
+      {
+        label: 'Select Workspace',
+        action: () => onSelectWorkspace(ws.id),
+      },
+      {
+        label: 'New Thread in Workspace',
+        action: () => {
+          void onLaunchThread({ workspaceId: ws.id, harness: launchHarness }, 'active');
+        },
+      },
+      {
+        label: 'Split New Thread in Workspace',
+        action: () => {
+          void onLaunchThread({ workspaceId: ws.id, harness: launchHarness }, 'split');
+        },
+      },
+      { kind: 'separator' },
+      {
+        label: ws.pinned ? 'Unpin Workspace' : 'Pin Workspace',
+        action: () => void onPinWorkspace(ws.id, !ws.pinned),
+      },
+    ];
+    if (ws.roots[0]) {
+      items.push({
+        label: 'Copy Path',
+        action: () => copyText(ws.roots[0]),
+      });
+    }
+    items.push(
+      { kind: 'separator' },
+      {
+        label: 'Remove Workspace',
+        danger: true,
+        action: () => void onRemoveWorkspace(ws.id),
+      },
+    );
+    openContextMenu(event, items);
+  }
+
+  function handleThreadContextMenu(
+    event: MouseEvent,
+    tid: string,
+    title: string,
+    isDetached: boolean,
+    workerId: string | undefined,
+    workerRepoRoot: string | null,
+  ): void {
+    const items: ContextMenuItem[] = [
+      {
+        label: isDetached ? 'Focus Floating Window' : 'Open in Active Pane',
+        action: () => {
+          if (isDetached) {
+            void onFocusDetachedThread(tid);
+          } else {
+            onFocusThread(tid);
+          }
+        },
+      },
+    ];
+    if (!isDetached) {
+      items.push(
+        {
+          label: 'Open in Split Pane',
+          action: () => onSplitOpenThread(tid),
+        },
+        {
+          label: 'Pop Out to External Window',
+          action: () => void onDetachThread(tid),
+        },
+      );
+    } else {
+      items.push({
+        label: 'Re-dock to Main Window',
+        action: () => void onRedockThread(tid),
+      });
+    }
+    if (workerId && workerRepoRoot) {
+      items.push({
+        label: `Open Worker ${workerId} Diff`,
+        action: () => onOpenWorkerDiff(workerRepoRoot, workerId, 'split', `w${workerId} ${title}`),
+      });
+    }
+    items.push(
+      { kind: 'separator' },
+      {
+        label: 'Copy Thread ID',
+        action: () => copyText(tid),
+      },
+      { kind: 'separator' },
+      {
+        label: 'Close Thread',
+        danger: true,
+        action: () => void onCloseThread(tid),
+      },
+    );
+    openContextMenu(event, items);
+  }
+
+  function handleWindowContextMenu(event: MouseEvent, win: WindowInfo): void {
+    openContextMenu(event, [
+      {
+        label: 'Focus Window',
+        action: () => void onFocusWindow(win.id),
+      },
+      { kind: 'separator' },
+      {
+        label: win.kind === 'detached' ? 'Re-dock Window' : 'Close Window',
+        danger: win.kind !== 'detached',
+        action: () => void onCloseWindow(win.id),
+      },
+    ]);
+  }
 </script>
 
 {#if collapsed}
@@ -390,7 +524,8 @@
   <!-- WORKSPACES -->
   {#if showWorkspaces}
   <section class="panel">
-    <div class="section-head">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="section-head" oncontextmenu={(e) => handleSectionHeadContextMenu(e, 'workspaces')}>
       <span>▾ Workspaces</span>
       <div class="head-actions">
         <button
@@ -535,7 +670,7 @@
       <ul class="list">
         {#each workspaces as ws (ws.id)}
           {@const active = ws.id === activeWorkspaceId}
-          <li class="ws-item" class:active>
+          <li class="ws-item" class:active oncontextmenu={(e) => handleWorkspaceContextMenu(e, ws)}>
             <button
               type="button"
               class="ws-main"
@@ -573,7 +708,8 @@
           {#if (workspaceChildWindows[ws.id]?.length ?? 0) > 0}
             <li class="ws-children">
               {#each workspaceChildWindows[ws.id] as cwin (cwin.id)}
-                <div class="win-item child-win">
+                <!-- svelte-ignore a11y_no_static_element_interactions -->
+                <div class="win-item child-win" oncontextmenu={(e) => handleWindowContextMenu(e, cwin)}>
                   <button
                     type="button"
                     class="win-main"
@@ -621,7 +757,8 @@
   <!-- QUICK LAUNCH NEW THREAD + LIVE THREAD ROSTER -->
   {#if showThreads}
   <section class="panel">
-    <div class="section-head">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="section-head" oncontextmenu={(e) => handleSectionHeadContextMenu(e, 'threads')}>
       <span>▾ New Thread</span>
       <div class="head-actions">
         <button
@@ -723,7 +860,8 @@
 
   <!-- LIVE THREAD ROSTER -->
   <section class="panel threads-panel">
-    <div class="section-head">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="section-head" oncontextmenu={(e) => handleSectionHeadContextMenu(e, 'threads')}>
       <span>▾ Threads</span>
       <div class="filter-toggle" role="group" aria-label="Filter threads">
         <button
@@ -779,6 +917,8 @@
             ondragstart={(e) => {
               if (!isDetached) handleThreadDragStart(e, tid);
             }}
+            oncontextmenu={(e) =>
+              handleThreadContextMenu(e, tid, rec.info.title, isDetached, workerId, workerRepoRoot)}
           >
             <button
               type="button"
@@ -924,7 +1064,8 @@
   <!-- APEX AGENTIC STATE DRAWERS (CP4: Ledger, Worktrees, Skills & Tiers) -->
   {#if showApex}
   <section class="panel">
-    <div class="section-head">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="section-head" oncontextmenu={(e) => handleSectionHeadContextMenu(e, 'apex')}>
       <span>▾ Apex</span>
       <div class="head-actions">
         <button
@@ -953,7 +1094,8 @@
   <!-- WINDOWS (preserved from CP0/CP1) -->
   {#if showWindows}
   <section class="panel">
-    <div class="section-head">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="section-head" oncontextmenu={(e) => handleSectionHeadContextMenu(e, 'windows')}>
       <button
         type="button"
         class="section-toggle-inline"
@@ -990,7 +1132,7 @@
       {:else}
         <ul class="list">
           {#each externalWindows as win (win.id)}
-            <li class="win-item">
+            <li class="win-item" oncontextmenu={(e) => handleWindowContextMenu(e, win)}>
               <button
                 type="button"
                 class="win-main"

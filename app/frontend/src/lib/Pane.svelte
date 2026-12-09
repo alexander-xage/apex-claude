@@ -2,6 +2,12 @@
   import { formatLedgerId } from './apex';
   import { harnessBadge, type BackendClient } from './backend';
   import ChatCanvas from './ChatCanvas.svelte';
+  import {
+    copyText,
+    isEditableTarget,
+    openContextMenu,
+    type ContextMenuItem,
+  } from './contextMenu';
   import DiffPane from './DiffPane.svelte';
   import LauncherPane from './LauncherPane.svelte';
   import {
@@ -73,6 +79,8 @@
     hotkeysEnabled = true,
     isZoomed,
     canClose,
+    canSwap,
+    canZoom,
     threads,
     workspaces,
     activeWorkspaceId,
@@ -87,6 +95,8 @@
     onCloseTab,
     onClosePane,
     onSplit,
+    onSwap,
+    onToggleZoom,
     onDropThread,
     onUpdateSession,
     onResumeThread,
@@ -207,6 +217,145 @@
         return 'split bottom';
     }
   }
+
+  function handlePaneContextMenu(event: MouseEvent): void {
+    if (isEditableTarget(event.target)) return;
+    onFocus(pane.id);
+    const mod =
+      typeof navigator !== 'undefined' && /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl+';
+    const items: ContextMenuItem[] = [];
+    const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() ?? '' : '';
+    if (sel.trim().length > 0) {
+      items.push(
+        {
+          label: 'Copy Selection',
+          shortcut: `${mod}C`,
+          action: () => copyText(sel),
+        },
+        { kind: 'separator' },
+      );
+    }
+    items.push(
+      {
+        label: 'Split Right',
+        shortcut: `${mod}D`,
+        action: () => onSplit(pane.id, 'horizontal'),
+      },
+      {
+        label: 'Split Down',
+        shortcut: `⇧${mod}D`,
+        action: () => onSplit(pane.id, 'vertical'),
+      },
+    );
+    if (canZoom) {
+      items.push({
+        label: isZoomed ? 'Unzoom Pane' : 'Zoom Pane',
+        shortcut: `⇧${mod}↵`,
+        action: () => onToggleZoom(pane.id),
+      });
+    }
+    if (canSwap) {
+      items.push({
+        label: 'Swap with Next Pane',
+        shortcut: `⇧${mod}S`,
+        action: () => onSwap(pane.id),
+      });
+    }
+    if (activeThread) {
+      const tid = activeThread.info.threadId;
+      const runState = activeThread.session.runState;
+      items.push(
+        { kind: 'separator' },
+        {
+          label: 'Open in External Window',
+          shortcut: `⇧${mod}O`,
+          action: () => onDetachThread(tid),
+        },
+        {
+          label: runState === 'stopped' || runState === 'error' ? 'Resume Thread' : 'Restart Thread',
+          action: () => {
+            if (runState === 'stopped' || runState === 'error') {
+              void onResumeThread(tid);
+            } else {
+              void onRestartThread(tid);
+            }
+          },
+        },
+        {
+          label: 'Copy Thread ID',
+          action: () => copyText(tid),
+        },
+      );
+    }
+    items.push(
+      { kind: 'separator' },
+      {
+        label: 'Settings',
+        shortcut: `${mod},`,
+        action: () => onOpenSettings(),
+      },
+    );
+    if (pane.activeTabId) {
+      const tabId = pane.activeTabId;
+      items.push({
+        label: 'Close Tab',
+        shortcut: `${mod}W`,
+        danger: true,
+        action: () => onCloseTab(pane.id, tabId),
+      });
+    }
+    if (canClose) {
+      items.push({
+        label: 'Close Pane',
+        danger: true,
+        action: () => onClosePane(pane.id),
+      });
+    }
+    openContextMenu(event, items);
+  }
+
+  function handleInnerTabContextMenu(event: MouseEvent, tabId: string): void {
+    onFocus(pane.id);
+    const tab = tabForId(tabId);
+    const mod =
+      typeof navigator !== 'undefined' && /mac/i.test(navigator.platform) ? '⌘' : 'Ctrl+';
+    const items: ContextMenuItem[] = [
+      {
+        label: 'Split Right',
+        shortcut: `${mod}D`,
+        action: () => onSplit(pane.id, 'horizontal'),
+      },
+      {
+        label: 'Split Down',
+        shortcut: `⇧${mod}D`,
+        action: () => onSplit(pane.id, 'vertical'),
+      },
+    ];
+    if (tab.kind === 'thread') {
+      items.push(
+        { kind: 'separator' },
+        {
+          label: 'Open in External Window',
+          shortcut: `⇧${mod}O`,
+          action: () => onDetachThread(tab.threadId),
+        },
+        {
+          label: 'Copy Thread ID',
+          action: () => copyText(tab.threadId),
+        },
+      );
+    }
+    items.push(
+      { kind: 'separator' },
+      {
+        label: 'Close Tab',
+        shortcut: `${mod}W`,
+        danger: true,
+        action: () => onCloseTab(pane.id, tabId),
+      },
+    );
+    openContextMenu(event, items);
+  }
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -219,6 +368,7 @@
   role="region"
   aria-label={`Pane ${pane.id}`}
   onpointerdown={() => onFocus(pane.id)}
+  oncontextmenu={handlePaneContextMenu}
   ondragover={handleDragOver}
   ondragleave={handleDragLeave}
   ondrop={handleDrop}
@@ -242,6 +392,7 @@
               draggable="true"
               ondragstart={(e) => handleTabDragStart(e, tab.threadId)}
               onclick={() => onActivateTab(pane.id, tabId)}
+              oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
               onkeydown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();

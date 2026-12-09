@@ -1,6 +1,13 @@
 <script lang="ts">
   import { formatError, harnessBadge, type BackendClient } from './backend';
   import ChatCanvas from './ChatCanvas.svelte';
+  import ContextMenu from './ContextMenu.svelte';
+  import {
+    copyText,
+    isEditableTarget,
+    openContextMenu,
+    type ContextMenuItem,
+  } from './contextMenu';
   import LauncherPane from './LauncherPane.svelte';
   import { applyUIPrefsToDocument, defaultUIPrefs } from './prefs';
   import type { SessionState } from './stream';
@@ -176,9 +183,55 @@
       offPrefs();
     };
   });
+
+  function handleWindowContextMenu(event: MouseEvent): void {
+    if (isEditableTarget(event.target)) return;
+    const items: ContextMenuItem[] = [];
+    const sel = typeof window !== 'undefined' ? window.getSelection()?.toString() ?? '' : '';
+    if (sel.trim().length > 0) {
+      items.push(
+        { label: 'Copy Selection', action: () => copyText(sel) },
+        { kind: 'separator' },
+      );
+    }
+    if (activeThreadId && activeThread) {
+      const tid = activeThreadId;
+      const runState = activeThread.session.runState;
+      items.push(
+        {
+          label: 'New Tab',
+          action: () => {
+            activeThreadId = null;
+          },
+        },
+        {
+          label: runState === 'stopped' || runState === 'error' ? 'Resume Thread' : 'Restart Thread',
+          action: () => {
+            if (runState === 'stopped' || runState === 'error') {
+              void handleResume(tid);
+            } else {
+              void handleRestart(tid);
+            }
+          },
+        },
+        {
+          label: 'Copy Thread ID',
+          action: () => copyText(tid),
+        },
+        { kind: 'separator' },
+      );
+    }
+    items.push({
+      label: 'Close Window',
+      danger: true,
+      action: () => void client.closeWindow(windowId),
+    });
+    openContextMenu(event, items);
+  }
 </script>
 
-<div class="secondary-shell">
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<div class="secondary-shell" oncontextmenu={handleWindowContextMenu}>
   <header class="topbar" class:mac-inset={isMac}>
     <div class="heading">
       {#if activeThread}
@@ -230,6 +283,8 @@
     {/if}
   </main>
 </div>
+
+<ContextMenu />
 
 <style>
   .secondary-shell {

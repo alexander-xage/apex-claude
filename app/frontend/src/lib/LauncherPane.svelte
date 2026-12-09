@@ -4,6 +4,7 @@
   import codexIcon from '../assets/icons/codex.svg';
   import { harnessBadge } from './backend';
   import { shouldSubmitPrompt } from './commands';
+  import { copyText, openContextMenu } from './contextMenu';
   import {
     effortsForHarness,
     modelsForHarness,
@@ -244,6 +245,26 @@
                     selectedWorkspaceId = ws.id;
                     onSelectWorkspace(ws.id);
                   }}
+                  oncontextmenu={(e) => {
+                    openContextMenu(e, [
+                      {
+                        label: 'Select Workspace',
+                        action: () => {
+                          launchMode = 'workspace';
+                          selectedWorkspaceId = ws.id;
+                          onSelectWorkspace(ws.id);
+                        },
+                      },
+                      ...(ws.roots[0]
+                        ? [
+                            {
+                              label: 'Copy Path',
+                              action: () => copyText(ws.roots[0]),
+                            },
+                          ]
+                        : []),
+                    ]);
+                  }}
                 >
                   <span class="glyph">{active ? '●' : '○'}</span>
                   <span class="truncate item-name">{ws.name}</span>
@@ -268,6 +289,18 @@
                   type="button"
                   class="list-btn"
                   onclick={() => onOpenThreadInPane(paneId, rec.info.threadId)}
+                  oncontextmenu={(e) => {
+                    openContextMenu(e, [
+                      {
+                        label: 'Open in Pane',
+                        action: () => onOpenThreadInPane(paneId, rec.info.threadId),
+                      },
+                      {
+                        label: 'Copy Thread ID',
+                        action: () => copyText(rec.info.threadId),
+                      },
+                    ]);
+                  }}
                 >
                   <span class="dot state-{state}" aria-hidden="true"></span>
                   <span class="badge">{harnessBadge(rec.info.harness, agents)}</span>
