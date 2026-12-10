@@ -3,6 +3,12 @@
 This document tracks the Go backend architecture and implementation status of **ApexCode** (`app/`), the native Wails
 v3 desktop shell for Apex. It is kept up to date alongside the repository `README.md` and Apex ledger.
 
+> **Design Principle — Stateless, Ledger-Scoped Sessions:** ApexCode prioritizes **session management** (spawning,
+> scoping, archiving, resetting, and reaping short-lived sessions) over durable chat-history management. Durable state
+> lives in `.apex/` (ledger, handoffs, `LIVE.md`), not in long-running chat logs or `/compact` fragments. The current
+> bounded transcript ring and optional `session/load` resume represent the intentional ceiling for local thread storage;
+> harnesses own their own chat logs, and new sessions are not given access to prior chats.
+
 ---
 
 ## Architecture Overview

@@ -1278,6 +1278,8 @@
           onUpdateSession={handleUpdateSession}
           onResumeThread={handleResumeThread}
           onRestartThread={handleRestartThread}
+          onArchiveThread={handleArchiveThread}
+          onCloseThread={handleCloseThread}
           onQuickLaunchInPane={handleQuickLaunchInPane}
           onOpenThreadInPane={handleOpenThreadInPane}
           onSelectWorkspace={handleSelectWorkspace}

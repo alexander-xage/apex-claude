@@ -138,6 +138,20 @@
     void ensureHydrated(tid);
   }
 
+  async function handleArchiveThread(tid: string): Promise<void> {
+    await client.archiveThread(tid);
+    if (activeThreadId === tid) {
+      activeThreadId = null;
+    }
+  }
+
+  async function handleCloseThread(tid: string): Promise<void> {
+    await client.closeThread(tid);
+    if (activeThreadId === tid) {
+      activeThreadId = null;
+    }
+  }
+
   function handleUpdateSession(tid: string, updater: (s: SessionState) => SessionState): void {
     threads = updateThreadSession(threads, tid, updater);
   }
@@ -279,6 +293,8 @@
         onSelectWorkspace={(id) => (activeWorkspaceId = id)}
         onOpenThreadInPane={handleOpenThread}
         onQuickLaunchInPane={handleQuickLaunch}
+        onArchiveThread={handleArchiveThread}
+        onCloseThread={handleCloseThread}
       />
     {/if}
   </main>

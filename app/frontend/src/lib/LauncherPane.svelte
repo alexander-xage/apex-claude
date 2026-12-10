@@ -24,6 +24,8 @@
     onSelectWorkspace: (id: string) => void;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onQuickLaunchInPane: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
+    onArchiveThread?: (threadId: string) => Promise<void>;
+    onCloseThread?: (threadId: string) => Promise<void>;
   }
 
   let {
@@ -36,6 +38,8 @@
     onSelectWorkspace,
     onOpenThreadInPane,
     onQuickLaunchInPane,
+    onArchiveThread,
+    onCloseThread,
   }: Props = $props();
 
   let promptText = $state('');
@@ -82,7 +86,9 @@
   });
 
   let orderedThreads = $derived(
-    threads.order.map((id) => threads.byId[id]).filter((r): r is NonNullable<typeof r> => Boolean(r)),
+    threads.order
+      .map((id) => threads.byId[id])
+      .filter((r): r is NonNullable<typeof r> => Boolean(r) && !r.info.archived),
   );
 
   async function submitLaunch(): Promise<void> {
@@ -283,30 +289,79 @@
         {:else}
           <ul class="item-list">
             {#each orderedThreads as rec (rec.info.threadId)}
+              {@const tid = rec.info.threadId}
               {@const state = rec.session.runState}
-              <li>
+              <li class="thread-item">
                 <button
                   type="button"
                   class="list-btn"
-                  onclick={() => onOpenThreadInPane(paneId, rec.info.threadId)}
+                  onclick={() => onOpenThreadInPane(paneId, tid)}
                   oncontextmenu={(e) => {
                     openContextMenu(e, [
                       {
                         label: 'Open in Pane',
-                        action: () => onOpenThreadInPane(paneId, rec.info.threadId),
+                        action: () => onOpenThreadInPane(paneId, tid),
                       },
                       {
                         label: 'Copy Thread ID',
-                        action: () => copyText(rec.info.threadId),
+                        action: () => copyText(tid),
                       },
+                      ...(onArchiveThread || onCloseThread ? [{ kind: 'separator' as const }] : []),
+                      ...(onArchiveThread
+                        ? [
+                            {
+                              label: 'Archive Thread',
+                              action: () => void onArchiveThread(tid),
+                            },
+                          ]
+                        : []),
+                      ...(onCloseThread
+                        ? [
+                            {
+                              label: 'Delete Thread',
+                              danger: true,
+                              action: () => void onCloseThread(tid),
+                            },
+                          ]
+                        : []),
                     ]);
                   }}
                 >
                   <span class="dot state-{state}" aria-hidden="true"></span>
                   <span class="badge">{harnessBadge(rec.info.harness, agents)}</span>
                   <span class="truncate item-name">{rec.info.title}</span>
-                  <span class="meta">{workspaceNameById[rec.info.workspaceId] ?? ''}</span>
+                  {#if rec.info.scratch}
+                    <span class="meta">scratch</span>
+                  {:else if workspaceNameById[rec.info.workspaceId]}
+                    <span class="meta truncate">{workspaceNameById[rec.info.workspaceId]}</span>
+                  {/if}
                 </button>
+                {#if onArchiveThread || onCloseThread}
+                  <div class="thread-item-actions">
+                    {#if onArchiveThread}
+                      <button
+                        type="button"
+                        class="row-action-btn"
+                        title="Archive thread (keep history)"
+                        aria-label={`Archive ${rec.info.title}`}
+                        onclick={() => void onArchiveThread(tid)}
+                      >
+                        ⊟
+                      </button>
+                    {/if}
+                    {#if onCloseThread}
+                      <button
+                        type="button"
+                        class="row-action-btn danger"
+                        title="Delete thread permanently"
+                        aria-label={`Delete ${rec.info.title}`}
+                        onclick={() => void onCloseThread(tid)}
+                      >
+                        ×
+                      </button>
+                    {/if}
+                  </div>
+                {/if}
               </li>
             {/each}
           </ul>
@@ -510,6 +565,44 @@
     color: var(--fg);
     flex: 1 1 auto;
     min-width: 0;
+  }
+
+  .thread-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .thread-item .list-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .thread-item-actions {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
+  .row-action-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-dim);
+    padding: 2px 5px;
+    font-size: 12px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .row-action-btn:hover {
+    color: var(--fg);
+    border-color: var(--border);
+  }
+
+  .row-action-btn.danger:hover {
+    color: var(--err);
+    border-color: var(--err);
   }
 
   .badge {

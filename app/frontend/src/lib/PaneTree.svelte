@@ -43,6 +43,8 @@
     onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
     onResumeThread: (threadId: string) => Promise<void>;
     onRestartThread: (threadId: string) => Promise<void>;
+    onArchiveThread?: (threadId: string) => Promise<void>;
+    onCloseThread?: (threadId: string) => Promise<void>;
     onQuickLaunchInPane: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onSelectWorkspace: (id: string) => void;
@@ -87,6 +89,8 @@
     onUpdateSession,
     onResumeThread,
     onRestartThread,
+    onArchiveThread,
+    onCloseThread,
     onQuickLaunchInPane,
     onOpenThreadInPane,
     onSelectWorkspace,
@@ -198,6 +202,8 @@
     {onUpdateSession}
     {onResumeThread}
     {onRestartThread}
+    {onArchiveThread}
+    {onCloseThread}
     {onQuickLaunchInPane}
     {onOpenThreadInPane}
     {onSelectWorkspace}
@@ -238,6 +244,8 @@
     {onUpdateSession}
     {onResumeThread}
     {onRestartThread}
+    {onArchiveThread}
+    {onCloseThread}
     {onQuickLaunchInPane}
     {onOpenThreadInPane}
     {onSelectWorkspace}

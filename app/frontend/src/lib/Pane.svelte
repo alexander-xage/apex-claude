@@ -56,6 +56,8 @@
     onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
     onResumeThread: (threadId: string) => Promise<void>;
     onRestartThread: (threadId: string) => Promise<void>;
+    onArchiveThread?: (threadId: string) => Promise<void>;
+    onCloseThread?: (threadId: string) => Promise<void>;
     onQuickLaunchInPane: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onSelectWorkspace: (id: string) => void;
@@ -101,6 +103,8 @@
     onUpdateSession,
     onResumeThread,
     onRestartThread,
+    onArchiveThread,
+    onCloseThread,
     onQuickLaunchInPane,
     onOpenThreadInPane,
     onSelectWorkspace,
@@ -285,6 +289,23 @@
           label: 'Copy Thread ID',
           action: () => copyText(tid),
         },
+        ...(onArchiveThread
+          ? [
+              {
+                label: 'Archive Thread',
+                action: () => void onArchiveThread(tid),
+              },
+            ]
+          : []),
+        ...(onCloseThread
+          ? [
+              {
+                label: 'Delete Thread',
+                danger: true,
+                action: () => void onCloseThread(tid),
+              },
+            ]
+          : []),
       );
     }
     items.push(
@@ -343,6 +364,23 @@
           label: 'Copy Thread ID',
           action: () => copyText(tab.threadId),
         },
+        ...(onArchiveThread
+          ? [
+              {
+                label: 'Archive Thread',
+                action: () => void onArchiveThread(tab.threadId),
+              },
+            ]
+          : []),
+        ...(onCloseThread
+          ? [
+              {
+                label: 'Delete Thread',
+                danger: true,
+                action: () => void onCloseThread(tab.threadId),
+              },
+            ]
+          : []),
       );
     }
     items.push(
@@ -654,6 +692,8 @@
         {onSelectWorkspace}
         {onOpenThreadInPane}
         {onQuickLaunchInPane}
+        {onArchiveThread}
+        {onCloseThread}
       />
     {/if}
 
