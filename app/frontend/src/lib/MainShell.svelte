@@ -1459,13 +1459,13 @@
   .ghostty-tab-track {
     flex: 1 1 auto;
     min-width: 0;
-    height: var(--topbar-pill-height, 24px);
+    height: var(--topbar-pill-height, 36px);
     display: flex;
     align-items: stretch;
-    border-radius: 999px;
+    border-radius: var(--topbar-radius, 3px);
     background: rgba(255, 255, 255, 0.04);
     border: 1px solid rgba(255, 255, 255, 0.09);
-    padding: 1px;
+    padding: 0;
     overflow: hidden;
   }
 
@@ -1481,9 +1481,9 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
-    padding: 0 10px;
-    border-radius: 999px;
+    gap: var(--topbar-gap, 8px);
+    padding: 0 var(--topbar-pad-x, 12px);
+    border-radius: var(--topbar-radius, 3px);
     color: var(--fg-muted);
     font-size: inherit;
     cursor: pointer;
@@ -1574,13 +1574,13 @@
 
   .ghostty-tab-close {
     flex-shrink: 0;
-    width: 16px;
-    height: 16px;
+    width: var(--topbar-icon-size, 18px);
+    height: var(--topbar-icon-size, 18px);
     display: inline-flex;
     align-items: center;
     justify-content: center;
     border: none;
-    border-radius: 50%;
+    border-radius: var(--topbar-radius, 3px);
     background: transparent;
     padding: 0;
     color: var(--fg-dim);
@@ -1603,7 +1603,7 @@
 
   .ghostty-tab-shortcut {
     flex-shrink: 0;
-    min-width: 16px;
+    min-width: var(--topbar-icon-size, 18px);
     text-align: right;
     color: var(--fg-dim);
     font-size: 0.92em;
@@ -1617,10 +1617,10 @@
   }
 
   .ghostty-add-btn {
-    width: var(--topbar-pill-height, 24px);
-    height: var(--topbar-pill-height, 24px);
+    width: var(--topbar-pill-height, 36px);
+    height: var(--topbar-pill-height, 36px);
     padding: 0;
-    border-radius: 50%;
+    border-radius: var(--topbar-radius, 3px);
     display: inline-flex;
     align-items: center;
     justify-content: center;

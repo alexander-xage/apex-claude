@@ -67,8 +67,8 @@ func TestThreadIdentityScratchAndMetadataPersistence(t *testing.T) {
 		if wsThread.ThreadID != "t43" {
 			t.Fatalf("expected threadId t43 (past orphan t42), got %q", wsThread.ThreadID)
 		}
-		if wsThread.TitleSource != TitleSourceDefault {
-			t.Fatalf("expected TitleSourceDefault, got %q", wsThread.TitleSource)
+		if wsThread.Title != "repo" || wsThread.TitleSource != TitleSourceDefault {
+			t.Fatalf("expected default workspace title \"repo\" (TitleSourceDefault), got %q (%q)", wsThread.Title, wsThread.TitleSource)
 		}
 		waitThreadState(t, sm, wsThread.ThreadID, StateIdle)
 

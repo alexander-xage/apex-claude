@@ -445,6 +445,15 @@ func (r *WorkspaceRegistry) has(id string) bool {
 	return r.indexLocked(id) >= 0
 }
 
+func (r *WorkspaceRegistry) name(id string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if i := r.indexLocked(id); i >= 0 {
+		return r.list[i].name
+	}
+	return ""
+}
+
 func (r *WorkspaceRegistry) indexLocked(id string) int {
 	return slices.IndexFunc(r.list, func(w *workspace) bool { return w.id == id })
 }

@@ -368,8 +368,14 @@ func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, erro
 	title := strings.TrimSpace(req.Title)
 	titleSource := TitleSourceUser
 	if title == "" {
-		title = cfg.Name + " " + n
 		titleSource = TitleSourceDefault
+		if req.Scratch {
+			title = "Scratch"
+		} else if wsName := strings.TrimSpace(m.workspaces.name(wsID)); wsName != "" {
+			title = wsName
+		} else {
+			title = cfg.Name
+		}
 	}
 	t := m.newThread("t"+n, wsID, title)
 	t.scratch = req.Scratch

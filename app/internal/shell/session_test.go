@@ -347,14 +347,15 @@ func TestCreateThreadValidationAndDefaults(t *testing.T) {
 	mkdir(t, sub)
 	a := createThread(t, m, CreateThreadRequest{Cwd: sub})
 	b := createThread(t, m, CreateThreadRequest{Title: "  my thread  ", Harness: "fake2"})
-	if a.ThreadID != "t1" || a.Title != "Fake 1" || a.Cwd != sub || a.CreatedAt == "" || a.Branch != "feat/test" {
+	wantDefaultTitle := "one"
+	if a.ThreadID != "t1" || a.Title != wantDefaultTitle || a.Cwd != sub || a.CreatedAt == "" || a.Branch != "feat/test" {
 		t.Fatalf("a = %+v", a)
 	}
 	if b.ThreadID != "t2" || b.Title != "my thread" || b.Cwd != root || b.Harness != "fake2" {
 		t.Fatalf("b = %+v", b)
 	}
 	snap := waitThreadState(t, m, a.ThreadID, StateIdle)
-	if snap.ThreadID != "t1" || snap.WorkspaceID != "w1" || snap.Title != "Fake 1" || snap.Cwd != sub {
+	if snap.ThreadID != "t1" || snap.WorkspaceID != "w1" || snap.Title != wantDefaultTitle || snap.Cwd != sub {
 		t.Fatalf("snapshot = %+v", snap)
 	}
 	for _, ev := range rec.threadEvents("t1") {
