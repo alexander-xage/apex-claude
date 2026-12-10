@@ -115,6 +115,59 @@
     onOpenWorkerDiff,
   }: Props = $props();
 
+  // Auto-collapse (self-hide) hover peek state when sidebar is unpinned (collapsed === true).
+  let shellEl = $state<HTMLDivElement | null>(null);
+  let peekOpen = $state(false);
+  let leaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearLeaveTimer(): void {
+    if (leaveTimer !== null) {
+      clearTimeout(leaveTimer);
+      leaveTimer = null;
+    }
+  }
+
+  function handleShellMouseEnter(): void {
+    clearLeaveTimer();
+    if (collapsed) {
+      peekOpen = true;
+    }
+  }
+
+  function handleShellMouseLeave(): void {
+    if (!collapsed) return;
+    clearLeaveTimer();
+    leaveTimer = setTimeout(() => {
+      leaveTimer = null;
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        shellEl?.contains(active) &&
+        (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT')
+      ) {
+        return;
+      }
+      peekOpen = false;
+    }, 240);
+  }
+
+  function handleTogglePin(): void {
+    clearLeaveTimer();
+    peekOpen = false;
+    onToggleCollapse();
+  }
+
+  $effect(() => {
+    if (!collapsed) {
+      clearLeaveTimer();
+      peekOpen = false;
+    }
+  });
+
+  $effect(() => {
+    return () => clearLeaveTimer();
+  });
+
   // Add workspace form state (Folder picker or Clone from Git)
   let showAddWorkspace = $state(false);
   let addWsMode = $state<'folder' | 'git'>('folder');
@@ -499,20 +552,27 @@
   }
 </script>
 
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
+  bind:this={shellEl}
   class="sidebar-shell"
   class:sidebar-shell-right={side === 'right'}
   class:collapsed
+  class:peeking={collapsed && peekOpen}
+  onmouseenter={handleShellMouseEnter}
+  onmouseleave={handleShellMouseLeave}
 >
   <button
     type="button"
     class="sidebar-rail"
     class:sidebar-rail-right={side === 'right'}
-    title={side === 'left' ? 'Open left sidebar (Cmd/Ctrl+B)' : 'Open right sidebar (Cmd/Ctrl+Shift+B)'}
+    title={side === 'left'
+      ? 'Hover to peek or click to pin left sidebar (Cmd/Ctrl+B)'
+      : 'Hover to peek or click to pin right sidebar (Cmd/Ctrl+Shift+B)'}
     aria-label={side === 'left' ? 'Open left sidebar' : 'Open right sidebar'}
-    aria-hidden={!collapsed}
-    tabindex={collapsed ? 0 : -1}
-    onclick={onToggleCollapse}
+    aria-hidden={!collapsed || peekOpen}
+    tabindex={collapsed && !peekOpen ? 0 : -1}
+    onclick={handleTogglePin}
   >
     <span class="rail-glyph" aria-hidden="true">{side === 'left' ? '›' : '‹'}</span>
   </button>
@@ -521,7 +581,7 @@
   class="sidebar"
   class:sidebar-right={side === 'right'}
   aria-label={side === 'left' ? 'Left sidebar' : 'Right sidebar'}
-  aria-hidden={collapsed}
+  aria-hidden={collapsed && !peekOpen}
 >
   <div class="sidebar-top">
     {#if side === 'left'}
@@ -535,22 +595,40 @@
       </button>
       <button
         type="button"
-        class="sidebar-top-btn"
-        title="Collapse left sidebar (Cmd/Ctrl+B)"
-        aria-label="Collapse left sidebar"
-        onclick={onToggleCollapse}
+        class="sidebar-top-btn pin-btn"
+        class:pinned={!collapsed}
+        title={collapsed
+          ? 'Pin left sidebar open (Cmd/Ctrl+B)'
+          : 'Unpin left sidebar to auto-collapse (Cmd/Ctrl+B)'}
+        aria-label={collapsed ? 'Pin left sidebar open' : 'Unpin left sidebar'}
+        aria-pressed={!collapsed}
+        onclick={handleTogglePin}
       >
-        ‹
+        <svg class="pin-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M9.828 1.828a1 1 0 0 1 1.414 0l2.93 2.93a1 1 0 0 1-.235 1.595l-2.31 1.155-.524 2.617a1 1 0 0 1-1.688.51L7.12 8.34 3.53 11.93a.75.75 0 0 1-1.06-1.06l3.59-3.59-2.295-2.295a1 1 0 0 1 .51-1.688l2.617-.524 1.155-2.31a1 1 0 0 1 1.781.365Z"
+          />
+        </svg>
       </button>
     {:else}
       <button
         type="button"
-        class="sidebar-top-btn"
-        title="Collapse right sidebar (Cmd/Ctrl+Shift+B)"
-        aria-label="Collapse right sidebar"
-        onclick={onToggleCollapse}
+        class="sidebar-top-btn pin-btn"
+        class:pinned={!collapsed}
+        title={collapsed
+          ? 'Pin right sidebar open (Cmd/Ctrl+Shift+B)'
+          : 'Unpin right sidebar to auto-collapse (Cmd/Ctrl+Shift+B)'}
+        aria-label={collapsed ? 'Pin right sidebar open' : 'Unpin right sidebar'}
+        aria-pressed={!collapsed}
+        onclick={handleTogglePin}
       >
-        ›
+        <svg class="pin-icon" viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M9.828 1.828a1 1 0 0 1 1.414 0l2.93 2.93a1 1 0 0 1-.235 1.595l-2.31 1.155-.524 2.617a1 1 0 0 1-1.688.51L7.12 8.34 3.53 11.93a.75.75 0 0 1-1.06-1.06l3.59-3.59-2.295-2.295a1 1 0 0 1 .51-1.688l2.617-.524 1.155-2.31a1 1 0 0 1 1.781.365Z"
+          />
+        </svg>
       </button>
       <button
         type="button"
@@ -1303,13 +1381,18 @@
     width: 268px;
     height: 100%;
     min-height: 0;
-    overflow: hidden;
+    overflow: visible;
+    z-index: 20;
     transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
     will-change: width;
   }
 
   .sidebar-shell.collapsed {
     width: 18px;
+  }
+
+  .sidebar-shell.peeking {
+    z-index: 35;
   }
 
   .sidebar-rail {
@@ -1336,7 +1419,7 @@
     z-index: 2;
   }
 
-  .sidebar-shell.collapsed .sidebar-rail {
+  .sidebar-shell.collapsed:not(.peeking) .sidebar-rail {
     opacity: 1;
     pointer-events: auto;
   }
@@ -1386,7 +1469,33 @@
     background: var(--bg-hover);
   }
 
+  .pin-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 3px 5px;
+  }
+
+  .pin-btn .pin-icon {
+    transform: rotate(45deg);
+    transition: transform 160ms ease, color 140ms ease;
+  }
+
+  .pin-btn.pinned {
+    color: var(--accent);
+    border-color: rgba(88, 166, 255, 0.35);
+    background: rgba(88, 166, 255, 0.1);
+  }
+
+  .pin-btn.pinned .pin-icon {
+    transform: rotate(0deg);
+  }
+
   .sidebar {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
     width: 268px;
     height: 100%;
     border-right: 1px solid var(--border);
@@ -1401,22 +1510,36 @@
     transform: translateX(0);
     transition:
       opacity 180ms ease,
-      transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
-  }
-
-  .sidebar-shell.collapsed .sidebar {
-    opacity: 0;
-    transform: translateX(-14px);
-    pointer-events: none;
-  }
-
-  .sidebar-shell.sidebar-shell-right.collapsed .sidebar {
-    transform: translateX(14px);
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 180ms ease;
   }
 
   .sidebar.sidebar-right {
+    left: auto;
+    right: 0;
     border-right: none;
     border-left: 1px solid var(--border);
+  }
+
+  .sidebar-shell.collapsed:not(.peeking) .sidebar {
+    opacity: 0;
+    transform: translateX(-100%);
+    pointer-events: none;
+  }
+
+  .sidebar-shell.sidebar-shell-right.collapsed:not(.peeking) .sidebar {
+    transform: translateX(100%);
+  }
+
+  .sidebar-shell.peeking .sidebar {
+    opacity: 1;
+    transform: translateX(0);
+    pointer-events: auto;
+    box-shadow: 6px 0 24px rgba(0, 0, 0, 0.45);
+  }
+
+  .sidebar-shell.sidebar-shell-right.peeking .sidebar {
+    box-shadow: -6px 0 24px rgba(0, 0, 0, 0.45);
   }
 
   @media (prefers-reduced-motion: reduce) {
