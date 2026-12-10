@@ -1,6 +1,7 @@
 <script lang="ts">
   import { formatLedgerId } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
+  import { defaultEffortForHarness, defaultModelForHarness } from './models';
   import ContextMenu from './ContextMenu.svelte';
   import { openContextMenu, type ContextMenuItem } from './contextMenu';
   import SettingsModal from './SettingsModal.svelte';
@@ -512,7 +513,14 @@
   ): Promise<boolean> {
     globalError = null;
     try {
-      const info = await client.createThread(req);
+      const harness = req.harness || uiPrefs.defaultHarness || agents[0]?.id || 'agy';
+      const resolvedReq: CreateThreadRequest = {
+        ...req,
+        harness,
+        model: req.model || defaultModelForHarness(harness, uiPrefs.acpPrefs),
+        effort: req.effort || defaultEffortForHarness(harness, uiPrefs.acpPrefs),
+      };
+      const info = await client.createThread(resolvedReq);
       threads = upsertThreadInfo(threads, info);
       if (mode === 'split') {
         updateLayout((l) =>

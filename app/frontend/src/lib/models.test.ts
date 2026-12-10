@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { splitModelAndEffort } from './models';
+import {
+  defaultEffortForHarness,
+  defaultModelForHarness,
+  effortsForHarness,
+  modelsForHarness,
+  splitModelAndEffort,
+} from './models';
 
 describe('splitModelAndEffort', () => {
   it('splits combined model and effort formats into separate fields', () => {
@@ -19,5 +25,20 @@ describe('splitModelAndEffort', () => {
       model: 'claude-opus-4-6',
       effort: 'max',
     });
+  });
+
+  it('omits empty Default options and resolves per-ACP defaults from settings', () => {
+    for (const id of ['agy', 'claude', 'codex']) {
+      expect(modelsForHarness(id).every((m) => m.value !== '')).toBe(true);
+      expect(effortsForHarness(id).every((e) => e.value !== '')).toBe(true);
+    }
+    expect(defaultModelForHarness('claude')).toBe('claude-sonnet-4-6');
+    expect(defaultEffortForHarness('claude')).toBe('medium');
+    expect(
+      defaultModelForHarness('claude', { claude: { defaultModel: 'claude-opus-4-6' } }),
+    ).toBe('claude-opus-4-6');
+    expect(
+      defaultEffortForHarness('claude', { claude: { defaultEffort: 'max' } }),
+    ).toBe('max');
   });
 });

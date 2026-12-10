@@ -1,6 +1,11 @@
 <script lang="ts">
   import { formatError, type BackendClient } from './backend';
-  import { effortsForHarness, modelsForHarness } from './models';
+  import {
+    defaultEffortForHarness,
+    defaultModelForHarness,
+    effortsForHarness,
+    modelsForHarness,
+  } from './models';
   import {
     clampFontSize,
     clampUIScale,
@@ -658,14 +663,14 @@
                       <select
                         class="pref-select"
                         aria-label={`${agent.name} default model`}
-                        value={cfg.defaultModel ?? ''}
+                        value={cfg.defaultModel || defaultModelForHarness(agent.id)}
                         onchange={(e) =>
                           updateAcpPref(agent.id, {
                             defaultModel: (e.currentTarget as HTMLSelectElement).value,
                           })}
                       >
                         {#each modelOpts as m (m.value)}
-                          <option value={m.value}>{m.value ? m.label : 'Harness Default'}</option>
+                          <option value={m.value}>{m.label}</option>
                         {/each}
                       </select>
                     </div>
@@ -675,14 +680,14 @@
                       <select
                         class="pref-select"
                         aria-label={`${agent.name} default effort`}
-                        value={cfg.defaultEffort ?? ''}
+                        value={cfg.defaultEffort || defaultEffortForHarness(agent.id)}
                         onchange={(e) =>
                           updateAcpPref(agent.id, {
                             defaultEffort: (e.currentTarget as HTMLSelectElement).value,
                           })}
                       >
                         {#each effortOpts as ef (ef.value)}
-                          <option value={ef.value}>{ef.value ? ef.label : 'Harness Default'}</option>
+                          <option value={ef.value}>{ef.label}</option>
                         {/each}
                       </select>
                     </div>

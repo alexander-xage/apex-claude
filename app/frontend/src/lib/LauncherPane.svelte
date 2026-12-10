@@ -6,6 +6,8 @@
   import { shouldSubmitPrompt } from './commands';
   import { copyText, openContextMenu } from './contextMenu';
   import {
+    defaultEffortForHarness,
+    defaultModelForHarness,
     effortsForHarness,
     modelsForHarness,
     splitModelAndEffort,
@@ -69,22 +71,35 @@
     }
   });
 
-  let modelOptions = $derived(modelsForHarness(selectedHarness));
+  let modelOptions = $derived.by(() => {
+    const base = [...modelsForHarness(selectedHarness)];
+    const configured = acpPrefs?.[selectedHarness]?.defaultModel?.trim();
+    if (configured && !base.some((m) => m.value === configured)) {
+      base.unshift({ value: configured, label: configured });
+    }
+    return base;
+  });
   let effortOptions = $derived(effortsForHarness(selectedHarness));
 
+  let lastAppliedHarness = $state('');
+  let lastAppliedPrefSig = $state('');
+
   $effect(() => {
-    const pref = acpPrefs?.[selectedHarness];
-    const prefModel = pref?.defaultModel ?? '';
-    const prefEffort = (pref?.defaultEffort ?? '') as EffortLevel;
+    const defModel = defaultModelForHarness(selectedHarness, acpPrefs);
+    const defEffort = defaultEffortForHarness(selectedHarness, acpPrefs);
+    const sig = `${selectedHarness}:${defModel}:${defEffort}`;
+    if (selectedHarness !== lastAppliedHarness || sig !== lastAppliedPrefSig) {
+      lastAppliedHarness = selectedHarness;
+      lastAppliedPrefSig = sig;
+      selectedModel = defModel;
+      selectedEffort = defEffort;
+      return;
+    }
     if (!modelOptions.some((m) => m.value === selectedModel)) {
-      selectedModel = modelOptions.some((m) => m.value === prefModel) ? prefModel : '';
-    } else if (!selectedModel && prefModel && modelOptions.some((m) => m.value === prefModel)) {
-      selectedModel = prefModel;
+      selectedModel = defModel;
     }
     if (!effortOptions.some((e) => e.value === selectedEffort)) {
-      selectedEffort = effortOptions.some((e) => e.value === prefEffort) ? prefEffort : '';
-    } else if (!selectedEffort && prefEffort && effortOptions.some((e) => e.value === prefEffort)) {
-      selectedEffort = prefEffort;
+      selectedEffort = defEffort;
     }
   });
 
@@ -186,7 +201,7 @@
           disabled={launching}
         >
           {#each modelOptions as m (m.value)}
-            <option value={m.value}>{m.value ? m.label : 'Model: Default'}</option>
+            <option value={m.value}>{m.label}</option>
           {/each}
         </select>
 
@@ -198,7 +213,7 @@
           disabled={launching}
         >
           {#each effortOptions as ef (ef.value)}
-            <option value={ef.value}>{ef.value ? `Effort: ${ef.label}` : 'Effort: Default'}</option>
+            <option value={ef.value}>Effort: {ef.label}</option>
           {/each}
         </select>
 
