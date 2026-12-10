@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -68,6 +70,9 @@ func main() {
 	sessions.AttachStore(stateStore)
 	sessions.SetApex(apex)
 	sessions.SetHarnessManager(harnesses)
+	if idleTimeout := initialIdleTimeout(); idleTimeout > 0 {
+		sessions.StartIdleReaper(idleTimeout, time.Minute)
+	}
 	if err := sessions.StartMCPBroker(); err != nil {
 		log.Fatal(err)
 	}
@@ -158,4 +163,17 @@ func initialUIScale(persisted float64) float64 {
 		return persisted
 	}
 	return shell.DefaultUIScale
+}
+
+// initialIdleTimeout returns $APEXCODE_IDLE_TIMEOUT when set (e.g. "15m", "0" to disable), else 30m.
+func initialIdleTimeout() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("APEXCODE_IDLE_TIMEOUT")); raw != "" {
+		if raw == "0" || strings.EqualFold(raw, "off") || strings.EqualFold(raw, "false") {
+			return 0
+		}
+		if d, err := time.ParseDuration(raw); err == nil && d >= 0 {
+			return d
+		}
+	}
+	return 30 * time.Minute
 }

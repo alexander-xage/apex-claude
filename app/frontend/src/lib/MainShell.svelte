@@ -598,6 +598,27 @@
     }
   }
 
+  async function handleArchiveThread(threadId: string): Promise<void> {
+    globalError = null;
+    try {
+      await client.archiveThread(threadId);
+      updateAllLayouts((l) => pruneThread(l, threadId));
+    } catch (err) {
+      globalError = formatError(err);
+    }
+  }
+
+  async function handleUnarchiveThread(threadId: string): Promise<void> {
+    globalError = null;
+    try {
+      const info = await client.unarchiveThread(threadId);
+      threads = upsertThreadInfo(threads, info);
+      handleFocusThread(threadId);
+    } catch (err) {
+      globalError = formatError(err);
+    }
+  }
+
   async function handleCloseThread(threadId: string): Promise<void> {
     globalError = null;
     try {
@@ -1212,6 +1233,8 @@
       onDetachThread={handleDetachThread}
       onRedockThread={handleRedockThread}
       onFocusDetachedThread={handleFocusDetachedThread}
+      onArchiveThread={handleArchiveThread}
+      onUnarchiveThread={handleUnarchiveThread}
       onCloseThread={handleCloseThread}
       onFocusWindow={handleFocusWindow}
       onCloseWindow={handleCloseWindow}
@@ -1302,6 +1325,8 @@
       onDetachThread={handleDetachThread}
       onRedockThread={handleRedockThread}
       onFocusDetachedThread={handleFocusDetachedThread}
+      onArchiveThread={handleArchiveThread}
+      onUnarchiveThread={handleUnarchiveThread}
       onCloseThread={handleCloseThread}
       onFocusWindow={handleFocusWindow}
       onCloseWindow={handleCloseWindow}

@@ -97,6 +97,8 @@ export const SESSION_METHODS = {
   resumeThread: `${SESSION_SERVICE_FQN}.ResumeThread`,
   restartThread: `${SESSION_SERVICE_FQN}.RestartThread`,
   stopThread: `${SESSION_SERVICE_FQN}.StopThread`,
+  archiveThread: `${SESSION_SERVICE_FQN}.ArchiveThread`,
+  unarchiveThread: `${SESSION_SERVICE_FQN}.UnarchiveThread`,
   closeThread: `${SESSION_SERVICE_FQN}.CloseThread`,
   renameThread: `${SESSION_SERVICE_FQN}.RenameThread`,
   sendPrompt: `${SESSION_SERVICE_FQN}.SendPrompt`,
@@ -203,6 +205,8 @@ export interface BackendClient {
   resumeThread(threadId: string): Promise<ThreadInfo>;
   restartThread(threadId: string): Promise<ThreadInfo>;
   stopThread(threadId: string): Promise<void>;
+  archiveThread(threadId: string): Promise<void>;
+  unarchiveThread(threadId: string): Promise<ThreadInfo>;
   closeThread(threadId: string): Promise<void>;
   renameThread(threadId: string, title: string): Promise<void>;
   sendPrompt(threadId: string, text: string): Promise<void>;
@@ -278,7 +282,7 @@ function isWindowKind(value: unknown): value is WindowKind {
 }
 
 function isRedockReason(value: unknown): value is RedockReason {
-  return value === 'redock' || value === 'closed' || value === 'terminated';
+  return value === 'redock' || value === 'closed' || value === 'terminated' || value === 'archived';
 }
 
 export function normalizeWindowInfo(raw: unknown): WindowInfo | null {
@@ -443,6 +447,31 @@ export function normalizeThreadInfo(raw: unknown): ThreadInfo | null {
     error: typeof candidate.error === 'string' ? candidate.error : '',
     createdAt: typeof candidate.createdAt === 'string' ? candidate.createdAt : '',
   };
+  if (
+    candidate.titleSource === 'default' ||
+    candidate.titleSource === 'auto' ||
+    candidate.titleSource === 'user'
+  ) {
+    info.titleSource = candidate.titleSource;
+  }
+  if (candidate.scratch === true) {
+    info.scratch = true;
+  }
+  if (typeof candidate.accountId === 'string' && candidate.accountId.length > 0) {
+    info.accountId = candidate.accountId;
+  }
+  if (typeof candidate.effort === 'string' && candidate.effort.length > 0) {
+    info.effort = candidate.effort;
+  }
+  if (candidate.archived === true) {
+    info.archived = true;
+  }
+  if (typeof candidate.archivedAt === 'string' && candidate.archivedAt.length > 0) {
+    info.archivedAt = candidate.archivedAt;
+  }
+  if (typeof candidate.lastActiveAt === 'string' && candidate.lastActiveAt.length > 0) {
+    info.lastActiveAt = candidate.lastActiveAt;
+  }
   if (typeof candidate.parentThreadId === 'string' && candidate.parentThreadId.length > 0) {
     info.parentThreadId = candidate.parentThreadId;
   }
@@ -573,6 +602,24 @@ export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
           .filter((ev): ev is SessionEvent => ev !== null)
       : [],
   };
+  if (src.scratch === true) {
+    snap.scratch = true;
+  }
+  if (src.titleSource === 'default' || src.titleSource === 'auto' || src.titleSource === 'user') {
+    snap.titleSource = src.titleSource;
+  }
+  if (src.archived === true) {
+    snap.archived = true;
+  }
+  if (typeof src.accountId === 'string' && src.accountId.length > 0) {
+    snap.accountId = src.accountId;
+  }
+  if (typeof src.effort === 'string' && src.effort.length > 0) {
+    snap.effort = src.effort;
+  }
+  if (typeof src.lastActiveAt === 'string' && src.lastActiveAt.length > 0) {
+    snap.lastActiveAt = src.lastActiveAt;
+  }
   if (typeof src.parentThreadId === 'string' && src.parentThreadId.length > 0) {
     snap.parentThreadId = src.parentThreadId;
   }
@@ -1268,6 +1315,19 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
 
     async stopThread(threadId: string): Promise<void> {
       await adapter.callByName(SESSION_METHODS.stopThread, threadId);
+    },
+
+    async archiveThread(threadId: string): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.archiveThread, threadId);
+    },
+
+    async unarchiveThread(threadId: string): Promise<ThreadInfo> {
+      const result = await adapter.callByName(SESSION_METHODS.unarchiveThread, threadId);
+      const info = normalizeThreadInfo(result);
+      if (!info) {
+        throw new Error('Invalid thread response from backend');
+      }
+      return info;
     },
 
     async closeThread(threadId: string): Promise<void> {

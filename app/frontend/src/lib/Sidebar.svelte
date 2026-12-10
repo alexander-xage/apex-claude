@@ -53,6 +53,8 @@
     onDetachThread: (threadId: string) => Promise<void>;
     onRedockThread: (threadId: string) => Promise<void>;
     onFocusDetachedThread: (threadId: string) => Promise<void>;
+    onArchiveThread: (threadId: string) => Promise<void>;
+    onUnarchiveThread: (threadId: string) => Promise<void>;
     onCloseThread: (threadId: string) => Promise<void>;
     onFocusWindow: (id: string) => Promise<void>;
     onCloseWindow: (id: string) => Promise<void>;
@@ -104,6 +106,8 @@
     onDetachThread,
     onRedockThread,
     onFocusDetachedThread,
+    onArchiveThread,
+    onUnarchiveThread,
     onCloseThread,
     onFocusWindow,
     onCloseWindow,
@@ -178,10 +182,22 @@
     return map;
   });
 
+  let showArchived = $state(false);
+
   let rosterThreads = $derived.by(() => {
     const all = threads.order
       .map((id) => threads.byId[id])
-      .filter((rec): rec is NonNullable<typeof rec> => Boolean(rec));
+      .filter((rec): rec is NonNullable<typeof rec> => Boolean(rec) && !rec.info.archived);
+    if (threadFilter === 'workspace' && activeWorkspaceId) {
+      return all.filter((rec) => rec.info.workspaceId === activeWorkspaceId);
+    }
+    return all;
+  });
+
+  let archivedThreads = $derived.by(() => {
+    const all = threads.order
+      .map((id) => threads.byId[id])
+      .filter((rec): rec is NonNullable<typeof rec> => Boolean(rec) && Boolean(rec.info.archived));
     if (threadFilter === 'workspace' && activeWorkspaceId) {
       return all.filter((rec) => rec.info.workspaceId === activeWorkspaceId);
     }
@@ -436,12 +452,35 @@
       },
       { kind: 'separator' },
       {
-        label: 'Close Thread',
+        label: 'Archive Thread',
+        action: () => void onArchiveThread(tid),
+      },
+      {
+        label: 'Delete Thread',
         danger: true,
         action: () => void onCloseThread(tid),
       },
     );
     openContextMenu(event, items);
+  }
+
+  function handleArchivedThreadContextMenu(event: MouseEvent, tid: string): void {
+    openContextMenu(event, [
+      {
+        label: 'Restore Thread',
+        action: () => void onUnarchiveThread(tid),
+      },
+      {
+        label: 'Copy Thread ID',
+        action: () => copyText(tid),
+      },
+      { kind: 'separator' },
+      {
+        label: 'Delete Thread',
+        danger: true,
+        action: () => void onCloseThread(tid),
+      },
+    ]);
   }
 
   function handleWindowContextMenu(event: MouseEvent, win: WindowInfo): void {
@@ -943,8 +982,11 @@
               <span class="thread-badge">{harnessBadge(rec.info.harness, agents)}</span>
               <span class="thread-meta">
                 <span class="thread-title truncate">{rec.info.title}</span>
-                {#if workerId || row.isOrphan || (threadFilter === 'all' && wsName)}
+                {#if workerId || row.isOrphan || rec.info.scratch || (threadFilter === 'all' && wsName)}
                   <span class="thread-sub-row">
+                    {#if rec.info.scratch}
+                      <span class="scratch-chip" title="Scratch thread (no workspace)">scratch</span>
+                    {/if}
                     {#if workerId}
                       <span class="worker-chip" title={`Worker ${workerId}`}>w{workerId}</span>
                     {/if}
@@ -1046,9 +1088,18 @@
               {/if}
               <button
                 type="button"
+                class="icon-btn"
+                title="Archive thread (keep history)"
+                aria-label={`Archive ${rec.info.title}`}
+                onclick={() => void onArchiveThread(tid)}
+              >
+                ⊟
+              </button>
+              <button
+                type="button"
                 class="icon-btn danger"
-                title="Terminate and remove thread"
-                aria-label={`Close ${rec.info.title}`}
+                title="Delete thread permanently"
+                aria-label={`Delete ${rec.info.title}`}
                 onclick={() => void onCloseThread(tid)}
               >
                 ×
@@ -1057,6 +1108,68 @@
           </li>
         {/each}
       </ul>
+    {/if}
+
+    {#if archivedThreads.length > 0}
+      <div class="archived-group">
+        <button
+          type="button"
+          class="archived-toggle"
+          aria-expanded={showArchived}
+          onclick={() => (showArchived = !showArchived)}
+        >
+          <span>{showArchived ? '▾' : '▸'} Archived ({archivedThreads.length})</span>
+        </button>
+        {#if showArchived}
+          <ul class="item-list archived-list">
+            {#each archivedThreads as rec (rec.info.threadId)}
+              {@const tid = rec.info.threadId}
+              <li
+                class="thread-row archived-row"
+                oncontextmenu={(e) => handleArchivedThreadContextMenu(e, tid)}
+              >
+                <button
+                  type="button"
+                  class="thread-main"
+                  title={`Restore archived thread ${rec.info.title}`}
+                  onclick={() => void onUnarchiveThread(tid)}
+                >
+                  <span class="dot state-stopped" aria-hidden="true"></span>
+                  <span class="thread-badge">{harnessBadge(rec.info.harness, agents)}</span>
+                  <span class="thread-meta">
+                    <span class="thread-title truncate">{rec.info.title}</span>
+                    {#if rec.info.scratch}
+                      <span class="thread-sub-row">
+                        <span class="scratch-chip">scratch</span>
+                      </span>
+                    {/if}
+                  </span>
+                </button>
+                <div class="row-actions">
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    title="Restore thread to active list"
+                    aria-label={`Restore ${rec.info.title}`}
+                    onclick={() => void onUnarchiveThread(tid)}
+                  >
+                    ↺
+                  </button>
+                  <button
+                    type="button"
+                    class="icon-btn danger"
+                    title="Delete thread permanently"
+                    aria-label={`Delete ${rec.info.title}`}
+                    onclick={() => void onCloseThread(tid)}
+                  >
+                    ×
+                  </button>
+                </div>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
     {/if}
   </section>
   {/if}
@@ -1794,6 +1907,46 @@
   .meta {
     color: var(--fg-dim);
     font-size: 10px;
+  }
+
+  .scratch-chip {
+    font-size: 9px;
+    line-height: 1;
+    padding: 1px 4px;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    color: var(--fg-dim);
+    text-transform: lowercase;
+    flex-shrink: 0;
+  }
+
+  .archived-group {
+    margin-top: 6px;
+    border-top: 1px solid var(--border);
+    padding-top: 4px;
+  }
+
+  .archived-toggle {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    border: none;
+    color: var(--fg-dim);
+    font-size: 11px;
+    padding: 3px 4px;
+    cursor: pointer;
+  }
+
+  .archived-toggle:hover {
+    color: var(--fg);
+  }
+
+  .archived-row {
+    opacity: 0.72;
+  }
+
+  .archived-row:hover {
+    opacity: 1;
   }
 
   .muted {

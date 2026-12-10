@@ -1115,4 +1115,51 @@ describe('normalizers & helpers', () => {
     expect(cleanState?.recovering).toBeUndefined();
     expect(cleanState?.crashCount).toBeUndefined();
   });
+
+  it('calls ArchiveThread / UnarchiveThread and normalizes lifecycle fields', async () => {
+    const callByName = vi.fn().mockImplementation(async (method: string) => {
+      if (method === SESSION_METHODS.unarchiveThread) {
+        return {
+          threadId: 't5',
+          title: 'Scratch Note',
+          titleSource: 'user',
+          workspaceId: '',
+          scratch: true,
+          harness: 'claude',
+          accountId: 'acc-1',
+          cwd: '/tmp/scratch/t5',
+          branch: '',
+          state: 'stopped',
+          archived: false,
+          sessionId: '',
+          model: 'claude-sonnet-4-6',
+          effort: 'high',
+          error: '',
+          createdAt: '2026-12-10T00:00:00Z',
+          lastActiveAt: '2026-12-10T01:00:00Z',
+        };
+      }
+      return undefined;
+    });
+    const client = createWailsBackend({
+      callByName,
+      onEvent: vi.fn(() => () => {}),
+    });
+
+    await expect(client.archiveThread('t5')).resolves.toBeUndefined();
+    expect(callByName).toHaveBeenCalledWith(SESSION_METHODS.archiveThread, 't5');
+
+    const restored = await client.unarchiveThread('t5');
+    expect(callByName).toHaveBeenCalledWith(SESSION_METHODS.unarchiveThread, 't5');
+    expect(restored).toMatchObject({
+      threadId: 't5',
+      title: 'Scratch Note',
+      titleSource: 'user',
+      scratch: true,
+      accountId: 'acc-1',
+      effort: 'high',
+      lastActiveAt: '2026-12-10T01:00:00Z',
+    });
+    expect(restored.archived).toBeUndefined();
+  });
 });

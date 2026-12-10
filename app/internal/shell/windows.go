@@ -62,6 +62,7 @@ const (
 	RedockExplicit   RedockReason = "redock"     // RedockThread, or CloseWindow on a detached window
 	RedockClosed     RedockReason = "closed"     // the OS close button
 	RedockTerminated RedockReason = "terminated" // CloseThread removed the thread
+	RedockArchived   RedockReason = "archived"   // ArchiveThread dismissed the thread from the active roster
 )
 
 // RedockEvent is the payload of EventWindowRedocked.
@@ -432,6 +433,26 @@ func (m *WindowManager) ThreadClosed(threadID string) {
 	}
 	m.emit()
 	m.emitRedock(w, RedockTerminated)
+}
+
+// ThreadArchived is SessionManager's notice that a thread was archived: its detached window, if any, closes with
+// reason "archived", without tombstoning the thread ID so it can detach again if unarchived later.
+func (m *WindowManager) ThreadArchived(threadID string) {
+	m.mu.Lock()
+	id, ok := m.byThread[threadID]
+	var w *window
+	if ok && !m.shuttingDown {
+		w = m.removeLocked(id)
+	}
+	m.mu.Unlock()
+	if w == nil {
+		return
+	}
+	if !w.opening {
+		_ = m.host.CloseWindow(id)
+	}
+	m.emit()
+	m.emitRedock(w, RedockArchived)
 }
 
 // ThreadRenamed is SessionManager's notice that a thread was retitled: its window, if any, follows.

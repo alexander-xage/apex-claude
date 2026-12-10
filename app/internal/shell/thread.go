@@ -27,6 +27,7 @@ var (
 	ErrCancelReserved    = errors.New("the cancelled outcome is reserved for CancelTurn")
 	ErrStartAborted      = errors.New("session stopped while starting")
 	ErrThreadClosed      = errors.New("thread closed")
+	ErrThreadArchived    = errors.New("thread is archived; restore it first")
 	ErrA2AInboxFull      = errors.New("recipient A2A inbox is full")
 )
 
@@ -100,7 +101,12 @@ type thread struct {
 	mu     sync.Mutex
 
 	title          string
+	titleSource    TitleSource
 	userRenamed    bool
+	scratch        bool
+	archived       bool
+	archivedAt     string
+	lastActiveAt   time.Time
 	accountID      string
 	requestedModel string
 	effort         string
@@ -188,7 +194,11 @@ func (t *thread) update(fn func() []SessionEvent) {
 	t.emitMu.Lock()
 	t.mu.Lock()
 	evs := fn()
-	ts := t.now().UTC().Format(time.RFC3339Nano)
+	now := t.now().UTC()
+	ts := now.Format(time.RFC3339Nano)
+	if len(evs) > 0 {
+		t.lastActiveAt = now
+	}
 	stateChanged := false
 	transcriptChanged := false
 	for i := range evs {
@@ -229,9 +239,16 @@ func (t *thread) Snapshot() SessionSnapshot {
 	for _, p := range t.pending {
 		perms = append(perms, p.req)
 	}
+	lastActive := ""
+	if !t.lastActiveAt.IsZero() {
+		lastActive = t.lastActiveAt.UTC().Format(time.RFC3339)
+	}
 	return SessionSnapshot{
-		ThreadID: t.id, WorkspaceID: t.workspaceID, Title: t.title, SessionID: t.sessionID, State: t.state, Harness: t.harness, Model: t.model, Branch: t.branchName, Cwd: t.cwd,
+		ThreadID: t.id, WorkspaceID: t.workspaceID, Scratch: t.scratch, Title: t.title, TitleSource: t.titleSource,
+		SessionID: t.sessionID, State: t.state, Archived: t.archived, Harness: t.harness, AccountID: t.accountID,
+		Model: t.model, Effort: t.effort, Branch: t.branchName, Cwd: t.cwd,
 		PermissionMode: t.mode, Error: t.errMsg, Recovering: t.recovering, CrashCount: t.crashCount,
+		LastActiveAt: lastActive,
 		ParentThreadID: t.parentThreadID, WorkerID: t.workerID, WorkerRepoPath: t.workerRepoPath, Role: t.role,
 		LastSeq: t.seq, Truncated: t.ring.truncated, PendingPermissions: perms, Events: t.ring.snapshot(),
 	}
@@ -241,11 +258,17 @@ func (t *thread) Snapshot() SessionSnapshot {
 func (t *thread) info() ThreadInfo {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	lastActive := ""
+	if !t.lastActiveAt.IsZero() {
+		lastActive = t.lastActiveAt.UTC().Format(time.RFC3339)
+	}
 	return ThreadInfo{
-		ThreadID: t.id, Title: t.title, WorkspaceID: t.workspaceID, Harness: t.harness, AccountID: t.accountID, Cwd: t.cwd,
-		Branch: t.branchName, State: t.state, SessionID: t.sessionID, Model: t.model, Effort: t.effort, Error: t.errMsg,
+		ThreadID: t.id, Title: t.title, TitleSource: t.titleSource, WorkspaceID: t.workspaceID, Scratch: t.scratch,
+		Harness: t.harness, AccountID: t.accountID, Cwd: t.cwd,
+		Branch: t.branchName, State: t.state, Archived: t.archived, ArchivedAt: t.archivedAt,
+		SessionID: t.sessionID, Model: t.model, Effort: t.effort, Error: t.errMsg,
 		Recovering: t.recovering, CrashCount: t.crashCount,
-		CreatedAt: t.createdAt, ParentThreadID: t.parentThreadID, WorkerID: t.workerID,
+		CreatedAt: t.createdAt, LastActiveAt: lastActive, ParentThreadID: t.parentThreadID, WorkerID: t.workerID,
 		WorkerRepoPath: t.workerRepoPath, Role: t.role,
 	}
 }
@@ -283,8 +306,38 @@ func (t *thread) getModelAndEffort() (string, string) {
 func (t *thread) setTitle(title string) {
 	t.mu.Lock()
 	t.title = title
+	t.titleSource = TitleSourceUser
 	t.userRenamed = true
 	t.mu.Unlock()
+}
+
+func (t *thread) isArchived() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.archived
+}
+
+func (t *thread) setArchived(archived bool, archivedAt string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.archived == archived {
+		return false
+	}
+	t.archived = archived
+	t.archivedAt = archivedAt
+	return true
+}
+
+func (t *thread) isIdleSince(cutoff time.Time) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.closed || t.archived || t.state != StateIdle || len(t.pending) > 0 || len(t.inbox) > 0 {
+		return false
+	}
+	if t.lastActiveAt.IsZero() {
+		return false
+	}
+	return !t.lastActiveAt.After(cutoff)
 }
 
 // startPlan is a start or resume that begin/beginResume/beginAutoResume has committed to and finish carries out.
@@ -352,6 +405,9 @@ func (t *thread) begin(req StartSessionRequest) (*startPlan, error) {
 		switch {
 		case t.closed:
 			err = ErrThreadClosed
+			return nil
+		case t.archived:
+			err = ErrThreadArchived
 			return nil
 		case t.state != StateStopped && t.state != StateError && !(t.state == StateStarting && t.recovering):
 			err = ErrSessionActive
@@ -429,6 +485,9 @@ func (t *thread) beginResume() (*startPlan, error) {
 		switch {
 		case t.closed:
 			err = ErrThreadClosed
+			return nil
+		case t.archived:
+			err = ErrThreadArchived
 			return nil
 		case t.state != StateStopped && t.state != StateError && !(t.state == StateStarting && t.recovering):
 			err = ErrSessionActive
@@ -656,8 +715,10 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		t.sessionID = sessID
 		t.lastSessionID = sessID
 		sid = sessID
-		if sessModels != nil {
+		if sessModels != nil && sessModels.CurrentModelID != "" {
 			t.model = sessModels.CurrentModelID
+		} else if t.requestedModel != "" {
+			t.model = t.requestedModel
 		}
 		if sessModes != nil && t.mode == "" {
 			t.mode = sessModes.CurrentModeID
@@ -949,12 +1010,16 @@ func (t *thread) watch(gen uint64, c *acp.Client) {
 
 // Stop ends the session: it aborts any start or recovery backoff, answers pending permissions as cancelled and ends
 // the agent process. The history stays until the next Start or ClearEvents. Stopping a stopped session does nothing.
-func (t *thread) Stop() { t.stop(false) }
+func (t *thread) Stop() { t.stop(false, "session stopped") }
+
+// StopIdle stops an idle session due to the idle reaper with an explanatory notice, preserving scrollback and
+// lastSessionID so the thread can resume seamlessly.
+func (t *thread) StopIdle() { t.stop(false, "idle session stopped; resume to continue") }
 
 // close stops the thread for good: it never starts again.
-func (t *thread) close() { t.stop(true) }
+func (t *thread) close() { t.stop(true, "session stopped") }
 
-func (t *thread) stop(closing bool) {
+func (t *thread) stop(closing bool, notice string) {
 	var (
 		client        *acp.Client
 		cancelStart   context.CancelFunc
@@ -985,7 +1050,7 @@ func (t *thread) stop(closing bool) {
 		evs = append(evs, t.dropInboxLocked("session stopped")...)
 		t.state = StateStopped
 		t.sessionID, t.model, t.mode, t.errMsg, t.cancelling = "", "", "", "", false
-		return append(evs, SessionEvent{Kind: EvSystem, Message: "session stopped"}, t.stateEventLocked())
+		return append(evs, SessionEvent{Kind: EvSystem, Message: notice}, t.stateEventLocked())
 	})
 	if cancelRecover != nil {
 		cancelRecover()
@@ -1022,6 +1087,10 @@ func (t *thread) SendPrompt(text string) error {
 		gen    uint64
 	)
 	t.update(func() []SessionEvent {
+		if t.archived {
+			err = ErrThreadArchived
+			return nil
+		}
 		switch t.state {
 		case StateIdle:
 		case StateRunning, StateWaitingPermission:
@@ -1346,8 +1415,9 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 		}
 		u := n.Update
 		if u.Kind == acp.UpdateSessionInfo {
-			if title := strings.TrimSpace(u.SessionTitle); title != "" && !t.userRenamed && t.title != title {
+			if title := strings.TrimSpace(u.SessionTitle); title != "" && !t.userRenamed && t.titleSource != TitleSourceUser && t.title != title {
 				t.title = title
+				t.titleSource = TitleSourceAuto
 				agentTitle = title
 			}
 			return nil
@@ -1541,20 +1611,32 @@ func (t *thread) persistedMeta() persistedThread {
 	if sid == "" {
 		sid = t.lastSessionID
 	}
+	lastActive := ""
+	if !t.lastActiveAt.IsZero() {
+		lastActive = t.lastActiveAt.UTC().Format(time.RFC3339)
+	}
 	return persistedThread{
 		ThreadID:       t.id,
 		Title:          t.title,
+		TitleSource:    t.titleSource,
 		WorkspaceID:    t.workspaceID,
+		Scratch:        t.scratch,
 		Harness:        t.harness,
+		AccountID:      t.accountID,
 		Cwd:            t.cwd,
 		SessionID:      sid,
 		Model:          t.model,
+		RequestedModel: t.requestedModel,
+		Effort:         t.effort,
+		Archived:       t.archived,
+		ArchivedAt:     t.archivedAt,
 		ParentThreadID: t.parentThreadID,
 		WorkerID:       t.workerID,
 		WorkerRepoPath: t.workerRepoPath,
 		WorkerSlug:     t.workerSlug,
 		Role:           t.role,
 		CreatedAt:      t.createdAt,
+		LastActiveAt:   lastActive,
 		LastSeq:        t.seq,
 	}
 }

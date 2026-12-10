@@ -52,7 +52,24 @@ environment variables without mutating unsupported ACP CLI flags.
 - Prevents macOS `.app` bundle `os.Getwd() == "/"` from ever being seeded as a workspace and auto-prunes persisted
   filesystem-root entries on `AttachStore`.
 
-### 4. Packaging & Platform Support
+### 4. Thread Identity, Persistence, Dismissal, and Lifespan (`session.go`, `thread.go`, `state_store.go`, `windows.go`)
+- **Identity & metadata:** Stable monotonic thread IDs (`t1`, `t2`, ...) advance past `threads.json`, `transcripts/`,
+  and `scratch/` directories on startup. `ThreadInfo`, `SessionSnapshot`, and `persistedThread` carry explicit
+  `Scratch`, `TitleSource` (`default` | `auto` | `user`), `AccountID`, `RequestedModel`/`Model`, `Effort`,
+  `Archived`/`ArchivedAt`, and `LastActiveAt`. Persisting `TitleSource` prevents ACP `session_info_update`
+  notifications from overwriting user-renamed threads across restarts.
+- **Persistence & hydration:** `AttachStore` restores both workspace and scratch threads with their transcripts,
+  `lastSessionID`, account, model/effort, and archive state intact, and garbage-collects orphan scratch directories
+  under `<stateDir>/scratch/`.
+- **Dismissal vs. termination:** `ArchiveThread` / `UnarchiveThread` stops the ACP subprocess and dismisses a thread
+  into the collapsible sidebar Archived drawer while preserving its transcript and scratch directory, freeing active
+  roster capacity (`maxThreads = 32`) and workspace removal without tombstoning detached windows (`RedockArchived`).
+  `CloseThread` permanently deletes the thread, its transcript, and its managed scratch directory.
+- **Idle subprocess reaping:** `SessionManager.StartIdleReaper` / `ReapIdle` stops idle ACP subprocesses after
+  `$APEXCODE_IDLE_TIMEOUT` (default `30m`, `0` to disable) while retaining scrollback and `lastSessionID` for seamless
+  resume.
+
+### 5. Packaging & Platform Support
 - macOS builds target **Apple Silicon (`darwin/arm64`) only** (`Makefile`, `app/build/darwin/Taskfile.yml`,
   `.github/workflows/release-apexcode.yml`, `scripts/install.sh --with-app`).
 - Ad-hoc code-signed `.app` bundle and `.dmg` produced via `make app-package-darwin`.
@@ -61,19 +78,4 @@ environment variables without mutating unsupported ACP CLI flags.
 
 ## Next on the Roadmap
 
-### Next: Thread Identity, Persistence, Dismissal, and Lifespan
-Design and implement a clean, durable thread lifecycle model across backend (`session.go`, `thread.go`, `state.go`) and
-ACP sessions:
-
-1. **Thread Identity:** Stable, globally unique thread IDs decoupled from transient UI pane IDs and ACP subprocess PIDs;
-   clear separation between generated/self-named titles, user-edited titles (`/rename`), harness/account binding, and
-   workspace vs. scratch origin.
-2. **Persistence:** Reliable serialization and hydration of thread metadata, ACP session/conversation resume IDs,
-   transcript history, model/effort selection, and workspace/scratch bindings across app restarts and crashes without
-   stale or duplicate entries.
-3. **Dismissal vs. Termination:** Distinguish dismissing/hiding a thread from a pane or tab, archiving/dismissing a
-   finished thread from the active sidebar roster, and hard-closing/terminating a live ACP subprocess (with clean
-   transcript retention or explicit deletion).
-4. **Lifespan & Cleanup:** Explicit state machine (`starting` → `idle` / `running` / `waiting-permission` → `stopped` /
-   `archived` / `deleted`), idle subprocess reaping, scratch directory retention/GC policy, and orphan/detached window
-   reconciliation on startup and shutdown.
+- Full 30-minute soak (`APEXCODE_SOAK_DURATION=30m make app-soak`), live authenticated multi-turn `agy acp` GUI verification, and CI OS installer builds (`.github/workflows/release-apexcode.yml`).

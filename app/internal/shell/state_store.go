@@ -202,20 +202,28 @@ type uiStateFile struct {
 }
 
 type persistedThread struct {
-	ThreadID       string `json:"threadId"`
-	Title          string `json:"title"`
-	WorkspaceID    string `json:"workspaceId"`
-	Harness        string `json:"harness"`
-	Cwd            string `json:"cwd"`
-	SessionID      string `json:"sessionId,omitempty"`
-	Model          string `json:"model,omitempty"`
-	ParentThreadID string `json:"parentThreadId,omitempty"`
-	WorkerID       string `json:"workerId,omitempty"`
-	WorkerRepoPath string `json:"workerRepoPath,omitempty"`
-	WorkerSlug     string `json:"workerSlug,omitempty"`
-	Role           string `json:"role,omitempty"`
-	CreatedAt      string `json:"createdAt"`
-	LastSeq        int64  `json:"lastSeq"`
+	ThreadID       string      `json:"threadId"`
+	Title          string      `json:"title"`
+	TitleSource    TitleSource `json:"titleSource,omitempty"`
+	WorkspaceID    string      `json:"workspaceId"`
+	Scratch        bool        `json:"scratch,omitempty"`
+	Harness        string      `json:"harness"`
+	AccountID      string      `json:"accountId,omitempty"`
+	Cwd            string      `json:"cwd"`
+	SessionID      string      `json:"sessionId,omitempty"`
+	Model          string      `json:"model,omitempty"`
+	RequestedModel string      `json:"requestedModel,omitempty"`
+	Effort         string      `json:"effort,omitempty"`
+	Archived       bool        `json:"archived,omitempty"`
+	ArchivedAt     string      `json:"archivedAt,omitempty"`
+	ParentThreadID string      `json:"parentThreadId,omitempty"`
+	WorkerID       string      `json:"workerId,omitempty"`
+	WorkerRepoPath string      `json:"workerRepoPath,omitempty"`
+	WorkerSlug     string      `json:"workerSlug,omitempty"`
+	Role           string      `json:"role,omitempty"`
+	CreatedAt      string      `json:"createdAt"`
+	LastActiveAt   string      `json:"lastActiveAt,omitempty"`
+	LastSeq        int64       `json:"lastSeq"`
 }
 
 type threadsFile struct {
@@ -365,14 +373,15 @@ func (s *StateStore) LoadWorkspaces() (workspacesFile, bool) {
 }
 
 // LoadThreads reads persisted thread metadata from threads.json, pairs each entry with transcripts/<threadId>.json,
-// and scans transcripts/t*.json filenames so nextID advances past every transcript on disk (even after an unclean crash
-// inside the debounce window).
+// and scans transcripts/t*.json and scratch/t* filenames so nextID advances past every artifact on disk (even after an
+// unclean crash inside the debounce window).
 func (s *StateStore) LoadThreads() (nextID int, threads []loadedThreadState, loaded bool) {
 	if s == nil || s.dir == "" {
 		return 0, nil, false
 	}
 	transcriptsDir := filepath.Join(s.dir, "transcripts")
-	diskMaxID := scanMaxTranscriptID(transcriptsDir)
+	scratchDir := filepath.Join(s.dir, "scratch")
+	diskMaxID := max(scanMaxTranscriptID(transcriptsDir), scanMaxScratchID(scratchDir))
 
 	path := filepath.Join(s.dir, "threads.json")
 	f, err := readVersionedJSON[threadsFile](path, maxThreadsFileBytes, func(v threadsFile) int { return v.Version })
@@ -387,6 +396,8 @@ func (s *StateStore) LoadThreads() (nextID int, threads []loadedThreadState, loa
 	nextID = max(f.NextID, diskMaxID)
 	seen := make(map[string]bool, len(f.Threads))
 	out := make([]loadedThreadState, 0, len(f.Threads))
+	activeCount := 0
+	archivedCount := 0
 	for _, meta := range f.Threads {
 		n := parsePrefixedID(meta.ThreadID, "t")
 		if n <= 0 || seen[meta.ThreadID] {
@@ -396,8 +407,16 @@ func (s *StateStore) LoadThreads() (nextID int, threads []loadedThreadState, loa
 		if n > nextID {
 			nextID = n
 		}
-		if len(out) >= maxThreads {
-			break
+		if meta.Archived {
+			if archivedCount >= maxArchivedThreads {
+				continue
+			}
+			archivedCount++
+		} else {
+			if activeCount >= maxThreads {
+				continue
+			}
+			activeCount++
 		}
 		item := loadedThreadState{Meta: meta}
 		tPath := filepath.Join(transcriptsDir, meta.ThreadID+".json")
@@ -447,6 +466,65 @@ func scanMaxTranscriptID(transcriptsDir string) int {
 		}
 	}
 	return maxID
+}
+
+func scanMaxScratchID(scratchDir string) int {
+	entries, err := os.ReadDir(scratchDir)
+	if err != nil {
+		return 0
+	}
+	maxID := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if n := parsePrefixedID(e.Name(), "t"); n > maxID {
+			maxID = n
+		}
+	}
+	return maxID
+}
+
+// RemoveScratchDir deletes <stateDir>/scratch/<threadId> when threadID is a valid persisted thread id.
+func (s *StateStore) RemoveScratchDir(threadID string) error {
+	if s == nil || s.dir == "" || !validPersistedThreadID(threadID) {
+		return nil
+	}
+	path := filepath.Join(s.dir, "scratch", threadID)
+	if err := os.RemoveAll(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.logOnce("del-scratch-"+threadID, "apexcode: removing scratch dir %s: %v", path, err)
+		return err
+	}
+	return nil
+}
+
+// CleanupOrphanScratchDirs deletes any <stateDir>/scratch/t<N> directory whose thread ID is not in liveIDs and
+// returns the number of directories removed.
+func (s *StateStore) CleanupOrphanScratchDirs(liveIDs map[string]bool) int {
+	if s == nil || s.dir == "" {
+		return 0
+	}
+	scratchDir := filepath.Join(s.dir, "scratch")
+	entries, err := os.ReadDir(scratchDir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		if !validPersistedThreadID(name) || liveIDs[name] {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(scratchDir, name)); err == nil {
+			removed++
+		} else if !errors.Is(err, os.ErrNotExist) {
+			s.logOnce("gc-scratch-"+name, "apexcode: gc orphan scratch dir %s: %v", name, err)
+		}
+	}
+	return removed
 }
 
 // UIState returns the current persisted layout JSON, UI preferences, and supplied activeWorkspaceID.

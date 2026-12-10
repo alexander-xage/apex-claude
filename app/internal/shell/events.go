@@ -29,6 +29,16 @@ const (
 	StateError             RunState = "error"
 )
 
+// TitleSource records how a thread's title was assigned so user-edited titles are never overwritten by ACP
+// session_info_update notifications, even across app restarts.
+type TitleSource string
+
+const (
+	TitleSourceDefault TitleSource = "default"
+	TitleSourceAuto    TitleSource = "auto"
+	TitleSourceUser    TitleSource = "user"
+)
+
 // EventKind discriminates SessionEvent.
 type EventKind string
 
@@ -164,17 +174,23 @@ type PermissionRequest struct {
 type SessionSnapshot struct {
 	ThreadID           string              `json:"threadId"`
 	WorkspaceID        string              `json:"workspaceId"`
+	Scratch            bool                `json:"scratch,omitempty"`
 	Title              string              `json:"title"`
+	TitleSource        TitleSource         `json:"titleSource,omitempty"`
 	SessionID          string              `json:"sessionId"`
 	State              RunState            `json:"state"`
+	Archived           bool                `json:"archived,omitempty"`
 	Harness            string              `json:"harness"`
+	AccountID          string              `json:"accountId,omitempty"`
 	Model              string              `json:"model"`
+	Effort             string              `json:"effort,omitempty"`
 	Branch             string              `json:"branch"`
 	Cwd                string              `json:"cwd"`
 	PermissionMode     string              `json:"permissionMode"`
 	Error              string              `json:"error"`
 	Recovering         bool                `json:"recovering,omitempty"`
 	CrashCount         int                 `json:"crashCount,omitempty"`
+	LastActiveAt       string              `json:"lastActiveAt,omitempty"`
 	ParentThreadID     string              `json:"parentThreadId,omitempty"`
 	WorkerID           string              `json:"workerId,omitempty"`
 	WorkerRepoPath     string              `json:"workerRepoPath,omitempty"`
@@ -208,25 +224,30 @@ type CreateThreadRequest struct {
 
 // ThreadInfo is one thread's roster entry.
 type ThreadInfo struct {
-	ThreadID       string   `json:"threadId"`
-	Title          string   `json:"title"`
-	WorkspaceID    string   `json:"workspaceId"`
-	Harness        string   `json:"harness"`
-	AccountID      string   `json:"accountId,omitempty"`
-	Cwd            string   `json:"cwd"`
-	Branch         string   `json:"branch"`
-	State          RunState `json:"state"`
-	SessionID      string   `json:"sessionId"`
-	Model          string   `json:"model"`
-	Effort         string   `json:"effort,omitempty"`
-	Error          string   `json:"error"`
-	Recovering     bool     `json:"recovering,omitempty"`
-	CrashCount     int      `json:"crashCount,omitempty"`
-	CreatedAt      string   `json:"createdAt"`
-	ParentThreadID string   `json:"parentThreadId,omitempty"`
-	WorkerID       string   `json:"workerId,omitempty"`
-	WorkerRepoPath string   `json:"workerRepoPath,omitempty"`
-	Role           string   `json:"role,omitempty"`
+	ThreadID       string      `json:"threadId"`
+	Title          string      `json:"title"`
+	TitleSource    TitleSource `json:"titleSource,omitempty"`
+	WorkspaceID    string      `json:"workspaceId"`
+	Scratch        bool        `json:"scratch,omitempty"`
+	Harness        string      `json:"harness"`
+	AccountID      string      `json:"accountId,omitempty"`
+	Cwd            string      `json:"cwd"`
+	Branch         string      `json:"branch"`
+	State          RunState    `json:"state"`
+	Archived       bool        `json:"archived,omitempty"`
+	ArchivedAt     string      `json:"archivedAt,omitempty"`
+	SessionID      string      `json:"sessionId"`
+	Model          string      `json:"model"`
+	Effort         string      `json:"effort,omitempty"`
+	Error          string      `json:"error"`
+	Recovering     bool        `json:"recovering,omitempty"`
+	CrashCount     int         `json:"crashCount,omitempty"`
+	CreatedAt      string      `json:"createdAt"`
+	LastActiveAt   string      `json:"lastActiveAt,omitempty"`
+	ParentThreadID string      `json:"parentThreadId,omitempty"`
+	WorkerID       string      `json:"workerId,omitempty"`
+	WorkerRepoPath string      `json:"workerRepoPath,omitempty"`
+	Role           string      `json:"role,omitempty"`
 }
 
 // ThreadRoster is every thread in creation order. Version increases with every EventThreadsChanged; a roster whose

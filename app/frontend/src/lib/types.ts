@@ -7,7 +7,7 @@ export interface WindowInfo {
   threadId?: string;
 }
 
-export type RedockReason = 'redock' | 'closed' | 'terminated';
+export type RedockReason = 'redock' | 'closed' | 'terminated' | 'archived';
 
 export interface RedockEvent {
   threadId: string;
@@ -125,20 +125,27 @@ export type ThreadRole = 'orchestrator' | 'worker' | string;
 
 export type A2ADirection = 'incoming' | 'outgoing';
 
+export type TitleSource = 'default' | 'auto' | 'user';
+
 export interface ThreadInfo {
   threadId: string;
   title: string;
+  titleSource?: TitleSource;
   workspaceId: string;
+  scratch?: boolean;
   harness: string;
   accountId?: string;
   cwd: string;
   branch: string;
   state: RunState;
+  archived?: boolean;
+  archivedAt?: string;
   sessionId: string;
   model: string;
   effort?: string;
   error: string;
   createdAt: string;
+  lastActiveAt?: string;
   parentThreadId?: string;
   workerId?: string;
   workerRepoPath?: string;
@@ -274,15 +281,21 @@ export interface SessionEvent {
 export interface SessionSnapshot {
   threadId: string;
   workspaceId: string;
+  scratch?: boolean;
   title: string;
+  titleSource?: TitleSource;
   sessionId: string;
   state: RunState;
+  archived?: boolean;
   harness: string;
+  accountId?: string;
   model: string;
+  effort?: string;
   branch: string;
   cwd: string;
   permissionMode: string;
   error: string;
+  lastActiveAt?: string;
   lastSeq: number;
   truncated: boolean;
   pendingPermissions: PermissionRequest[];

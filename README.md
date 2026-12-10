@@ -34,7 +34,8 @@ agents side by side over the Agent Client Protocol (ACP):
 - **Workspace & pane UX:** Ghostty-style topbar tab strip (`Cmd+1`–`9`), per-tab pane splitting (`Cmd+D` /
   `Cmd+Shift+D`), dual collapsible sidebars with movable sections, right-click context menus, external & detached
   windows (`Cmd+Shift+T` / `Cmd+Shift+O`), launcher prompt box with separate harness/model/effort selectors, native
-  folder picker + git clone workspaces, and workspaceless scratch threads.
+  folder picker + git clone workspaces, workspaceless scratch threads, and full thread lifecycle controls (stop,
+  archive/restore with preserved history, permanent delete, and idle subprocess reaping).
 - **macOS (Apple Silicon `darwin/arm64` only):**
   ```sh
   make app-package-darwin           # builds app/bin/ApexCode.app and app/bin/ApexCode-darwin-arm64.dmg

@@ -26,8 +26,11 @@ var (
 	ErrEmptyTitle           = errors.New("empty title")
 )
 
-// maxThreads caps the roster, stopped threads included.
+// maxThreads caps active (non-archived) threads in the roster, stopped threads included.
 const maxThreads = 32
+
+// maxArchivedThreads caps retained archived threads so history stays bounded.
+const maxArchivedThreads = 200
 
 // maxWorkersPerParent caps concurrent live worker threads delegated by a single parent Orchestrator.
 const maxWorkersPerParent = 8
@@ -36,6 +39,7 @@ const maxWorkersPerParent = 8
 // it with no lock of its own held (neither regMu nor any thread's locks), so it may call back into the manager.
 type ThreadObserver interface {
 	ThreadClosed(id string)
+	ThreadArchived(id string)
 	ThreadRenamed(id, title string)
 }
 
@@ -77,6 +81,9 @@ type SessionManager struct {
 
 	repoLocksMu sync.Mutex
 	repoLocks   map[string]*sync.Mutex
+
+	reaperCancel context.CancelFunc
+	reaperDone   chan struct{}
 }
 
 // SetObserver registers the observer of closes and renames. Call it before the app runs.
@@ -131,10 +138,19 @@ func (m *SessionManager) AttachStore(s *StateStore) {
 	var restored []readyThread
 	if ok {
 		for _, lt := range loaded {
-			wsID := lt.Meta.WorkspaceID
-			if !m.workspaces.has(wsID) {
+			isScratch := lt.Meta.Scratch || (strings.TrimSpace(lt.Meta.WorkspaceID) == "" && isManagedScratchPath(s.Dir(), lt.Meta.ThreadID, lt.Meta.Cwd))
+			wsID := strings.TrimSpace(lt.Meta.WorkspaceID)
+			if isScratch {
+				wsID = ""
+				if lt.Meta.Cwd == "" && s.Dir() != "" {
+					lt.Meta.Cwd = filepath.Join(s.Dir(), "scratch", lt.Meta.ThreadID)
+				}
+				if lt.Meta.Cwd != "" && isManagedScratchPath(s.Dir(), lt.Meta.ThreadID, lt.Meta.Cwd) {
+					_ = os.MkdirAll(lt.Meta.Cwd, 0o700)
+				}
+			} else if !m.workspaces.has(wsID) {
 				wsID = m.workspaces.matchWorkspaceForCwd(lt.Meta.Cwd)
-				if wsID == "" {
+				if wsID == "" && !lt.Meta.Archived {
 					continue
 				}
 			}
@@ -143,14 +159,34 @@ func (m *SessionManager) AttachStore(s *StateStore) {
 				title = lt.Meta.ThreadID
 			}
 			t := m.newThread(lt.Meta.ThreadID, wsID, title)
+			t.scratch = isScratch
+			t.titleSource = lt.Meta.TitleSource
+			if t.titleSource == TitleSourceUser {
+				t.userRenamed = true
+			}
 			if strings.TrimSpace(lt.Meta.CreatedAt) != "" {
 				t.createdAt = lt.Meta.CreatedAt
+			}
+			if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(lt.Meta.LastActiveAt)); err == nil {
+				t.lastActiveAt = ts.UTC()
+			} else if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(t.createdAt)); err == nil {
+				t.lastActiveAt = ts.UTC()
 			}
 			harness := strings.TrimSpace(lt.Meta.Harness)
 			if harness == "" {
 				harness = acp.DefaultAgent
 			}
 			t.harness = harness
+			t.accountID = strings.TrimSpace(lt.Meta.AccountID)
+			t.requestedModel = strings.TrimSpace(lt.Meta.RequestedModel)
+			t.effort = NormalizeEffort(lt.Meta.Effort)
+			if mStr := strings.TrimSpace(lt.Meta.Model); mStr != "" {
+				t.model = mStr
+			} else if t.requestedModel != "" {
+				t.model = t.requestedModel
+			}
+			t.archived = lt.Meta.Archived
+			t.archivedAt = strings.TrimSpace(lt.Meta.ArchivedAt)
 			t.cwd = lt.Meta.Cwd
 			t.dir = lt.Meta.Cwd
 			if lt.Meta.Cwd != "" {
@@ -175,16 +211,44 @@ func (m *SessionManager) AttachStore(s *StateStore) {
 	if nextID > m.nextID {
 		m.nextID = nextID
 	}
+	activeCount := m.activeThreadCountLocked()
+	archivedCount := len(m.order) - activeCount
+	liveIDs := make(map[string]bool, len(m.order)+len(restored))
+	for _, existing := range m.order {
+		liveIDs[existing.id] = true
+	}
 	for _, rt := range restored {
 		if n := parsePrefixedID(rt.t.id, "t"); n > m.nextID {
 			m.nextID = n
 		}
-		if m.threads[rt.t.id] == nil && len(m.order) < maxThreads {
-			m.threads[rt.t.id] = rt.t
-			m.order = append(m.order, rt.t)
+		if m.threads[rt.t.id] != nil {
+			continue
 		}
+		if rt.t.archived {
+			if archivedCount >= maxArchivedThreads {
+				continue
+			}
+			archivedCount++
+		} else {
+			if activeCount >= maxThreads {
+				continue
+			}
+			activeCount++
+		}
+		m.threads[rt.t.id] = rt.t
+		m.order = append(m.order, rt.t)
+		liveIDs[rt.t.id] = true
 	}
 	m.regMu.Unlock()
+	s.CleanupOrphanScratchDirs(liveIDs)
+}
+
+func isManagedScratchPath(stateDir, threadID, cwd string) bool {
+	if stateDir == "" || threadID == "" || cwd == "" {
+		return false
+	}
+	want := filepath.Clean(filepath.Join(stateDir, "scratch", threadID))
+	return filepath.Clean(cwd) == want
 }
 
 // CheckHarnessHealth probes every registered harness concurrently with a bounded per-harness timeout.
@@ -272,8 +336,8 @@ func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, erro
 	switch {
 	case m.closed:
 		err = ErrShuttingDown
-	case len(m.order) >= maxThreads:
-		err = fmt.Errorf("%w: the limit is %d; close one first", ErrTooManyThreads, maxThreads)
+	case m.activeThreadCountLocked() >= maxThreads:
+		err = fmt.Errorf("%w: the limit is %d; archive or close one first", ErrTooManyThreads, maxThreads)
 	case !req.Scratch && !m.workspaces.has(wsID): // atomic with RemoveWorkspace, which holds regMu
 		err = fmt.Errorf("%w: %q", ErrUnknownWorkspace, wsID)
 	}
@@ -302,10 +366,15 @@ func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, erro
 		}
 	}
 	title := strings.TrimSpace(req.Title)
+	titleSource := TitleSourceUser
 	if title == "" {
 		title = cfg.Name + " " + n
+		titleSource = TitleSourceDefault
 	}
 	t := m.newThread("t"+n, wsID, title)
+	t.scratch = req.Scratch
+	t.titleSource = titleSource
+	t.userRenamed = (titleSource == TitleSourceUser)
 	t.setAccountID(req.AccountID)
 	t.setModelAndEffort(req.Model, req.Effort)
 	m.threads[t.id] = t
@@ -395,7 +464,66 @@ func (m *SessionManager) StopThread(id string) error {
 	return nil
 }
 
-// CloseThread stops a thread and removes it from the roster; the observer closes any window bound to it.
+// ArchiveThread dismisses a thread from the active sidebar roster: it stops any live agent process and closes any
+// detached window without tombstoning the thread ID, while retaining its transcript, metadata, and scratch directory
+// so it can be restored later with UnarchiveThread.
+func (m *SessionManager) ArchiveThread(id string) error {
+	t, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	changed := t.setArchived(true, m.now().UTC().Format(time.RFC3339))
+	t.Stop()
+	m.regMu.RLock()
+	obs := m.observer
+	st := m.store
+	m.regMu.RUnlock()
+	if obs != nil {
+		obs.ThreadArchived(id)
+	}
+	if changed {
+		if st != nil {
+			st.MarkThreadsDirty()
+		}
+		m.emitRoster()
+	}
+	return nil
+}
+
+// UnarchiveThread restores an archived thread back into the active roster in stopped state, with its transcript and
+// lastSessionID intact so the user can resume it.
+func (m *SessionManager) UnarchiveThread(id string) (ThreadInfo, error) {
+	m.regMu.Lock()
+	if m.closed {
+		m.regMu.Unlock()
+		return ThreadInfo{}, ErrShuttingDown
+	}
+	t := m.threads[id]
+	if t == nil {
+		m.regMu.Unlock()
+		return ThreadInfo{}, fmt.Errorf("%w: %q", ErrUnknownThread, id)
+	}
+	if !t.isArchived() {
+		m.regMu.Unlock()
+		return t.info(), nil
+	}
+	if m.activeThreadCountLocked() >= maxThreads {
+		m.regMu.Unlock()
+		return ThreadInfo{}, fmt.Errorf("%w: the limit is %d; archive or close one first", ErrTooManyThreads, maxThreads)
+	}
+	t.setArchived(false, "")
+	st := m.store
+	m.regMu.Unlock()
+
+	if st != nil {
+		st.MarkThreadsDirty()
+	}
+	m.emitRoster()
+	return t.info(), nil
+}
+
+// CloseThread stops a thread and permanently removes it from the roster, deleting its transcript and any managed
+// scratch directory; the observer closes and tombstones any window bound to it.
 func (m *SessionManager) CloseThread(id string) error {
 	m.regMu.Lock()
 	t := m.threads[id]
@@ -403,6 +531,7 @@ func (m *SessionManager) CloseThread(id string) error {
 		m.removeLocked(t)
 	}
 	obs := m.observer
+	st := m.store
 	m.regMu.Unlock()
 	if t == nil {
 		return fmt.Errorf("%w: %q", ErrUnknownThread, id)
@@ -411,6 +540,7 @@ func (m *SessionManager) CloseThread(id string) error {
 		obs.ThreadClosed(id)
 	}
 	t.close()
+	m.cleanupScratchForThread(st, t)
 	m.notifyThreadClosed(id)
 	m.emitRoster()
 	return nil
@@ -494,13 +624,13 @@ func (m *SessionManager) Roster() ThreadRoster {
 	return m.rosterLocked()
 }
 
-// RemoveWorkspace unregisters a workspace that no thread in the roster belongs to. Holding regMu makes the check
-// and the removal atomic with CreateThread.
+// RemoveWorkspace unregisters a workspace that no active (non-archived) thread in the roster belongs to. Holding regMu
+// makes the check and the removal atomic with CreateThread.
 func (m *SessionManager) RemoveWorkspace(id string) error {
 	m.regMu.Lock()
 	var err error
-	if slices.ContainsFunc(m.order, func(t *thread) bool { return t.workspaceID == id }) {
-		err = fmt.Errorf("%w: close its threads first", ErrWorkspaceInUse)
+	if slices.ContainsFunc(m.order, func(t *thread) bool { return t.workspaceID == id && !t.isArchived() }) {
+		err = fmt.Errorf("%w: archive or close its threads first", ErrWorkspaceInUse)
 	} else {
 		err = m.workspaces.remove(id)
 	}
@@ -509,6 +639,69 @@ func (m *SessionManager) RemoveWorkspace(id string) error {
 		m.workspaces.emit()
 	}
 	return err
+}
+
+// StartIdleReaper starts a background goroutine that periodically stops idle ACP subprocesses whose last activity is
+// older than idleTimeout. Passing idleTimeout <= 0 is a no-op. Shutdown stops the reaper cleanly.
+func (m *SessionManager) StartIdleReaper(idleTimeout, checkInterval time.Duration) {
+	if idleTimeout <= 0 {
+		return
+	}
+	if checkInterval <= 0 {
+		checkInterval = min(idleTimeout/2, time.Minute)
+		if checkInterval <= 0 {
+			checkInterval = time.Second
+		}
+	}
+	m.regMu.Lock()
+	if m.closed || m.reaperCancel != nil {
+		m.regMu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	m.reaperCancel = cancel
+	m.reaperDone = done
+	m.regMu.Unlock()
+
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(checkInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				m.ReapIdle(idleTimeout)
+			}
+		}
+	}()
+}
+
+// ReapIdle stops every idle thread whose last activity is at or before now - idleTimeout, preserving its transcript
+// and lastSessionID so it can resume cleanly. Returns the number of reaped threads.
+func (m *SessionManager) ReapIdle(idleTimeout time.Duration) int {
+	if idleTimeout <= 0 {
+		return 0
+	}
+	cutoff := m.now().UTC().Add(-idleTimeout)
+	m.regMu.RLock()
+	if m.closed {
+		m.regMu.RUnlock()
+		return 0
+	}
+	candidates := slices.Clone(m.order)
+	m.regMu.RUnlock()
+
+	reaped := 0
+	for _, t := range candidates {
+		if t.isIdleSince(cutoff) {
+			t.StopIdle()
+			reaped++
+		}
+	}
+	return reaped
 }
 
 // Shutdown refuses new starts, revokes all MCP tokens and closes the localhost MCP broker (unblocking any in-flight
@@ -520,9 +713,18 @@ func (m *SessionManager) Shutdown() {
 	m.closed = true
 	broker := m.broker
 	st := m.store
+	reaperCancel := m.reaperCancel
+	reaperDone := m.reaperDone
+	m.reaperCancel = nil
 	threads := slices.Clone(m.order)
 	m.regMu.Unlock()
 
+	if reaperCancel != nil {
+		reaperCancel()
+	}
+	if reaperDone != nil {
+		<-reaperDone
+	}
 	if broker != nil {
 		_ = broker.Close()
 	}
@@ -550,8 +752,10 @@ func (m *SessionManager) Shutdown() {
 
 func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 	t := newThread(m.emitter, "")
+	now := m.now().UTC()
 	t.id, t.workspaceID, t.title = id, workspaceID, title
-	t.createdAt = m.now().UTC().Format(time.RFC3339)
+	t.createdAt = now.Format(time.RFC3339)
+	t.lastActiveAt = now
 	t.lookup = func(harnessID string) (acp.AgentConfig, error) {
 		cfg, err := m.resolveAgent(harnessID, t.getAccountID())
 		if err != nil {
@@ -653,13 +857,43 @@ func (m *SessionManager) drop(t *thread) {
 	m.regMu.Lock()
 	m.removeLocked(t)
 	obs := m.observer
+	st := m.store
 	m.regMu.Unlock()
 	if obs != nil {
 		obs.ThreadClosed(t.id)
 	}
 	t.close()
+	m.cleanupScratchForThread(st, t)
 	m.notifyThreadClosed(t.id)
 	m.emitRoster()
+}
+
+func (m *SessionManager) activeThreadCountLocked() int {
+	n := 0
+	for _, t := range m.order {
+		if !t.isArchived() {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *SessionManager) cleanupScratchForThread(st *StateStore, t *thread) {
+	t.mu.Lock()
+	isScratch := t.scratch
+	cwd := t.cwd
+	id := t.id
+	t.mu.Unlock()
+	if !isScratch {
+		return
+	}
+	if st != nil && st.Dir() != "" {
+		_ = st.RemoveScratchDir(id)
+		return
+	}
+	if cwd != "" && strings.HasPrefix(filepath.Base(cwd), "apexcode-scratch-"+id+"-") {
+		_ = os.RemoveAll(cwd)
+	}
 }
 
 func (m *SessionManager) removeLocked(t *thread) {
