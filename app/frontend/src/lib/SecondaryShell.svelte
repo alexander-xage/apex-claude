@@ -281,6 +281,7 @@
         onUpdateSession={handleUpdateSession}
         onResumeThread={handleResume}
         onRestartThread={handleRestart}
+        onArchiveThread={handleArchiveThread}
       />
     {:else}
       <LauncherPane

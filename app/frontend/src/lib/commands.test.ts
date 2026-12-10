@@ -27,6 +27,8 @@ describe('parseSlashCommand', () => {
     expect(parseSlashCommand('/restart')).toEqual({ kind: 'start' });
     expect(parseSlashCommand('  /start   agy  ')).toEqual({ kind: 'start', harness: 'agy' });
     expect(parseSlashCommand('/STOP')).toEqual({ kind: 'stop' });
+    expect(parseSlashCommand('/archive')).toEqual({ kind: 'archive' });
+    expect(parseSlashCommand(' /ARCHIVE ')).toEqual({ kind: 'archive' });
     expect(parseSlashCommand('/cancel')).toEqual({ kind: 'cancel' });
     expect(parseSlashCommand('/clear')).toEqual({ kind: 'clear' });
     expect(parseSlashCommand('/help')).toEqual({ kind: 'help' });

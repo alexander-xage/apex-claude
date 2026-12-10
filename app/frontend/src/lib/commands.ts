@@ -5,6 +5,7 @@ export type SlashCommand =
   | { kind: 'resume' }
   | { kind: 'start'; harness?: string }
   | { kind: 'stop' }
+  | { kind: 'archive' }
   | { kind: 'cancel' }
   | { kind: 'clear' }
   | { kind: 'rename'; title: string }
@@ -61,6 +62,8 @@ export function parseSlashCommand(input: string): SlashCommand | null {
       return arg ? { kind: 'start', harness: arg } : { kind: 'start' };
     case '/stop':
       return { kind: 'stop' };
+    case '/archive':
+      return { kind: 'archive' };
     case '/cancel':
       return { kind: 'cancel' };
     case '/clear':

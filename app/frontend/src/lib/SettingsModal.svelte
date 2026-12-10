@@ -1084,6 +1084,7 @@
             <div class="shortcut-grid">
               <span>/</span><span>Open ACP command & custom skills menu</span>
               <span>/rename &lt;title&gt;</span><span>Rename thread & window title</span>
+              <span>/archive</span><span>Archive and settle chat session</span>
               <span>/detach · /redock</span><span>Pop out or re-dock thread window</span>
               <span>/resume · /restart</span><span>Resume or start fresh ACP session</span>
               <span>/stop · /cancel</span><span>Stop session or cancel active turn</span>

@@ -46,6 +46,7 @@
     onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
     onResumeThread: (threadId: string) => Promise<void>;
     onRestartThread: (threadId: string) => Promise<void>;
+    onArchiveThread?: (threadId: string) => Promise<void>;
     onDetachThread?: () => void;
     onRedockThread?: () => void;
     onOpenSettings?: () => void;
@@ -63,6 +64,7 @@
     onUpdateSession,
     onResumeThread,
     onRestartThread,
+    onArchiveThread,
     onDetachThread,
     onRedockThread,
     onOpenSettings,
@@ -90,6 +92,7 @@
     { cmd: '/resume', description: 'Resume ACP session preserving scrollback', source: 'builtin', submitImmediately: true },
     { cmd: '/restart', description: 'Start a fresh ACP session', source: 'builtin', submitImmediately: true },
     { cmd: '/stop', description: 'Stop ACP agent process', source: 'builtin', submitImmediately: true },
+    { cmd: '/archive', description: 'Archive and settle chat session', source: 'builtin', submitImmediately: true },
     { cmd: '/cancel', description: 'Cancel active turn', source: 'builtin', submitImmediately: true },
     { cmd: '/clear', description: 'Clear local chat scrollback', source: 'builtin', submitImmediately: true },
     { cmd: '/detach', description: 'Pop out thread into floating window', source: 'builtin', submitImmediately: true },
@@ -633,6 +636,13 @@
           return;
         case 'stop':
           await handleStop();
+          return;
+        case 'archive':
+          if (onArchiveThread) {
+            await onArchiveThread(threadId);
+          } else {
+            await client.archiveThread(threadId);
+          }
           return;
         case 'cancel':
           await handleCancelTurn();

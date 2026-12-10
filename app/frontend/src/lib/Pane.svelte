@@ -414,6 +414,7 @@
   ondrop={handleDrop}
 >
   <header class="pane-bar">
+    <div class="pane-bar-spacer" aria-hidden="true"></div>
     <div class="tabs" role="tablist" aria-label={`Tabs in ${pane.id}`}>
       {#if pane.tabs.length === 0}
         <span class="pane-plain-title">New Tab</span>
@@ -461,18 +462,6 @@
               {:else if rec?.unread && !isSelected}
                 <span class="unread-dot" title="Unread activity" aria-label="Unread"></span>
               {/if}
-              <button
-                type="button"
-                class="tab-close"
-                title="Close tab (Cmd/Ctrl+W)"
-                aria-label={`Close tab ${rec?.info.title ?? tab.threadId}`}
-                onclick={(e) => {
-                  e.stopPropagation();
-                  onCloseTab(pane.id, tabId);
-                }}
-              >
-                ×
-              </button>
             </div>
           {:else if tab.kind === 'ledger'}
             {@const title = tab.label ?? `#${formatLedgerId(tab.itemId)} (${tab.agent})`}
@@ -492,18 +481,6 @@
             >
               <span class="tab-badge badge-ledger">LDG</span>
               <span class="tab-title" {title}>{title}</span>
-              <button
-                type="button"
-                class="tab-close"
-                title="Close tab (Cmd/Ctrl+W)"
-                aria-label={`Close tab ${title}`}
-                onclick={(e) => {
-                  e.stopPropagation();
-                  onCloseTab(pane.id, tabId);
-                }}
-              >
-                ×
-              </button>
             </div>
           {:else}
             {@const title = tab.label ?? `w${tab.workerId}`}
@@ -523,18 +500,6 @@
             >
               <span class="tab-badge badge-diff">DIFF</span>
               <span class="tab-title" {title}>{title}</span>
-              <button
-                type="button"
-                class="tab-close"
-                title="Close tab (Cmd/Ctrl+W)"
-                aria-label={`Close tab ${title}`}
-                onclick={(e) => {
-                  e.stopPropagation();
-                  onCloseTab(pane.id, tabId);
-                }}
-              >
-                ×
-              </button>
             </div>
           {/if}
         {/each}
@@ -659,6 +624,7 @@
         {onUpdateSession}
         {onResumeThread}
         {onRestartThread}
+        {onArchiveThread}
         onDetachThread={() => onDetachThread(activeTab.threadId)}
         {onOpenSettings}
         onFocusPane={() => onFocus(pane.id)}
@@ -727,15 +693,19 @@
   }
 
   .pane-bar {
-    display: flex;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
     align-items: center;
-    justify-content: space-between;
     gap: 6px;
     background: var(--bg-elevated);
     border-bottom: 1px solid var(--border);
-    padding: 0 4px 0 0;
+    padding: 0 4px;
     height: 28px;
     flex-shrink: 0;
+    min-width: 0;
+  }
+
+  .pane-bar-spacer {
     min-width: 0;
   }
 
@@ -746,11 +716,16 @@
   .tabs {
     display: flex;
     align-items: stretch;
-    flex: 1;
+    justify-content: center;
     min-width: 0;
+    max-width: 100%;
     height: 100%;
     overflow-x: auto;
     scrollbar-width: none;
+  }
+
+  .pane-actions {
+    justify-self: end;
   }
 
   .tabs::-webkit-scrollbar {
