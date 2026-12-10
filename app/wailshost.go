@@ -68,7 +68,7 @@ func (h *wailsHost) OpenWindow(spec shell.WindowSpec) error {
 		Zoom:               h.currentZoom(),
 		ZoomControlEnabled: false,
 		Mac: application.MacWindow{
-			TitleBar:                     application.MacTitleBarHidden,
+			TitleBar:                     application.MacTitleBarHiddenInsetUnified,
 			DisableEscapeExitsFullscreen: true,
 		},
 	}

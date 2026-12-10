@@ -119,7 +119,7 @@ func main() {
 		Zoom:               initialZoom,
 		ZoomControlEnabled: false,
 		Mac: application.MacWindow{
-			TitleBar:                     application.MacTitleBarHidden,
+			TitleBar:                     application.MacTitleBarHiddenInsetUnified,
 			DisableEscapeExitsFullscreen: true,
 		},
 	})

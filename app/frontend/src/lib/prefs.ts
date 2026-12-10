@@ -183,10 +183,11 @@ export function applyUIPrefsToDocument(prefs: UIPrefs, root?: HTMLElement | null
   }
   const normalized = normalizeUIPrefsValue(prefs);
   const scale = clampUIScale(normalized.uiScale);
-  // Freeze macOS traffic-light inset (74pt), topbar height (46pt), square tab height (36pt, 150% of 24pt),
+  // Freeze macOS unified traffic-light inset (82pt), topbar height (48pt, vertically aligned with
+  // MacTitleBarHiddenInsetUnified traffic lights), square tab height (36pt, 150% of 24pt),
   // font size, padding, corner radius, and icon sizes in native OS points regardless of WebView zoom (0.75x - 2.5x).
-  const macInsetPx = (74 / scale).toFixed(2);
-  const topbarHeightPx = (46 / scale).toFixed(2);
+  const macInsetPx = (82 / scale).toFixed(2);
+  const topbarHeightPx = (48 / scale).toFixed(2);
   const topbarPillPx = (36 / scale).toFixed(2);
   const topbarFontPx = (13.5 / scale).toFixed(2);
   const topbarGapPx = (8 / scale).toFixed(2);
