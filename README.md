@@ -23,6 +23,26 @@ Two workflows ship:
 The contracts are [docs/design/orchestration.md](docs/design/orchestration.md) (Orchestration-based Workflow) and
 [docs/design/agents.md](docs/design/agents.md) (shared state and legacy Multi-Agent Collaboration).
 
+## ApexCode Desktop App
+
+ApexCode (`app/`) is a native desktop shell (Wails v3 + Go backend + Svelte 5 TUI frontend) for running multiple coding
+agents side by side over the Agent Client Protocol (ACP):
+
+- **Supported ACP harnesses:** Antigravity (`agy`), Claude Code (`@zed-industries/claude-agent-acp`), and Codex
+  (`@zed-industries/codex-acp`), managed with explicit user-approved installs and isolated multi-account profiles in
+  **Settings → Harnesses**.
+- **Workspace & pane UX:** Ghostty-style topbar tab strip (`Cmd+1`–`9`), per-tab pane splitting (`Cmd+D` /
+  `Cmd+Shift+D`), dual collapsible sidebars with movable sections, right-click context menus, external & detached
+  windows (`Cmd+Shift+T` / `Cmd+Shift+O`), launcher prompt box with separate harness/model/effort selectors, native
+  folder picker + git clone workspaces, and workspaceless scratch threads.
+- **macOS (Apple Silicon `darwin/arm64` only):**
+  ```sh
+  make app-package-darwin           # builds app/bin/ApexCode.app and app/bin/ApexCode-darwin-arm64.dmg
+  scripts/install.sh --with-app     # installs apex CLI + ApexCode.app on Apple Silicon
+  ```
+- **Documentation:** See [IMPLEMENTATION.md](IMPLEMENTATION.md) for backend architecture and roadmap, and
+  [docs/apexcode.md](docs/apexcode.md) for desktop shell details.
+
 ## Install
 
 Requires Go 1.26+ and `git`.
