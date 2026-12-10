@@ -806,7 +806,7 @@ func accountArgs(harnessID, accDir string) []string {
 	if harnessID == "agy" {
 		return []string{
 			"--gemini-dir", accDir,
-			"--app-data-dir", filepath.Join(accDir, "antigravity-cli"),
+			"--app-data-dir", "antigravity-cli",
 		}
 	}
 	return nil
@@ -823,12 +823,13 @@ func buildSignInCommand(spec harnessSpec, binPath, accDir string) string {
 				bin = "agy"
 			}
 		}
-		// Official Antigravity ACP terminal auth: agy acp --gemini-dir <dir> --app-data-dir <dir>/antigravity-cli --login
+		// Official Antigravity ACP terminal auth: agy acp --gemini-dir <dir> --app-data-dir antigravity-cli --login
+		// (--app-data-dir must be a relative directory name under --gemini-dir, never an absolute path).
 		args := []string{shellQuote(bin), "acp"}
 		if accDir != "" {
 			args = append(args,
 				"--gemini-dir", shellQuote(accDir),
-				"--app-data-dir", shellQuote(filepath.Join(accDir, "antigravity-cli")),
+				"--app-data-dir", "antigravity-cli",
 			)
 		}
 		args = append(args, "--login")

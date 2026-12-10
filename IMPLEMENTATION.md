@@ -37,8 +37,9 @@ ApexCode manages its own harness installs under `<stateDir>/harnesses/bin/<id>` 
 confirmation) and isolates per-account profiles under `<stateDir>/harnesses/accounts/<id>/<accountId>`:
 
 - **Antigravity (`agy`):** Binary adoption; signs in with official
-  `agy acp --gemini-dir <accDir> --app-data-dir <accDir>/antigravity-cli --login`, passes the same flags to
-  `agy acp --stdio`, and probes `<accDir>/antigravity-cli/cache/acp-auth-state.json` (`methodId`).
+  `agy acp --gemini-dir <accDir> --app-data-dir antigravity-cli --login` (using relative `--app-data-dir` under
+  `--gemini-dir`), passes the same flags to `agy acp --stdio`, and probes
+  `<accDir>/antigravity-cli/cache/acp-auth-state.json` (`methodId`).
 - **Claude Code (`claude`):** Managed `@zed-industries/claude-agent-acp` npm install; isolates via `CLAUDE_CONFIG_DIR`,
   signs in with `claude auth login` (or `npx -y @anthropic-ai/claude-code auth login`), and probes `claude auth status`
   JSON (detecting macOS Keychain-backed OAuth logins) with `.credentials.json` fallback.

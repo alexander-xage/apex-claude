@@ -134,23 +134,23 @@ func TestHarnessAuthCommandsAndProbes(t *testing.T) {
 	}
 	acc := st.Accounts[0]
 
-	// LaunchAccountSignIn for agy must use `acp --gemini-dir <accDir> --app-data-dir <accDir>/antigravity-cli --login`.
+	// LaunchAccountSignIn for agy must use `acp --gemini-dir <accDir> --app-data-dir antigravity-cli --login`.
 	if _, err := mgr.LaunchAccountSignIn("agy", acc.ID); err != nil {
 		t.Fatalf("LaunchAccountSignIn(agy): %v", err)
 	}
-	for _, want := range []string{" acp ", "--gemini-dir", acc.ConfigDir, "--app-data-dir", "--login"} {
+	for _, want := range []string{" acp ", "--gemini-dir", acc.ConfigDir, "--app-data-dir antigravity-cli", "--login"} {
 		if !strings.Contains(launchedCmd, want) {
 			t.Fatalf("agy sign-in cmd %q missing %q", launchedCmd, want)
 		}
 	}
 
-	// ResolveLaunch for agy must pass --gemini-dir and --app-data-dir so ACP sessions use the isolated account.
+	// ResolveLaunch for agy must pass --gemini-dir <accDir> and relative --app-data-dir antigravity-cli.
 	cfg, err := mgr.ResolveLaunch("agy", acc.ID)
 	if err != nil {
 		t.Fatalf("ResolveLaunch(agy): %v", err)
 	}
 	argsJoined := strings.Join(cfg.Args, " ")
-	if !strings.Contains(argsJoined, "--gemini-dir "+acc.ConfigDir) || !strings.Contains(argsJoined, "--app-data-dir "+filepath.Join(acc.ConfigDir, "antigravity-cli")) {
+	if !strings.Contains(argsJoined, "--gemini-dir "+acc.ConfigDir) || !strings.Contains(argsJoined, "--app-data-dir antigravity-cli") {
 		t.Fatalf("agy ResolveLaunch args = %v", cfg.Args)
 	}
 
