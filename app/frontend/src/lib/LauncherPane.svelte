@@ -8,13 +8,19 @@
   import {
     defaultEffortForHarness,
     defaultModelForHarness,
-    effortsForHarness,
+    effortsForModel,
     modelsForHarness,
     splitModelAndEffort,
     type EffortLevel,
   } from './models';
   import type { ThreadsState } from './threads';
-  import type { ACPUIPrefs, AgentInfo, QuickLaunchOptions, Workspace } from './types';
+  import type {
+    ACPUIPrefs,
+    AgentInfo,
+    ModelRepositorySnapshot,
+    QuickLaunchOptions,
+    Workspace,
+  } from './types';
 
   interface Props {
     paneId: string;
@@ -24,6 +30,7 @@
     agents: AgentInfo[];
     defaultHarness?: string;
     acpPrefs?: Record<string, ACPUIPrefs>;
+    modelRepo?: ModelRepositorySnapshot | null;
     onSelectWorkspace: (id: string) => void;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onQuickLaunchInPane: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
@@ -39,6 +46,7 @@
     agents,
     defaultHarness = '',
     acpPrefs,
+    modelRepo = null,
     onSelectWorkspace,
     onOpenThreadInPane,
     onQuickLaunchInPane,
@@ -72,21 +80,21 @@
   });
 
   let modelOptions = $derived.by(() => {
-    const base = [...modelsForHarness(selectedHarness)];
+    const base = [...modelsForHarness(selectedHarness, modelRepo)];
     const configured = acpPrefs?.[selectedHarness]?.defaultModel?.trim();
     if (configured && !base.some((m) => m.value === configured)) {
       base.unshift({ value: configured, label: configured });
     }
     return base;
   });
-  let effortOptions = $derived(effortsForHarness(selectedHarness));
+  let effortOptions = $derived(effortsForModel(selectedHarness, selectedModel, modelRepo));
 
   let lastAppliedHarness = $state('');
   let lastAppliedPrefSig = $state('');
 
   $effect(() => {
-    const defModel = defaultModelForHarness(selectedHarness, acpPrefs);
-    const defEffort = defaultEffortForHarness(selectedHarness, acpPrefs);
+    const defModel = defaultModelForHarness(selectedHarness, acpPrefs, modelRepo);
+    const defEffort = defaultEffortForHarness(selectedHarness, acpPrefs, defModel, modelRepo);
     const sig = `${selectedHarness}:${defModel}:${defEffort}`;
     if (selectedHarness !== lastAppliedHarness || sig !== lastAppliedPrefSig) {
       lastAppliedHarness = selectedHarness;
@@ -95,7 +103,7 @@
       selectedEffort = defEffort;
       return;
     }
-    if (!modelOptions.some((m) => m.value === selectedModel)) {
+    if (modelOptions.length > 0 && !modelOptions.some((m) => m.value === selectedModel)) {
       selectedModel = defModel;
     }
     if (!effortOptions.some((e) => e.value === selectedEffort)) {
@@ -198,11 +206,15 @@
           class="compact-select"
           bind:value={selectedModel}
           aria-label="Model"
-          disabled={launching}
+          disabled={launching || modelOptions.length === 0}
         >
-          {#each modelOptions as m (m.value)}
-            <option value={m.value}>{m.label}</option>
-          {/each}
+          {#if modelOptions.length === 0}
+            <option value="">Discovering models…</option>
+          {:else}
+            {#each modelOptions as m (m.value)}
+              <option value={m.value}>{m.label}</option>
+            {/each}
+          {/if}
         </select>
 
         <!-- Effort selector -->

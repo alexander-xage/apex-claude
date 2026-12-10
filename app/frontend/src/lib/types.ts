@@ -647,18 +647,21 @@ export interface SignInResult {
   detail: string;
 }
 
-export type ModelSource = 'acp' | 'curated' | 'custom';
+export type ModelSource = 'acp' | 'custom';
 
 export interface RegisteredModel {
   id: string;
   name: string;
   source: ModelSource;
-  effort?: string;
+  enabled: boolean;
+  efforts?: string[];
   seenAt?: string;
 }
 
 export interface ProviderModelCatalog {
   harnessId: string;
+  accountId?: string;
+  accountLabel?: string;
   name: string;
   badge: string;
   currentModelId?: string;
@@ -674,4 +677,5 @@ export interface ModelRepositorySnapshot {
   path: string;
   updatedAt?: string;
   providers: ProviderModelCatalog[];
+  accounts?: ProviderModelCatalog[];
 }

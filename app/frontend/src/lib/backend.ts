@@ -76,6 +76,7 @@ export const HARNESS_METHODS = {
   launchAccountSignIn: `${HARNESS_SERVICE_FQN}.LaunchAccountSignIn`,
   listModels: `${HARNESS_SERVICE_FQN}.ListModels`,
   discoverModels: `${HARNESS_SERVICE_FQN}.DiscoverModels`,
+  setModelEnabled: `${HARNESS_SERVICE_FQN}.SetModelEnabled`,
   addCustomModel: `${HARNESS_SERVICE_FQN}.AddCustomModel`,
   removeCustomModel: `${HARNESS_SERVICE_FQN}.RemoveCustomModel`,
 } as const;
@@ -207,9 +208,24 @@ export interface BackendClient {
   launchAccountSignIn(harnessId: string, accountId: string): Promise<SignInResult>;
   onHarnessesChanged(handler: (list: ManagedHarnessStatus[]) => void): () => void;
   listModels(): Promise<ModelRepositorySnapshot>;
-  discoverModels(harnessId?: string): Promise<ModelRepositorySnapshot>;
-  addCustomModel(harnessId: string, modelId: string, name?: string): Promise<ModelRepositorySnapshot>;
-  removeCustomModel(harnessId: string, modelId: string): Promise<ModelRepositorySnapshot>;
+  discoverModels(harnessId?: string, accountId?: string): Promise<ModelRepositorySnapshot>;
+  setModelEnabled(
+    harnessId: string,
+    accountId: string,
+    modelId: string,
+    enabled: boolean,
+  ): Promise<ModelRepositorySnapshot>;
+  addCustomModel(
+    harnessId: string,
+    accountId: string,
+    modelId: string,
+    name?: string,
+  ): Promise<ModelRepositorySnapshot>;
+  removeCustomModel(
+    harnessId: string,
+    accountId: string,
+    modelId: string,
+  ): Promise<ModelRepositorySnapshot>;
   onModelsChanged(handler: (repo: ModelRepositorySnapshot) => void): () => void;
   listThreads(): Promise<ThreadRoster>;
   createThread(req: CreateThreadRequest): Promise<ThreadInfo>;
@@ -1629,29 +1645,56 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
       return unwrapEventData(result) as ModelRepositorySnapshot;
     },
 
-    async discoverModels(harnessId = ''): Promise<ModelRepositorySnapshot> {
-      const result = await adapter.callByName(HARNESS_METHODS.discoverModels, harnessId);
+    async discoverModels(harnessId = '', accountId = ''): Promise<ModelRepositorySnapshot> {
+      const result = await adapter.callByName(
+        HARNESS_METHODS.discoverModels,
+        harnessId,
+        accountId,
+      );
+      return unwrapEventData(result) as ModelRepositorySnapshot;
+    },
+
+    async setModelEnabled(
+      harnessId: string,
+      accountId: string,
+      modelId: string,
+      enabled: boolean,
+    ): Promise<ModelRepositorySnapshot> {
+      const result = await adapter.callByName(
+        HARNESS_METHODS.setModelEnabled,
+        harnessId,
+        accountId,
+        modelId,
+        enabled,
+      );
       return unwrapEventData(result) as ModelRepositorySnapshot;
     },
 
     async addCustomModel(
       harnessId: string,
+      accountId: string,
       modelId: string,
       name = '',
     ): Promise<ModelRepositorySnapshot> {
       const result = await adapter.callByName(
         HARNESS_METHODS.addCustomModel,
         harnessId,
+        accountId,
         modelId,
         name,
       );
       return unwrapEventData(result) as ModelRepositorySnapshot;
     },
 
-    async removeCustomModel(harnessId: string, modelId: string): Promise<ModelRepositorySnapshot> {
+    async removeCustomModel(
+      harnessId: string,
+      accountId: string,
+      modelId: string,
+    ): Promise<ModelRepositorySnapshot> {
       const result = await adapter.callByName(
         HARNESS_METHODS.removeCustomModel,
         harnessId,
+        accountId,
         modelId,
       );
       return unwrapEventData(result) as ModelRepositorySnapshot;

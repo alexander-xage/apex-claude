@@ -67,6 +67,9 @@ func main() {
 	}
 	apex := shell.NewApexService(host, workspaces)
 	harnesses := shell.NewHarnessManager(shell.DefaultStateDir(), host)
+	if discInterval := initialModelDiscoveryInterval(); discInterval > 0 {
+		harnesses.StartModelDiscovery(discInterval)
+	}
 	sessions := shell.NewSessionManager(host, workspaces)
 	sessions.AttachStore(stateStore)
 	sessions.SetApex(apex)
@@ -177,4 +180,17 @@ func initialIdleTimeout() time.Duration {
 		}
 	}
 	return 30 * time.Minute
+}
+
+// initialModelDiscoveryInterval returns $APEXCODE_MODEL_DISCOVERY_INTERVAL when set (e.g. "10m", "0" to disable), else 15m.
+func initialModelDiscoveryInterval() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("APEXCODE_MODEL_DISCOVERY_INTERVAL")); raw != "" {
+		if raw == "0" || strings.EqualFold(raw, "off") || strings.EqualFold(raw, "false") {
+			return 0
+		}
+		if d, err := time.ParseDuration(raw); err == nil && d >= 0 {
+			return d
+		}
+	}
+	return 15 * time.Minute
 }

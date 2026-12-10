@@ -46,6 +46,7 @@
     showSystemLogs?: boolean;
     defaultHarness?: string;
     acpPrefs?: Record<string, import('./types').ACPUIPrefs>;
+    modelRepo?: import('./types').ModelRepositorySnapshot | null;
     onFocus: (paneId: string) => void;
     onActivateTab: (paneId: string, tabId: string) => void;
     onCloseTab: (paneId: string, tabId: string) => void;
@@ -94,6 +95,7 @@
     showSystemLogs = false,
     defaultHarness = '',
     acpPrefs,
+    modelRepo = null,
     onFocus,
     onActivateTab,
     onCloseTab,
@@ -658,6 +660,7 @@
         {agents}
         {defaultHarness}
         {acpPrefs}
+        {modelRepo}
         {onSelectWorkspace}
         {onOpenThreadInPane}
         {onQuickLaunchInPane}

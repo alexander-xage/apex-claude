@@ -1,4 +1,4 @@
-import type { ACPUIPrefs } from './types';
+import type { ACPUIPrefs, ModelRepositorySnapshot, RegisteredModel } from './types';
 
 export type EffortLevel = '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -7,22 +7,12 @@ export interface SelectOption<T extends string = string> {
   label: string;
 }
 
-export const HARNESS_MODELS: Record<string, readonly SelectOption[]> = {
-  agy: [
-    { value: 'gemini-4-neon', label: 'Gemini 4 Neon' },
-    { value: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro' },
-    { value: 'gemini-3-flash', label: 'Gemini 3 Flash' },
-  ],
-  claude: [
-    { value: 'claude-sonnet-4-6', label: 'Sonnet 4.6' },
-    { value: 'claude-opus-4-6', label: 'Opus 4.6' },
-    { value: 'claude-haiku-4-5', label: 'Haiku 4.5' },
-  ],
-  codex: [
-    { value: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' },
-    { value: 'o3', label: 'o3' },
-    { value: 'o4-mini', label: 'o4-mini' },
-  ],
+const EFFORT_LABELS: Record<Exclude<EffortLevel, ''>, string> = {
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'XHigh',
+  max: 'Max',
 };
 
 export const HARNESS_EFFORTS: Record<string, readonly SelectOption<EffortLevel>[]> = {
@@ -47,28 +37,84 @@ export const HARNESS_EFFORTS: Record<string, readonly SelectOption<EffortLevel>[
   ],
 };
 
-export function modelsForHarness(harnessId: string): readonly SelectOption[] {
-  return HARNESS_MODELS[harnessId] ?? HARNESS_MODELS.agy;
+function providerCatalog(
+  harnessId: string,
+  modelRepo?: ModelRepositorySnapshot | null,
+): { currentModelId?: string; models: RegisteredModel[] } | null {
+  if (!modelRepo?.providers) return null;
+  const found = modelRepo.providers.find((p) => p.harnessId === harnessId);
+  return found ? { currentModelId: found.currentModelId, models: found.models ?? [] } : null;
+}
+
+/**
+ * Returns ONLY live-discovered ("acp") and user-registered ("custom") models for harnessId.
+ * Models are never curated or seeded statically.
+ */
+export function modelsForHarness(
+  harnessId: string,
+  modelRepo?: ModelRepositorySnapshot | null,
+): readonly SelectOption[] {
+  const cat = providerCatalog(harnessId, modelRepo);
+  if (!cat || cat.models.length === 0) return [];
+  return cat.models
+    .filter((rm) => rm.enabled !== false)
+    .map((rm) => ({ value: rm.id, label: rm.name || rm.id }));
 }
 
 export function effortsForHarness(harnessId: string): readonly SelectOption<EffortLevel>[] {
   return HARNESS_EFFORTS[harnessId] ?? HARNESS_EFFORTS.agy;
 }
 
+/**
+ * Returns the effort levels reported by the ACP for modelId when available,
+ * falling back to the harness's supported effort levels.
+ */
+export function effortsForModel(
+  harnessId: string,
+  modelId: string,
+  modelRepo?: ModelRepositorySnapshot | null,
+): readonly SelectOption<EffortLevel>[] {
+  const cat = providerCatalog(harnessId, modelRepo);
+  const found = cat?.models.find((m) => m.id === modelId);
+  if (found?.efforts && found.efforts.length > 0) {
+    const opts: SelectOption<EffortLevel>[] = [];
+    for (const raw of found.efforts) {
+      const e = normalizeEffort(raw);
+      if (e && !opts.some((o) => o.value === e)) {
+        opts.push({ value: e, label: EFFORT_LABELS[e] });
+      }
+    }
+    if (opts.length > 0) return opts;
+  }
+  return effortsForHarness(harnessId);
+}
+
 export function defaultModelForHarness(
   harnessId: string,
   acpPrefs?: Record<string, ACPUIPrefs>,
+  modelRepo?: ModelRepositorySnapshot | null,
 ): string {
+  const opts = modelsForHarness(harnessId, modelRepo);
   const configured = acpPrefs?.[harnessId]?.defaultModel?.trim();
-  if (configured) return configured;
-  return modelsForHarness(harnessId)[0]?.value ?? '';
+  if (configured && (opts.length === 0 || opts.some((o) => o.value === configured))) {
+    return configured;
+  }
+  const cat = providerCatalog(harnessId, modelRepo);
+  if (cat?.currentModelId && opts.some((o) => o.value === cat.currentModelId)) {
+    return cat.currentModelId;
+  }
+  return opts[0]?.value ?? '';
 }
 
 export function defaultEffortForHarness(
   harnessId: string,
   acpPrefs?: Record<string, ACPUIPrefs>,
+  modelId = '',
+  modelRepo?: ModelRepositorySnapshot | null,
 ): EffortLevel {
-  const opts = effortsForHarness(harnessId);
+  const opts = modelId
+    ? effortsForModel(harnessId, modelId, modelRepo)
+    : effortsForHarness(harnessId);
   const configured = normalizeEffort(acpPrefs?.[harnessId]?.defaultEffort ?? '');
   if (configured && opts.some((o) => o.value === configured)) {
     return configured;

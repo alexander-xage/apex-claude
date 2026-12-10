@@ -22,7 +22,13 @@
     type SessionEventBatcher,
     type ThreadsState,
   } from './threads';
-  import type { AgentInfo, QuickLaunchOptions, UIPrefs, Workspace } from './types';
+  import type {
+    AgentInfo,
+    ModelRepositorySnapshot,
+    QuickLaunchOptions,
+    UIPrefs,
+    Workspace,
+  } from './types';
 
   interface Props {
     windowId: string;
@@ -35,6 +41,7 @@
   let workspaces = $state<Workspace[]>([]);
   let activeWorkspaceId = $state('');
   let agents = $state<AgentInfo[]>([]);
+  let modelRepo = $state<ModelRepositorySnapshot | null>(null);
   let threads = $state<ThreadsState>(createInitialThreadsState());
   let activeThreadId = $state<string | null>(null);
   let uiPrefs = $state<UIPrefs>(defaultUIPrefs());
@@ -63,12 +70,16 @@
   async function load(): Promise<void> {
     error = null;
     try {
-      const [wsList, agentList, roster, ui] = await Promise.all([
+      const [wsList, agentList, roster, ui, modelsSnap] = await Promise.all([
         client.listWorkspaces(),
         client.listAgents().catch(() => [] as AgentInfo[]),
         client.listThreads(),
         client.getUIState().catch(() => null),
+        client.listModels().catch(() => null),
       ]);
+      if (modelsSnap) {
+        modelRepo = modelsSnap;
+      }
       workspaces = wsList;
       if (ui) {
         uiPrefs = ui.prefs;
@@ -186,6 +197,9 @@
       uiPrefs = prefs;
       applyUIPrefsToDocument(prefs);
     });
+    const offModels = client.onModelsChanged((repo) => {
+      modelRepo = repo;
+    });
 
     void load();
     return () => {
@@ -195,6 +209,7 @@
       offThreads();
       offWorkspaces();
       offPrefs();
+      offModels();
     };
   });
 
@@ -292,6 +307,7 @@
         {agents}
         defaultHarness={uiPrefs.defaultHarness}
         acpPrefs={uiPrefs.acpPrefs}
+        {modelRepo}
         onSelectWorkspace={(id) => (activeWorkspaceId = id)}
         onOpenThreadInPane={handleOpenThread}
         onQuickLaunchInPane={handleQuickLaunch}

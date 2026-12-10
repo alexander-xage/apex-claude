@@ -158,11 +158,13 @@ type HarnessManager struct {
 	probeAuth   func(harnessID, accDir string) (bool, string)
 	probeModels func(ctx context.Context, cfg acp.AgentConfig) (*acp.SessionModelState, error)
 
-	mu             sync.Mutex
-	nextAccountID  int
-	installs       map[string]persistedHarnessInstall
-	activeAccounts map[string]string
-	accounts       []persistedAccount
+	mu              sync.Mutex
+	nextAccountID   int
+	installs        map[string]persistedHarnessInstall
+	activeAccounts  map[string]string
+	accounts        []persistedAccount
+	discoveryCancel context.CancelFunc
+	discoveryDone   chan struct{}
 }
 
 // NewHarnessManager creates a HarnessManager rooted at <stateDir>/harnesses (or memory-only if stateDir is empty).
@@ -597,6 +599,7 @@ func (m *HarnessManager) SetActiveAccount(harnessID, accountID string) error {
 	_ = m.saveLocked()
 	m.mu.Unlock()
 	m.emitChanged()
+	m.emitModels()
 	return nil
 }
 
@@ -1092,16 +1095,26 @@ func (s *HarnessService) ListModels() ModelRepositorySnapshot {
 	return s.manager.ListModels()
 }
 
-func (s *HarnessService) DiscoverModels(harnessID string) (ModelRepositorySnapshot, error) {
+func (s *HarnessService) DiscoverModels(harnessID, accountID string) (ModelRepositorySnapshot, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	return s.manager.DiscoverModels(ctx, harnessID)
+	return s.manager.DiscoverModels(ctx, harnessID, accountID)
 }
 
-func (s *HarnessService) AddCustomModel(harnessID, modelID, name string) (ModelRepositorySnapshot, error) {
-	return s.manager.AddCustomModel(harnessID, modelID, name)
+func (s *HarnessService) SetModelEnabled(harnessID, accountID, modelID string, enabled bool) (ModelRepositorySnapshot, error) {
+	return s.manager.SetModelEnabled(harnessID, accountID, modelID, enabled)
 }
 
-func (s *HarnessService) RemoveCustomModel(harnessID, modelID string) (ModelRepositorySnapshot, error) {
-	return s.manager.RemoveCustomModel(harnessID, modelID)
+func (s *HarnessService) AddCustomModel(harnessID, accountID, modelID, name string) (ModelRepositorySnapshot, error) {
+	return s.manager.AddCustomModel(harnessID, accountID, modelID, name)
+}
+
+func (s *HarnessService) RemoveCustomModel(harnessID, accountID, modelID string) (ModelRepositorySnapshot, error) {
+	return s.manager.RemoveCustomModel(harnessID, accountID, modelID)
+}
+
+// ServiceShutdown stops the background model discovery timer when the app quits.
+func (s *HarnessService) ServiceShutdown() error {
+	s.manager.StopModelDiscovery()
+	return nil
 }

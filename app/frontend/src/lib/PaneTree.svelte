@@ -32,6 +32,7 @@
     showSystemLogs?: boolean;
     defaultHarness?: string;
     acpPrefs?: Record<string, import('./types').ACPUIPrefs>;
+    modelRepo?: import('./types').ModelRepositorySnapshot | null;
     onFocusPane: (paneId: string) => void;
     onActivateTab: (paneId: string, tabId: string) => void;
     onCloseTab: (paneId: string, tabId: string) => void;
@@ -79,6 +80,7 @@
     showSystemLogs = false,
     defaultHarness = '',
     acpPrefs,
+    modelRepo = null,
     onFocusPane,
     onActivateTab,
     onCloseTab,
@@ -194,6 +196,7 @@
     {showSystemLogs}
     {defaultHarness}
     {acpPrefs}
+    {modelRepo}
     onFocus={onFocusPane}
     {onActivateTab}
     {onCloseTab}
@@ -237,6 +240,7 @@
     {showSystemLogs}
     {defaultHarness}
     {acpPrefs}
+    {modelRepo}
     onFocus={onFocusPane}
     {onActivateTab}
     {onCloseTab}

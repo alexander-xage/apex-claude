@@ -18,30 +18,36 @@ import (
 const EventModelsChanged = "models:changed"
 
 var (
-	ErrEmptyModelID = errors.New("model id cannot be empty")
+	ErrEmptyModelID      = errors.New("model id cannot be empty")
+	ErrEffortOnlyModelID = errors.New("effort level cannot be registered as a model")
 )
 
 // ModelSource identifies where a registered model entry originated.
+// Models are never curated or seeded: only live ACP discovery ("acp") and explicit user entries ("custom") exist.
 type ModelSource string
 
 const (
-	ModelSourceACP     ModelSource = "acp"     // live-reported by ACP session/new availableModels
-	ModelSourceCurated ModelSource = "curated" // built-in fallback catalog before live probe
-	ModelSourceCustom  ModelSource = "custom"  // user-registered custom model
+	ModelSourceACP    ModelSource = "acp"    // live-reported by ACP session/new availableModels
+	ModelSourceCustom ModelSource = "custom" // user-registered custom model
 )
 
-// RegisteredModel is one model entry under a provider in the Model Repository.
+// RegisteredModel is one deduplicated base model entry under an account in the Model Repository.
+// Effort-level variants reported by an ACP (e.g. "gemini-4-neon-high", "Gemini 4 Neon (Medium)") are folded into
+// a single RegisteredModel with its discovered Efforts slice. Enabled controls whether ApexCode offers the model.
 type RegisteredModel struct {
-	ID     string      `json:"id"`
-	Name   string      `json:"name"`
-	Source ModelSource `json:"source"`
-	Effort string      `json:"effort,omitempty"`
-	SeenAt string      `json:"seenAt,omitempty"`
+	ID      string      `json:"id"`
+	Name    string      `json:"name"`
+	Source  ModelSource `json:"source"`
+	Enabled bool        `json:"enabled"`
+	Efforts []string    `json:"efforts,omitempty"`
+	SeenAt  string      `json:"seenAt,omitempty"`
 }
 
-// ProviderModelCatalog holds one ACP provider's discovered, curated, and custom models plus probe/drift metadata.
+// ProviderModelCatalog holds one signed-in account's discovered and custom models plus probe/drift metadata.
 type ProviderModelCatalog struct {
 	HarnessID      string            `json:"harnessId"`
+	AccountID      string            `json:"accountId,omitempty"`
+	AccountLabel   string            `json:"accountLabel,omitempty"`
 	Name           string            `json:"name"`
 	Badge          string            `json:"badge"`
 	CurrentModelID string            `json:"currentModelId,omitempty"`
@@ -53,45 +59,182 @@ type ProviderModelCatalog struct {
 }
 
 // ModelRepositorySnapshot is the persisted and wire-exposed Model Repository (<stateDir>/models.json).
-// Its schema is intentionally self-describing so `/apex-init` can consume it when standardizing apex binary state.
+// Providers holds each provider's active-account catalog (used by Launcher and Per-ACP Settings); Accounts holds
+// every account-scoped catalog.
 type ModelRepositorySnapshot struct {
 	Version   int                    `json:"version"`
 	Path      string                 `json:"path"`
 	UpdatedAt string                 `json:"updatedAt,omitempty"`
 	Providers []ProviderModelCatalog `json:"providers"`
+	Accounts  []ProviderModelCatalog `json:"accounts,omitempty"`
 }
 
 type persistedModelRepo struct {
 	Version   int                             `json:"version"`
 	UpdatedAt string                          `json:"updatedAt,omitempty"`
-	Providers map[string]ProviderModelCatalog `json:"providers"`
+	Accounts  map[string]ProviderModelCatalog `json:"accounts"`
 }
 
-func curatedModelsForHarness(harnessID string) []RegisteredModel {
-	switch harnessID {
-	case "agy":
-		return []RegisteredModel{
-			{ID: "gemini-3.1-pro", Name: "Gemini 3.1 Pro", Source: ModelSourceCurated},
-			{ID: "gemini-3.1-flash", Name: "Gemini 3.1 Flash", Source: ModelSourceCurated},
-			{ID: "claude-sonnet-4-6", Name: "Claude Sonnet 4.6", Source: ModelSourceCurated},
-			{ID: "claude-opus-4-6", Name: "Claude Opus 4.6", Source: ModelSourceCurated},
-		}
-	case "claude":
-		return []RegisteredModel{
-			{ID: "claude-opus-4-6", Name: "Claude Opus 4.6", Source: ModelSourceCurated},
-			{ID: "claude-sonnet-4-6", Name: "Claude Sonnet 4.6", Source: ModelSourceCurated},
-			{ID: "claude-haiku-4-5", Name: "Claude Haiku 4.5", Source: ModelSourceCurated},
-		}
-	case "codex":
-		return []RegisteredModel{
-			{ID: "gpt-5.4", Name: "GPT-5.4", Source: ModelSourceCurated},
-			{ID: "gpt-5.3-codex", Name: "GPT-5.3 Codex", Source: ModelSourceCurated},
-			{ID: "o3", Name: "o3", Source: ModelSourceCurated},
-			{ID: "o4-mini", Name: "o4-mini", Source: ModelSourceCurated},
-		}
-	default:
+func accountCatalogKey(harnessID, accountID string) string {
+	return strings.TrimSpace(harnessID) + ":" + strings.TrimSpace(accountID)
+}
+
+var effortRank = map[string]int{
+	"low":    1,
+	"medium": 2,
+	"high":   3,
+	"xhigh":  4,
+	"max":    5,
+}
+
+func sortEfforts(efforts []string) []string {
+	if len(efforts) == 0 {
 		return nil
 	}
+	seen := make(map[string]bool, len(efforts))
+	out := make([]string, 0, len(efforts))
+	for _, raw := range efforts {
+		e := NormalizeEffort(raw)
+		if e == "" || seen[e] {
+			continue
+		}
+		seen[e] = true
+		out = append(out, e)
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		ra, rb := effortRank[a], effortRank[b]
+		if ra != rb {
+			return ra - rb
+		}
+		return strings.Compare(a, b)
+	})
+	return out
+}
+
+// isEffortOnly returns true if s is purely an effort/thinking modifier rather than a real model identifier.
+func isEffortOnly(s string) bool {
+	trimmed := strings.TrimSpace(strings.Trim(s, "()[]{}:-_ "))
+	if trimmed == "" {
+		return true
+	}
+	if NormalizeEffort(trimmed) != "" {
+		return true
+	}
+	switch strings.ToLower(trimmed) {
+	case "default", "auto", "thinking", "minimal", "none", "effort", "standard", "fast":
+		return true
+	default:
+		return false
+	}
+}
+
+// stripEffortLabel removes trailing effort qualifiers from a display name or model ID and returns (base, effort).
+func stripEffortLabel(raw string) (string, string) {
+	base, effort := SplitModelAndEffort(raw, "")
+	for _, suffix := range []string{"(thinking)", "(minimal)", "-thinking", "_thinking", ":thinking"} {
+		lower := strings.ToLower(base)
+		if strings.HasSuffix(lower, suffix) {
+			trimmed := strings.TrimSpace(base[:len(base)-len(suffix)])
+			if trimmed != "" {
+				base = trimmed
+			}
+		}
+	}
+	if effort == "" {
+		if idx := strings.LastIndex(base, "_"); idx > 0 {
+			if e := NormalizeEffort(base[idx+1:]); e != "" {
+				if prefix := strings.TrimSpace(base[:idx]); prefix != "" {
+					base, effort = prefix, e
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(base), effort
+}
+
+// scanACPModels normalizes raw ACP SessionModelState entries, filtering out effort-only entries and folding
+// effort-level variants (e.g. gemini-4-neon-high / gemini-4-neon-low) into a single base RegisteredModel with Efforts.
+func scanACPModels(state *acp.SessionModelState, nowStr string) ([]RegisteredModel, string) {
+	if state == nil {
+		return nil, ""
+	}
+	currentBase := ""
+	if cur := strings.TrimSpace(state.CurrentModelID); cur != "" {
+		base, _ := stripEffortLabel(cur)
+		if !isEffortOnly(base) {
+			currentBase = base
+		}
+	}
+
+	type grouped struct {
+		model   RegisteredModel
+		efforts map[string]bool
+	}
+	var order []string
+	byKey := map[string]*grouped{}
+
+	addEntry := func(rawID, rawName string) {
+		rawID = strings.TrimSpace(rawID)
+		rawName = strings.TrimSpace(rawName)
+		if rawID == "" || isEffortOnly(rawID) {
+			return
+		}
+		baseID, idEffort := stripEffortLabel(rawID)
+		if baseID == "" || isEffortOnly(baseID) {
+			return
+		}
+		baseName, nameEffort := stripEffortLabel(rawName)
+		if baseName == "" || isEffortOnly(baseName) {
+			baseName = baseID
+		}
+		effort := idEffort
+		if effort == "" {
+			effort = nameEffort
+		}
+
+		key := strings.ToLower(baseID)
+		g, exists := byKey[key]
+		if !exists {
+			g = &grouped{
+				model: RegisteredModel{
+					ID:      baseID,
+					Name:    baseName,
+					Source:  ModelSourceACP,
+					Enabled: true,
+					SeenAt:  nowStr,
+				},
+				efforts: map[string]bool{},
+			}
+			byKey[key] = g
+			order = append(order, key)
+		} else if g.model.Name == g.model.ID && baseName != baseID {
+			g.model.Name = baseName
+		}
+		if effort != "" {
+			g.efforts[effort] = true
+		}
+	}
+
+	for _, mi := range state.AvailableModels {
+		addEntry(mi.ModelID, mi.Name)
+	}
+	if cur := strings.TrimSpace(state.CurrentModelID); cur != "" {
+		addEntry(cur, "")
+	}
+
+	out := make([]RegisteredModel, 0, len(order))
+	for _, key := range order {
+		g := byKey[key]
+		if len(g.efforts) > 0 {
+			effList := make([]string, 0, len(g.efforts))
+			for e := range g.efforts {
+				effList = append(effList, e)
+			}
+			g.model.Efforts = sortEfforts(effList)
+		}
+		out = append(out, g.model)
+	}
+	return out, currentBase
 }
 
 func (m *HarnessManager) modelsRepoPath() string {
@@ -103,8 +246,8 @@ func (m *HarnessManager) modelsRepoPath() string {
 
 func (m *HarnessManager) loadModelRepoLocked() persistedModelRepo {
 	repo := persistedModelRepo{
-		Version:   1,
-		Providers: map[string]ProviderModelCatalog{},
+		Version:  2,
+		Accounts: map[string]ProviderModelCatalog{},
 	}
 	path := m.modelsRepoPath()
 	if path == "" {
@@ -118,11 +261,11 @@ func (m *HarnessManager) loadModelRepoLocked() persistedModelRepo {
 	if err := json.Unmarshal(data, &parsed); err != nil {
 		return repo
 	}
-	if parsed.Providers == nil {
-		parsed.Providers = map[string]ProviderModelCatalog{}
+	if parsed.Accounts == nil {
+		parsed.Accounts = map[string]ProviderModelCatalog{}
 	}
 	if parsed.Version <= 0 {
-		parsed.Version = 1
+		parsed.Version = 2
 	}
 	return parsed
 }
@@ -132,16 +275,32 @@ func (m *HarnessManager) saveModelRepoLocked(repo persistedModelRepo) error {
 	if path == "" {
 		return nil
 	}
-	repo.Version = 1
+	repo.Version = 2
 	repo.UpdatedAt = m.now().UTC().Format(time.RFC3339)
 	return writeAtomicJSON(path, repo)
 }
 
-func buildProviderCatalog(spec harnessSpec, saved ProviderModelCatalog, hasSaved bool) ProviderModelCatalog {
+func (m *HarnessManager) resolveAccountForModelsLocked(harnessID, accountID string) (string, string) {
+	accountID = strings.TrimSpace(accountID)
+	if accountID == "" {
+		accountID = strings.TrimSpace(m.activeAccounts[harnessID])
+	}
+	for _, acc := range m.accounts {
+		if acc.Harness == harnessID && (accountID == "" || acc.ID == accountID) {
+			return acc.ID, acc.Label
+		}
+	}
+	return accountID, ""
+}
+
+func buildAccountCatalog(spec harnessSpec, accountID, accountLabel string, saved ProviderModelCatalog, hasSaved bool) ProviderModelCatalog {
 	cat := ProviderModelCatalog{
-		HarnessID: spec.id,
-		Name:      spec.name,
-		Badge:     spec.badge,
+		HarnessID:    spec.id,
+		AccountID:    accountID,
+		AccountLabel: accountLabel,
+		Name:         spec.name,
+		Badge:        spec.badge,
+		Models:       []RegisteredModel{},
 	}
 	if hasSaved {
 		cat.CurrentModelID = saved.CurrentModelID
@@ -149,45 +308,59 @@ func buildProviderCatalog(spec harnessSpec, saved ProviderModelCatalog, hasSaved
 		cat.ProbeError = saved.ProbeError
 		cat.DriftDetected = saved.DriftDetected
 		cat.DriftSummary = saved.DriftSummary
-		cat.Models = slices.Clone(saved.Models)
-	}
-	hasACP := slices.ContainsFunc(cat.Models, func(rm RegisteredModel) bool {
-		return rm.Source == ModelSourceACP
-	})
-	if !hasACP {
-		seen := make(map[string]bool, len(cat.Models))
-		for _, rm := range cat.Models {
-			seen[rm.ID] = true
-		}
-		var merged []RegisteredModel
-		for _, cur := range curatedModelsForHarness(spec.id) {
-			if !seen[cur.ID] {
-				merged = append(merged, cur)
-				seen[cur.ID] = true
+		for _, rm := range saved.Models {
+			if rm.Source != ModelSourceACP && rm.Source != ModelSourceCustom {
+				continue
 			}
+			if isEffortOnly(rm.ID) {
+				continue
+			}
+			rm.Efforts = sortEfforts(rm.Efforts)
+			cat.Models = append(cat.Models, rm)
 		}
-		cat.Models = append(merged, cat.Models...)
 	}
 	return cat
 }
 
-// ListModels returns the current Model Repository snapshot across all managed providers.
+// ListModels returns the current Model Repository snapshot: each provider's active-account catalog plus every
+// per-account catalog.
 func (m *HarnessManager) ListModels() ModelRepositorySnapshot {
 	m.mu.Lock()
 	repo := m.loadModelRepoLocked()
 	path := m.modelsRepoPath()
+	activeByHarness := make(map[string]struct{ id, label string }, len(managedHarnessSpecs))
+	for _, spec := range managedHarnessSpecs {
+		id, label := m.resolveAccountForModelsLocked(spec.id, "")
+		activeByHarness[spec.id] = struct{ id, label string }{id: id, label: label}
+	}
+	allAccounts := slices.Clone(m.accounts)
 	m.mu.Unlock()
 
 	providers := make([]ProviderModelCatalog, 0, len(managedHarnessSpecs))
 	for _, spec := range managedHarnessSpecs {
-		saved, ok := repo.Providers[spec.id]
-		providers = append(providers, buildProviderCatalog(spec, saved, ok))
+		act := activeByHarness[spec.id]
+		key := accountCatalogKey(spec.id, act.id)
+		saved, ok := repo.Accounts[key]
+		providers = append(providers, buildAccountCatalog(spec, act.id, act.label, saved, ok))
 	}
+
+	accounts := make([]ProviderModelCatalog, 0, len(allAccounts))
+	for _, acc := range allAccounts {
+		spec, ok := findHarnessSpec(acc.Harness)
+		if !ok {
+			continue
+		}
+		key := accountCatalogKey(spec.id, acc.ID)
+		saved, hasSaved := repo.Accounts[key]
+		accounts = append(accounts, buildAccountCatalog(spec, acc.ID, acc.Label, saved, hasSaved))
+	}
+
 	return ModelRepositorySnapshot{
-		Version:   1,
+		Version:   2,
 		Path:      path,
 		UpdatedAt: repo.UpdatedAt,
 		Providers: providers,
+		Accounts:  accounts,
 	}
 }
 
@@ -213,7 +386,7 @@ func (noopACPHandler) RequestPermission(context.Context, acp.RequestPermissionRe
 	return acp.RequestPermissionResponse{Outcome: acp.PermissionOutcome{Outcome: acp.OutcomeCancelled}}, nil
 }
 
-// probeProviderModels launches the ACP harness briefly (initialize + session/new) to read its reported availableModels.
+// defaultProbeProviderModels launches the ACP harness briefly (initialize + session/new) to read its reported availableModels.
 func defaultProbeProviderModels(ctx context.Context, cfg acp.AgentConfig) (*acp.SessionModelState, error) {
 	tmpDir, err := os.MkdirTemp("", "apexcode-model-probe-*")
 	if err != nil {
@@ -237,19 +410,108 @@ func defaultProbeProviderModels(ctx context.Context, cfg acp.AgentConfig) (*acp.
 	return sess.Models, nil
 }
 
-// DiscoverModels probes one provider (or all installed providers when harnessID == "") for live ACP-reported models,
-// records drift relative to prior probes, persists <stateDir>/models.json, and emits EventModelsChanged.
-func (m *HarnessManager) DiscoverModels(ctx context.Context, harnessID string) (ModelRepositorySnapshot, error) {
+// StartModelDiscovery starts a background goroutine that automatically probes signed-in accounts of installed ACP
+// providers on startup and on a repeating timer. Passing interval <= 0 disables periodic discovery.
+func (m *HarnessManager) StartModelDiscovery(interval time.Duration) {
+	if interval <= 0 {
+		return
+	}
+	m.mu.Lock()
+	if m.discoveryCancel != nil {
+		m.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	m.discoveryCancel = cancel
+	m.discoveryDone = done
+	m.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		initTimer := time.NewTimer(1500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			initTimer.Stop()
+			return
+		case <-initTimer.C:
+			_, _ = m.DiscoverModels(ctx, "", "")
+		}
+
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, _ = m.DiscoverModels(ctx, "", "")
+			}
+		}
+	}()
+}
+
+// StopModelDiscovery stops the background automatic model discovery goroutine if running.
+func (m *HarnessManager) StopModelDiscovery() {
+	m.mu.Lock()
+	cancel := m.discoveryCancel
+	done := m.discoveryDone
+	m.discoveryCancel = nil
+	m.discoveryDone = nil
+	m.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+type probeTarget struct {
+	spec         harnessSpec
+	accountID    string
+	accountLabel string
+}
+
+// DiscoverModels probes one account (or all signed-in accounts of installed providers when harnessID == "") for live
+// ACP-reported models, folds effort-level variants into base models, preserves user enable/disable checkboxes, records
+// drift relative to prior probes, persists <stateDir>/models.json, and emits EventModelsChanged.
+func (m *HarnessManager) DiscoverModels(ctx context.Context, harnessID, accountID string) (ModelRepositorySnapshot, error) {
 	harnessID = strings.TrimSpace(harnessID)
-	var targets []harnessSpec
+	accountID = strings.TrimSpace(accountID)
+
+	var targets []probeTarget
 	if harnessID == "" {
-		targets = managedHarnessSpecs
+		// Discover across every signed-in/API-key account of installed harnesses (or active account if none).
+		statuses := m.ListHarnesses()
+		for _, st := range statuses {
+			if !st.Installed {
+				continue
+			}
+			spec, ok := findHarnessSpec(st.ID)
+			if !ok {
+				continue
+			}
+			addedAny := false
+			for _, acc := range st.Accounts {
+				if acc.AuthStatus == "ready" || acc.HasAPIKey {
+					targets = append(targets, probeTarget{spec: spec, accountID: acc.ID, accountLabel: acc.Label})
+					addedAny = true
+				}
+			}
+			if !addedAny && len(st.Accounts) == 0 {
+				targets = append(targets, probeTarget{spec: spec})
+			}
+		}
 	} else {
 		spec, ok := findHarnessSpec(harnessID)
 		if !ok {
 			return ModelRepositorySnapshot{}, fmt.Errorf("%w: %q", ErrUnknownHarness, harnessID)
 		}
-		targets = []harnessSpec{spec}
+		m.mu.Lock()
+		resolvedID, resolvedLabel := m.resolveAccountForModelsLocked(spec.id, accountID)
+		m.mu.Unlock()
+		targets = []probeTarget{{spec: spec, accountID: resolvedID, accountLabel: resolvedLabel}}
 	}
 
 	probeFn := m.probeModels
@@ -257,102 +519,78 @@ func (m *HarnessManager) DiscoverModels(ctx context.Context, harnessID string) (
 		probeFn = defaultProbeProviderModels
 	}
 
-	for _, spec := range targets {
-		cfg, err := m.ResolveLaunch(spec.id, "")
+	for _, tgt := range targets {
+		if ctx.Err() != nil {
+			break
+		}
+		cfg, err := m.ResolveLaunch(tgt.spec.id, tgt.accountID)
 		if err != nil {
 			if harnessID == "" {
-				continue // skip uninstalled providers during Discover All
+				continue
 			}
-			m.recordProbeError(spec, err)
+			m.recordProbeError(tgt, err)
 			continue
 		}
 		probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		modelsState, probeErr := probeFn(probeCtx, cfg)
 		cancel()
 		if probeErr != nil {
-			m.recordProbeError(spec, probeErr)
+			m.recordProbeError(tgt, probeErr)
 			continue
 		}
-		m.recordProbeSuccess(spec, modelsState)
+		m.recordProbeSuccess(tgt, modelsState)
 	}
 
 	m.emitModels()
 	return m.ListModels(), nil
 }
 
-func (m *HarnessManager) recordProbeError(spec harnessSpec, err error) {
+func (m *HarnessManager) recordProbeError(tgt probeTarget, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	repo := m.loadModelRepoLocked()
-	cat := buildProviderCatalog(spec, repo.Providers[spec.id], repo.Providers[spec.id].HarnessID != "")
+	key := accountCatalogKey(tgt.spec.id, tgt.accountID)
+	cat := buildAccountCatalog(tgt.spec, tgt.accountID, tgt.accountLabel, repo.Accounts[key], repo.Accounts[key].HarnessID != "")
 	cat.LastProbedAt = m.now().UTC().Format(time.RFC3339)
 	cat.ProbeError = err.Error()
-	repo.Providers[spec.id] = cat
+	repo.Accounts[key] = cat
 	_ = m.saveModelRepoLocked(repo)
 }
 
-func (m *HarnessManager) recordProbeSuccess(spec harnessSpec, state *acp.SessionModelState) {
+func (m *HarnessManager) recordProbeSuccess(tgt probeTarget, state *acp.SessionModelState) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	repo := m.loadModelRepoLocked()
-	prev, hasPrev := repo.Providers[spec.id]
+	key := accountCatalogKey(tgt.spec.id, tgt.accountID)
+	prev, hasPrev := repo.Accounts[key]
 	nowStr := m.now().UTC().Format(time.RFC3339)
 
-	// Collect previous ACP-reported model IDs to detect drift.
 	prevACP := map[string]bool{}
+	prevEnabled := map[string]bool{}
 	var customModels []RegisteredModel
 	if hasPrev {
 		for _, rm := range prev.Models {
+			lk := strings.ToLower(rm.ID)
+			prevEnabled[lk] = rm.Enabled
 			switch rm.Source {
 			case ModelSourceACP:
-				prevACP[rm.ID] = true
+				prevACP[lk] = true
 			case ModelSourceCustom:
-				customModels = append(customModels, rm)
+				if !isEffortOnly(rm.ID) {
+					customModels = append(customModels, rm)
+				}
 			}
 		}
 	}
 
-	var discovered []RegisteredModel
-	newACP := map[string]bool{}
-	currentID := ""
-	if state != nil {
-		currentID = strings.TrimSpace(state.CurrentModelID)
-		for _, mi := range state.AvailableModels {
-			rawID := strings.TrimSpace(mi.ModelID)
-			if rawID == "" {
-				continue
-			}
-			modelID, effort := SplitModelAndEffort(rawID, "")
-			if modelID == "" {
-				modelID = rawID
-			}
-			name := strings.TrimSpace(mi.Name)
-			if name == "" {
-				name = modelID
-			}
-			key := rawID
-			if newACP[key] {
-				continue
-			}
-			newACP[key] = true
-			discovered = append(discovered, RegisteredModel{
-				ID:     rawID,
-				Name:   name,
-				Source: ModelSourceACP,
-				Effort: effort,
-				SeenAt: nowStr,
-			})
-		}
-		if currentID != "" && !newACP[currentID] {
-			newACP[currentID] = true
-			_, effort := SplitModelAndEffort(currentID, "")
-			discovered = append(discovered, RegisteredModel{
-				ID:     currentID,
-				Name:   currentID,
-				Source: ModelSourceACP,
-				Effort: effort,
-				SeenAt: nowStr,
-			})
+	discovered, currentBaseID := scanACPModels(state, nowStr)
+	newACP := make(map[string]bool, len(discovered))
+	for i := range discovered {
+		lk := strings.ToLower(discovered[i].ID)
+		newACP[lk] = true
+		// Preserve user's prior enable/disable checkbox state across subsequent probes.
+		if priorEnabled, hadPrior := prevEnabled[lk]; hadPrior {
+			discovered[i].Enabled = priorEnabled
 		}
 	}
 
@@ -376,23 +614,21 @@ func (m *HarnessManager) recordProbeSuccess(spec harnessSpec, state *acp.Session
 		}
 	}
 
-	var finalModels []RegisteredModel
-	if len(discovered) > 0 {
-		finalModels = append(finalModels, discovered...)
-	} else {
-		finalModels = append(finalModels, curatedModelsForHarness(spec.id)...)
-	}
+	finalModels := make([]RegisteredModel, 0, len(discovered)+len(customModels))
+	finalModels = append(finalModels, discovered...)
 	for _, cm := range customModels {
-		if !newACP[cm.ID] {
+		if !newACP[strings.ToLower(cm.ID)] {
 			finalModels = append(finalModels, cm)
 		}
 	}
 
-	repo.Providers[spec.id] = ProviderModelCatalog{
-		HarnessID:      spec.id,
-		Name:           spec.name,
-		Badge:          spec.badge,
-		CurrentModelID: currentID,
+	repo.Accounts[key] = ProviderModelCatalog{
+		HarnessID:      tgt.spec.id,
+		AccountID:      tgt.accountID,
+		AccountLabel:   tgt.accountLabel,
+		Name:           tgt.spec.name,
+		Badge:          tgt.spec.badge,
+		CurrentModelID: currentBaseID,
 		LastProbedAt:   nowStr,
 		ProbeError:     "",
 		DriftDetected:  driftDetected,
@@ -402,8 +638,8 @@ func (m *HarnessManager) recordProbeSuccess(spec harnessSpec, state *acp.Session
 	_ = m.saveModelRepoLocked(repo)
 }
 
-// AddCustomModel registers a user-supplied model ID under harnessID in <stateDir>/models.json.
-func (m *HarnessManager) AddCustomModel(harnessID, modelID, name string) (ModelRepositorySnapshot, error) {
+// SetModelEnabled toggles whether ApexCode may use modelID for (harnessID, accountID).
+func (m *HarnessManager) SetModelEnabled(harnessID, accountID, modelID string, enabled bool) (ModelRepositorySnapshot, error) {
 	spec, ok := findHarnessSpec(strings.TrimSpace(harnessID))
 	if !ok {
 		return ModelRepositorySnapshot{}, fmt.Errorf("%w: %q", ErrUnknownHarness, harnessID)
@@ -412,36 +648,19 @@ func (m *HarnessManager) AddCustomModel(harnessID, modelID, name string) (ModelR
 	if modelID == "" {
 		return ModelRepositorySnapshot{}, ErrEmptyModelID
 	}
-	name = strings.TrimSpace(name)
-	if name == "" {
-		name = modelID
-	}
 
 	m.mu.Lock()
+	resolvedID, resolvedLabel := m.resolveAccountForModelsLocked(spec.id, accountID)
 	repo := m.loadModelRepoLocked()
-	cat := buildProviderCatalog(spec, repo.Providers[spec.id], repo.Providers[spec.id].HarnessID != "")
-	nowStr := m.now().UTC().Format(time.RFC3339)
-	replaced := false
+	key := accountCatalogKey(spec.id, resolvedID)
+	cat := buildAccountCatalog(spec, resolvedID, resolvedLabel, repo.Accounts[key], repo.Accounts[key].HarnessID != "")
 	for i := range cat.Models {
-		if cat.Models[i].ID == modelID {
-			cat.Models[i].Name = name
-			if cat.Models[i].Source != ModelSourceACP {
-				cat.Models[i].Source = ModelSourceCustom
-			}
-			cat.Models[i].SeenAt = nowStr
-			replaced = true
+		if strings.EqualFold(cat.Models[i].ID, modelID) {
+			cat.Models[i].Enabled = enabled
 			break
 		}
 	}
-	if !replaced {
-		cat.Models = append(cat.Models, RegisteredModel{
-			ID:     modelID,
-			Name:   name,
-			Source: ModelSourceCustom,
-			SeenAt: nowStr,
-		})
-	}
-	repo.Providers[spec.id] = cat
+	repo.Accounts[key] = cat
 	err := m.saveModelRepoLocked(repo)
 	m.mu.Unlock()
 	if err != nil {
@@ -451,8 +670,73 @@ func (m *HarnessManager) AddCustomModel(harnessID, modelID, name string) (ModelR
 	return m.ListModels(), nil
 }
 
-// RemoveCustomModel removes a user-registered custom model from harnessID in <stateDir>/models.json.
-func (m *HarnessManager) RemoveCustomModel(harnessID, modelID string) (ModelRepositorySnapshot, error) {
+// AddCustomModel registers a user-supplied model ID under (harnessID, accountID) in <stateDir>/models.json.
+func (m *HarnessManager) AddCustomModel(harnessID, accountID, modelID, name string) (ModelRepositorySnapshot, error) {
+	spec, ok := findHarnessSpec(strings.TrimSpace(harnessID))
+	if !ok {
+		return ModelRepositorySnapshot{}, fmt.Errorf("%w: %q", ErrUnknownHarness, harnessID)
+	}
+	modelID = strings.TrimSpace(modelID)
+	if modelID == "" {
+		return ModelRepositorySnapshot{}, ErrEmptyModelID
+	}
+	if isEffortOnly(modelID) {
+		return ModelRepositorySnapshot{}, fmt.Errorf("%w: %q", ErrEffortOnlyModelID, modelID)
+	}
+	baseID, effort := stripEffortLabel(modelID)
+	if baseID == "" || isEffortOnly(baseID) {
+		return ModelRepositorySnapshot{}, fmt.Errorf("%w: %q", ErrEffortOnlyModelID, modelID)
+	}
+	baseName, _ := stripEffortLabel(strings.TrimSpace(name))
+	if baseName == "" || isEffortOnly(baseName) {
+		baseName = baseID
+	}
+
+	m.mu.Lock()
+	resolvedID, resolvedLabel := m.resolveAccountForModelsLocked(spec.id, accountID)
+	repo := m.loadModelRepoLocked()
+	key := accountCatalogKey(spec.id, resolvedID)
+	cat := buildAccountCatalog(spec, resolvedID, resolvedLabel, repo.Accounts[key], repo.Accounts[key].HarnessID != "")
+	nowStr := m.now().UTC().Format(time.RFC3339)
+	replaced := false
+	for i := range cat.Models {
+		if strings.EqualFold(cat.Models[i].ID, baseID) {
+			cat.Models[i].Name = baseName
+			cat.Models[i].Enabled = true
+			if effort != "" {
+				cat.Models[i].Efforts = sortEfforts(append(cat.Models[i].Efforts, effort))
+			}
+			cat.Models[i].SeenAt = nowStr
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		var efforts []string
+		if effort != "" {
+			efforts = []string{effort}
+		}
+		cat.Models = append(cat.Models, RegisteredModel{
+			ID:      baseID,
+			Name:    baseName,
+			Source:  ModelSourceCustom,
+			Enabled: true,
+			Efforts: efforts,
+			SeenAt:  nowStr,
+		})
+	}
+	repo.Accounts[key] = cat
+	err := m.saveModelRepoLocked(repo)
+	m.mu.Unlock()
+	if err != nil {
+		return ModelRepositorySnapshot{}, err
+	}
+	m.emitModels()
+	return m.ListModels(), nil
+}
+
+// RemoveCustomModel removes a user-registered custom model from (harnessID, accountID) in <stateDir>/models.json.
+func (m *HarnessManager) RemoveCustomModel(harnessID, accountID, modelID string) (ModelRepositorySnapshot, error) {
 	spec, ok := findHarnessSpec(strings.TrimSpace(harnessID))
 	if !ok {
 		return ModelRepositorySnapshot{}, fmt.Errorf("%w: %q", ErrUnknownHarness, harnessID)
@@ -463,12 +747,14 @@ func (m *HarnessManager) RemoveCustomModel(harnessID, modelID string) (ModelRepo
 	}
 
 	m.mu.Lock()
+	resolvedID, resolvedLabel := m.resolveAccountForModelsLocked(spec.id, accountID)
 	repo := m.loadModelRepoLocked()
-	cat := buildProviderCatalog(spec, repo.Providers[spec.id], repo.Providers[spec.id].HarnessID != "")
+	key := accountCatalogKey(spec.id, resolvedID)
+	cat := buildAccountCatalog(spec, resolvedID, resolvedLabel, repo.Accounts[key], repo.Accounts[key].HarnessID != "")
 	cat.Models = slices.DeleteFunc(cat.Models, func(rm RegisteredModel) bool {
-		return rm.ID == modelID && rm.Source == ModelSourceCustom
+		return strings.EqualFold(rm.ID, modelID) && rm.Source == ModelSourceCustom
 	})
-	repo.Providers[spec.id] = cat
+	repo.Accounts[key] = cat
 	err := m.saveModelRepoLocked(repo)
 	m.mu.Unlock()
 	if err != nil {

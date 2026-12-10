@@ -3,7 +3,7 @@
   import {
     defaultEffortForHarness,
     defaultModelForHarness,
-    effortsForHarness,
+    effortsForModel,
     modelsForHarness,
   } from './models';
   import {
@@ -97,17 +97,20 @@
     return map;
   });
 
-  function mergedModelOptionsForHarness(harnessId: string): { value: string; label: string }[] {
-    const base = modelsForHarness(harnessId);
-    const seen = new Set(base.map((m) => m.value));
-    const extras: { value: string; label: string }[] = [];
-    for (const rm of catalogByHarness[harnessId]?.models ?? []) {
-      if (rm.id && !seen.has(rm.id)) {
-        seen.add(rm.id);
-        extras.push({ value: rm.id, label: rm.name || rm.id });
-      }
+  let accountCatalogByKey = $derived.by(() => {
+    const map: Record<string, ProviderModelCatalog> = {};
+    for (const c of modelRepo?.accounts ?? []) {
+      map[`${c.harnessId}:${c.accountId ?? ''}`] = c;
     }
-    return [...base, ...extras];
+    return map;
+  });
+
+  function catalogForAccount(harnessId: string, accountId: string): ProviderModelCatalog | undefined {
+    return accountCatalogByKey[`${harnessId}:${accountId}`] ?? catalogByHarness[harnessId];
+  }
+
+  function mergedModelOptionsForHarness(harnessId: string): { value: string; label: string }[] {
+    return [...modelsForHarness(harnessId, modelRepo)];
   }
 
   async function refreshHarnesses(): Promise<void> {
@@ -125,11 +128,11 @@
     }
   }
 
-  async function handleDiscoverModels(harnessId = ''): Promise<void> {
-    probingHarnessId = harnessId || '__all__';
+  async function handleDiscoverModels(harnessId = '', accountId = ''): Promise<void> {
+    probingHarnessId = harnessId ? `${harnessId}:${accountId}` : '__all__';
     error = null;
     try {
-      modelRepo = await client.discoverModels(harnessId);
+      modelRepo = await client.discoverModels(harnessId, accountId);
     } catch (err) {
       error = formatError(err);
     } finally {
@@ -137,12 +140,26 @@
     }
   }
 
-  async function handleAddCustomModel(harnessId: string): Promise<void> {
+  async function handleToggleModelEnabled(
+    harnessId: string,
+    accountId: string,
+    modelId: string,
+    enabled: boolean,
+  ): Promise<void> {
+    error = null;
+    try {
+      modelRepo = await client.setModelEnabled(harnessId, accountId, modelId, enabled);
+    } catch (err) {
+      error = formatError(err);
+    }
+  }
+
+  async function handleAddCustomModel(harnessId: string, accountId: string): Promise<void> {
     const id = newModelId.trim();
     if (!id) return;
     error = null;
     try {
-      modelRepo = await client.addCustomModel(harnessId, id, newModelName.trim());
+      modelRepo = await client.addCustomModel(harnessId, accountId, id, newModelName.trim());
       newModelId = '';
       newModelName = '';
       addingModelFor = null;
@@ -151,10 +168,14 @@
     }
   }
 
-  async function handleRemoveCustomModel(harnessId: string, modelId: string): Promise<void> {
+  async function handleRemoveCustomModel(
+    harnessId: string,
+    accountId: string,
+    modelId: string,
+  ): Promise<void> {
     error = null;
     try {
-      modelRepo = await client.removeCustomModel(harnessId, modelId);
+      modelRepo = await client.removeCustomModel(harnessId, accountId, modelId);
     } catch (err) {
       error = formatError(err);
     }
@@ -639,7 +660,8 @@
                 {#each agents as agent (agent.id)}
                   {@const cfg = getAcpPref(agent.id)}
                   {@const modelOpts = mergedModelOptionsForHarness(agent.id)}
-                  {@const effortOpts = effortsForHarness(agent.id)}
+                  {@const activeModel = cfg.defaultModel || defaultModelForHarness(agent.id, prefs.acpPrefs, modelRepo)}
+                  {@const effortOpts = effortsForModel(agent.id, activeModel, modelRepo)}
                   {@const hasOverrides = Boolean(prefs.acpPrefs?.[agent.id])}
                   <div class="acp-card">
                     <div class="acp-card-head">
@@ -663,15 +685,20 @@
                       <select
                         class="pref-select"
                         aria-label={`${agent.name} default model`}
-                        value={cfg.defaultModel || defaultModelForHarness(agent.id)}
+                        disabled={modelOpts.length === 0}
+                        value={activeModel}
                         onchange={(e) =>
                           updateAcpPref(agent.id, {
                             defaultModel: (e.currentTarget as HTMLSelectElement).value,
                           })}
                       >
-                        {#each modelOpts as m (m.value)}
-                          <option value={m.value}>{m.label}</option>
-                        {/each}
+                        {#if modelOpts.length === 0}
+                          <option value="">No models discovered yet</option>
+                        {:else}
+                          {#each modelOpts as m (m.value)}
+                            <option value={m.value}>{m.label}</option>
+                          {/each}
+                        {/if}
                       </select>
                     </div>
 
@@ -680,7 +707,7 @@
                       <select
                         class="pref-select"
                         aria-label={`${agent.name} default effort`}
-                        value={cfg.defaultEffort || defaultEffortForHarness(agent.id)}
+                        value={cfg.defaultEffort || defaultEffortForHarness(agent.id, prefs.acpPrefs, activeModel, modelRepo)}
                         onchange={(e) =>
                           updateAcpPref(agent.id, {
                             defaultEffort: (e.currentTarget as HTMLSelectElement).value,
@@ -794,7 +821,7 @@
             </div>
             {#if modelRepo?.path}
               <p class="hint">
-                Model Repository: <code>{modelRepo.path}</code> (seeded from live ACP probes; ACP drift is tracked automatically and consumable by <code>/apex-init</code>).
+                Model Repository: <code>{modelRepo.path}</code> (auto-discovered on startup and every 15m; effort variants are folded automatically; no curated/seeded models).
               </p>
             {/if}
 
@@ -976,12 +1003,14 @@
                       </div>
                     {/if}
 
-                    {#if catalogByHarness[h.id]}
-                      {@const cat = catalogByHarness[h.id]}
+                    {#if h.installed && catalogForAccount(h.id, h.activeAccountId ?? '')}
+                      {@const activeAccId = h.activeAccountId ?? ''}
+                      {@const cat = catalogForAccount(h.id, activeAccId)!}
+                      {@const probeKey = `${h.id}:${activeAccId}`}
                       <div class="models-block">
                         <div class="accounts-head">
                           <span class="section-title">
-                            Models ({cat.models.length})
+                            Models{#if cat.accountLabel}{' '}· {cat.accountLabel}{/if} ({cat.models.length})
                             {#if cat.driftDetected}
                               <span class="drift-badge" title={cat.driftSummary || 'ACP model catalog changed'}>
                                 drift: {cat.driftSummary || 'updated'}
@@ -989,19 +1018,17 @@
                             {/if}
                           </span>
                           <div class="btn-group">
-                            {#if h.installed}
-                              <button
-                                type="button"
-                                disabled={probingHarnessId !== null}
-                                onclick={() => void handleDiscoverModels(h.id)}
-                              >
-                                {probingHarnessId === h.id ? 'Probing…' : 'Discover'}
-                              </button>
-                            {/if}
+                            <button
+                              type="button"
+                              disabled={probingHarnessId !== null}
+                              onclick={() => void handleDiscoverModels(h.id, activeAccId)}
+                            >
+                              {probingHarnessId === probeKey ? 'Probing…' : 'Discover'}
+                            </button>
                             <button
                               type="button"
                               onclick={() => {
-                                addingModelFor = addingModelFor === h.id ? null : h.id;
+                                addingModelFor = addingModelFor === probeKey ? null : probeKey;
                                 newModelId = '';
                                 newModelName = '';
                               }}
@@ -1015,12 +1042,12 @@
                           <div class="muted probe-err">[probe] {cat.probeError}</div>
                         {/if}
 
-                        {#if addingModelFor === h.id}
+                        {#if addingModelFor === probeKey}
                           <form
                             class="inline-form"
                             onsubmit={(e) => {
                               e.preventDefault();
-                              void handleAddCustomModel(h.id);
+                              void handleAddCustomModel(h.id, activeAccId);
                             }}
                           >
                             <input
@@ -1039,28 +1066,54 @@
                           </form>
                         {/if}
 
-                        <div class="model-chip-list">
-                          {#each cat.models as rm (rm.id)}
-                            <span
-                              class="model-chip"
-                              class:is-current={cat.currentModelId === rm.id}
-                              title={`${rm.id} (${rm.source})${rm.seenAt ? ` · seen ${rm.seenAt}` : ''}`}
-                            >
-                              <span class="model-chip-name">{rm.name || rm.id}</span>
-                              <span class="model-source source-{rm.source}">{rm.source}</span>
-                              {#if rm.source === 'custom'}
-                                <button
-                                  type="button"
-                                  class="chip-remove"
-                                  aria-label={`Remove ${rm.id}`}
-                                  onclick={() => void handleRemoveCustomModel(h.id, rm.id)}
-                                >
-                                  ×
-                                </button>
-                              {/if}
-                            </span>
-                          {/each}
-                        </div>
+                        {#if cat.models.length === 0}
+                          <div class="muted">No models discovered yet for this account</div>
+                        {:else}
+                          <ul class="model-list">
+                            {#each cat.models as rm (rm.id)}
+                              <li
+                                class="model-row"
+                                class:is-current={cat.currentModelId === rm.id}
+                                class:is-disabled={rm.enabled === false}
+                                title={`${rm.id} (${rm.source})${rm.efforts?.length ? ` · efforts: ${rm.efforts.join(', ')}` : ''}${rm.seenAt ? ` · seen ${rm.seenAt}` : ''}`}
+                              >
+                                <label class="model-toggle">
+                                  <input
+                                    type="checkbox"
+                                    checked={rm.enabled !== false}
+                                    onchange={(e) =>
+                                      void handleToggleModelEnabled(
+                                        h.id,
+                                        activeAccId,
+                                        rm.id,
+                                        (e.currentTarget as HTMLInputElement).checked,
+                                      )}
+                                  />
+                                  <span class="model-row-name">{rm.name || rm.id}</span>
+                                  {#if rm.name && rm.name !== rm.id}
+                                    <span class="model-row-id">{rm.id}</span>
+                                  {/if}
+                                </label>
+                                <div class="model-row-meta">
+                                  {#if rm.efforts && rm.efforts.length > 0}
+                                    <span class="model-efforts">{rm.efforts.join(' · ')}</span>
+                                  {/if}
+                                  <span class="model-source source-{rm.source}">{rm.source}</span>
+                                  {#if rm.source === 'custom'}
+                                    <button
+                                      type="button"
+                                      class="chip-remove"
+                                      aria-label={`Remove ${rm.id}`}
+                                      onclick={() => void handleRemoveCustomModel(h.id, activeAccId, rm.id)}
+                                    >
+                                      ×
+                                    </button>
+                                  {/if}
+                                </div>
+                              </li>
+                            {/each}
+                          </ul>
+                        {/if}
                       </div>
                     {/if}
                   </li>
@@ -1518,25 +1571,73 @@
     font-size: 11px;
   }
 
-  .model-chip-list {
+  .model-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
     display: flex;
-    flex-wrap: wrap;
-    gap: 5px;
+    flex-direction: column;
+    gap: 4px;
   }
 
-  .model-chip {
-    display: inline-flex;
+  .model-row {
+    display: flex;
     align-items: center;
-    gap: 5px;
-    font-size: 11px;
-    padding: 2px 6px;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 8px;
     border: 1px solid var(--border);
     background: var(--bg);
     color: var(--fg);
+    font-size: 12px;
+    transition: opacity 140ms ease, border-color 140ms ease;
   }
 
-  .model-chip.is-current {
+  .model-row.is-current {
     border-color: var(--accent);
+  }
+
+  .model-row.is-disabled {
+    opacity: 0.52;
+  }
+
+  .model-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+    cursor: pointer;
+  }
+
+  .model-toggle input[type='checkbox'] {
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .model-row-name {
+    font-weight: 500;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .model-row-id {
+    font-size: 10.5px;
+    color: var(--fg-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .model-row-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
   }
 
   .model-source {
@@ -1545,6 +1646,12 @@
     padding: 0 3px;
     border-radius: 2px;
     color: var(--fg-dim);
+  }
+
+  .model-efforts {
+    font-size: 10px;
+    color: var(--fg-muted);
+    opacity: 0.85;
   }
 
   .model-source.source-acp {

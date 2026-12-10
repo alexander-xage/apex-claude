@@ -84,6 +84,7 @@
     AgentInfo,
     ApexChangedEvent,
     CreateThreadRequest,
+    ModelRepositorySnapshot,
     QuickLaunchOptions,
     SidebarSectionId,
     SidebarSide,
@@ -103,6 +104,7 @@
   let activeWorkspaceId = $state('');
   let workspaceError = $state<string | null>(null);
   let agents = $state<AgentInfo[]>([]);
+  let modelRepo = $state<ModelRepositorySnapshot | null>(null);
   let windows = $state<WindowInfo[]>([]);
   let threads = $state<ThreadsState>(createInitialThreadsState());
   let tabStrip = $state<TabStripState>(createInitialTabStrip());
@@ -265,7 +267,7 @@
     globalError = null;
     try {
       const isInitialHydration = !layoutHydrated;
-      const [wsList, agentList, roster, winList, uiState] = await Promise.all([
+      const [wsList, agentList, roster, winList, uiState, modelsSnap] = await Promise.all([
         client.listWorkspaces(),
         client.listAgents().catch(() => [] as AgentInfo[]),
         client.listThreads(),
@@ -279,7 +281,11 @@
               }),
             )
           : Promise.resolve(null),
+        client.listModels().catch(() => null),
       ]);
+      if (modelsSnap) {
+        modelRepo = modelsSnap;
+      }
       workspaces = wsList;
       if (uiState) {
         uiPrefs = uiState.prefs;
@@ -390,6 +396,9 @@
         })
         .catch(() => {});
     });
+    const offModels = client.onModelsChanged((repo) => {
+      modelRepo = repo;
+    });
 
     const onWindowFocus = (): void => {
       focusRefreshTick += 1;
@@ -417,6 +426,7 @@
       offApex();
       offPrefs();
       offHarnesses();
+      offModels();
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('beforeunload', onPageHide);
       window.removeEventListener('pagehide', onPageHide);
@@ -514,11 +524,12 @@
     globalError = null;
     try {
       const harness = req.harness || uiPrefs.defaultHarness || agents[0]?.id || 'agy';
+      const resolvedModel = req.model || defaultModelForHarness(harness, uiPrefs.acpPrefs, modelRepo);
       const resolvedReq: CreateThreadRequest = {
         ...req,
         harness,
-        model: req.model || defaultModelForHarness(harness, uiPrefs.acpPrefs),
-        effort: req.effort || defaultEffortForHarness(harness, uiPrefs.acpPrefs),
+        model: resolvedModel,
+        effort: req.effort || defaultEffortForHarness(harness, uiPrefs.acpPrefs, resolvedModel, modelRepo),
       };
       const info = await client.createThread(resolvedReq);
       threads = upsertThreadInfo(threads, info);
@@ -1275,6 +1286,7 @@
           showSystemLogs={Boolean(uiPrefs.showSystemLogs)}
           defaultHarness={uiPrefs.defaultHarness}
           acpPrefs={uiPrefs.acpPrefs}
+          {modelRepo}
           onFocusPane={handleFocusPane}
           onActivateTab={handleActivateTab}
           onCloseTab={handleCloseTab}
