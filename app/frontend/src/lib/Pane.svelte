@@ -45,6 +45,7 @@
     lastApexEvent: ApexChangedEvent | null;
     showSystemLogs?: boolean;
     defaultHarness?: string;
+    acpPrefs?: Record<string, import('./types').ACPUIPrefs>;
     onFocus: (paneId: string) => void;
     onActivateTab: (paneId: string, tabId: string) => void;
     onCloseTab: (paneId: string, tabId: string) => void;
@@ -92,6 +93,7 @@
     lastApexEvent,
     showSystemLogs = false,
     defaultHarness = '',
+    acpPrefs,
     onFocus,
     onActivateTab,
     onCloseTab,
@@ -689,6 +691,7 @@
         {threads}
         {agents}
         {defaultHarness}
+        {acpPrefs}
         {onSelectWorkspace}
         {onOpenThreadInPane}
         {onQuickLaunchInPane}

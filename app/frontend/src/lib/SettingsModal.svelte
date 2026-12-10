@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatError, type BackendClient } from './backend';
+  import { effortsForHarness, modelsForHarness } from './models';
   import {
     clampFontSize,
     clampUIScale,
@@ -20,8 +21,11 @@
     UI_THEMES,
   } from './prefs';
   import type {
+    ACPUIPrefs,
     AgentInfo,
     ManagedHarnessStatus,
+    ModelRepositorySnapshot,
+    ProviderModelCatalog,
     SidebarSectionId,
     SidebarSide,
     UIPrefs,
@@ -39,10 +43,23 @@
 
   let { open, client, prefs, agents, onUpdatePrefs, onClose }: Props = $props();
 
-  type SettingsTab = 'general' | 'sidebars' | 'harnesses' | 'shortcuts';
+  type SettingsTab = 'general' | 'tui' | 'sidebars' | 'models' | 'shortcuts';
+  type TuiSubTab = 'basic' | 'per-acp';
+  const SETTINGS_TABS: readonly SettingsTab[] = [
+    'general',
+    'tui',
+    'sidebars',
+    'models',
+    'shortcuts',
+  ] as const;
+
   let activeTab = $state<SettingsTab>('general');
+  let activeTuiSubTab = $state<TuiSubTab>('basic');
+  let modalEl = $state<HTMLDivElement | null>(null);
   let harnesses = $state<ManagedHarnessStatus[]>([]);
+  let modelRepo = $state<ModelRepositorySnapshot | null>(null);
   let loading = $state(false);
+  let probingHarnessId = $state<string | null>(null);
   let busyHarnessId = $state<string | null>(null);
   let error = $state<string | null>(null);
   let signInNotice = $state<string | null>(null);
@@ -58,15 +75,43 @@
   let editingKeyFor = $state<string | null>(null); // `${harnessId}:${accountId}`
   let apiKeyDraft = $state('');
 
+  // Custom model registration form state
+  let addingModelFor = $state<string | null>(null);
+  let newModelId = $state('');
+  let newModelName = $state('');
+
   let placement = $derived(
     normalizeSidebarPlacement(prefs.sidebarPlacement ?? defaultSidebarPlacement()),
   );
+
+  let catalogByHarness = $derived.by(() => {
+    const map: Record<string, ProviderModelCatalog> = {};
+    for (const p of modelRepo?.providers ?? []) {
+      map[p.harnessId] = p;
+    }
+    return map;
+  });
+
+  function mergedModelOptionsForHarness(harnessId: string): { value: string; label: string }[] {
+    const base = modelsForHarness(harnessId);
+    const seen = new Set(base.map((m) => m.value));
+    const extras: { value: string; label: string }[] = [];
+    for (const rm of catalogByHarness[harnessId]?.models ?? []) {
+      if (rm.id && !seen.has(rm.id)) {
+        seen.add(rm.id);
+        extras.push({ value: rm.id, label: rm.name || rm.id });
+      }
+    }
+    return [...base, ...extras];
+  }
 
   async function refreshHarnesses(): Promise<void> {
     loading = true;
     error = null;
     try {
-      harnesses = await client.listHarnesses();
+      const [hList, mRepo] = await Promise.all([client.listHarnesses(), client.listModels()]);
+      harnesses = hList;
+      modelRepo = mRepo;
       hasLoaded = true;
     } catch (err) {
       error = formatError(err);
@@ -75,23 +120,65 @@
     }
   }
 
+  async function handleDiscoverModels(harnessId = ''): Promise<void> {
+    probingHarnessId = harnessId || '__all__';
+    error = null;
+    try {
+      modelRepo = await client.discoverModels(harnessId);
+    } catch (err) {
+      error = formatError(err);
+    } finally {
+      probingHarnessId = null;
+    }
+  }
+
+  async function handleAddCustomModel(harnessId: string): Promise<void> {
+    const id = newModelId.trim();
+    if (!id) return;
+    error = null;
+    try {
+      modelRepo = await client.addCustomModel(harnessId, id, newModelName.trim());
+      newModelId = '';
+      newModelName = '';
+      addingModelFor = null;
+    } catch (err) {
+      error = formatError(err);
+    }
+  }
+
+  async function handleRemoveCustomModel(harnessId: string, modelId: string): Promise<void> {
+    error = null;
+    try {
+      modelRepo = await client.removeCustomModel(harnessId, modelId);
+    } catch (err) {
+      error = formatError(err);
+    }
+  }
+
   $effect(() => {
-    if (open && activeTab === 'harnesses' && !hasLoaded && !loading) {
+    if (open && (activeTab === 'models' || activeTab === 'tui') && !hasLoaded && !loading) {
       void refreshHarnesses();
     }
   });
 
   $effect(() => {
     if (!open) return;
-    return client.onHarnessesChanged((list) => {
+    const offH = client.onHarnessesChanged((list) => {
       harnesses = list;
       hasLoaded = true;
     });
+    const offM = client.onModelsChanged((repo) => {
+      modelRepo = repo;
+    });
+    return () => {
+      offH();
+      offM();
+    };
   });
 
   // Re-probe auth status automatically when returning from Terminal after interactive sign-in.
   $effect(() => {
-    if (!open || activeTab !== 'harnesses') return;
+    if (!open || activeTab !== 'models') return;
     const onFocus = (): void => {
       if (!loading) {
         void refreshHarnesses();
@@ -210,6 +297,52 @@
       event.preventDefault();
       event.stopPropagation();
       onClose();
+      return;
+    }
+
+    const active = document.activeElement as HTMLElement | null;
+    const tag = active?.tagName ?? '';
+    const isTextOrNative =
+      tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(active?.isContentEditable);
+
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      if (isTextOrNative) return;
+      const dir = event.key === 'ArrowRight' ? 1 : -1;
+      if (active?.closest('.subtab-bar') && activeTab === 'tui') {
+        event.preventDefault();
+        activeTuiSubTab = activeTuiSubTab === 'basic' ? 'per-acp' : 'basic';
+        return;
+      }
+      event.preventDefault();
+      const idx = SETTINGS_TABS.indexOf(activeTab);
+      const next = SETTINGS_TABS[(idx + dir + SETTINGS_TABS.length) % SETTINGS_TABS.length];
+      activeTab = next;
+      const btn = modalEl?.querySelector<HTMLButtonElement>(`.tab-nav button[data-tab="${next}"]`);
+      btn?.focus();
+      return;
+    }
+
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (tag === 'SELECT' || tag === 'TEXTAREA' || (tag === 'INPUT' && (active as HTMLInputElement).type === 'range')) {
+        return;
+      }
+      if (!modalEl) return;
+      const focusables = Array.from(
+        modalEl.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), select:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null);
+      if (focusables.length === 0) return;
+      event.preventDefault();
+      const curIdx = active ? focusables.indexOf(active) : -1;
+      const dir = event.key === 'ArrowDown' ? 1 : -1;
+      const nextIdx =
+        curIdx < 0
+          ? dir > 0
+            ? 0
+            : focusables.length - 1
+          : (curIdx + dir + focusables.length) % focusables.length;
+      focusables[nextIdx]?.focus();
     }
   }
 
@@ -233,6 +366,44 @@
       rightSidebarCollapsed: side === 'right' ? false : prefs.rightSidebarCollapsed,
     });
   }
+
+  function getAcpPref(harnessId: string): ACPUIPrefs {
+    return prefs.acpPrefs?.[harnessId] ?? {};
+  }
+
+  function updateAcpPref(harnessId: string, patch: Partial<ACPUIPrefs>): void {
+    const prev = prefs.acpPrefs ?? {};
+    const cur = prev[harnessId] ?? {};
+    const merged: ACPUIPrefs = { ...cur, ...patch };
+    if (!merged.defaultModel) delete merged.defaultModel;
+    if (!merged.defaultEffort) delete merged.defaultEffort;
+    if (merged.showThoughts === undefined || merged.showThoughts === true) {
+      if (patch.showThoughts === true) delete merged.showThoughts;
+    }
+    if (!merged.autoExpandTools) delete merged.autoExpandTools;
+
+    const nextMap: Record<string, ACPUIPrefs> = { ...prev };
+    if (Object.keys(merged).length === 0) {
+      delete nextMap[harnessId];
+    } else {
+      nextMap[harnessId] = merged;
+    }
+    onUpdatePrefs({
+      ...prefs,
+      acpPrefs: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+    });
+  }
+
+  function resetAcpPref(harnessId: string): void {
+    const prev = prefs.acpPrefs ?? {};
+    if (!(harnessId in prev)) return;
+    const nextMap = { ...prev };
+    delete nextMap[harnessId];
+    onUpdatePrefs({
+      ...prefs,
+      acpPrefs: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+    });
+  }
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
@@ -241,7 +412,7 @@
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div class="backdrop" onclick={handleBackdropClick}>
-    <div class="modal" role="dialog" aria-modal="true" aria-label="ApexCode Settings">
+    <div class="modal" bind:this={modalEl} role="dialog" aria-modal="true" aria-label="ApexCode Settings">
       <header class="modal-head">
         <div class="head-left">
           <span class="modal-title">SETTINGS</span>
@@ -249,15 +420,27 @@
             <button
               type="button"
               role="tab"
+              data-tab="general"
               aria-selected={activeTab === 'general'}
               class:selected={activeTab === 'general'}
               onclick={() => (activeTab = 'general')}
             >
-              General & TUI
+              General
             </button>
             <button
               type="button"
               role="tab"
+              data-tab="tui"
+              aria-selected={activeTab === 'tui'}
+              class:selected={activeTab === 'tui'}
+              onclick={() => (activeTab = 'tui')}
+            >
+              TUI
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-tab="sidebars"
               aria-selected={activeTab === 'sidebars'}
               class:selected={activeTab === 'sidebars'}
               onclick={() => (activeTab = 'sidebars')}
@@ -267,15 +450,17 @@
             <button
               type="button"
               role="tab"
-              aria-selected={activeTab === 'harnesses'}
-              class:selected={activeTab === 'harnesses'}
-              onclick={() => (activeTab = 'harnesses')}
+              data-tab="models"
+              aria-selected={activeTab === 'models'}
+              class:selected={activeTab === 'models'}
+              onclick={() => (activeTab = 'models')}
             >
-              Harnesses
+              Models
             </button>
             <button
               type="button"
               role="tab"
+              data-tab="shortcuts"
               aria-selected={activeTab === 'shortcuts'}
               class:selected={activeTab === 'shortcuts'}
               onclick={() => (activeTab = 'shortcuts')}
@@ -292,57 +477,7 @@
       <div class="modal-body">
         {#if activeTab === 'general'}
           <section class="section">
-            <div class="section-title">APPEARANCE</div>
-
-            <div class="pref-row">
-              <span class="pref-label">Theme</span>
-              <div class="btn-group">
-                {#each UI_THEMES as t (t)}
-                  <button
-                    type="button"
-                    class:selected={prefs.theme === t}
-                    onclick={() => setTheme(t)}
-                  >
-                    {UI_THEME_LABELS[t]}
-                  </button>
-                {/each}
-              </div>
-            </div>
-
-            <div class="pref-row">
-              <span class="pref-label">Font Size ({prefs.fontSize}px)</span>
-              <div class="control-row">
-                <button
-                  type="button"
-                  disabled={prefs.fontSize <= MIN_FONT_SIZE}
-                  onclick={() => setFontSize(prefs.fontSize - 1)}
-                >
-                  A−
-                </button>
-                <input
-                  type="range"
-                  min={MIN_FONT_SIZE}
-                  max={MAX_FONT_SIZE}
-                  step="1"
-                  value={prefs.fontSize}
-                  oninput={(e) => setFontSize(Number((e.currentTarget as HTMLInputElement).value))}
-                />
-                <button
-                  type="button"
-                  disabled={prefs.fontSize >= MAX_FONT_SIZE}
-                  onclick={() => setFontSize(prefs.fontSize + 1)}
-                >
-                  A+
-                </button>
-                <button
-                  type="button"
-                  disabled={prefs.fontSize === DEFAULT_FONT_SIZE}
-                  onclick={() => setFontSize(DEFAULT_FONT_SIZE)}
-                >
-                  Reset
-                </button>
-              </div>
-            </div>
+            <div class="section-title">DISPLAY & SCALE</div>
 
             <div class="pref-row">
               <span class="pref-label">UI Scale ({formatUIScalePercent(prefs.uiScale)})</span>
@@ -382,18 +517,7 @@
           </section>
 
           <section class="section">
-            <div class="section-title">Chat</div>
-
-            <div class="pref-row">
-              <span class="pref-label">[SYS] Logs</span>
-              <button
-                type="button"
-                class:selected={Boolean(prefs.showSystemLogs)}
-                onclick={() => onUpdatePrefs({ ...prefs, showSystemLogs: !prefs.showSystemLogs })}
-              >
-                {prefs.showSystemLogs ? 'All' : 'Errors only'}
-              </button>
-            </div>
+            <div class="section-title">DEFAULTS</div>
 
             <div class="pref-row">
               <span class="pref-label">Default Harness</span>
@@ -410,6 +534,191 @@
               </div>
             </div>
           </section>
+        {:else if activeTab === 'tui'}
+          <div class="subtab-bar" role="tablist" aria-label="TUI setting categories">
+            <button
+              type="button"
+              role="tab"
+              class="subtab-btn"
+              aria-selected={activeTuiSubTab === 'basic'}
+              class:selected={activeTuiSubTab === 'basic'}
+              onclick={() => (activeTuiSubTab = 'basic')}
+            >
+              Basic Settings
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="subtab-btn"
+              aria-selected={activeTuiSubTab === 'per-acp'}
+              class:selected={activeTuiSubTab === 'per-acp'}
+              onclick={() => (activeTuiSubTab = 'per-acp')}
+            >
+              Per-ACP Settings
+            </button>
+          </div>
+
+          {#if activeTuiSubTab === 'basic'}
+            <section class="section">
+              <div class="section-title">BASIC TUI SETTINGS</div>
+
+              <div class="pref-row">
+                <span class="pref-label">Theme</span>
+                <div class="btn-group">
+                  {#each UI_THEMES as t (t)}
+                    <button
+                      type="button"
+                      class:selected={prefs.theme === t}
+                      onclick={() => setTheme(t)}
+                    >
+                      {UI_THEME_LABELS[t]}
+                    </button>
+                  {/each}
+                </div>
+              </div>
+
+              <div class="pref-row">
+                <span class="pref-label">Font Size ({prefs.fontSize}px)</span>
+                <div class="control-row">
+                  <button
+                    type="button"
+                    disabled={prefs.fontSize <= MIN_FONT_SIZE}
+                    onclick={() => setFontSize(prefs.fontSize - 1)}
+                  >
+                    A−
+                  </button>
+                  <input
+                    type="range"
+                    min={MIN_FONT_SIZE}
+                    max={MAX_FONT_SIZE}
+                    step="1"
+                    value={prefs.fontSize}
+                    oninput={(e) => setFontSize(Number((e.currentTarget as HTMLInputElement).value))}
+                  />
+                  <button
+                    type="button"
+                    disabled={prefs.fontSize >= MAX_FONT_SIZE}
+                    onclick={() => setFontSize(prefs.fontSize + 1)}
+                  >
+                    A+
+                  </button>
+                  <button
+                    type="button"
+                    disabled={prefs.fontSize === DEFAULT_FONT_SIZE}
+                    onclick={() => setFontSize(DEFAULT_FONT_SIZE)}
+                  >
+                    Reset
+                  </button>
+                </div>
+              </div>
+
+              <div class="pref-row">
+                <span class="pref-label">[SYS] Logs</span>
+                <button
+                  type="button"
+                  class:selected={Boolean(prefs.showSystemLogs)}
+                  onclick={() => onUpdatePrefs({ ...prefs, showSystemLogs: !prefs.showSystemLogs })}
+                >
+                  {prefs.showSystemLogs ? 'All' : 'Errors only'}
+                </button>
+              </div>
+            </section>
+          {:else}
+            <section class="section">
+              <div class="section-title">PER-ACP SETTINGS</div>
+              <p class="hint">
+                Configure default model, reasoning effort, and TUI display behavior independently for each ACP harness.
+              </p>
+
+              <div class="acp-card-list">
+                {#each agents as agent (agent.id)}
+                  {@const cfg = getAcpPref(agent.id)}
+                  {@const modelOpts = mergedModelOptionsForHarness(agent.id)}
+                  {@const effortOpts = effortsForHarness(agent.id)}
+                  {@const hasOverrides = Boolean(prefs.acpPrefs?.[agent.id])}
+                  <div class="acp-card">
+                    <div class="acp-card-head">
+                      <div class="acp-card-title">
+                        <span class="acp-badge">{agent.badge}</span>
+                        <span>{agent.name}</span>
+                      </div>
+                      {#if hasOverrides}
+                        <button
+                          type="button"
+                          class="small-reset-btn"
+                          onclick={() => resetAcpPref(agent.id)}
+                        >
+                          Reset
+                        </button>
+                      {/if}
+                    </div>
+
+                    <div class="pref-row">
+                      <span class="pref-label">Default Model</span>
+                      <select
+                        class="pref-select"
+                        aria-label={`${agent.name} default model`}
+                        value={cfg.defaultModel ?? ''}
+                        onchange={(e) =>
+                          updateAcpPref(agent.id, {
+                            defaultModel: (e.currentTarget as HTMLSelectElement).value,
+                          })}
+                      >
+                        {#each modelOpts as m (m.value)}
+                          <option value={m.value}>{m.value ? m.label : 'Harness Default'}</option>
+                        {/each}
+                      </select>
+                    </div>
+
+                    <div class="pref-row">
+                      <span class="pref-label">Default Effort</span>
+                      <select
+                        class="pref-select"
+                        aria-label={`${agent.name} default effort`}
+                        value={cfg.defaultEffort ?? ''}
+                        onchange={(e) =>
+                          updateAcpPref(agent.id, {
+                            defaultEffort: (e.currentTarget as HTMLSelectElement).value,
+                          })}
+                      >
+                        {#each effortOpts as ef (ef.value)}
+                          <option value={ef.value}>{ef.value ? ef.label : 'Harness Default'}</option>
+                        {/each}
+                      </select>
+                    </div>
+
+                    <div class="pref-row">
+                      <span class="pref-label">Thought Blocks</span>
+                      <button
+                        type="button"
+                        class:selected={cfg.showThoughts !== false}
+                        onclick={() =>
+                          updateAcpPref(agent.id, {
+                            showThoughts: cfg.showThoughts === false ? true : false,
+                          })}
+                      >
+                        {cfg.showThoughts === false ? 'Hidden' : 'Shown'}
+                      </button>
+                    </div>
+
+                    <div class="pref-row">
+                      <span class="pref-label">Auto-Expand Tool Calls</span>
+                      <button
+                        type="button"
+                        class:selected={Boolean(cfg.autoExpandTools)}
+                        onclick={() =>
+                          updateAcpPref(agent.id, {
+                            autoExpandTools: !cfg.autoExpandTools,
+                          })}
+                      >
+                        {cfg.autoExpandTools ? 'On' : 'Off'}
+                      </button>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            </section>
+          {/if}
         {:else if activeTab === 'sidebars'}
           <section class="section">
             <div class="section-title">Sidebars</div>
@@ -461,14 +770,28 @@
               </div>
             {/each}
           </section>
-        {:else if activeTab === 'harnesses'}
+        {:else if activeTab === 'models'}
           <section class="section">
             <div class="section-head-row">
-              <span class="section-title">Harnesses</span>
-              <button type="button" disabled={loading} onclick={() => void refreshHarnesses()}>
-                {loading ? 'Checking…' : '↻ Refresh'}
-              </button>
+              <span class="section-title">MODELS & PROVIDERS</span>
+              <div class="btn-group">
+                <button
+                  type="button"
+                  disabled={probingHarnessId !== null}
+                  onclick={() => void handleDiscoverModels('')}
+                >
+                  {probingHarnessId === '__all__' ? 'Discovering…' : 'Discover All Models'}
+                </button>
+                <button type="button" disabled={loading} onclick={() => void refreshHarnesses()}>
+                  {loading ? 'Checking…' : '↻ Refresh'}
+                </button>
+              </div>
             </div>
+            {#if modelRepo?.path}
+              <p class="hint">
+                Model Repository: <code>{modelRepo.path}</code> (seeded from live ACP probes; ACP drift is tracked automatically and consumable by <code>/apex-init</code>).
+              </p>
+            {/if}
 
             {#if error}
               <div class="err">[err] {error}</div>
@@ -645,6 +968,94 @@
                             {/each}
                           </ul>
                         {/if}
+                      </div>
+                    {/if}
+
+                    {#if catalogByHarness[h.id]}
+                      {@const cat = catalogByHarness[h.id]}
+                      <div class="models-block">
+                        <div class="accounts-head">
+                          <span class="section-title">
+                            Models ({cat.models.length})
+                            {#if cat.driftDetected}
+                              <span class="drift-badge" title={cat.driftSummary || 'ACP model catalog changed'}>
+                                drift: {cat.driftSummary || 'updated'}
+                              </span>
+                            {/if}
+                          </span>
+                          <div class="btn-group">
+                            {#if h.installed}
+                              <button
+                                type="button"
+                                disabled={probingHarnessId !== null}
+                                onclick={() => void handleDiscoverModels(h.id)}
+                              >
+                                {probingHarnessId === h.id ? 'Probing…' : 'Discover'}
+                              </button>
+                            {/if}
+                            <button
+                              type="button"
+                              onclick={() => {
+                                addingModelFor = addingModelFor === h.id ? null : h.id;
+                                newModelId = '';
+                                newModelName = '';
+                              }}
+                            >
+                              + Model
+                            </button>
+                          </div>
+                        </div>
+
+                        {#if cat.probeError}
+                          <div class="muted probe-err">[probe] {cat.probeError}</div>
+                        {/if}
+
+                        {#if addingModelFor === h.id}
+                          <form
+                            class="inline-form"
+                            onsubmit={(e) => {
+                              e.preventDefault();
+                              void handleAddCustomModel(h.id);
+                            }}
+                          >
+                            <input
+                              type="text"
+                              bind:value={newModelId}
+                              placeholder="Model ID (e.g. claude-opus-4-6)"
+                              required
+                            />
+                            <input
+                              type="text"
+                              bind:value={newModelName}
+                              placeholder="Display label (optional)"
+                            />
+                            <button type="submit" class="selected">Add</button>
+                            <button type="button" onclick={() => (addingModelFor = null)}>Cancel</button>
+                          </form>
+                        {/if}
+
+                        <div class="model-chip-list">
+                          {#each cat.models as rm (rm.id)}
+                            <span
+                              class="model-chip"
+                              class:is-current={cat.currentModelId === rm.id}
+                              title={`${rm.id} (${rm.source})${rm.seenAt ? ` · seen ${rm.seenAt}` : ''}`}
+                            >
+                              <span class="model-chip-name">{rm.name || rm.id}</span>
+                              <span class="model-source source-{rm.source}">{rm.source}</span>
+                              {#if rm.source === 'custom'}
+                                <button
+                                  type="button"
+                                  class="chip-remove"
+                                  aria-label={`Remove ${rm.id}`}
+                                  onclick={() => void handleRemoveCustomModel(h.id, rm.id)}
+                                >
+                                  ×
+                                </button>
+                              {/if}
+                            </span>
+                          {/each}
+                        </div>
                       </div>
                     {/if}
                   </li>
@@ -973,5 +1384,217 @@
 
   .shortcut-grid span:nth-child(even) {
     color: var(--fg-muted);
+  }
+
+  .subtab-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    align-self: flex-start;
+  }
+
+  .subtab-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 12px;
+    padding: 4px 10px;
+    cursor: pointer;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+  }
+
+  .subtab-btn:hover {
+    color: var(--fg);
+  }
+
+  .subtab-btn.selected {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: rgba(88, 166, 255, 0.1);
+  }
+
+  .hint {
+    margin: 0 0 10px;
+    font-size: 12px;
+    color: var(--fg-dim);
+  }
+
+  .acp-card-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .acp-card {
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: border-color 150ms ease;
+  }
+
+  .acp-card:hover {
+    border-color: var(--border-strong, var(--accent));
+  }
+
+  .acp-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .acp-card-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 12.5px;
+    color: var(--fg);
+  }
+
+  .acp-badge {
+    font-size: 10px;
+    color: var(--accent);
+    border: 1px solid var(--border);
+    padding: 1px 5px;
+  }
+
+  .small-reset-btn {
+    font-size: 11px;
+    padding: 2px 7px;
+    color: var(--fg-dim);
+  }
+
+  .pref-select {
+    background: var(--bg);
+    color: var(--fg);
+    border: 1px solid var(--border);
+    padding: 4px 8px;
+    font-size: 12px;
+    min-width: 190px;
+    transition: border-color 140ms ease;
+  }
+
+  .pref-select:hover,
+  .pref-select:focus {
+    border-color: var(--accent);
+  }
+
+  .models-block {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .drift-badge {
+    margin-left: 6px;
+    font-size: 10px;
+    padding: 1px 5px;
+    border: 1px solid var(--warn);
+    color: var(--warn);
+    text-transform: none;
+    letter-spacing: 0;
+  }
+
+  .probe-err {
+    color: var(--warn);
+    font-size: 11px;
+  }
+
+  .model-chip-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .model-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+  }
+
+  .model-chip.is-current {
+    border-color: var(--accent);
+  }
+
+  .model-source {
+    font-size: 9.5px;
+    text-transform: uppercase;
+    padding: 0 3px;
+    border-radius: 2px;
+    color: var(--fg-dim);
+  }
+
+  .model-source.source-acp {
+    color: var(--ok);
+  }
+
+  .model-source.source-custom {
+    color: var(--accent);
+  }
+
+  .chip-remove {
+    border: none;
+    background: transparent;
+    color: var(--fg-dim);
+    padding: 0 2px;
+    font-size: 11px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .chip-remove:hover {
+    color: var(--err);
+  }
+
+  .backdrop {
+    animation: settings-fade-in 140ms ease-out;
+  }
+
+  .modal {
+    animation: settings-pop-in 170ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  @keyframes settings-fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes settings-pop-in {
+    from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .backdrop,
+    .modal {
+      animation: none !important;
+    }
   }
 </style>

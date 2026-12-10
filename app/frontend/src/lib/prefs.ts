@@ -1,4 +1,11 @@
-import type { SidebarPlacement, SidebarSectionId, SidebarSide, UIPrefs, UITheme } from './types';
+import type {
+  ACPUIPrefs,
+  SidebarPlacement,
+  SidebarSectionId,
+  SidebarSide,
+  UIPrefs,
+  UITheme,
+} from './types';
 
 export const SIDEBAR_SECTIONS: readonly SidebarSectionId[] = [
   'workspaces',
@@ -113,12 +120,42 @@ export function defaultUIPrefs(): UIPrefs {
   };
 }
 
+export function normalizeACPPrefs(raw: unknown): Record<string, ACPUIPrefs> | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return undefined;
+  }
+  const out: Record<string, ACPUIPrefs> = {};
+  for (const [key, val] of Object.entries(raw as Record<string, unknown>)) {
+    const id = key.trim();
+    if (!id || typeof val !== 'object' || val === null || Array.isArray(val)) continue;
+    const src = val as Record<string, unknown>;
+    const entry: ACPUIPrefs = {};
+    if (typeof src.defaultModel === 'string' && src.defaultModel.trim()) {
+      entry.defaultModel = src.defaultModel.trim();
+    }
+    if (typeof src.defaultEffort === 'string' && src.defaultEffort.trim()) {
+      entry.defaultEffort = src.defaultEffort.trim().toLowerCase();
+    }
+    if (typeof src.showThoughts === 'boolean') {
+      entry.showThoughts = src.showThoughts;
+    }
+    if (src.autoExpandTools === true) {
+      entry.autoExpandTools = true;
+    }
+    if (Object.keys(entry).length > 0) {
+      out[id] = entry;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function normalizeUIPrefsValue(raw: unknown): UIPrefs {
   if (typeof raw !== 'object' || raw === null) {
     return defaultUIPrefs();
   }
   const src = raw as Record<string, unknown>;
-  return {
+  const acpPrefs = normalizeACPPrefs(src.acpPrefs);
+  const out: UIPrefs = {
     theme: isUITheme(src.theme) ? src.theme : DEFAULT_THEME,
     fontSize: clampFontSize(src.fontSize),
     uiScale: clampUIScale(src.uiScale),
@@ -128,6 +165,10 @@ export function normalizeUIPrefsValue(raw: unknown): UIPrefs {
     rightSidebarCollapsed: Boolean(src.rightSidebarCollapsed),
     sidebarPlacement: normalizeSidebarPlacement(src.sidebarPlacement),
   };
+  if (acpPrefs) {
+    out.acpPrefs = acpPrefs;
+  }
+  return out;
 }
 
 /**

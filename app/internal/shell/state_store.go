@@ -93,16 +93,54 @@ func normalizeSidebarPlacement(p SidebarPlacement) SidebarPlacement {
 	}
 }
 
+// ACPUIPrefs holds per-ACP harness TUI defaults (model, effort, and display toggles).
+type ACPUIPrefs struct {
+	DefaultModel    string `json:"defaultModel,omitempty"`
+	DefaultEffort   string `json:"defaultEffort,omitempty"`
+	ShowThoughts    *bool  `json:"showThoughts,omitempty"`
+	AutoExpandTools bool   `json:"autoExpandTools,omitempty"`
+}
+
+func normalizeACPPrefs(raw map[string]ACPUIPrefs) map[string]ACPUIPrefs {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]ACPUIPrefs, len(raw))
+	for k, v := range raw {
+		id := strings.TrimSpace(k)
+		if id == "" {
+			continue
+		}
+		entry := ACPUIPrefs{
+			DefaultModel:    strings.TrimSpace(v.DefaultModel),
+			DefaultEffort:   NormalizeEffort(v.DefaultEffort),
+			AutoExpandTools: v.AutoExpandTools,
+		}
+		if v.ShowThoughts != nil {
+			b := *v.ShowThoughts
+			entry.ShowThoughts = &b
+		}
+		if entry.DefaultModel != "" || entry.DefaultEffort != "" || entry.ShowThoughts != nil || entry.AutoExpandTools {
+			out[id] = entry
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // UIPrefs holds user theme, typography, sidebar layout, and TUI behavior settings shared across windows.
 type UIPrefs struct {
-	Theme                 string           `json:"theme"`
-	FontSize              int              `json:"fontSize"`
-	UIScale               float64          `json:"uiScale,omitempty"`
-	ShowSystemLogs        bool             `json:"showSystemLogs,omitempty"`
-	DefaultHarness        string           `json:"defaultHarness,omitempty"`
-	LeftSidebarCollapsed  bool             `json:"leftSidebarCollapsed,omitempty"`
-	RightSidebarCollapsed bool             `json:"rightSidebarCollapsed,omitempty"`
-	SidebarPlacement      SidebarPlacement `json:"sidebarPlacement,omitempty"`
+	Theme                 string                `json:"theme"`
+	FontSize              int                   `json:"fontSize"`
+	UIScale               float64               `json:"uiScale,omitempty"`
+	ShowSystemLogs        bool                  `json:"showSystemLogs,omitempty"`
+	DefaultHarness        string                `json:"defaultHarness,omitempty"`
+	LeftSidebarCollapsed  bool                  `json:"leftSidebarCollapsed,omitempty"`
+	RightSidebarCollapsed bool                  `json:"rightSidebarCollapsed,omitempty"`
+	SidebarPlacement      SidebarPlacement      `json:"sidebarPlacement,omitempty"`
+	ACPPrefs              map[string]ACPUIPrefs `json:"acpPrefs,omitempty"`
 }
 
 // DefaultUIPrefs returns the baseline TUI theme, font size, UI scale, and sidebar layout.
@@ -148,6 +186,7 @@ func normalizeUIPrefs(p UIPrefs) UIPrefs {
 	out.LeftSidebarCollapsed = p.LeftSidebarCollapsed
 	out.RightSidebarCollapsed = p.RightSidebarCollapsed
 	out.SidebarPlacement = normalizeSidebarPlacement(p.SidebarPlacement)
+	out.ACPPrefs = normalizeACPPrefs(p.ACPPrefs)
 	return out
 }
 

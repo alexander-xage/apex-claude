@@ -149,12 +149,14 @@ type harnessRegistryFile struct {
 
 // HarnessManager owns ApexCode-managed harness installations and isolated per-harness account profiles.
 type HarnessManager struct {
-	root      string
-	emitter   Emitter
-	now       func() time.Time
-	runCmd    func(ctx context.Context, name string, args ...string) ([]byte, error)
-	openGUI   func(cmd string) error
-	probeAuth func(harnessID, accDir string) (bool, string)
+	stateDir    string
+	root        string
+	emitter     Emitter
+	now         func() time.Time
+	runCmd      func(ctx context.Context, name string, args ...string) ([]byte, error)
+	openGUI     func(cmd string) error
+	probeAuth   func(harnessID, accDir string) (bool, string)
+	probeModels func(ctx context.Context, cfg acp.AgentConfig) (*acp.SessionModelState, error)
 
 	mu             sync.Mutex
 	nextAccountID  int
@@ -165,11 +167,13 @@ type HarnessManager struct {
 
 // NewHarnessManager creates a HarnessManager rooted at <stateDir>/harnesses (or memory-only if stateDir is empty).
 func NewHarnessManager(stateDir string, emitter Emitter) *HarnessManager {
+	cleanStateDir := strings.TrimSpace(stateDir)
 	root := ""
-	if strings.TrimSpace(stateDir) != "" {
-		root = filepath.Join(strings.TrimSpace(stateDir), "harnesses")
+	if cleanStateDir != "" {
+		root = filepath.Join(cleanStateDir, "harnesses")
 	}
 	m := &HarnessManager{
+		stateDir:       cleanStateDir,
 		root:           root,
 		emitter:        emitter,
 		now:            time.Now,
@@ -1081,4 +1085,22 @@ func (s *HarnessService) SetAccountAPIKey(harnessID, accountID, value string) er
 
 func (s *HarnessService) LaunchAccountSignIn(harnessID, accountID string) (SignInResult, error) {
 	return s.manager.LaunchAccountSignIn(harnessID, accountID)
+}
+
+func (s *HarnessService) ListModels() ModelRepositorySnapshot {
+	return s.manager.ListModels()
+}
+
+func (s *HarnessService) DiscoverModels(harnessID string) (ModelRepositorySnapshot, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	return s.manager.DiscoverModels(ctx, harnessID)
+}
+
+func (s *HarnessService) AddCustomModel(harnessID, modelID, name string) (ModelRepositorySnapshot, error) {
+	return s.manager.AddCustomModel(harnessID, modelID, name)
+}
+
+func (s *HarnessService) RemoveCustomModel(harnessID, modelID string) (ModelRepositorySnapshot, error) {
+	return s.manager.RemoveCustomModel(harnessID, modelID)
 }

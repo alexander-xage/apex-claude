@@ -1266,6 +1266,7 @@
           {lastApexEvent}
           showSystemLogs={Boolean(uiPrefs.showSystemLogs)}
           defaultHarness={uiPrefs.defaultHarness}
+          acpPrefs={uiPrefs.acpPrefs}
           onFocusPane={handleFocusPane}
           onActivateTab={handleActivateTab}
           onCloseTab={handleCloseTab}
@@ -1694,25 +1695,15 @@
   }
 
   .body {
-    display: grid;
-    grid-template-columns: 16px minmax(0, 1fr) 16px;
+    display: flex;
     flex: 1;
     min-height: 0;
-  }
-
-  .body.has-left {
-    grid-template-columns: 268px minmax(0, 1fr) 16px;
-  }
-
-  .body.has-right {
-    grid-template-columns: 16px minmax(0, 1fr) 268px;
-  }
-
-  .body.has-left.has-right {
-    grid-template-columns: 268px minmax(0, 1fr) 268px;
+    min-width: 0;
+    overflow: hidden;
   }
 
   .stage {
+    flex: 1 1 auto;
     padding: 6px;
     overflow: hidden;
     display: flex;

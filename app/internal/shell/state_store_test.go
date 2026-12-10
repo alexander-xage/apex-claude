@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -258,7 +259,7 @@ func TestStateStoreCorruptOversizedAndUnwritableFallbacks(t *testing.T) {
 	if _, ok := s.LoadWorkspaces(); ok {
 		t.Fatal("expected oversized workspaces.json to be rejected")
 	}
-	if ui := s.UIState(""); ui.Prefs != DefaultUIPrefs() || ui.LayoutJSON != "" {
+	if ui := s.UIState(""); !reflect.DeepEqual(ui.Prefs, DefaultUIPrefs()) || ui.LayoutJSON != "" {
 		t.Fatalf("corrupt ui_state did not fall back to defaults: %+v", ui)
 	}
 	nextID, threads, ok := s.LoadThreads()

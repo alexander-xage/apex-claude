@@ -575,6 +575,13 @@ export interface SidebarPlacement {
   windows: SidebarSide;
 }
 
+export interface ACPUIPrefs {
+  defaultModel?: string;
+  defaultEffort?: string;
+  showThoughts?: boolean;
+  autoExpandTools?: boolean;
+}
+
 export interface UIPrefs {
   theme: UITheme;
   fontSize: number;
@@ -584,6 +591,7 @@ export interface UIPrefs {
   leftSidebarCollapsed?: boolean;
   rightSidebarCollapsed?: boolean;
   sidebarPlacement?: SidebarPlacement;
+  acpPrefs?: Record<string, ACPUIPrefs>;
 }
 
 export interface UIState {
@@ -637,4 +645,33 @@ export interface SignInResult {
   launched: boolean;
   command: string;
   detail: string;
+}
+
+export type ModelSource = 'acp' | 'curated' | 'custom';
+
+export interface RegisteredModel {
+  id: string;
+  name: string;
+  source: ModelSource;
+  effort?: string;
+  seenAt?: string;
+}
+
+export interface ProviderModelCatalog {
+  harnessId: string;
+  name: string;
+  badge: string;
+  currentModelId?: string;
+  lastProbedAt?: string;
+  probeError?: string;
+  driftDetected?: boolean;
+  driftSummary?: string;
+  models: RegisteredModel[];
+}
+
+export interface ModelRepositorySnapshot {
+  version: number;
+  path: string;
+  updatedAt?: string;
+  providers: ProviderModelCatalog[];
 }

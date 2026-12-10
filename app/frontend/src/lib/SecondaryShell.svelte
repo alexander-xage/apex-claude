@@ -290,6 +290,7 @@
         {threads}
         {agents}
         defaultHarness={uiPrefs.defaultHarness}
+        acpPrefs={uiPrefs.acpPrefs}
         onSelectWorkspace={(id) => (activeWorkspaceId = id)}
         onOpenThreadInPane={handleOpenThread}
         onQuickLaunchInPane={handleQuickLaunch}

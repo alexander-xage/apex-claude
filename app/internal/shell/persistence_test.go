@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -171,10 +172,13 @@ func TestCP6ExitGatePersistenceRestartAndResumeRoundTrip(t *testing.T) {
 		wantPrefs.Theme = ThemeHighContrast
 		wantPrefs.FontSize = 15
 		wantPrefs.UIScale = 1.5
+		wantPrefs.ACPPrefs = map[string]ACPUIPrefs{
+			"claude": {DefaultModel: "claude-sonnet-4-6", DefaultEffort: "high", AutoExpandTools: true},
+		}
 		if err := appSvc1.SaveUIPrefs(wantPrefs); err != nil {
 			t.Fatal(err)
 		}
-		if gotPrefs := rec1.prefsEvents(); len(gotPrefs) != 1 || gotPrefs[0] != wantPrefs {
+		if gotPrefs := rec1.prefsEvents(); len(gotPrefs) != 1 || !reflect.DeepEqual(gotPrefs[0], wantPrefs) {
 			t.Fatalf("expected EventUIPrefsChanged emission, got %+v", gotPrefs)
 		}
 

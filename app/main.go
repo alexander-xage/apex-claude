@@ -36,6 +36,7 @@ func init() {
 	application.RegisterEvent[shell.ApexChangedEvent](shell.EventApexChanged)
 	application.RegisterEvent[shell.UIPrefs](shell.EventUIPrefsChanged)
 	application.RegisterEvent[[]shell.ManagedHarnessStatus](shell.EventHarnessesChanged)
+	application.RegisterEvent[shell.ModelRepositorySnapshot](shell.EventModelsChanged)
 }
 
 func main() {

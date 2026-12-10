@@ -45,11 +45,20 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
 - **Codex (`codex`):** Managed `@zed-industries/codex-acp` npm install; isolates via `CODEX_HOME`, signs in with
   `codex login` (or `npx -y @openai/codex login`), and probes `$CODEX_HOME/auth.json` plus `codex login status`.
 
-### 2. Model & Effort Separation (`model_effort.go`)
-`SplitModelAndEffort` and `NormalizeEffort` separate combined selectors (e.g. `claude-sonnet-4-6:high`,
-`Gemini 4 Neon (Medium)`, `o3-xhigh`) into distinct `model` and `effort` fields on `CreateThreadRequest` and
-`ThreadInfo`. `ApplyModelAndEffort` injects both generic (`APEXCODE_MODEL`, `APEXCODE_EFFORT`) and harness-specific
-environment variables without mutating unsupported ACP CLI flags.
+### 2. Model Repository, Discovery & Effort Separation (`models_repo.go`, `model_effort.go`)
+- **Model Repository (`<stateDir>/models.json`):** Self-describing versioned catalog storing per-provider
+  (`agy`, `claude`, `codex`) live-reported ACP models (`source: "acp"`), curated fallbacks (`"curated"`), and
+  user-registered custom models (`"custom"`). `HarnessManager.DiscoverModels` probes live ACP `initialize` +
+  `session/new` `availableModels` using the provider's active account, tracks ACP model drift automatically, and emits
+  `models:changed` (`Settings → Models`). Designed so `/apex-init` can later consume it for `tiers.md` while accepting
+  ACP drift.
+- **Per-ACP TUI Defaults (`UIPrefs.ACPPrefs`):** Persists per-harness default model, default effort, thought visibility,
+  and tool-call auto-expand toggles in `ui_state.json` (`Settings → TUI → Per-ACP Settings`) and pre-populates Launcher
+  selectors.
+- **Model & Effort Split:** `SplitModelAndEffort` and `NormalizeEffort` separate combined selectors (e.g.
+  `claude-sonnet-4-6:high`, `Gemini 4 Neon (Medium)`, `o3-xhigh`) into distinct `model` and `effort` fields on
+  `CreateThreadRequest` and `ThreadInfo`. `ApplyModelAndEffort` injects both generic (`APEXCODE_MODEL`, `APEXCODE_EFFORT`)
+  and harness-specific environment variables without mutating unsupported ACP CLI flags.
 
 ### 3. Workspaces & Scratch Threads (`workspaces.go`, `session.go`, `main.go`)
 - Supports native OS folder selection (`WorkspaceService.PickFolder`) and repository cloning

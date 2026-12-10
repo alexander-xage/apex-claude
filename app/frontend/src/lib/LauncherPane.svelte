@@ -12,7 +12,7 @@
     type EffortLevel,
   } from './models';
   import type { ThreadsState } from './threads';
-  import type { AgentInfo, QuickLaunchOptions, Workspace } from './types';
+  import type { ACPUIPrefs, AgentInfo, QuickLaunchOptions, Workspace } from './types';
 
   interface Props {
     paneId: string;
@@ -21,6 +21,7 @@
     threads: ThreadsState;
     agents: AgentInfo[];
     defaultHarness?: string;
+    acpPrefs?: Record<string, ACPUIPrefs>;
     onSelectWorkspace: (id: string) => void;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onQuickLaunchInPane: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
@@ -35,6 +36,7 @@
     threads,
     agents,
     defaultHarness = '',
+    acpPrefs,
     onSelectWorkspace,
     onOpenThreadInPane,
     onQuickLaunchInPane,
@@ -71,11 +73,18 @@
   let effortOptions = $derived(effortsForHarness(selectedHarness));
 
   $effect(() => {
+    const pref = acpPrefs?.[selectedHarness];
+    const prefModel = pref?.defaultModel ?? '';
+    const prefEffort = (pref?.defaultEffort ?? '') as EffortLevel;
     if (!modelOptions.some((m) => m.value === selectedModel)) {
-      selectedModel = '';
+      selectedModel = modelOptions.some((m) => m.value === prefModel) ? prefModel : '';
+    } else if (!selectedModel && prefModel && modelOptions.some((m) => m.value === prefModel)) {
+      selectedModel = prefModel;
     }
     if (!effortOptions.some((e) => e.value === selectedEffort)) {
-      selectedEffort = '';
+      selectedEffort = effortOptions.some((e) => e.value === prefEffort) ? prefEffort : '';
+    } else if (!selectedEffort && prefEffort && effortOptions.some((e) => e.value === prefEffort)) {
+      selectedEffort = prefEffort;
     }
   });
 

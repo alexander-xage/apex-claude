@@ -499,22 +499,29 @@
   }
 </script>
 
-{#if collapsed}
+<div
+  class="sidebar-shell"
+  class:sidebar-shell-right={side === 'right'}
+  class:collapsed
+>
   <button
     type="button"
     class="sidebar-rail"
     class:sidebar-rail-right={side === 'right'}
     title={side === 'left' ? 'Open left sidebar (Cmd/Ctrl+B)' : 'Open right sidebar (Cmd/Ctrl+Shift+B)'}
     aria-label={side === 'left' ? 'Open left sidebar' : 'Open right sidebar'}
+    aria-hidden={!collapsed}
+    tabindex={collapsed ? 0 : -1}
     onclick={onToggleCollapse}
   >
     <span class="rail-glyph" aria-hidden="true">{side === 'left' ? '›' : '‹'}</span>
   </button>
-{:else}
+
 <aside
   class="sidebar"
   class:sidebar-right={side === 'right'}
   aria-label={side === 'left' ? 'Left sidebar' : 'Right sidebar'}
+  aria-hidden={collapsed}
 >
   <div class="sidebar-top">
     {#if side === 'left'}
@@ -1287,11 +1294,28 @@
   </section>
   {/if}
 </aside>
-{/if}
+</div>
 
 <style>
+  .sidebar-shell {
+    position: relative;
+    flex: 0 0 auto;
+    width: 268px;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: width;
+  }
+
+  .sidebar-shell.collapsed {
+    width: 18px;
+  }
+
   .sidebar-rail {
-    width: 100%;
+    position: absolute;
+    inset: 0;
+    width: 18px;
     height: 100%;
     padding: 0;
     border: none;
@@ -1302,6 +1326,19 @@
     align-items: center;
     justify-content: center;
     cursor: pointer;
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity 160ms ease,
+      background 140ms ease,
+      color 140ms ease,
+      border-color 140ms ease;
+    z-index: 2;
+  }
+
+  .sidebar-shell.collapsed .sidebar-rail {
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .sidebar-rail.sidebar-rail-right {
@@ -1318,6 +1355,11 @@
   .rail-glyph {
     font-size: 13px;
     line-height: 1;
+    transition: transform 150ms ease;
+  }
+
+  .sidebar-rail:hover .rail-glyph {
+    transform: scale(1.15);
   }
 
   .sidebar-top {
@@ -1335,6 +1377,7 @@
     color: var(--fg-muted);
     background: transparent;
     border-color: transparent;
+    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
   }
 
   .sidebar-top-btn:hover {
@@ -1344,6 +1387,8 @@
   }
 
   .sidebar {
+    width: 268px;
+    height: 100%;
     border-right: 1px solid var(--border);
     background: var(--bg-elevated);
     overflow-y: auto;
@@ -1352,11 +1397,36 @@
     flex-direction: column;
     gap: 12px;
     min-height: 0;
+    opacity: 1;
+    transform: translateX(0);
+    transition:
+      opacity 180ms ease,
+      transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .sidebar-shell.collapsed .sidebar {
+    opacity: 0;
+    transform: translateX(-14px);
+    pointer-events: none;
+  }
+
+  .sidebar-shell.sidebar-shell-right.collapsed .sidebar {
+    transform: translateX(14px);
   }
 
   .sidebar.sidebar-right {
     border-right: none;
     border-left: 1px solid var(--border);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sidebar-shell,
+    .sidebar-rail,
+    .sidebar,
+    .rail-glyph,
+    .sidebar-top-btn {
+      transition: none !important;
+    }
   }
 
   .empty-sidebar {

@@ -28,13 +28,15 @@ The contracts are [docs/design/orchestration.md](docs/design/orchestration.md) (
 ApexCode (`app/`) is a native desktop shell (Wails v3 + Go backend + Svelte 5 TUI frontend) for running multiple coding
 agents side by side over the Agent Client Protocol (ACP):
 
-- **Supported ACP harnesses:** Antigravity (`agy`), Claude Code (`@zed-industries/claude-agent-acp`), and Codex
-  (`@zed-industries/codex-acp`), managed with explicit user-approved installs and isolated multi-account profiles in
-  **Settings → Harnesses**.
+- **Supported ACP harnesses & Model Repository:** Antigravity (`agy`), Claude Code (`@zed-industries/claude-agent-acp`),
+  and Codex (`@zed-industries/codex-acp`), managed under **Settings → Models** with user-approved installs, isolated
+  multi-account profiles, live ACP model discovery (`models.json` with drift tracking), and per-ACP TUI defaults
+  (**Settings → TUI → Per-ACP Settings**).
 - **Workspace & pane UX:** Ghostty-style topbar tab strip (`Cmd+1`–`9`), per-tab pane splitting (`Cmd+D` /
-  `Cmd+Shift+D`), dual collapsible sidebars with movable sections, right-click context menus, external & detached
-  windows (`Cmd+Shift+T` / `Cmd+Shift+O`), launcher prompt box with separate harness/model/effort selectors, native
-  folder picker + git clone workspaces, workspaceless scratch threads, and full thread lifecycle controls (stop,
+  `Cmd+Shift+D`), fluid collapsible sidebars with movable sections, arrow-key-navigable Settings (**General**, **TUI**
+  Basic/Per-ACP, **Sidebars**, **Models**, **Shortcuts & /**), right-click context menus, external & detached windows
+  (`Cmd+Shift+T` / `Cmd+Shift+O`), launcher prompt box with separate harness/model/effort selectors, native folder
+  picker + git clone workspaces, workspaceless scratch threads, and full thread lifecycle controls (stop,
   archive/restore with preserved history, permanent delete, and idle subprocess reaping).
 - **macOS (Apple Silicon `darwin/arm64` only):**
   ```sh

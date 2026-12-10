@@ -16,6 +16,7 @@ import type {
   HarnessHealth,
   HarnessHealthStatus,
   ManagedHarnessStatus,
+  ModelRepositorySnapshot,
   SignInResult,
   LedgerCounts,
   LedgerItem,
@@ -73,6 +74,10 @@ export const HARNESS_METHODS = {
   removeAccount: `${HARNESS_SERVICE_FQN}.RemoveAccount`,
   setAccountAPIKey: `${HARNESS_SERVICE_FQN}.SetAccountAPIKey`,
   launchAccountSignIn: `${HARNESS_SERVICE_FQN}.LaunchAccountSignIn`,
+  listModels: `${HARNESS_SERVICE_FQN}.ListModels`,
+  discoverModels: `${HARNESS_SERVICE_FQN}.DiscoverModels`,
+  addCustomModel: `${HARNESS_SERVICE_FQN}.AddCustomModel`,
+  removeCustomModel: `${HARNESS_SERVICE_FQN}.RemoveCustomModel`,
 } as const;
 
 export const METHODS = {
@@ -151,6 +156,7 @@ export const EVENTS = {
   apexChanged: 'apex:changed',
   uiPrefsChanged: 'ui:prefs-changed',
   harnessesChanged: 'harnesses:changed',
+  modelsChanged: 'models:changed',
 } as const;
 
 export interface WailsAdapter {
@@ -200,6 +206,11 @@ export interface BackendClient {
   setAccountAPIKey(harnessId: string, accountId: string, value: string): Promise<void>;
   launchAccountSignIn(harnessId: string, accountId: string): Promise<SignInResult>;
   onHarnessesChanged(handler: (list: ManagedHarnessStatus[]) => void): () => void;
+  listModels(): Promise<ModelRepositorySnapshot>;
+  discoverModels(harnessId?: string): Promise<ModelRepositorySnapshot>;
+  addCustomModel(harnessId: string, modelId: string, name?: string): Promise<ModelRepositorySnapshot>;
+  removeCustomModel(harnessId: string, modelId: string): Promise<ModelRepositorySnapshot>;
+  onModelsChanged(handler: (repo: ModelRepositorySnapshot) => void): () => void;
   listThreads(): Promise<ThreadRoster>;
   createThread(req: CreateThreadRequest): Promise<ThreadInfo>;
   resumeThread(threadId: string): Promise<ThreadInfo>;
@@ -1610,6 +1621,48 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
       return adapter.onEvent(EVENTS.harnessesChanged, (event) => {
         const data = unwrapEventData(event.data);
         handler(Array.isArray(data) ? (data as ManagedHarnessStatus[]) : []);
+      });
+    },
+
+    async listModels(): Promise<ModelRepositorySnapshot> {
+      const result = await adapter.callByName(HARNESS_METHODS.listModels);
+      return unwrapEventData(result) as ModelRepositorySnapshot;
+    },
+
+    async discoverModels(harnessId = ''): Promise<ModelRepositorySnapshot> {
+      const result = await adapter.callByName(HARNESS_METHODS.discoverModels, harnessId);
+      return unwrapEventData(result) as ModelRepositorySnapshot;
+    },
+
+    async addCustomModel(
+      harnessId: string,
+      modelId: string,
+      name = '',
+    ): Promise<ModelRepositorySnapshot> {
+      const result = await adapter.callByName(
+        HARNESS_METHODS.addCustomModel,
+        harnessId,
+        modelId,
+        name,
+      );
+      return unwrapEventData(result) as ModelRepositorySnapshot;
+    },
+
+    async removeCustomModel(harnessId: string, modelId: string): Promise<ModelRepositorySnapshot> {
+      const result = await adapter.callByName(
+        HARNESS_METHODS.removeCustomModel,
+        harnessId,
+        modelId,
+      );
+      return unwrapEventData(result) as ModelRepositorySnapshot;
+    },
+
+    onModelsChanged(handler: (repo: ModelRepositorySnapshot) => void): () => void {
+      return adapter.onEvent(EVENTS.modelsChanged, (event) => {
+        const data = unwrapEventData(event.data);
+        if (data && typeof data === 'object') {
+          handler(data as ModelRepositorySnapshot);
+        }
       });
     },
   };
