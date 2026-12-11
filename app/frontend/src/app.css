@@ -19,8 +19,8 @@
   --backdrop: rgba(1, 4, 9, 0.72);
   --tui-font-size: 13px;
   --font-mono:
-    'JetBrains Mono', 'SF Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas,
-    monospace;
+    'Fira Code Variable', 'Fira Code', 'JetBrains Mono', 'SF Mono', ui-monospace, SFMono-Regular,
+    Menlo, Monaco, Consolas, monospace;
 }
 
 :root[data-theme='high-contrast'] {

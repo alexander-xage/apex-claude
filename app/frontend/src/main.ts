@@ -1,3 +1,4 @@
+import '@fontsource-variable/fira-code';
 import { mount } from 'svelte';
 import './app.css';
 import App from './App.svelte';
