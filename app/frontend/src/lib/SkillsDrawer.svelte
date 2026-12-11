@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ApexSelect from './ApexSelect.svelte';
   import { untrack } from 'svelte';
   import { filterSkills } from './apex';
   import { parseApexError, type BackendClient } from './backend';
@@ -171,19 +172,25 @@
           placeholder="search skills…"
           aria-label="Search skills"
         />
-        <select bind:value={kindFilter} aria-label="Filter by kind">
-          <option value="">all kinds</option>
-          {#each availableKinds as k (k)}
-            <option value={k}>{k}</option>
-          {/each}
-        </select>
+        <ApexSelect
+          bind:value={kindFilter}
+          ariaLabel="Filter by kind"
+          compact={true}
+          options={[
+            { value: '', label: 'all kinds' },
+            ...availableKinds.map((k) => ({ value: k, label: k })),
+          ]}
+        />
         {#if tiers.knownTiers.length > 0}
-          <select bind:value={tierFilter} aria-label="Filter by tier">
-            <option value="">tier</option>
-            {#each tiers.knownTiers as t (t)}
-              <option value={t}>{t}</option>
-            {/each}
-          </select>
+          <ApexSelect
+            bind:value={tierFilter}
+            ariaLabel="Filter by tier"
+            compact={true}
+            options={[
+              { value: '', label: 'tier' },
+              ...tiers.knownTiers.map((t) => ({ value: t, label: t })),
+            ]}
+          />
         {/if}
       </div>
 

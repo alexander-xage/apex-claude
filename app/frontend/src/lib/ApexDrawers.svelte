@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ApexSelect from './ApexSelect.svelte';
   import { untrack } from 'svelte';
   import { resolveSelectedRepoPath } from './apex';
   import { parseApexError, type BackendClient } from './backend';
@@ -120,16 +121,19 @@
   {:else}
     {#if activeWorkspace.repos.length > 1}
       <div class="repo-selector">
-        <label class="repo-label">
+        <div class="repo-label">
           <span>REPO</span>
-          <select bind:value={selectedRepoPath} aria-label="Active repository">
-            {#each activeWorkspace.repos as repo (repo.path)}
-              <option value={repo.path}>
-                {repo.name}{repo.branch ? ` (${repo.branch})` : ''}
-              </option>
-            {/each}
-          </select>
-        </label>
+          <ApexSelect
+            bind:value={selectedRepoPath}
+            ariaLabel="Active repository"
+            compact={true}
+            fullWidth={true}
+            options={activeWorkspace.repos.map((repo) => ({
+              value: repo.path,
+              label: `${repo.name}${repo.branch ? ` (${repo.branch})` : ''}`,
+            }))}
+          />
+        </div>
       </div>
     {:else if overview && overview.isGit}
       <div class="repo-banner" title={overview.root}>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ApexSelect from './ApexSelect.svelte';
   import { untrack } from 'svelte';
   import {
     apexEventMatches,
@@ -229,10 +230,16 @@
 
     {#if showCloseForm && item && item.status !== 'closed'}
       <form class="close-form" onsubmit={handleCloseSubmit}>
-        <select bind:value={closePrefix} aria-label="Close reason prefix" disabled={busy}>
-          <option value="done">done:</option>
-          <option value="dropped">dropped:</option>
-        </select>
+        <ApexSelect
+          bind:value={closePrefix}
+          ariaLabel="Close reason prefix"
+          compact={true}
+          disabled={busy}
+          options={[
+            { value: 'done', label: 'done:' },
+            { value: 'dropped', label: 'dropped:' },
+          ]}
+        />
         <input
           type="text"
           bind:value={closeText}

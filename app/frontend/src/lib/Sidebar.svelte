@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ApexSelect from './ApexSelect.svelte';
   import ApexDrawers from './ApexDrawers.svelte';
   import { harnessBadge, type BackendClient } from './backend';
   import { copyText, openContextMenu, type ContextMenuItem } from './contextMenu';
@@ -925,15 +926,17 @@
       </div>
 
       {#if launchMode === 'workspace'}
-        <select
+        <ApexSelect
           bind:value={launchWorkspaceId}
-          aria-label="Target workspace"
+          ariaLabel="Target workspace"
+          compact={true}
+          fullWidth={true}
           disabled={launching || workspaces.length === 0}
-        >
-          {#each workspaces as ws (ws.id)}
-            <option value={ws.id}>{ws.name} ({workspaceKindBadge(ws)})</option>
-          {/each}
-        </select>
+          options={workspaces.map((ws) => ({
+            value: ws.id,
+            label: `${ws.name} (${workspaceKindBadge(ws)})`,
+          }))}
+        />
       {/if}
 
       <div class="harness-picker" role="radiogroup" aria-label="Harness">

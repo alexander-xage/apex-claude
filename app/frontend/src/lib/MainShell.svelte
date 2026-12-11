@@ -119,6 +119,8 @@
 
   let isMac = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
   let isLinux = typeof navigator !== 'undefined' && /Linux/i.test(navigator.platform || navigator.userAgent);
+  let isWindows = typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent);
+  let showFramelessControls = isLinux || isWindows;
 
   let loading = $state(true);
   let windowBusy = $state(false);
@@ -888,7 +890,27 @@
   async function handleCloseWindow(id: string): Promise<void> {
     globalError = null;
     try {
-      await client.closeWindow(id);
+      if (id === 'main') {
+        await client.quitApp();
+      } else {
+        await client.closeWindow(id);
+      }
+    } catch (err) {
+      globalError = formatError(err);
+    }
+  }
+
+  async function handleMinimizeWindow(id: string): Promise<void> {
+    try {
+      await client.minimizeWindow(id);
+    } catch (err) {
+      globalError = formatError(err);
+    }
+  }
+
+  async function handleToggleMaximizeWindow(id: string): Promise<void> {
+    try {
+      await client.toggleMaximizeWindow(id);
     } catch (err) {
       globalError = formatError(err);
     }
@@ -1249,16 +1271,36 @@
       >
         +
       </button>
-      {#if isLinux}
-        <button
-          type="button"
-          class="topbar-btn win-close-btn"
-          title="Close window"
-          aria-label="Close window"
-          onclick={() => void handleCloseWindow(popout?.windowId ?? 'main')}
-        >
-          ×
-        </button>
+      {#if showFramelessControls}
+        <div class="win-controls" aria-label="Window controls">
+          <button
+            type="button"
+            class="topbar-btn win-ctrl-btn"
+            title="Minimize window"
+            aria-label="Minimize window"
+            onclick={() => void handleMinimizeWindow(popout?.windowId ?? 'main')}
+          >
+            ─
+          </button>
+          <button
+            type="button"
+            class="topbar-btn win-ctrl-btn"
+            title="Maximize or restore window"
+            aria-label="Maximize or restore window"
+            onclick={() => void handleToggleMaximizeWindow(popout?.windowId ?? 'main')}
+          >
+            □
+          </button>
+          <button
+            type="button"
+            class="topbar-btn win-ctrl-btn win-close-btn"
+            title="Close window"
+            aria-label="Close window"
+            onclick={() => void handleCloseWindow(popout?.windowId ?? 'main')}
+          >
+            ×
+          </button>
+        </div>
       {/if}
     </div>
   </header>
@@ -1720,9 +1762,39 @@
     border-color: rgba(255, 255, 255, 0.2);
   }
 
+  .win-controls {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: 4px;
+    --wails-draggable: no-drag;
+  }
+
+  .win-ctrl-btn {
+    width: 28px;
+    height: var(--topbar-pill-height, 26px);
+    padding: 0;
+    border-radius: var(--topbar-radius, 3px);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--fg-muted);
+    font-size: 12px;
+    line-height: 1;
+  }
+
+  .win-ctrl-btn:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+    border-color: var(--border);
+  }
+
   .win-close-btn:hover {
+    background: rgba(248, 81, 73, 0.22);
     color: var(--err);
-    border-color: var(--err);
+    border-color: rgba(248, 81, 73, 0.45);
   }
 
   .brand {

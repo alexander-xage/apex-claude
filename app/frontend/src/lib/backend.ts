@@ -87,6 +87,9 @@ export const METHODS = {
   spawnSecondaryWindow: `${APP_SERVICE_FQN}.SpawnSecondaryWindow`,
   focusWindow: `${APP_SERVICE_FQN}.FocusWindow`,
   closeWindow: `${APP_SERVICE_FQN}.CloseWindow`,
+  minimizeWindow: `${APP_SERVICE_FQN}.MinimizeWindow`,
+  toggleMaximizeWindow: `${APP_SERVICE_FQN}.ToggleMaximizeWindow`,
+  quitApp: `${APP_SERVICE_FQN}.QuitApp`,
   detachThread: `${APP_SERVICE_FQN}.DetachThread`,
   redockThread: `${APP_SERVICE_FQN}.RedockThread`,
   focusThreadWindow: `${APP_SERVICE_FQN}.FocusThreadWindow`,
@@ -172,6 +175,9 @@ export interface BackendClient {
   spawnSecondaryWindow(title: string): Promise<WindowInfo>;
   focusWindow(id: string): Promise<void>;
   closeWindow(id: string): Promise<void>;
+  minimizeWindow(id: string): Promise<void>;
+  toggleMaximizeWindow(id: string): Promise<void>;
+  quitApp(): Promise<void>;
   detachThread(threadId: string): Promise<WindowInfo>;
   redockThread(threadId: string): Promise<void>;
   focusThreadWindow(threadId: string): Promise<void>;
@@ -1190,6 +1196,15 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
 
     async closeWindow(id: string): Promise<void> {
       await adapter.callByName(METHODS.closeWindow, id);
+    },
+    async minimizeWindow(id: string): Promise<void> {
+      await adapter.callByName(METHODS.minimizeWindow, id);
+    },
+    async toggleMaximizeWindow(id: string): Promise<void> {
+      await adapter.callByName(METHODS.toggleMaximizeWindow, id);
+    },
+    async quitApp(): Promise<void> {
+      await adapter.callByName(METHODS.quitApp);
     },
 
     async detachThread(threadId: string): Promise<WindowInfo> {

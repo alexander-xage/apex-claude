@@ -63,7 +63,7 @@ func (h *wailsHost) OpenWindow(spec shell.WindowSpec) error {
 		MinHeight:          spec.MinHeight,
 		URL:                spec.URL,
 		BackgroundColour:   background,
-		Frameless:          runtime.GOOS == "linux",
+		Frameless:          runtime.GOOS == "linux" || runtime.GOOS == "windows",
 		InitialPosition:    application.WindowCentered,
 		Zoom:               h.currentZoom(),
 		ZoomControlEnabled: false,
@@ -146,6 +146,39 @@ func (h *wailsHost) SetWindowTitle(id, title string) error {
 	}
 	w.SetTitle(title)
 	return nil
+}
+
+func (h *wailsHost) MinimizeWindow(id string) error {
+	if h.app == nil {
+		return fmt.Errorf("application not initialized")
+	}
+	w, ok := h.app.Window.GetByName(id)
+	if !ok {
+		return fmt.Errorf("no native window %q", id)
+	}
+	w.Minimise()
+	return nil
+}
+
+func (h *wailsHost) ToggleMaximizeWindow(id string) error {
+	if h.app == nil {
+		return fmt.Errorf("application not initialized")
+	}
+	w, ok := h.app.Window.GetByName(id)
+	if !ok {
+		return fmt.Errorf("no native window %q", id)
+	}
+	w.ToggleMaximise()
+	return nil
+}
+
+func (h *wailsHost) Quit() {
+	if h.windows != nil {
+		h.windows.Shutdown()
+	}
+	if h.app != nil {
+		h.app.Quit()
+	}
 }
 
 func (h *wailsHost) Emit(event string, data any) { h.app.Event.Emit(event, data) }

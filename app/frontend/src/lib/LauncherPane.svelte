@@ -2,6 +2,7 @@
   import antigravityIcon from '../assets/icons/antigravity.svg';
   import claudeIcon from '../assets/icons/claude.svg';
   import codexIcon from '../assets/icons/codex.svg';
+  import ApexSelect, { type ApexSelectOption } from './ApexSelect.svelte';
   import { formatError, harnessBadge, type BackendClient } from './backend';
   import { shouldSubmitPrompt } from './commands';
   import { copyText, openContextMenu } from './contextMenu';
@@ -20,6 +21,7 @@
     AgentInfo,
     ModelRepositorySnapshot,
     QuickLaunchOptions,
+    SkillSummary,
     Workspace,
   } from './types';
 
@@ -72,9 +74,19 @@
   let selectedEffort = $state<EffortLevel>('');
   let launching = $state(false);
   let launchError = $state<string | null>(null);
+  let commandNotice = $state<string | null>(null);
 
-  // Inline workspace creator state
-  let wsCreatorMode = $state<'closed' | 'path' | 'clone'>('closed');
+  // Pre-launch Apex skills loaded directly from the selected repository before ACP starts.
+  let repoSkills = $state<SkillSummary[]>([]);
+  let selectedSkills = $state<string[]>([]);
+  let skillsSeq = 0;
+
+  // Owned "+ New" workspace dropdown menu state
+  let wsMenuOpen = $state(false);
+  let wsMenuView = $state<'menu' | 'path' | 'clone'>('menu');
+  let wsMenuActiveIdx = $state(0);
+  let wsMenuRootEl = $state<HTMLDivElement | null>(null);
+  let wsMenuTriggerEl = $state<HTMLButtonElement | null>(null);
   let newWsName = $state('');
   let newWsRoots = $state('');
   let cloneUrl = $state('');
@@ -83,8 +95,22 @@
   let wsCreatorBusy = $state(false);
   let wsCreatorError = $state<string | null>(null);
 
+  // Interactive "/" in-tab slash menu state
+  let slashMenuDismissed = $state(false);
+  let slashActiveIdx = $state(0);
+
+  let selectedWorkspace = $derived(
+    workspaces.find((w) => w.id === selectedWorkspaceId) ?? null,
+  );
+  let selectedRepoRoot = $derived(
+    launchMode === 'workspace'
+      ? (selectedWorkspace?.repos[0]?.path ?? selectedWorkspace?.roots[0] ?? '')
+      : '',
+  );
+
+  // Auto-focus prompt when New Tab is active.
   $effect(() => {
-    if (focused && promptEl && wsCreatorMode === 'closed') {
+    if (focused && promptEl && !wsMenuOpen) {
       const active = document.activeElement;
       if (!active || active === document.body) {
         promptEl.focus();
@@ -92,6 +118,7 @@
     }
   });
 
+  // Sync selected workspace from activeWorkspaceId.
   $effect(() => {
     if (activeWorkspaceId && workspaces.some((w) => w.id === activeWorkspaceId)) {
       selectedWorkspaceId = activeWorkspaceId;
@@ -100,12 +127,49 @@
     }
   });
 
+  // Sync default harness.
   $effect(() => {
     if (defaultHarness && agents.some((a) => a.id === defaultHarness)) {
       selectedHarness = defaultHarness;
     } else if (agents.length > 0 && !agents.some((a) => a.id === selectedHarness)) {
       selectedHarness = agents[0].id;
     }
+  });
+
+  // Load repository Apex skills before ACP launches whenever selectedRepoRoot changes.
+  $effect(() => {
+    const repoRoot = selectedRepoRoot;
+    if (!client || !repoRoot) {
+      repoSkills = [];
+      selectedSkills = [];
+      return;
+    }
+    const seq = ++skillsSeq;
+    void client
+      .listSkills(repoRoot, '', 50)
+      .then((res) => {
+        if (seq !== skillsSeq) return;
+        repoSkills = res.skills ?? [];
+        selectedSkills = selectedSkills.filter((name) =>
+          repoSkills.some((s) => s.name === name),
+        );
+      })
+      .catch(() => {
+        if (seq !== skillsSeq) return;
+        repoSkills = [];
+      });
+  });
+
+  // Close workspace dropdown when clicking outside.
+  $effect(() => {
+    if (!wsMenuOpen) return;
+    const onPointerDown = (e: PointerEvent): void => {
+      if (wsMenuRootEl && e.target instanceof Node && wsMenuRootEl.contains(e.target)) return;
+      wsMenuOpen = false;
+      wsMenuView = 'menu';
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    return () => window.removeEventListener('pointerdown', onPointerDown, true);
   });
 
   let modelOptions = $derived.by(() => {
@@ -117,6 +181,25 @@
     return base;
   });
   let effortOptions = $derived(effortsForModel(selectedHarness, selectedModel, modelRepo));
+
+  let modelSelectOptions = $derived<ApexSelectOption[]>(
+    modelOptions.length > 0
+      ? modelOptions.map((m) => ({ value: m.value, label: m.label }))
+      : [{ value: '', label: 'Discovering models…', disabled: true }],
+  );
+  let effortSelectOptions = $derived<ApexSelectOption[]>(
+    effortOptions.map((ef) => ({ value: ef.value, label: ef.label })),
+  );
+  let workspaceSelectOptions = $derived<ApexSelectOption[]>(
+    workspaces.map((ws) => ({ value: ws.id, label: ws.name })),
+  );
+  let skillSelectOptions = $derived<ApexSelectOption[]>(
+    repoSkills.map((s) => ({
+      value: s.name,
+      label: selectedSkills.includes(s.name) ? `✓ /${s.name}` : `/${s.name}`,
+      detail: s.kind || undefined,
+    })),
+  );
 
   let lastAppliedHarness = $state('');
   let lastAppliedPrefSig = $state('');
@@ -152,6 +235,364 @@
       .filter((r): r is NonNullable<typeof r> => Boolean(r) && !r.info.archived),
   );
 
+  function showNotice(msg: string): void {
+    commandNotice = msg;
+    launchError = null;
+  }
+
+  function toggleSkill(name: string): void {
+    if (!name) return;
+    if (selectedSkills.includes(name)) {
+      selectedSkills = selectedSkills.filter((s) => s !== name);
+      showNotice(`Skill − /${name}`);
+    } else {
+      selectedSkills = [...selectedSkills, name];
+      showNotice(`Skill + /${name}`);
+    }
+  }
+
+  // --- Interactive "/" in-tab slash command menu ---
+
+  interface SlashMenuItem {
+    id: string;
+    label: string;
+    detail: string;
+    completion: string;
+    execute: () => void;
+  }
+
+  let slashMenuItems = $derived.by((): SlashMenuItem[] => {
+    const raw = promptText;
+    if (slashMenuDismissed || !raw.startsWith('/') || raw.includes('\n')) return [];
+
+    const trimmed = raw.trimStart();
+    const spaceIdx = trimmed.indexOf(' ');
+    const cmd = (spaceIdx >= 0 ? trimmed.slice(0, spaceIdx) : trimmed).toLowerCase();
+    const arg = spaceIdx >= 0 ? trimmed.slice(spaceIdx + 1).trim().toLowerCase() : '';
+
+    if (spaceIdx >= 0) {
+      if (cmd === '/acp' || cmd === '/harness') {
+        return agents
+          .filter(
+            (a) =>
+              !arg ||
+              a.id.toLowerCase().includes(arg) ||
+              a.name.toLowerCase().includes(arg),
+          )
+          .map((a) => ({
+            id: `acp:${a.id}`,
+            label: `/acp ${a.id}`,
+            detail: a.available ? a.name : `${a.name} (not installed)`,
+            completion: `/acp ${a.id}`,
+            execute: () => {
+              selectedHarness = a.id;
+              promptText = '';
+              showNotice(`Harness → ${a.name}`);
+            },
+          }));
+      }
+      if (cmd === '/model') {
+        return modelOptions
+          .filter(
+            (m) =>
+              !arg ||
+              m.value.toLowerCase().includes(arg) ||
+              m.label.toLowerCase().includes(arg),
+          )
+          .slice(0, 12)
+          .map((m) => ({
+            id: `model:${m.value}`,
+            label: `/model ${m.label}`,
+            detail: m.value !== m.label ? m.value : selectedHarness,
+            completion: `/model ${m.value}`,
+            execute: () => {
+              selectedModel = m.value;
+              promptText = '';
+              showNotice(`Model → ${m.label}`);
+            },
+          }));
+      }
+      if (cmd === '/effort') {
+        return effortOptions
+          .filter(
+            (ef) =>
+              !arg ||
+              ef.value.toLowerCase().includes(arg) ||
+              ef.label.toLowerCase().includes(arg),
+          )
+          .map((ef) => ({
+            id: `effort:${ef.value}`,
+            label: `/effort ${ef.label}`,
+            detail: ef.value || 'effort',
+            completion: `/effort ${ef.value}`,
+            execute: () => {
+              selectedEffort = ef.value;
+              promptText = '';
+              showNotice(`Effort → ${ef.label}`);
+            },
+          }));
+      }
+      if (cmd === '/skill') {
+        return repoSkills
+          .filter(
+            (s) =>
+              !arg ||
+              s.name.toLowerCase().includes(arg) ||
+              (s.description ?? '').toLowerCase().includes(arg),
+          )
+          .slice(0, 12)
+          .map((s) => ({
+            id: `skill:${s.name}`,
+            label: `/skill ${s.name}`,
+            detail: selectedSkills.includes(s.name)
+              ? 'selected · remove'
+              : s.kind || 'pre-launch skill',
+            completion: `/skill ${s.name}`,
+            execute: () => {
+              toggleSkill(s.name);
+              promptText = '';
+            },
+          }));
+      }
+      if (cmd === '/workspace' || cmd === '/ws') {
+        return workspaces
+          .filter((w) => !arg || w.name.toLowerCase().includes(arg))
+          .map((w) => ({
+            id: `ws:${w.id}`,
+            label: `/workspace ${w.name}`,
+            detail: w.roots[0] ?? '',
+            completion: `/workspace ${w.name}`,
+            execute: () => {
+              launchMode = 'workspace';
+              selectedWorkspaceId = w.id;
+              onSelectWorkspace(w.id);
+              promptText = '';
+              showNotice(`Workspace → ${w.name}`);
+            },
+          }));
+      }
+      return [];
+    }
+
+    const base: SlashMenuItem[] = [
+      {
+        id: 'cmd:acp',
+        label: '/acp <provider>',
+        detail: `Switch harness (${agents.map((a) => a.id).join(', ')})`,
+        completion: '/acp ',
+        execute: () => {
+          promptText = '/acp ';
+        },
+      },
+      {
+        id: 'cmd:model',
+        label: '/model <name>',
+        detail: 'Switch model without launching',
+        completion: '/model ',
+        execute: () => {
+          promptText = '/model ';
+        },
+      },
+      {
+        id: 'cmd:effort',
+        label: '/effort <level>',
+        detail: 'Set reasoning effort without launching',
+        completion: '/effort ',
+        execute: () => {
+          promptText = '/effort ';
+        },
+      },
+      {
+        id: 'cmd:skill',
+        label: '/skill <name>',
+        detail:
+          repoSkills.length > 0
+            ? `Pre-launch with Apex skill (${repoSkills.length} in repo)`
+            : 'Pre-launch with Apex skill',
+        completion: '/skill ',
+        execute: () => {
+          promptText = '/skill ';
+        },
+      },
+      {
+        id: 'cmd:workspace',
+        label: '/workspace <name>',
+        detail: 'Switch target workspace',
+        completion: '/workspace ',
+        execute: () => {
+          promptText = '/workspace ';
+        },
+      },
+      {
+        id: 'cmd:scratch',
+        label: '/scratch',
+        detail: 'Switch to scratch session mode',
+        completion: '/scratch',
+        execute: () => {
+          launchMode = 'scratch';
+          promptText = '';
+          showNotice('Mode → Scratch');
+        },
+      },
+      {
+        id: 'cmd:settings',
+        label: '/settings',
+        detail: 'Open Settings tab',
+        completion: '/settings',
+        execute: () => {
+          promptText = '';
+          onOpenSettings?.();
+        },
+      },
+    ];
+
+    // Also allow typing `/<skillName>` directly for installed repo skills (e.g. `/orchestrator`, `/main`).
+    const skillDirect: SlashMenuItem[] = repoSkills.map((s) => ({
+      id: `direct-skill:${s.name}`,
+      label: `/${s.name}`,
+      detail: selectedSkills.includes(s.name)
+        ? 'pre-selected skill (Enter to remove)'
+        : `Apex skill${s.kind ? ` · ${s.kind}` : ''}`,
+      completion: `/${s.name}`,
+      execute: () => {
+        toggleSkill(s.name);
+        promptText = '';
+      },
+    }));
+
+    const q = cmd.slice(1);
+    return [...base, ...skillDirect].filter(
+      (item) =>
+        !q ||
+        item.label.toLowerCase().includes(q) ||
+        item.detail.toLowerCase().includes(q),
+    );
+  });
+
+  $effect(() => {
+    if (slashActiveIdx >= slashMenuItems.length) {
+      slashActiveIdx = 0;
+    }
+  });
+
+  function tryExecuteDirectSlashCommand(input: string): boolean {
+    const trimmed = input.trim();
+    if (!trimmed.startsWith('/')) return false;
+    const parts = trimmed.split(/\s+/);
+    const cmd = parts[0].toLowerCase();
+    const arg = trimmed.slice(parts[0].length).trim();
+    const argLower = arg.toLowerCase();
+
+    if (cmd === '/settings') {
+      promptText = '';
+      onOpenSettings?.();
+      return true;
+    }
+    if (cmd === '/scratch') {
+      launchMode = 'scratch';
+      promptText = '';
+      showNotice('Mode → Scratch');
+      return true;
+    }
+    if ((cmd === '/acp' || cmd === '/harness') && arg) {
+      const match = agents.find(
+        (a) =>
+          a.id.toLowerCase() === argLower ||
+          a.name.toLowerCase() === argLower ||
+          a.id.toLowerCase().includes(argLower) ||
+          a.name.toLowerCase().includes(argLower),
+      );
+      if (match) {
+        selectedHarness = match.id;
+        promptText = '';
+        showNotice(`Harness → ${match.name}`);
+        return true;
+      }
+      launchError = `Unknown harness "${arg}". Available: ${agents.map((a) => a.id).join(', ')}`;
+      return true;
+    }
+    if (cmd === '/model' && arg) {
+      const match = modelOptions.find(
+        (m) =>
+          m.value.toLowerCase() === argLower ||
+          m.label.toLowerCase() === argLower ||
+          m.label.toLowerCase().includes(argLower) ||
+          m.value.toLowerCase().includes(argLower),
+      );
+      if (match) {
+        selectedModel = match.value;
+        promptText = '';
+        showNotice(`Model → ${match.label}`);
+        return true;
+      }
+      selectedModel = arg;
+      promptText = '';
+      showNotice(`Model → ${arg}`);
+      return true;
+    }
+    if (cmd === '/effort' && arg) {
+      const match = effortOptions.find(
+        (ef) =>
+          ef.value.toLowerCase() === argLower ||
+          ef.label.toLowerCase() === argLower ||
+          ef.label.toLowerCase().includes(argLower),
+      );
+      if (match) {
+        selectedEffort = match.value;
+        promptText = '';
+        showNotice(`Effort → ${match.label}`);
+        return true;
+      }
+      launchError = `Unknown effort "${arg}". Available: ${effortOptions.map((e) => e.label).join(', ')}`;
+      return true;
+    }
+    if (cmd === '/skill' && arg) {
+      const match = repoSkills.find(
+        (s) => s.name.toLowerCase() === argLower || s.name.toLowerCase().includes(argLower),
+      );
+      if (match) {
+        toggleSkill(match.name);
+        promptText = '';
+        return true;
+      }
+      toggleSkill(arg);
+      promptText = '';
+      return true;
+    }
+    if ((cmd === '/workspace' || cmd === '/ws') && arg) {
+      const match = workspaces.find((w) => w.name.toLowerCase().includes(argLower));
+      if (match) {
+        launchMode = 'workspace';
+        selectedWorkspaceId = match.id;
+        onSelectWorkspace(match.id);
+        promptText = '';
+        showNotice(`Workspace → ${match.name}`);
+        return true;
+      }
+      launchError = `Workspace "${arg}" not found.`;
+      return true;
+    }
+    return false;
+  }
+
+  // --- Workspace creator menu actions ---
+
+  function openWsMenu(): void {
+    wsCreatorError = null;
+    wsMenuView = 'menu';
+    wsMenuActiveIdx = 0;
+    wsMenuOpen = true;
+  }
+
+  function closeWsMenu(returnFocus = true): void {
+    wsMenuOpen = false;
+    wsMenuView = 'menu';
+    wsCreatorError = null;
+    if (returnFocus) {
+      wsMenuTriggerEl?.focus();
+    }
+  }
+
   async function handlePickWorkspaceFolder(): Promise<void> {
     if (!client || !onAddWorkspace || wsCreatorBusy) return;
     wsCreatorBusy = true;
@@ -162,7 +603,8 @@
       const ok = await onAddWorkspace({ roots: [picked] });
       if (ok) {
         launchMode = 'workspace';
-        wsCreatorMode = 'closed';
+        closeWsMenu(false);
+        promptEl?.focus();
       }
     } catch (err) {
       wsCreatorError = formatError(err);
@@ -190,7 +632,7 @@
         launchMode = 'workspace';
         newWsName = '';
         newWsRoots = '';
-        wsCreatorMode = 'closed';
+        closeWsMenu(false);
         promptEl?.focus();
       }
     } catch (err) {
@@ -233,7 +675,7 @@
       cloneUrl = '';
       cloneParentDir = '';
       cloneName = '';
-      wsCreatorMode = 'closed';
+      closeWsMenu(false);
       promptEl?.focus();
     } catch (err) {
       wsCreatorError = formatError(err);
@@ -242,42 +684,68 @@
     }
   }
 
+  function handleWsMenuKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (wsMenuView !== 'menu') {
+        wsMenuView = 'menu';
+      } else {
+        closeWsMenu(true);
+      }
+      return;
+    }
+    if (wsMenuView !== 'menu') return;
+    const count = 3;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      wsMenuActiveIdx = (wsMenuActiveIdx + 1) % count;
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      wsMenuActiveIdx = (wsMenuActiveIdx - 1 + count) % count;
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      if (wsMenuActiveIdx === 0) void handlePickWorkspaceFolder();
+      else if (wsMenuActiveIdx === 1) wsMenuView = 'path';
+      else wsMenuView = 'clone';
+    }
+  }
+
   function handleHarnessKeydown(event: KeyboardEvent, index: number): void {
     if (agents.length === 0) return;
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
       event.preventDefault();
-      const next = agents[(index + 1) % agents.length];
-      selectedHarness = next.id;
+      selectedHarness = agents[(index + 1) % agents.length].id;
     } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
       event.preventDefault();
-      const prev = agents[(index - 1 + agents.length) % agents.length];
-      selectedHarness = prev.id;
+      selectedHarness = agents[(index - 1 + agents.length) % agents.length].id;
     }
   }
 
   async function submitLaunch(): Promise<void> {
     const trimmed = promptText.trim();
-    if (trimmed.toLowerCase() === '/settings' && onOpenSettings) {
-      promptText = '';
-      onOpenSettings();
+    if (tryExecuteDirectSlashCommand(trimmed)) {
       return;
     }
     const isScratch = launchMode === 'scratch';
     if (launching || (!isScratch && !selectedWorkspaceId)) return;
     launching = true;
     launchError = null;
+    commandNotice = null;
     try {
       const { model, effort } = splitModelAndEffort(selectedModel, selectedEffort);
-      const initialPrompt = trimmed || undefined;
+      const skillPrefix = selectedSkills.map((s) => `/${s}`).join(' ');
+      const combinedPrompt = [skillPrefix, trimmed].filter(Boolean).join('\n').trim();
       await onQuickLaunchInPane(paneId, {
         harness: selectedHarness,
         workspaceId: isScratch ? '' : selectedWorkspaceId,
         scratch: isScratch,
         model: model || undefined,
         effort: effort || undefined,
-        initialPrompt,
+        initialPrompt: combinedPrompt || undefined,
       });
       promptText = '';
+      selectedSkills = [];
     } catch (err) {
       launchError = err instanceof Error ? err.message : String(err);
     } finally {
@@ -286,6 +754,39 @@
   }
 
   function handleKeydown(event: KeyboardEvent): void {
+    if (slashMenuItems.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        slashActiveIdx = (slashActiveIdx + 1) % slashMenuItems.length;
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        slashActiveIdx = (slashActiveIdx - 1 + slashMenuItems.length) % slashMenuItems.length;
+        return;
+      }
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        const item = slashMenuItems[slashActiveIdx];
+        if (item) promptText = item.completion;
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        slashMenuDismissed = true;
+        return;
+      }
+      if (shouldSubmitPrompt(event)) {
+        event.preventDefault();
+        const item = slashMenuItems[slashActiveIdx];
+        if (item) {
+          item.execute();
+          promptEl?.focus();
+          return;
+        }
+      }
+    }
+
     if (shouldSubmitPrompt(event)) {
       event.preventDefault();
       void submitLaunch();
@@ -296,25 +797,63 @@
 <div class="launcher">
   <div class="launcher-inner">
     <!-- Clean TUI prompt box -->
-    <form
-      class="prompt-card"
-      onsubmit={(e) => {
-        e.preventDefault();
-        void submitLaunch();
-      }}
-    >
+    <div class="prompt-card">
       <div class="prompt-input-row">
         <span class="prompt-glyph" aria-hidden="true">&gt;</span>
         <textarea
           bind:this={promptEl}
           bind:value={promptText}
           rows="2"
-          placeholder="Message… (or /settings)"
+          placeholder="Message… (or /acp, /model, /effort, /skill, /settings)"
           aria-label="Prompt"
           disabled={launching}
+          oninput={() => {
+            slashMenuDismissed = false;
+            slashActiveIdx = 0;
+            commandNotice = null;
+          }}
           onkeydown={handleKeydown}
         ></textarea>
       </div>
+
+      {#if slashMenuItems.length > 0}
+        <div class="slash-menu" role="listbox" aria-label="Launcher commands">
+          {#each slashMenuItems as item, idx (item.id)}
+            <button
+              type="button"
+              role="option"
+              aria-selected={idx === slashActiveIdx}
+              class="slash-item"
+              class:active={idx === slashActiveIdx}
+              tabindex="-1"
+              onmouseenter={() => (slashActiveIdx = idx)}
+              onclick={() => {
+                item.execute();
+                promptEl?.focus();
+              }}
+            >
+              <span class="slash-label">{item.label}</span>
+              <span class="slash-detail truncate">{item.detail}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+
+      {#if selectedSkills.length > 0}
+        <div class="skill-chips" aria-label="Pre-launch skills">
+          <span class="chips-label">PRE-LAUNCH</span>
+          {#each selectedSkills as sk (sk)}
+            <button
+              type="button"
+              class="skill-chip"
+              title={`Remove /${sk}`}
+              onclick={() => toggleSkill(sk)}
+            >
+              /{sk} ×
+            </button>
+          {/each}
+        </div>
+      {/if}
 
       <div class="controls-bar">
         <!-- Harness icon selector -->
@@ -343,35 +882,39 @@
           {/each}
         </div>
 
-        <!-- Model selector -->
-        <select
-          class="compact-select"
+        <!-- Owned Model dropdown -->
+        <ApexSelect
           bind:value={selectedModel}
-          aria-label="Model"
+          ariaLabel="Model"
+          compact={true}
           disabled={launching || modelOptions.length === 0}
-        >
-          {#if modelOptions.length === 0}
-            <option value="">Discovering models…</option>
-          {:else}
-            {#each modelOptions as m (m.value)}
-              <option value={m.value}>{m.label}</option>
-            {/each}
-          {/if}
-        </select>
+          placeholder="Discovering models…"
+          options={modelSelectOptions}
+        />
 
-        <!-- Effort selector -->
-        <select
-          class="compact-select"
+        <!-- Owned Effort dropdown (no "Effort:" prefix) -->
+        <ApexSelect
           bind:value={selectedEffort}
-          aria-label="Effort"
+          ariaLabel="Effort"
+          compact={true}
           disabled={launching}
-        >
-          {#each effortOptions as ef (ef.value)}
-            <option value={ef.value}>{ef.label}</option>
-          {/each}
-        </select>
+          options={effortSelectOptions}
+        />
 
-        <!-- Scope & Workspace selector -->
+        <!-- Pre-launch Apex Skill picker (from selected repo's installed skills) -->
+        {#if repoSkills.length > 0}
+          <ApexSelect
+            value=""
+            ariaLabel="Pre-launch Apex skill"
+            compact={true}
+            disabled={launching}
+            placeholder={selectedSkills.length > 0 ? `Skills (${selectedSkills.length})` : '+ Skill'}
+            options={skillSelectOptions}
+            onChange={(val) => toggleSkill(val)}
+          />
+        {/if}
+
+        <!-- Scope & Workspace selector + owned "+ New" dropdown menu -->
         <div class="scope-group">
           <button
             type="button"
@@ -392,207 +935,193 @@
             Scratch
           </button>
           {#if launchMode === 'workspace' && workspaces.length > 0}
-            <select
-              class="compact-select ws-select"
+            <ApexSelect
               bind:value={selectedWorkspaceId}
-              aria-label="Workspace"
+              ariaLabel="Workspace"
+              compact={true}
               disabled={launching}
-              onchange={() => {
-                if (selectedWorkspaceId) onSelectWorkspace(selectedWorkspaceId);
+              options={workspaceSelectOptions}
+              onChange={(id) => {
+                if (id) onSelectWorkspace(id);
               }}
-            >
-              {#each workspaces as ws (ws.id)}
-                <option value={ws.id}>{ws.name}</option>
-              {/each}
-            </select>
+            />
           {/if}
           {#if onAddWorkspace || client}
-            <button
-              type="button"
-              class="scope-btn"
-              class:selected={wsCreatorMode !== 'closed'}
-              aria-expanded={wsCreatorMode !== 'closed'}
-              title="Create or add workspace"
-              onclick={() => {
-                wsCreatorError = null;
-                wsCreatorMode = wsCreatorMode === 'closed' ? 'path' : 'closed';
-              }}
-            >
-              + New
-            </button>
+            <div class="ws-menu-anchor" bind:this={wsMenuRootEl}>
+              <button
+                type="button"
+                bind:this={wsMenuTriggerEl}
+                class="scope-btn"
+                class:selected={wsMenuOpen}
+                aria-haspopup="menu"
+                aria-expanded={wsMenuOpen}
+                title="Add or clone workspace"
+                onclick={() => (wsMenuOpen ? closeWsMenu(true) : openWsMenu())}
+                onkeydown={(e) => {
+                  if (!wsMenuOpen && (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    openWsMenu();
+                  } else if (wsMenuOpen) {
+                    handleWsMenuKeydown(e);
+                  }
+                }}
+              >
+                + New ▾
+              </button>
+
+              {#if wsMenuOpen}
+                <div
+                  class="ws-dropdown-menu"
+                  role="menu"
+                  tabindex="-1"
+                  aria-label="Workspace actions"
+                  onkeydown={handleWsMenuKeydown}
+                >
+                  {#if wsCreatorError}
+                    <div class="err">[err] {wsCreatorError}</div>
+                  {/if}
+
+                  {#if wsMenuView === 'menu'}
+                    {#if client && onAddWorkspace}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="ws-menu-item"
+                        class:active={wsMenuActiveIdx === 0}
+                        disabled={wsCreatorBusy}
+                        onmouseenter={() => (wsMenuActiveIdx = 0)}
+                        onclick={() => void handlePickWorkspaceFolder()}
+                      >
+                        <span>Pick Folder…</span>
+                        <span class="ws-menu-hint">browse</span>
+                      </button>
+                    {/if}
+                    {#if onAddWorkspace}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="ws-menu-item"
+                        class:active={wsMenuActiveIdx === 1}
+                        disabled={wsCreatorBusy}
+                        onmouseenter={() => (wsMenuActiveIdx = 1)}
+                        onclick={() => (wsMenuView = 'path')}
+                      >
+                        <span>Add Path…</span>
+                        <span class="ws-menu-hint">folder</span>
+                      </button>
+                    {/if}
+                    {#if client}
+                      <button
+                        type="button"
+                        role="menuitem"
+                        class="ws-menu-item"
+                        class:active={wsMenuActiveIdx === 2}
+                        disabled={wsCreatorBusy}
+                        onmouseenter={() => (wsMenuActiveIdx = 2)}
+                        onclick={() => (wsMenuView = 'clone')}
+                      >
+                        <span>Clone Git Repo…</span>
+                        <span class="ws-menu-hint">git</span>
+                      </button>
+                    {/if}
+                  {:else if wsMenuView === 'path' && onAddWorkspace}
+                    <form class="ws-menu-form" onsubmit={handleAddWorkspacePath}>
+                      <div class="ws-menu-subhead">
+                        <button type="button" class="scope-btn" onclick={() => (wsMenuView = 'menu')}>
+                          ← Back
+                        </button>
+                        <span>Add Folder Path</span>
+                      </div>
+                      <input
+                        type="text"
+                        class="ws-input"
+                        bind:value={newWsRoots}
+                        placeholder="C:\Users\...\my-repo"
+                        aria-label="Workspace folder path"
+                        disabled={wsCreatorBusy}
+                        required
+                      />
+                      <input
+                        type="text"
+                        class="ws-input"
+                        bind:value={newWsName}
+                        placeholder="Optional display name"
+                        aria-label="Workspace name"
+                        disabled={wsCreatorBusy}
+                      />
+                      <button type="submit" class="scope-btn selected" disabled={wsCreatorBusy}>
+                        {wsCreatorBusy ? 'Adding…' : 'Add Workspace'}
+                      </button>
+                    </form>
+                  {:else if wsMenuView === 'clone' && client}
+                    <form class="ws-menu-form" onsubmit={handleCloneWorkspace}>
+                      <div class="ws-menu-subhead">
+                        <button type="button" class="scope-btn" onclick={() => (wsMenuView = 'menu')}>
+                          ← Back
+                        </button>
+                        <span>Clone Git Repo</span>
+                      </div>
+                      <input
+                        type="text"
+                        class="ws-input"
+                        bind:value={cloneUrl}
+                        placeholder="https://… or git@…"
+                        aria-label="Git repository URL"
+                        disabled={wsCreatorBusy}
+                        required
+                      />
+                      <div class="ws-form-row">
+                        <input
+                          type="text"
+                          class="ws-input"
+                          bind:value={cloneParentDir}
+                          placeholder="Parent folder"
+                          aria-label="Clone destination folder"
+                          disabled={wsCreatorBusy}
+                          required
+                        />
+                        <button
+                          type="button"
+                          class="scope-btn"
+                          disabled={wsCreatorBusy}
+                          onclick={() => void handlePickCloneParent()}
+                        >
+                          …
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        class="ws-input"
+                        bind:value={cloneName}
+                        placeholder="Optional folder name"
+                        aria-label="Cloned folder name"
+                        disabled={wsCreatorBusy}
+                      />
+                      <button type="submit" class="scope-btn selected" disabled={wsCreatorBusy}>
+                        {wsCreatorBusy ? 'Cloning…' : 'Clone & Add'}
+                      </button>
+                    </form>
+                  {/if}
+                </div>
+              {/if}
+            </div>
           {/if}
         </div>
       </div>
 
+      {#if commandNotice}
+        <div class="cmd-notice">✓ {commandNotice}</div>
+      {/if}
       {#if launchError}
         <div class="err">[err] {launchError}</div>
       {/if}
-    </form>
-
-    {#if wsCreatorMode !== 'closed' && (onAddWorkspace || client)}
-      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-      <section
-        class="card ws-creator"
-        aria-label="Create workspace"
-        onkeydown={(e) => {
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            wsCreatorMode = 'closed';
-            promptEl?.focus();
-          }
-        }}
-      >
-        <div class="card-head-row">
-          <span class="card-title">New Workspace</span>
-          <div class="ws-creator-tabs" role="tablist" aria-label="Workspace creation method">
-            {#if client && onAddWorkspace}
-              <button
-                type="button"
-                class="scope-btn"
-                disabled={wsCreatorBusy}
-                onclick={() => void handlePickWorkspaceFolder()}
-              >
-                Pick Folder…
-              </button>
-            {/if}
-            {#if onAddWorkspace}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={wsCreatorMode === 'path'}
-                class="scope-btn"
-                class:selected={wsCreatorMode === 'path'}
-                onclick={() => {
-                  wsCreatorError = null;
-                  wsCreatorMode = 'path';
-                }}
-              >
-                Path
-              </button>
-            {/if}
-            {#if client}
-              <button
-                type="button"
-                role="tab"
-                aria-selected={wsCreatorMode === 'clone'}
-                class="scope-btn"
-                class:selected={wsCreatorMode === 'clone'}
-                onclick={() => {
-                  wsCreatorError = null;
-                  wsCreatorMode = 'clone';
-                }}
-              >
-                Clone
-              </button>
-            {/if}
-            <button
-              type="button"
-              class="scope-btn"
-              aria-label="Close workspace creator"
-              onclick={() => {
-                wsCreatorMode = 'closed';
-                promptEl?.focus();
-              }}
-            >
-              ×
-            </button>
-          </div>
-        </div>
-
-        {#if wsCreatorError}
-          <div class="err">[err] {wsCreatorError}</div>
-        {/if}
-
-        {#if wsCreatorMode === 'path' && onAddWorkspace}
-          <form class="ws-form" onsubmit={handleAddWorkspacePath}>
-            <input
-              type="text"
-              class="ws-input"
-              bind:value={newWsRoots}
-              placeholder="Folder path (e.g. C:\Users\...\my-repo)"
-              aria-label="Workspace folder path"
-              disabled={wsCreatorBusy}
-              required
-            />
-            <div class="ws-form-row">
-              <input
-                type="text"
-                class="ws-input"
-                bind:value={newWsName}
-                placeholder="Optional display name"
-                aria-label="Workspace name"
-                disabled={wsCreatorBusy}
-              />
-              <button type="submit" class="scope-btn selected" disabled={wsCreatorBusy}>
-                {wsCreatorBusy ? 'Adding…' : 'Add Workspace'}
-              </button>
-            </div>
-          </form>
-        {:else if wsCreatorMode === 'clone' && client}
-          <form class="ws-form" onsubmit={handleCloneWorkspace}>
-            <input
-              type="text"
-              class="ws-input"
-              bind:value={cloneUrl}
-              placeholder="Git URL (https://… or git@…)"
-              aria-label="Git repository URL"
-              disabled={wsCreatorBusy}
-              required
-            />
-            <div class="ws-form-row">
-              <input
-                type="text"
-                class="ws-input"
-                bind:value={cloneParentDir}
-                placeholder="Destination parent folder"
-                aria-label="Clone destination folder"
-                disabled={wsCreatorBusy}
-                required
-              />
-              <button
-                type="button"
-                class="scope-btn"
-                disabled={wsCreatorBusy}
-                onclick={() => void handlePickCloneParent()}
-              >
-                Browse…
-              </button>
-            </div>
-            <div class="ws-form-row">
-              <input
-                type="text"
-                class="ws-input"
-                bind:value={cloneName}
-                placeholder="Optional folder name"
-                aria-label="Cloned folder name"
-                disabled={wsCreatorBusy}
-              />
-              <button type="submit" class="scope-btn selected" disabled={wsCreatorBusy}>
-                {wsCreatorBusy ? 'Cloning…' : 'Clone & Add'}
-              </button>
-            </div>
-          </form>
-        {/if}
-      </section>
-    {/if}
+    </div>
 
     <div class="launcher-grid">
       <!-- Active Workspaces -->
       <section class="card">
         <div class="card-head-row">
           <span class="card-title">Workspaces</span>
-          {#if onAddWorkspace || client}
-            <button
-              type="button"
-              class="scope-btn"
-              onclick={() => {
-                wsCreatorError = null;
-                wsCreatorMode = wsCreatorMode === 'closed' ? 'path' : 'closed';
-              }}
-            >
-              + Add
-            </button>
-          {/if}
         </div>
         {#if workspaces.length === 0}
           <div class="muted">None</div>
@@ -743,19 +1272,20 @@
 
   .launcher-inner {
     width: 100%;
-    max-width: 760px;
+    max-width: 800px;
     display: flex;
     flex-direction: column;
     gap: 14px;
   }
 
   .prompt-card {
+    position: relative;
     border: 1px solid var(--border-strong);
     background: var(--bg-elevated);
     padding: 10px 12px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
 
   .prompt-input-row {
@@ -782,10 +1312,73 @@
     outline: none;
   }
 
+  .slash-menu {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+    padding: 3px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+
+  .slash-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 4px 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg);
+    text-align: left;
+    font-size: 0.88em;
+  }
+
+  .slash-item.active,
+  .slash-item:hover {
+    background: var(--bg-hover);
+    border-color: var(--border);
+  }
+
+  .slash-label {
+    color: var(--accent);
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  .slash-detail {
+    color: var(--fg-muted);
+    font-size: 0.9em;
+  }
+
+  .skill-chips {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .chips-label {
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    color: var(--fg-dim);
+  }
+
+  .skill-chip {
+    padding: 1px 7px;
+    font-size: 0.82em;
+    color: var(--accent);
+    border: 1px solid var(--accent);
+    background: rgba(88, 166, 255, 0.1);
+  }
+
   .controls-bar {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     flex-wrap: wrap;
     padding-top: 8px;
     border-top: 1px solid var(--border);
@@ -803,63 +1396,35 @@
   }
 
   .harness-icon-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
     width: 28px;
     height: 26px;
     padding: 0;
-    color: var(--fg-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     background: var(--bg);
     border: 1px solid var(--border);
   }
 
   .harness-icon-btn.selected {
-    color: var(--accent);
     border-color: var(--accent);
-    background: rgba(88, 166, 255, 0.12);
+    background: rgba(88, 166, 255, 0.14);
   }
 
   .harness-icon-btn.unavail {
-    opacity: 0.45;
+    opacity: 0.5;
   }
 
   .brand-icon {
-    width: 16px;
-    height: 16px;
     display: block;
     object-fit: contain;
-    pointer-events: none;
-  }
-
-  .codex-icon {
-    filter: invert(1);
-  }
-
-  :global([data-theme='light-tui']) .codex-icon {
-    filter: none;
-  }
-
-  .compact-select {
-    background: var(--bg);
-    border: 1px solid var(--border);
-    color: var(--fg);
-    padding: 3px 6px;
-    font-size: 11px;
-    font-family: inherit;
-    height: 26px;
-  }
-
-  .ws-select {
-    max-width: 140px;
   }
 
   .scope-btn {
-    height: 26px;
-    padding: 0 8px;
-    font-size: 11px;
-    color: var(--fg-muted);
+    padding: 2px 8px;
+    font-size: 0.85em;
     background: var(--bg);
+    color: var(--fg-muted);
     border: 1px solid var(--border);
   }
 
@@ -867,6 +1432,93 @@
     color: var(--accent);
     border-color: var(--accent);
     background: rgba(88, 166, 255, 0.1);
+  }
+
+  .ws-menu-anchor {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .ws-dropdown-menu {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 4px);
+    min-width: 260px;
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48);
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    z-index: 70;
+  }
+
+  .ws-menu-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    padding: 5px 8px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--fg);
+    text-align: left;
+    font-size: 0.88em;
+  }
+
+  .ws-menu-item.active,
+  .ws-menu-item:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border);
+  }
+
+  .ws-menu-hint {
+    color: var(--fg-dim);
+    font-size: 0.85em;
+  }
+
+  .ws-menu-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 4px;
+  }
+
+  .ws-menu-subhead {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.85em;
+    color: var(--fg-muted);
+  }
+
+  .ws-form-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .ws-input {
+    flex: 1;
+    min-width: 0;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    padding: 4px 8px;
+    font: inherit;
+    font-size: 0.86em;
+  }
+
+  .cmd-notice {
+    color: var(--ok);
+    font-size: 0.85em;
+  }
+
+  .err {
+    color: var(--err);
+    font-size: 0.85em;
   }
 
   .launcher-grid {
@@ -884,12 +1536,6 @@
     gap: 8px;
   }
 
-  .card-title {
-    color: var(--fg-muted);
-    font-size: 11px;
-    letter-spacing: 0.06em;
-  }
-
   .card-head-row {
     display: flex;
     align-items: center;
@@ -897,43 +1543,10 @@
     gap: 8px;
   }
 
-  .ws-creator {
-    gap: 8px;
-  }
-
-  .ws-creator-tabs {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
-  }
-
-  .ws-form {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .ws-form-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .ws-input {
-    flex: 1;
-    min-width: 0;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--fg);
-    padding: 4px 8px;
-    font: inherit;
-    font-size: 0.88em;
-  }
-
-  .ws-input:focus {
-    outline: none;
-    border-color: var(--accent);
+  .card-title {
+    color: var(--fg-muted);
+    font-size: 11px;
+    letter-spacing: 0.06em;
   }
 
   .item-list {
@@ -978,31 +1591,31 @@
     gap: 4px;
   }
 
-  .thread-item .list-btn {
-    flex: 1 1 auto;
-    min-width: 0;
-  }
-
   .thread-item-actions {
-    display: flex;
+    display: inline-flex;
     align-items: center;
     gap: 2px;
-    flex-shrink: 0;
+    opacity: 0.45;
+    transition: opacity 100ms ease;
+  }
+
+  .thread-item:hover .thread-item-actions,
+  .thread-item:focus-within .thread-item-actions {
+    opacity: 1;
   }
 
   .row-action-btn {
-    border: 1px solid transparent;
+    padding: 2px 6px;
+    font-size: 0.85em;
     background: transparent;
-    color: var(--fg-dim);
-    padding: 2px 5px;
-    font-size: 12px;
-    line-height: 1;
-    cursor: pointer;
+    border-color: transparent;
+    color: var(--fg-muted);
   }
 
   .row-action-btn:hover {
-    color: var(--fg);
+    background: var(--bg-hover);
     border-color: var(--border);
+    color: var(--fg);
   }
 
   .row-action-btn.danger:hover {
@@ -1010,43 +1623,37 @@
     border-color: var(--err);
   }
 
-  .badge {
-    font-size: 10px;
+  .glyph {
     color: var(--accent);
-    border: 1px solid var(--border);
-    padding: 0 4px;
+    flex-shrink: 0;
+  }
+
+  .badge {
+    color: var(--accent);
+    font-size: 0.82em;
+    flex-shrink: 0;
   }
 
   .meta {
     color: var(--fg-dim);
-    font-size: 11px;
-    max-width: 160px;
-  }
-
-  .glyph {
-    color: var(--accent);
-    font-size: 11px;
+    font-size: 0.82em;
+    max-width: 110px;
   }
 
   .dot {
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--fg-dim);
     flex-shrink: 0;
+    background: var(--fg-dim);
+  }
+
+  .dot.state-running {
+    background: var(--accent);
   }
 
   .dot.state-idle {
     background: var(--ok);
-  }
-
-  .dot.state-running,
-  .dot.state-starting {
-    background: var(--accent);
-  }
-
-  .dot.state-waiting-permission {
-    background: var(--warn);
   }
 
   .dot.state-error {
@@ -1055,12 +1662,7 @@
 
   .muted {
     color: var(--fg-dim);
-    font-size: 12px;
-  }
-
-  .err {
-    color: var(--err);
-    font-size: 12px;
+    font-size: 0.88em;
   }
 
   .truncate {

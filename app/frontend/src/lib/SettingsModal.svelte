@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ApexSelect from './ApexSelect.svelte';
   import { formatError, type BackendClient } from './backend';
   import {
     defaultEffortForHarness,
@@ -80,6 +81,9 @@
   let error = $state<string | null>(null);
   let signInNotice = $state<string | null>(null);
   let hasLoaded = $state(false);
+  let cmdInputEl = $state<HTMLInputElement | null>(null);
+  let cmdText = $state('');
+  let cmdFeedback = $state<string | null>(null);
 
   // Explicit user-permission confirmation state for installing a harness
   let confirmInstallId = $state<string | null>(null);
@@ -363,6 +367,25 @@
     const isTextOrNative =
       tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(active?.isContentEditable);
 
+    if (!isTextOrNative && event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      cmdInputEl?.focus();
+      if (!cmdText.startsWith('/')) cmdText = '/';
+      return;
+    }
+
+    if (!isTextOrNative && !event.ctrlKey && !event.metaKey && !event.altKey && event.key >= '1' && event.key <= '5') {
+      const idx = Number(event.key) - 1;
+      const target = SETTINGS_TABS[idx];
+      if (target) {
+        event.preventDefault();
+        activeTab = target;
+        const btn = modalEl?.querySelector<HTMLButtonElement>(`.tab-nav button[data-tab="${target}"]`);
+        btn?.focus();
+        return;
+      }
+    }
+
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
       if (isTextOrNative) return;
       const dir = event.key === 'ArrowRight' ? 1 : -1;
@@ -452,6 +475,113 @@
     });
   }
 
+  function runSettingsCommand(event: Event): void {
+    event.preventDefault();
+    const raw = cmdText.trim();
+    if (!raw) return;
+    const normalized = raw.startsWith('/') ? raw : '/' + raw;
+    const parts = normalized.split(/\s+/);
+    const cmd = parts[0].toLowerCase();
+    const arg = parts.slice(1).join(' ').trim().toLowerCase();
+    cmdFeedback = null;
+    error = null;
+
+    switch (cmd) {
+      case '/tab': {
+        const match = SETTINGS_TABS.find((t) => t === arg || t.startsWith(arg));
+        if (match) {
+          activeTab = match;
+          cmdFeedback = `Switched to ${match}`;
+          cmdText = '';
+        } else {
+          error = `Unknown tab "${arg}". Try: ${SETTINGS_TABS.join(', ')}`;
+        }
+        return;
+      }
+      case '/theme': {
+        const match = UI_THEMES.find((t) => t === arg || t.includes(arg));
+        if (match) {
+          setTheme(match);
+          cmdFeedback = `Theme → ${UI_THEME_LABELS[match]}`;
+          cmdText = '';
+        } else {
+          error = `Unknown theme "${arg}". Try: ${UI_THEMES.join(', ')}`;
+        }
+        return;
+      }
+      case '/scale': {
+        if (arg === 'reset' || arg === '100' || arg === '100%') {
+          setUIScale(DEFAULT_UI_SCALE);
+          cmdFeedback = 'UI Scale → 100%';
+          cmdText = '';
+          return;
+        }
+        const num = Number(arg.replace('%', ''));
+        if (Number.isFinite(num) && num > 0) {
+          const factor = num > 10 ? num / 100 : num;
+          setUIScale(factor);
+          cmdFeedback = `UI Scale → ${formatUIScalePercent(clampUIScale(factor))}`;
+          cmdText = '';
+        } else {
+          error = 'Usage: /scale 100 | /scale 1.25 | /scale reset';
+        }
+        return;
+      }
+      case '/font': {
+        const sz = Number(arg.replace('px', ''));
+        if (Number.isFinite(sz)) {
+          setFontSize(sz);
+          cmdFeedback = `Font Size → ${clampFontSize(sz)}px`;
+          cmdText = '';
+        } else {
+          error = `Usage: /font <${MIN_FONT_SIZE}-${MAX_FONT_SIZE}>`;
+        }
+        return;
+      }
+      case '/harness':
+      case '/acp': {
+        const match = agents.find((a) => a.id === arg || a.name.toLowerCase().includes(arg));
+        if (match) {
+          onUpdatePrefs({ ...prefs, defaultHarness: match.id });
+          cmdFeedback = `Default harness → ${match.name}`;
+          cmdText = '';
+        } else {
+          error = `Unknown harness "${arg}". Try: ${agents.map((a) => a.id).join(', ')}`;
+        }
+        return;
+      }
+      case '/discover':
+        activeTab = 'models';
+        cmdText = '';
+        cmdFeedback = 'Discovering models…';
+        void handleDiscoverModels('');
+        return;
+      case '/refresh':
+        cmdText = '';
+        cmdFeedback = 'Refreshing…';
+        void refreshHarnesses();
+        return;
+      case '/install': {
+        const h = harnesses.find((x) => x.id === arg || x.name.toLowerCase().includes(arg));
+        if (h) {
+          activeTab = 'models';
+          beginInstall(h);
+          cmdFeedback = `Confirm install for ${h.name}`;
+          cmdText = '';
+        } else {
+          error = `Unknown harness "${arg}". Try: agy, claude, codex`;
+        }
+        return;
+      }
+      case '/close':
+        cmdText = '';
+        onClose();
+        return;
+      default:
+        error = `Unknown command "${cmd}". Try: /tab, /theme, /scale, /font, /harness, /discover, /refresh, /install, /close`;
+    }
+  }
+
   function resetAcpPref(harnessId: string): void {
     const prev = prefs.acpPrefs ?? {};
     if (!(harnessId in prev)) return;
@@ -537,6 +667,29 @@
           Esc ×
         </button>
       </header>
+
+      <form class="settings-cmd-bar" onsubmit={runSettingsCommand}>
+        <span class="cmd-glyph" aria-hidden="true">/</span>
+        <input
+          bind:this={cmdInputEl}
+          type="text"
+          class="cmd-input"
+          bind:value={cmdText}
+          placeholder="Command… (/tab models, /theme, /scale 110, /font 14, /harness claude, /discover, /install agy)"
+          aria-label="Settings command"
+          onkeydown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              cmdText = '';
+              cmdInputEl?.blur();
+            }
+          }}
+        />
+        {#if cmdFeedback}
+          <span class="cmd-feedback">✓ {cmdFeedback}</span>
+        {/if}
+      </form>
 
       <div class="modal-body">
         {#if activeTab === 'general'}
@@ -720,41 +873,26 @@
 
                     <div class="pref-row">
                       <span class="pref-label">Default Model</span>
-                      <select
-                        class="pref-select"
-                        aria-label={`${agent.name} default model`}
+                      <ApexSelect
+                        ariaLabel={`${agent.name} default model`}
+                        compact={true}
                         disabled={modelOpts.length === 0}
+                        placeholder="No models discovered yet"
                         value={activeModel}
-                        onchange={(e) =>
-                          updateAcpPref(agent.id, {
-                            defaultModel: (e.currentTarget as HTMLSelectElement).value,
-                          })}
-                      >
-                        {#if modelOpts.length === 0}
-                          <option value="">No models discovered yet</option>
-                        {:else}
-                          {#each modelOpts as m (m.value)}
-                            <option value={m.value}>{m.label}</option>
-                          {/each}
-                        {/if}
-                      </select>
+                        options={modelOpts.map((m) => ({ value: m.value, label: m.label }))}
+                        onChange={(val) => updateAcpPref(agent.id, { defaultModel: val })}
+                      />
                     </div>
 
                     <div class="pref-row">
                       <span class="pref-label">Default Effort</span>
-                      <select
-                        class="pref-select"
-                        aria-label={`${agent.name} default effort`}
+                      <ApexSelect
+                        ariaLabel={`${agent.name} default effort`}
+                        compact={true}
                         value={cfg.defaultEffort || defaultEffortForHarness(agent.id, prefs.acpPrefs, activeModel, modelRepo)}
-                        onchange={(e) =>
-                          updateAcpPref(agent.id, {
-                            defaultEffort: (e.currentTarget as HTMLSelectElement).value,
-                          })}
-                      >
-                        {#each effortOpts as ef (ef.value)}
-                          <option value={ef.value}>{ef.label}</option>
-                        {/each}
-                      </select>
+                        options={effortOpts.map((ef) => ({ value: ef.value, label: ef.label }))}
+                        onChange={(val) => updateAcpPref(agent.id, { defaultEffort: val })}
+                      />
                     </div>
 
                     <div class="pref-row">
@@ -1213,6 +1351,37 @@
     border: none;
     box-shadow: none;
     background: var(--bg);
+  }
+
+  .settings-cmd-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    flex-shrink: 0;
+  }
+
+  .cmd-glyph {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .cmd-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    padding: 2px 0;
+    font-size: 0.88em;
+    outline: none;
+  }
+
+  .cmd-feedback {
+    color: var(--ok);
+    font-size: 0.84em;
+    flex-shrink: 0;
   }
 
   .backdrop {
@@ -1752,6 +1921,37 @@
     border: none;
     box-shadow: none;
     background: var(--bg);
+  }
+
+  .settings-cmd-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    flex-shrink: 0;
+  }
+
+  .cmd-glyph {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .cmd-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    padding: 2px 0;
+    font-size: 0.88em;
+    outline: none;
+  }
+
+  .cmd-feedback {
+    color: var(--ok);
+    font-size: 0.84em;
+    flex-shrink: 0;
   }
 
   .backdrop {

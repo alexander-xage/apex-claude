@@ -38,6 +38,42 @@ func (s *AppService) SpawnSecondaryWindow(title string) (WindowInfo, error) {
 // FocusWindow brings a window to the front.
 func (s *AppService) FocusWindow(id string) error { return s.windows.Focus(id) }
 
+// WindowController is optionally implemented by the native window host for frameless OS chrome controls.
+type WindowController interface {
+	MinimizeWindow(id string) error
+	ToggleMaximizeWindow(id string) error
+	Quit()
+}
+
+// MinimizeWindow minimizes the native window with id (e.g. "main" or a secondary/detached window id).
+func (s *AppService) MinimizeWindow(id string) error {
+	if id == "" {
+		id = MainID
+	}
+	if wc, ok := s.emitter.(WindowController); ok {
+		return wc.MinimizeWindow(id)
+	}
+	return nil
+}
+
+// ToggleMaximizeWindow maximizes or restores the native window with id.
+func (s *AppService) ToggleMaximizeWindow(id string) error {
+	if id == "" {
+		id = MainID
+	}
+	if wc, ok := s.emitter.(WindowController); ok {
+		return wc.ToggleMaximizeWindow(id)
+	}
+	return nil
+}
+
+// QuitApp shuts down all windows and quits the desktop application cleanly.
+func (s *AppService) QuitApp() {
+	if wc, ok := s.emitter.(WindowController); ok {
+		wc.Quit()
+	}
+}
+
 // CloseWindow closes a secondary window; on a detached window it re-docks the thread. The main window is refused.
 func (s *AppService) CloseWindow(id string) error { return s.windows.Close(id) }
 

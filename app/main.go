@@ -118,7 +118,7 @@ func main() {
 		MinHeight:          400,
 		URL:                "/",
 		BackgroundColour:   background,
-		Frameless:          runtime.GOOS == "linux",
+		Frameless:          runtime.GOOS == "linux" || runtime.GOOS == "windows",
 		Zoom:               initialZoom,
 		ZoomControlEnabled: false,
 		Mac: application.MacWindow{

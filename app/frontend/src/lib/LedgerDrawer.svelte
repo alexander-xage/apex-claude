@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ApexSelect from './ApexSelect.svelte';
   import { untrack } from 'svelte';
   import {
     apexEventMatches,
@@ -238,17 +239,16 @@
       <div class="muted">no agent ledgers in repo</div>
     {:else}
       <div class="agent-row">
-        <select
+        <ApexSelect
           bind:value={selectedAgent}
-          aria-label="Ledger agent"
-          class="agent-select"
-        >
-          {#each agents as a (a.agent)}
-            <option value={a.agent}>
-              {a.agent} ({a.counts.inProgress}/{a.counts.open}){a.error ? ' !' : ''}
-            </option>
-          {/each}
-        </select>
+          ariaLabel="Ledger agent"
+          compact={true}
+          fullWidth={true}
+          options={agents.map((a) => ({
+            value: a.agent,
+            label: `${a.agent} (${a.counts.inProgress}/${a.counts.open})${a.error ? ' !' : ''}`,
+          }))}
+        />
         <button
           type="button"
           class="chip-btn"
@@ -290,10 +290,16 @@
             required
           />
           <div class="form-row">
-            <select bind:value={newKind} aria-label="Item kind" disabled={adding}>
-              <option value="task">task</option>
-              <option value="followup">followup</option>
-            </select>
+            <ApexSelect
+              bind:value={newKind}
+              ariaLabel="Item kind"
+              compact={true}
+              disabled={adding}
+              options={[
+                { value: 'task', label: 'task' },
+                { value: 'followup', label: 'followup' },
+              ]}
+            />
             <button type="submit" class="mini accent" disabled={adding || !newTitle.trim()}>
               {adding ? 'adding…' : '+ Add'}
             </button>
@@ -380,10 +386,15 @@
 
               {#if closingItemId === item.id}
                 <form class="quick-close" onsubmit={(e) => void handleCloseConfirm(e, item)}>
-                  <select bind:value={closePrefix} aria-label="Close prefix">
-                    <option value="done">done:</option>
-                    <option value="dropped">dropped:</option>
-                  </select>
+                  <ApexSelect
+                    bind:value={closePrefix}
+                    ariaLabel="Close prefix"
+                    compact={true}
+                    options={[
+                      { value: 'done', label: 'done:' },
+                      { value: 'dropped', label: 'dropped:' },
+                    ]}
+                  />
                   <input
                     type="text"
                     bind:value={closeText}
