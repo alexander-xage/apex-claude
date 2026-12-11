@@ -12,10 +12,12 @@ import type {
   DiffFileStat,
   GitPolicy,
   GitPolicyRow,
+  GlobalMCPServer,
   HarnessAccount,
   HarnessHealth,
   HarnessHealthStatus,
   ManagedHarnessStatus,
+  MCPTransport,
   ModelRepositorySnapshot,
   SignInResult,
   LedgerCounts,
@@ -97,6 +99,10 @@ export const METHODS = {
   saveLayout: `${APP_SERVICE_FQN}.SaveLayout`,
   saveWindowLayout: `${APP_SERVICE_FQN}.SaveWindowLayout`,
   saveUIPrefs: `${APP_SERVICE_FQN}.SaveUIPrefs`,
+  listMCPServers: `${APP_SERVICE_FQN}.ListMCPServers`,
+  saveMCPServer: `${APP_SERVICE_FQN}.SaveMCPServer`,
+  toggleMCPServer: `${APP_SERVICE_FQN}.ToggleMCPServer`,
+  deleteMCPServer: `${APP_SERVICE_FQN}.DeleteMCPServer`,
 } as const;
 
 export const SESSION_METHODS = {
@@ -162,6 +168,7 @@ export const EVENTS = {
   uiPrefsChanged: 'ui:prefs-changed',
   harnessesChanged: 'harnesses:changed',
   modelsChanged: 'models:changed',
+  mcpServersChanged: 'mcp:servers-changed',
 } as const;
 
 export interface WailsAdapter {
@@ -186,9 +193,14 @@ export interface BackendClient {
   saveLayout(layoutJson: string): Promise<void>;
   saveWindowLayout(windowId: string, layoutJson: string): Promise<void>;
   saveUIPrefs(prefs: UIPrefs): Promise<void>;
+  listMCPServers(): Promise<GlobalMCPServer[]>;
+  saveMCPServer(server: GlobalMCPServer): Promise<GlobalMCPServer[]>;
+  toggleMCPServer(id: string, enabled: boolean): Promise<GlobalMCPServer[]>;
+  deleteMCPServer(id: string): Promise<GlobalMCPServer[]>;
   onWindowsChanged(handler: (windows: WindowInfo[]) => void): () => void;
   onWindowRedocked(handler: (event: RedockEvent) => void): () => void;
   onUIPrefsChanged(handler: (prefs: UIPrefs) => void): () => void;
+  onMCPServersChanged(handler: (servers: GlobalMCPServer[]) => void): () => void;
 
   // WorkspaceService (CP2 + CP6)
   listWorkspaces(): Promise<Workspace[]>;
@@ -1159,6 +1171,50 @@ export function normalizeUIState(raw: unknown): UIState {
   };
 }
 
+export function normalizeGlobalMCPServers(raw: unknown): GlobalMCPServer[] {
+  const candidate = unwrapEventData(raw);
+  if (!Array.isArray(candidate)) return [];
+  const out: GlobalMCPServer[] = [];
+  for (const item of candidate) {
+    if (!isRecord(item)) continue;
+    const id = asString(item.id);
+    const name = asString(item.name);
+    if (!name) continue;
+    const rawT = asString(item.transport).toLowerCase();
+    const transport: MCPTransport =
+      rawT === 'http' || rawT === 'sse' || rawT === 'stdio' ? rawT : 'stdio';
+    const args = Array.isArray(item.args)
+      ? item.args.filter((a): a is string => typeof a === 'string')
+      : undefined;
+    const env = isRecord(item.env)
+      ? Object.fromEntries(
+          Object.entries(item.env).filter(
+            (e): e is [string, string] => typeof e[1] === 'string',
+          ),
+        )
+      : undefined;
+    const headers = isRecord(item.headers)
+      ? Object.fromEntries(
+          Object.entries(item.headers).filter(
+            (e): e is [string, string] => typeof e[1] === 'string',
+          ),
+        )
+      : undefined;
+    out.push({
+      id,
+      name,
+      transport,
+      enabled: Boolean(item.enabled),
+      ...(asString(item.command) ? { command: asString(item.command) } : {}),
+      ...(args && args.length > 0 ? { args } : {}),
+      ...(env && Object.keys(env).length > 0 ? { env } : {}),
+      ...(asString(item.url) ? { url: asString(item.url) } : {}),
+      ...(headers && Object.keys(headers).length > 0 ? { headers } : {}),
+    });
+  }
+  return out;
+}
+
 export function normalizeHarnessHealth(raw: unknown): HarnessHealth | null {
   const candidate = unwrapEventData(raw);
   if (!isRecord(candidate) || typeof candidate.id !== 'string' || !candidate.id) {
@@ -1262,6 +1318,26 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
       await adapter.callByName(METHODS.saveUIPrefs, normalizeUIPrefs(prefs));
     },
 
+    async listMCPServers(): Promise<GlobalMCPServer[]> {
+      const result = await adapter.callByName(METHODS.listMCPServers);
+      return normalizeGlobalMCPServers(result);
+    },
+
+    async saveMCPServer(server: GlobalMCPServer): Promise<GlobalMCPServer[]> {
+      const result = await adapter.callByName(METHODS.saveMCPServer, server);
+      return normalizeGlobalMCPServers(result);
+    },
+
+    async toggleMCPServer(id: string, enabled: boolean): Promise<GlobalMCPServer[]> {
+      const result = await adapter.callByName(METHODS.toggleMCPServer, id, enabled);
+      return normalizeGlobalMCPServers(result);
+    },
+
+    async deleteMCPServer(id: string): Promise<GlobalMCPServer[]> {
+      const result = await adapter.callByName(METHODS.deleteMCPServer, id);
+      return normalizeGlobalMCPServers(result);
+    },
+
     onWindowsChanged(handler: (windows: WindowInfo[]) => void): () => void {
       return adapter.onEvent(EVENTS.windowsChanged, (event) => {
         handler(normalizeWindowList(event.data));
@@ -1280,6 +1356,12 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
     onUIPrefsChanged(handler: (prefs: UIPrefs) => void): () => void {
       return adapter.onEvent(EVENTS.uiPrefsChanged, (event) => {
         handler(normalizeUIPrefs(event.data));
+      });
+    },
+
+    onMCPServersChanged(handler: (servers: GlobalMCPServer[]) => void): () => void {
+      return adapter.onEvent(EVENTS.mcpServersChanged, (event) => {
+        handler(normalizeGlobalMCPServers(event.data));
       });
     },
 

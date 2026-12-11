@@ -76,6 +76,7 @@ type SessionManager struct {
 	observer          ThreadObserver  // guarded by regMu; nil for none
 	harnesses         *HarnessManager // guarded by regMu; nil in unit tests using lookup directly
 	store             *StateStore     // guarded by regMu; nil for memory-only
+	mcpStore          *MCPStore       // guarded by regMu; global MCP servers injected into all ACP sessions
 	broker            *mcpbroker.Broker
 	apex              *ApexService
 	commsInstructions string // guarded by regMu; injected on first turn of each ACP session
@@ -99,6 +100,23 @@ func (m *SessionManager) SetCommsInstructions(preamble string) {
 	m.regMu.Lock()
 	m.commsInstructions = strings.TrimSpace(preamble)
 	m.regMu.Unlock()
+}
+
+// SetMCPStore attaches the persistent global MCP server store injected into every ACP session.
+func (m *SessionManager) SetMCPStore(store *MCPStore) {
+	m.regMu.Lock()
+	m.mcpStore = store
+	m.regMu.Unlock()
+}
+
+func (m *SessionManager) globalMCPServers(supportsHTTP, supportsSSE bool) []acp.McpServer {
+	m.regMu.RLock()
+	st := m.mcpStore
+	m.regMu.RUnlock()
+	if st == nil {
+		return nil
+	}
+	return st.ForSession(supportsHTTP, supportsSSE)
 }
 
 // ThreadTitle returns a thread's current title; it makes SessionManager a ThreadLookup.
@@ -810,6 +828,7 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 		}
 	}
 	t.mcpServer = m.issueMCPServer
+	t.globalMCP = m.globalMCPServers
 	t.revokeMCP = m.revokeMCPToken
 	t.onTurnDone = m.onThreadTurnDone
 	t.commsPreamble = m.commsInstructions

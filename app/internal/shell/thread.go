@@ -94,6 +94,7 @@ type thread struct {
 	onTitle         func(title string)                            // called when the agent self-names the session via session_info_update
 	onPersist   func(transcriptChanged bool)                  // called after any update that changed state or history; nil for none
 	mcpServer   func(threadID string) (*acp.McpServer, error) // issues per-thread HTTP MCP server descriptor; nil for none
+	globalMCP   func(supportsHTTP, supportsSSE bool) []acp.McpServer
 	revokeMCP   func(threadID string)                         // revokes thread's MCP bearer token; nil for none
 	onTurnDone  func(t *thread, outcome turnOutcome)          // called after an active turn completes; nil for none
 
@@ -646,6 +647,14 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 				t.revokeMCP(t.id)
 			}
 			mcpNotice = "mcp broker not injected: agent did not advertise mcpCapabilities.http"
+		}
+	}
+	if t.globalMCP != nil {
+		for _, gs := range t.globalMCP(init.SupportsHTTPMCP(), init.SupportsSSEMCP()) {
+			if strings.EqualFold(gs.Name, "apexcode") {
+				continue
+			}
+			mcpServers = append(mcpServers, gs)
 		}
 	}
 

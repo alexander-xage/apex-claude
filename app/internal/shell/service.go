@@ -6,12 +6,20 @@ type AppService struct {
 	windows    *WindowManager
 	dir        string // where the workspace is resolved from
 	store      *StateStore
+	mcpStore   *MCPStore
 	workspaces *WorkspaceRegistry
 	emitter    Emitter
 }
 
 func NewAppService(windows *WindowManager, dir string) *AppService {
-	return &AppService{windows: windows, dir: dir, store: NewStateStore("")}
+	return &AppService{windows: windows, dir: dir, store: NewStateStore(""), mcpStore: NewMCPStore("")}
+}
+
+// SetMCPStore attaches the persistent global MCP server store.
+func (s *AppService) SetMCPStore(store *MCPStore) {
+	if store != nil {
+		s.mcpStore = store
+	}
 }
 
 // SetStateStore attaches the persistent StateStore, WorkspaceRegistry (for activeWorkspaceId), and Emitter (for
@@ -109,6 +117,47 @@ func (s *AppService) SaveLayout(layoutJSON string) error {
 // SaveWindowLayout validates and persists a secondary or detached window's pane layout JSON.
 func (s *AppService) SaveWindowLayout(windowID, layoutJSON string) error {
 	return s.store.SaveWindowLayout(windowID, layoutJSON)
+}
+
+// ListMCPServers returns all configured global MCP servers.
+func (s *AppService) ListMCPServers() []GlobalMCPServer {
+	return s.mcpStore.List()
+}
+
+// SaveMCPServer creates or updates a global MCP server and broadcasts EventMCPServersChanged.
+func (s *AppService) SaveMCPServer(srv GlobalMCPServer) ([]GlobalMCPServer, error) {
+	list, err := s.mcpStore.Save(srv)
+	if err != nil {
+		return nil, err
+	}
+	if s.emitter != nil {
+		s.emitter.Emit(EventMCPServersChanged, list)
+	}
+	return list, nil
+}
+
+// ToggleMCPServer enables or disables a global MCP server and broadcasts EventMCPServersChanged.
+func (s *AppService) ToggleMCPServer(id string, enabled bool) ([]GlobalMCPServer, error) {
+	list, err := s.mcpStore.SetEnabled(id, enabled)
+	if err != nil {
+		return nil, err
+	}
+	if s.emitter != nil {
+		s.emitter.Emit(EventMCPServersChanged, list)
+	}
+	return list, nil
+}
+
+// DeleteMCPServer removes a global MCP server and broadcasts EventMCPServersChanged.
+func (s *AppService) DeleteMCPServer(id string) ([]GlobalMCPServer, error) {
+	list, err := s.mcpStore.Delete(id)
+	if err != nil {
+		return nil, err
+	}
+	if s.emitter != nil {
+		s.emitter.Emit(EventMCPServersChanged, list)
+	}
+	return list, nil
 }
 
 // ZoomApplier is optionally implemented by the native window host to apply WebView zoom across all open windows.

@@ -38,6 +38,7 @@ func init() {
 	application.RegisterEvent[shell.UIPrefs](shell.EventUIPrefsChanged)
 	application.RegisterEvent[[]shell.ManagedHarnessStatus](shell.EventHarnessesChanged)
 	application.RegisterEvent[shell.ModelRepositorySnapshot](shell.EventModelsChanged)
+	application.RegisterEvent[[]shell.GlobalMCPServer](shell.EventMCPServersChanged)
 }
 
 func main() {
@@ -52,6 +53,7 @@ func main() {
 
 	stateStore := shell.NewStateStore(shell.DefaultStateDir())
 	defer stateStore.Close()
+	mcpStore := shell.NewMCPStore(shell.DefaultStateDir())
 
 	host := &wailsHost{}
 	windows := shell.NewWindowManager(host, title)
@@ -75,6 +77,7 @@ func main() {
 	sessions.AttachStore(stateStore)
 	sessions.SetApex(apex)
 	sessions.SetHarnessManager(harnesses)
+	sessions.SetMCPStore(mcpStore)
 	shell.InstallCommsSkill()
 	sessions.SetCommsInstructions(shell.CommsSessionPreamble())
 	if idleTimeout := initialIdleTimeout(); idleTimeout > 0 {
@@ -92,6 +95,7 @@ func main() {
 
 	appService := shell.NewAppService(windows, dir)
 	appService.SetStateStore(stateStore, workspaces, host)
+	appService.SetMCPStore(mcpStore)
 	wsService := shell.NewWorkspaceService(workspaces, sessions)
 	wsService.SetFolderPicker(host)
 

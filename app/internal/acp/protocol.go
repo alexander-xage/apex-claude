@@ -78,6 +78,26 @@ func (r InitializeResponse) SupportsHTTPMCP() bool {
 	return (caps.MCP != nil && caps.MCP.HTTP) || (caps.MCPSnake != nil && caps.MCPSnake.HTTP)
 }
 
+// SupportsSSEMCP reports whether AgentCapabilities advertises SSE MCP support (mcpCapabilities.sse == true, with
+// mcp_capabilities.sse accepted as a snake_case fallback).
+func (r InitializeResponse) SupportsSSEMCP() bool {
+	if len(r.AgentCapabilities) == 0 {
+		return false
+	}
+	var caps struct {
+		MCP *struct {
+			SSE bool `json:"sse"`
+		} `json:"mcpCapabilities"`
+		MCPSnake *struct {
+			SSE bool `json:"sse"`
+		} `json:"mcp_capabilities"`
+	}
+	if err := json.Unmarshal(r.AgentCapabilities, &caps); err != nil {
+		return false
+	}
+	return (caps.MCP != nil && caps.MCP.SSE) || (caps.MCPSnake != nil && caps.MCPSnake.SSE)
+}
+
 // SupportsLoadSession reports whether AgentCapabilities advertises session/load support (loadSession == true, with
 // load_session accepted as a snake_case fallback).
 func (r InitializeResponse) SupportsLoadSession() bool {
@@ -94,18 +114,67 @@ func (r InitializeResponse) SupportsLoadSession() bool {
 	return caps.LoadSession || caps.LoadSessionSnake
 }
 
-// HTTPHeader is one HTTP header attached to an HTTP MCP server in session/new.
+// HTTPHeader is one HTTP header attached to an HTTP or SSE MCP server in session/new.
 type HTTPHeader struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
 }
 
-// McpServer is an ACP v1 HTTP MCP server descriptor passed in NewSessionRequest.McpServers.
+// EnvVariable is one environment variable attached to a stdio MCP server in session/new.
+type EnvVariable struct {
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// McpServer is an ACP v1 MCP server descriptor (stdio, http, or sse) passed in NewSessionRequest.McpServers.
+// MarshalJSON emits only the fields valid for the server's transport and ensures wire arrays are always JSON arrays.
 type McpServer struct {
-	Type    string       `json:"type"`
-	Name    string       `json:"name"`
-	URL     string       `json:"url"`
-	Headers []HTTPHeader `json:"headers"`
+	Type    string        `json:"type,omitempty"`
+	Name    string        `json:"name"`
+	URL     string        `json:"url,omitempty"`
+	Headers []HTTPHeader  `json:"headers,omitempty"`
+	Command string        `json:"command,omitempty"`
+	Args    []string      `json:"args,omitempty"`
+	Env     []EnvVariable `json:"env,omitempty"`
+}
+
+func (s McpServer) MarshalJSON() ([]byte, error) {
+	if s.Type == "http" || s.Type == "sse" {
+		headers := s.Headers
+		if headers == nil {
+			headers = []HTTPHeader{}
+		}
+		return json.Marshal(struct {
+			Type    string       `json:"type"`
+			Name    string       `json:"name"`
+			URL     string       `json:"url"`
+			Headers []HTTPHeader `json:"headers"`
+		}{
+			Type:    s.Type,
+			Name:    s.Name,
+			URL:     s.URL,
+			Headers: headers,
+		})
+	}
+	args := s.Args
+	if args == nil {
+		args = []string{}
+	}
+	env := s.Env
+	if env == nil {
+		env = []EnvVariable{}
+	}
+	return json.Marshal(struct {
+		Name    string        `json:"name"`
+		Command string        `json:"command"`
+		Args    []string      `json:"args"`
+		Env     []EnvVariable `json:"env"`
+	}{
+		Name:    s.Name,
+		Command: s.Command,
+		Args:    args,
+		Env:     env,
+	})
 }
 
 type NewSessionRequest struct {

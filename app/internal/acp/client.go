@@ -158,10 +158,26 @@ func (c *Client) LoadSession(ctx context.Context, sessionID, cwd string, mcpServ
 func normalizeMCPServers(mcpServers []McpServer) []McpServer {
 	servers := make([]McpServer, len(mcpServers))
 	for i, s := range mcpServers {
-		if s.Headers == nil {
-			s.Headers = []HTTPHeader{}
+		if s.Type == "http" || s.Type == "sse" {
+			if s.Headers == nil {
+				s.Headers = []HTTPHeader{}
+			} else {
+				s.Headers = append([]HTTPHeader(nil), s.Headers...)
+			}
+			s.Command, s.Args, s.Env = "", nil, nil
 		} else {
-			s.Headers = append([]HTTPHeader(nil), s.Headers...)
+			s.Type = ""
+			if s.Args == nil {
+				s.Args = []string{}
+			} else {
+				s.Args = append([]string(nil), s.Args...)
+			}
+			if s.Env == nil {
+				s.Env = []EnvVariable{}
+			} else {
+				s.Env = append([]EnvVariable(nil), s.Env...)
+			}
+			s.URL, s.Headers = "", nil
 		}
 		servers[i] = s
 	}

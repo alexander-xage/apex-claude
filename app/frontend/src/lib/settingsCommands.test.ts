@@ -61,6 +61,14 @@ describe('buildSettingsCommandCompletions', () => {
         kind: 'execute',
         command: '/tab models',
       },
+      {
+        id: 'tab:mcp',
+        label: '/tab mcp',
+        detail: 'Switch to mcp',
+        completion: 'tab mcp',
+        kind: 'execute',
+        command: '/tab mcp',
+      },
     ]);
 
     const allTabs = buildSettingsCommandCompletions('/tab ', baseCtx);

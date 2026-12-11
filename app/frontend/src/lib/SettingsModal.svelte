@@ -35,7 +35,9 @@
   import type {
     ACPUIPrefs,
     AgentInfo,
+    GlobalMCPServer,
     ManagedHarnessStatus,
+    MCPTransport,
     ModelRepositorySnapshot,
     ProviderModelCatalog,
     SidebarSectionId,
@@ -73,6 +75,7 @@
   let modalEl = $state<HTMLDivElement | null>(null);
   let harnesses = $state<ManagedHarnessStatus[]>([]);
   let modelRepo = $state<ModelRepositorySnapshot | null>(null);
+  let mcpServers = $state<GlobalMCPServer[]>([]);
   let loading = $state(false);
   let probingHarnessId = $state<string | null>(null);
   let busyHarnessId = $state<string | null>(null);
@@ -120,6 +123,19 @@
   let newModelId = $state('');
   let newModelName = $state('');
 
+  // Global MCP server add/edit form state
+  let mcpFormOpen = $state(false);
+  let mcpEditId = $state('');
+  let mcpName = $state('');
+  let mcpTransport = $state<MCPTransport>('stdio');
+  let mcpCommand = $state('');
+  let mcpArgsText = $state('');
+  let mcpEnvText = $state('');
+  let mcpURL = $state('');
+  let mcpHeadersText = $state('');
+  let mcpBusy = $state(false);
+  let mcpError = $state<string | null>(null);
+
   let placement = $derived(
     normalizeSidebarPlacement(prefs.sidebarPlacement ?? defaultSidebarPlacement()),
   );
@@ -152,14 +168,130 @@
     loading = true;
     error = null;
     try {
-      const [hList, mRepo] = await Promise.all([client.listHarnesses(), client.listModels()]);
+      const [hList, mRepo, mcpList] = await Promise.all([
+        client.listHarnesses(),
+        client.listModels(),
+        client.listMCPServers().catch(() => [] as GlobalMCPServer[]),
+      ]);
       harnesses = hList;
       modelRepo = mRepo;
+      mcpServers = mcpList;
       hasLoaded = true;
     } catch (err) {
       error = formatError(err);
     } finally {
       loading = false;
+    }
+  }
+
+  function parseKeyValueLines(raw: string, sep: '=' | ':'): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const line of raw.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const idx = trimmed.indexOf(sep);
+      if (idx <= 0) continue;
+      const k = trimmed.slice(0, idx).trim();
+      const v = trimmed.slice(idx + 1).trim();
+      if (k) out[k] = v;
+    }
+    return out;
+  }
+
+  function formatKeyValueLines(map: Record<string, string> | undefined, sep: string): string {
+    if (!map) return '';
+    return Object.entries(map)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}${sep}${v}`)
+      .join('\n');
+  }
+
+  function openNewMCPForm(): void {
+    mcpEditId = '';
+    mcpName = '';
+    mcpTransport = 'stdio';
+    mcpCommand = '';
+    mcpArgsText = '';
+    mcpEnvText = '';
+    mcpURL = '';
+    mcpHeadersText = '';
+    mcpError = null;
+    mcpFormOpen = true;
+  }
+
+  function openEditMCPForm(srv: GlobalMCPServer): void {
+    mcpEditId = srv.id;
+    mcpName = srv.name;
+    mcpTransport = srv.transport;
+    mcpCommand = srv.command ?? '';
+    mcpArgsText = (srv.args ?? []).join(' ');
+    mcpEnvText = formatKeyValueLines(srv.env, '=');
+    mcpURL = srv.url ?? '';
+    mcpHeadersText = formatKeyValueLines(srv.headers, ': ');
+    mcpError = null;
+    mcpFormOpen = true;
+  }
+
+  async function handleSaveMCPServer(event: Event): Promise<void> {
+    event.preventDefault();
+    mcpBusy = true;
+    mcpError = null;
+    try {
+      const existing = mcpServers.find((s) => s.id === mcpEditId);
+      const args = mcpArgsText
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const env = parseKeyValueLines(mcpEnvText, '=');
+      const headers = parseKeyValueLines(mcpHeadersText, ':');
+      const payload: GlobalMCPServer = {
+        id: mcpEditId,
+        name: mcpName.trim(),
+        transport: mcpTransport,
+        enabled: existing ? existing.enabled : true,
+        ...(mcpTransport === 'stdio'
+          ? {
+              command: mcpCommand.trim(),
+              args,
+              env,
+            }
+          : {
+              url: mcpURL.trim(),
+              headers,
+            }),
+      };
+      mcpServers = await client.saveMCPServer(payload);
+      mcpFormOpen = false;
+      cmdFeedback = `Saved MCP server ${payload.name}`;
+    } catch (err) {
+      mcpError = formatError(err);
+    } finally {
+      mcpBusy = false;
+    }
+  }
+
+  async function handleToggleMCPServer(srv: GlobalMCPServer): Promise<void> {
+    mcpBusy = true;
+    mcpError = null;
+    try {
+      mcpServers = await client.toggleMCPServer(srv.id, !srv.enabled);
+    } catch (err) {
+      mcpError = formatError(err);
+    } finally {
+      mcpBusy = false;
+    }
+  }
+
+  async function handleDeleteMCPServer(srv: GlobalMCPServer): Promise<void> {
+    mcpBusy = true;
+    mcpError = null;
+    try {
+      mcpServers = await client.deleteMCPServer(srv.id);
+      if (mcpEditId === srv.id) mcpFormOpen = false;
+    } catch (err) {
+      mcpError = formatError(err);
+    } finally {
+      mcpBusy = false;
     }
   }
 
@@ -395,7 +527,7 @@
       return;
     }
 
-    if (!isTextOrNative && !event.ctrlKey && !event.metaKey && !event.altKey && event.key >= '1' && event.key <= '5') {
+    if (!isTextOrNative && !event.ctrlKey && !event.metaKey && !event.altKey && event.key >= '1' && event.key <= '6') {
       const idx = Number(event.key) - 1;
       const target = SETTINGS_TABS[idx];
       if (target) {
@@ -745,6 +877,16 @@
               onclick={() => (activeTab = 'models')}
             >
               Models
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-tab="mcp"
+              aria-selected={activeTab === 'mcp'}
+              class:selected={activeTab === 'mcp'}
+              onclick={() => (activeTab = 'mcp')}
+            >
+              MCP
             </button>
             <button
               type="button"
@@ -1420,6 +1562,166 @@
                         {/if}
                       </div>
                     {/if}
+                  </li>
+                {/each}
+              </ul>
+            {/if}
+          </section>
+        {:else if activeTab === 'mcp'}
+          <section class="section">
+            <div class="section-head">
+              <div class="section-title">GLOBAL MCP SERVERS</div>
+              <button type="button" class="action-btn" onclick={openNewMCPForm}>
+                + Add MCP Server
+              </button>
+            </div>
+            <p class="section-hint">
+              Define an MCP server once here and ApexCode injects it into every new or resumed ACP session across all harnesses (Antigravity, Claude, Codex). Built-in <code>apexcode</code> cross-ACP broker is always attached.
+            </p>
+
+            {#if mcpError}
+              <div class="error-banner">{mcpError}</div>
+            {/if}
+
+            {#if mcpFormOpen}
+              <form class="mcp-form" onsubmit={handleSaveMCPServer}>
+                <div class="mcp-form-row">
+                  <label class="mcp-field">
+                    <span>Name</span>
+                    <input
+                      type="text"
+                      bind:value={mcpName}
+                      placeholder="e.g. github, postgres, context7"
+                      required
+                    />
+                  </label>
+                  <div class="mcp-field mcp-transport-field">
+                    <span>Transport</span>
+                    <ApexSelect
+                      value={mcpTransport}
+                      options={[
+                        { value: 'stdio', label: 'stdio (command)' },
+                        { value: 'http', label: 'http (Streamable HTTP)' },
+                        { value: 'sse', label: 'sse (Server-Sent Events)' },
+                      ]}
+                      ariaLabel="MCP transport"
+                      onChange={(v) => {
+                        if (v === 'stdio' || v === 'http' || v === 'sse') mcpTransport = v;
+                      }}
+                    />
+                  </div>
+                </div>
+
+                {#if mcpTransport === 'stdio'}
+                  <div class="mcp-form-row">
+                    <label class="mcp-field">
+                      <span>Command</span>
+                      <input
+                        type="text"
+                        bind:value={mcpCommand}
+                        placeholder="e.g. npx, uvx, /usr/local/bin/mcp-server"
+                        required
+                      />
+                    </label>
+                    <label class="mcp-field">
+                      <span>Args (space-separated)</span>
+                      <input
+                        type="text"
+                        bind:value={mcpArgsText}
+                        placeholder="e.g. -y @modelcontextprotocol/server-github"
+                      />
+                    </label>
+                  </div>
+                  <label class="mcp-field">
+                    <span>Environment variables (one KEY=VALUE per line)</span>
+                    <textarea
+                      rows="2"
+                      bind:value={mcpEnvText}
+                      placeholder="GITHUB_TOKEN=ghp_..."
+                    ></textarea>
+                  </label>
+                {:else}
+                  <label class="mcp-field">
+                    <span>URL</span>
+                    <input
+                      type="url"
+                      bind:value={mcpURL}
+                      placeholder="https://example.com/mcp"
+                      required
+                    />
+                  </label>
+                  <label class="mcp-field">
+                    <span>HTTP Headers (one Name: Value per line)</span>
+                    <textarea
+                      rows="2"
+                      bind:value={mcpHeadersText}
+                      placeholder="Authorization: Bearer ..."
+                    ></textarea>
+                  </label>
+                {/if}
+
+                <div class="mcp-form-actions">
+                  <button type="submit" class="action-btn" disabled={mcpBusy}>
+                    {mcpEditId ? 'Update Server' : 'Save Server'}
+                  </button>
+                  <button
+                    type="button"
+                    onclick={() => {
+                      mcpFormOpen = false;
+                      mcpError = null;
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            {/if}
+
+            {#if mcpServers.length === 0}
+              <p class="empty-hint">
+                No global MCP servers configured yet. Click <strong>+ Add MCP Server</strong> to define one for all ACP sessions.
+              </p>
+            {:else}
+              <ul class="mcp-list">
+                {#each mcpServers as srv (srv.id)}
+                  <li class="mcp-card" class:disabled={!srv.enabled}>
+                    <div class="mcp-card-main">
+                      <div class="mcp-card-head">
+                        <span class="mcp-name">{srv.name}</span>
+                        <span class="mcp-badge">{srv.transport}</span>
+                        {#if !srv.enabled}
+                          <span class="mcp-badge muted">disabled</span>
+                        {/if}
+                      </div>
+                      <div class="mcp-endpoint">
+                        {#if srv.transport === 'stdio'}
+                          <code>{srv.command}{srv.args?.length ? ' ' + srv.args.join(' ') : ''}</code>
+                        {:else}
+                          <code>{srv.url}</code>
+                        {/if}
+                      </div>
+                    </div>
+                    <div class="mcp-card-actions">
+                      <button
+                        type="button"
+                        class:selected={srv.enabled}
+                        disabled={mcpBusy}
+                        onclick={() => void handleToggleMCPServer(srv)}
+                      >
+                        {srv.enabled ? 'Enabled' : 'Disabled'}
+                      </button>
+                      <button type="button" disabled={mcpBusy} onclick={() => openEditMCPForm(srv)}>
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        class="danger-btn"
+                        disabled={mcpBusy}
+                        onclick={() => void handleDeleteMCPServer(srv)}
+                      >
+                        Remove
+                      </button>
+                    </div>
                   </li>
                 {/each}
               </ul>
@@ -2135,6 +2437,131 @@
       opacity: 1;
       transform: translateY(0) scale(1);
     }
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+  }
+
+  .section-hint,
+  .empty-hint {
+    color: var(--fg-muted);
+    font-size: 0.86em;
+    line-height: 1.45;
+    margin: 0 0 12px;
+  }
+
+  .mcp-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    margin-bottom: 14px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+  }
+
+  .mcp-form-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .mcp-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.85em;
+    color: var(--fg-muted);
+  }
+
+  .mcp-field input,
+  .mcp-field textarea {
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--fg);
+    font-family: var(--font-mono);
+    font-size: 0.92em;
+  }
+
+  .mcp-form-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+  }
+
+  .mcp-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .mcp-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .mcp-card.disabled {
+    opacity: 0.65;
+  }
+
+  .mcp-card-main {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .mcp-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .mcp-name {
+    font-weight: 600;
+    color: var(--fg);
+  }
+
+  .mcp-badge {
+    font-size: 0.75em;
+    padding: 1px 6px;
+    border: 1px solid var(--border-strong);
+    color: var(--accent);
+    text-transform: uppercase;
+  }
+
+  .mcp-badge.muted {
+    color: var(--fg-dim);
+  }
+
+  .mcp-endpoint {
+    font-size: 0.84em;
+    color: var(--fg-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mcp-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
   }
 
   @media (prefers-reduced-motion: reduce) {
