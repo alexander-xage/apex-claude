@@ -200,6 +200,26 @@ func (h *wailsHost) Quit() {
 	}
 }
 
+// ExecJS executes JavaScript inside the target WebView window (used by Canary automated testing hooks).
+func (h *wailsHost) ExecJS(windowID, script string) error {
+	if h.app == nil {
+		return fmt.Errorf("application not initialized")
+	}
+	if windowID == "" {
+		windowID = shell.MainID
+	}
+	w, ok := h.app.Window.GetByName(windowID)
+	if !ok {
+		return fmt.Errorf("no native window %q", windowID)
+	}
+	wv, ok := w.(*application.WebviewWindow)
+	if !ok {
+		return fmt.Errorf("window %q does not support ExecJS", windowID)
+	}
+	wv.ExecJS(script)
+	return nil
+}
+
 func (h *wailsHost) Emit(event string, data any) { h.app.Event.Emit(event, data) }
 
 func (h *wailsHost) PickFolder(title string) (string, error) {

@@ -15,6 +15,7 @@ INSTALL_ARGS = $(COMMON) $(call flag,WORKFLOW,--workflow) $(call flag,HARNESS,--
 
 .PHONY: build test install install-custom install-orchestration install-multi-agent uninstall check
 .PHONY: app-frontend app-test app-soak app-build app-dev app-package-darwin app-package-linux app-package-windows
+.PHONY: app-canary-build app-canary-install app-active-install
 
 # The apex CLI builds and tests with GOWORK=off: it never resolves the app/ (Wails) module graph.
 build:
@@ -65,6 +66,50 @@ app-build: app-frontend
 		echo "ApexCode on macOS requires Apple Silicon (M-series, arm64); Intel Macs are not supported" >&2; exit 1; \
 	fi
 	cd app && $(APP_DARWIN_ENV) $(APP_CGO) go build -trimpath $(APP_GO_TAGS) -o ../bin/apexcode .
+
+app-canary-build: app-frontend
+	@if [ "$$(uname -s)" = "Darwin" ] && [ "$$(uname -m)" != "arm64" ]; then \
+		echo "ApexCode Canary on macOS requires Apple Silicon (M-series, arm64); Intel Macs are not supported" >&2; exit 1; \
+	fi
+	cd app && $(APP_DARWIN_ENV) $(APP_CGO) go build -tags production -trimpath -ldflags="-w -s -X apex/app/internal/shell.BuildChannel=canary" -o ../bin/apexcode-canary .
+
+app-canary-install: app-canary-build
+	@set -e; \
+	if [ "$$(uname -s)" != "Darwin" ]; then echo "app-canary-install requires macOS" >&2; exit 1; fi; \
+	STAGE="$$(mktemp -d)"; \
+	mkdir -p "$$STAGE/ApexCode Canary.app/Contents/MacOS" "$$STAGE/ApexCode Canary.app/Contents/Resources"; \
+	cp bin/apexcode-canary "$$STAGE/ApexCode Canary.app/Contents/MacOS/apexcode-canary"; \
+	cp app/build/darwin/Info.canary.plist "$$STAGE/ApexCode Canary.app/Contents/Info.plist"; \
+	cp app/build/darwin/icons.icns "$$STAGE/ApexCode Canary.app/Contents/Resources/icons.icns"; \
+	if [ -f app/build/darwin/Assets.car ]; then cp app/build/darwin/Assets.car "$$STAGE/ApexCode Canary.app/Contents/Resources/Assets.car"; fi; \
+	: >"$$STAGE/ApexCode Canary.app/Contents/Resources/.apex-installed"; \
+	xattr -cr "$$STAGE/ApexCode Canary.app"; \
+	codesign --force --deep --sign - "$$STAGE/ApexCode Canary.app"; \
+	codesign --verify --deep --strict "$$STAGE/ApexCode Canary.app"; \
+	pkill -x apexcode-canary 2>/dev/null || true; sleep 0.4; \
+	rm -rf "/Applications/ApexCode Canary.app" && mv "$$STAGE/ApexCode Canary.app" "/Applications/ApexCode Canary.app"; \
+	rm -rf "$$STAGE"; \
+	open "/Applications/ApexCode Canary.app"
+
+app-active-install: app-frontend
+	@set -e; \
+	if [ "$$(uname -s)" != "Darwin" ]; then echo "app-active-install requires macOS" >&2; exit 1; fi; \
+	(cd app && $(APP_DARWIN_ENV) go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode .); \
+	cp app/bin/apexcode bin/apexcode.tmp && mv -f bin/apexcode.tmp bin/apexcode; \
+	STAGE="$$(mktemp -d)"; \
+	mkdir -p "$$STAGE/ApexCode.app/Contents/MacOS" "$$STAGE/ApexCode.app/Contents/Resources"; \
+	cp app/bin/apexcode "$$STAGE/ApexCode.app/Contents/MacOS/apexcode"; \
+	cp app/build/darwin/Info.plist "$$STAGE/ApexCode.app/Contents/Info.plist"; \
+	cp app/build/darwin/icons.icns "$$STAGE/ApexCode.app/Contents/Resources/icons.icns"; \
+	if [ -f app/build/darwin/Assets.car ]; then cp app/build/darwin/Assets.car "$$STAGE/ApexCode.app/Contents/Resources/Assets.car"; fi; \
+	: >"$$STAGE/ApexCode.app/Contents/Resources/.apex-installed"; \
+	xattr -cr "$$STAGE/ApexCode.app"; \
+	codesign --force --deep --sign - "$$STAGE/ApexCode.app"; \
+	codesign --verify --deep --strict "$$STAGE/ApexCode.app"; \
+	pkill -x apexcode 2>/dev/null || true; sleep 0.4; \
+	rm -rf "/Applications/ApexCode.app" && mv "$$STAGE/ApexCode.app" "/Applications/ApexCode.app"; \
+	rm -rf "$$STAGE"; \
+	open "/Applications/ApexCode.app"
 
 app-soak:
 	cd app && $(APP_DARWIN_ENV) APEXCODE_SOAK_DURATION="$${APEXCODE_SOAK_DURATION:-30s}" go test -v -race $(APP_GO_TAGS) -run TestEightThreadStreamingSoak ./internal/shell

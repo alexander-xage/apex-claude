@@ -287,7 +287,7 @@ type loadedThreadState struct {
 	Truncated bool
 }
 
-// DefaultStateDir returns $APEXCODE_STATE_DIR when set, else <os.UserConfigDir()>/ApexCode, or "" when unavailable.
+// DefaultStateDir returns $APEXCODE_STATE_DIR when set, else <os.UserConfigDir()>/<AppDisplayName()>, or "" when unavailable.
 func DefaultStateDir() string {
 	if env := strings.TrimSpace(os.Getenv("APEXCODE_STATE_DIR")); env != "" {
 		return env
@@ -296,7 +296,7 @@ func DefaultStateDir() string {
 	if err != nil || dir == "" {
 		return ""
 	}
-	return filepath.Join(dir, "ApexCode")
+	return filepath.Join(dir, AppDisplayName())
 }
 
 // StateStore persists workspaces, UI layout/preferences, thread metadata, and per-thread transcripts atomically under

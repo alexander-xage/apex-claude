@@ -55,8 +55,9 @@ func main() {
 	defer stateStore.Close()
 	mcpStore := shell.NewMCPStore(shell.DefaultStateDir())
 
+	appTitle := shell.AppDisplayName()
 	host := &wailsHost{}
-	windows := shell.NewWindowManager(host, title)
+	windows := shell.NewWindowManager(host, appTitle)
 	host.windows = windows
 	workspaces := shell.NewWorkspaceRegistry(host)
 	restoredWorkspaces := workspaces.AttachStore(stateStore)
@@ -103,7 +104,7 @@ func main() {
 	wsService.SetFolderPicker(host)
 
 	app := application.New(application.Options{
-		Name:        title,
+		Name:        appTitle,
 		Description: "Native desktop shell for Apex",
 		Services: []application.Service{
 			application.NewService(appService),
@@ -125,7 +126,7 @@ func main() {
 
 	mainWindow := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:               shell.MainID,
-		Title:              title,
+		Title:              appTitle,
 		Width:              mainPlacement.Width,
 		Height:             mainPlacement.Height,
 		MinWidth:           640,
@@ -158,6 +159,26 @@ func main() {
 			}()
 		})
 	})
+
+	var canaryHooks *shell.CanaryHooks
+	if shell.CanaryHooksEnabled() {
+		ch, cErr := shell.StartCanaryHooks(shell.CanaryHooksConfig{
+			StateDir:   shell.DefaultStateDir(),
+			Port:       shell.CanaryHooksPort(),
+			AppService: appService,
+			Sessions:   sessions,
+			Workspaces: workspaces,
+			Harnesses:  harnesses,
+			JSExec:     host,
+			Quit:       host.Quit,
+		})
+		if cErr != nil {
+			log.Printf("apexcode: starting canary hooks: %v", cErr)
+		} else {
+			canaryHooks = ch
+			defer canaryHooks.Close()
+		}
+	}
 
 	if err := app.Run(); err != nil {
 		log.Fatal(err)
