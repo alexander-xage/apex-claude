@@ -4,7 +4,6 @@
   import { defaultEffortForHarness, defaultModelForHarness } from './models';
   import ContextMenu from './ContextMenu.svelte';
   import { openContextMenu, type ContextMenuItem } from './contextMenu';
-  import SettingsModal from './SettingsModal.svelte';
   import {
     addWorkspaceTab,
     closeActiveInTabStrip,
@@ -43,6 +42,7 @@
     pruneThread,
     setActivePane,
     setSplitRatio,
+    settingsTab,
     splitPane,
     swapActiveWithNext,
     swapPanes,
@@ -97,9 +97,14 @@
 
   interface Props {
     client: BackendClient;
+    popout?: {
+      windowId: string;
+      initialThreadId?: string;
+    };
   }
 
-  let { client }: Props = $props();
+  let { client, popout }: Props = $props();
+  let isPopout = $derived(Boolean(popout));
 
   let workspaces = $state<Workspace[]>([]);
   let activeWorkspaceId = $state('');
@@ -122,10 +127,23 @@
   let lastApexEvent = $state<ApexChangedEvent | null>(null);
   let focusRefreshTick = $state(0);
 
-  // Persistence & Settings modal state
+  // Persistence state
   let uiPrefs = $state<UIPrefs>(defaultUIPrefs());
   let layoutHydrated = $state(false);
-  let settingsOpen = $state(false);
+
+  function handleOpenSettings(): void {
+    const active = getActiveTab(layout);
+    if (active?.kind === 'settings') {
+      updateLayout((l) => closeTab(l, l.activePaneId, active.id));
+      return;
+    }
+    updateLayout((l) => focusOrOpenTab(l, settingsTab()));
+  }
+
+  function otherWindows(list: WindowInfo[]): WindowInfo[] {
+    if (!popout) return list;
+    return list.filter((w) => w.id !== popout.windowId);
+  }
 
   function updateLayout(updater: (prev: LayoutState) => LayoutState): void {
     tabStrip = updateActiveTabLayout(tabStrip, updater);
@@ -145,6 +163,9 @@
     }
     if (meta.kind === 'ledger') {
       return meta.label ?? `#${formatLedgerId(meta.itemId)}`;
+    }
+    if (meta.kind === 'settings') {
+      return meta.label ?? 'Settings';
     }
     return meta.label ?? `diff:${meta.workerId}`;
   }
@@ -173,7 +194,6 @@
     workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
   );
   let paneCount = $derived(listLeaves(layout.root).length);
-  let modalOpen = $derived(settingsOpen);
 
   function getSuppressedUnreadIds(): Set<string> {
     const ids = getVisibleThreadIds(layout);
@@ -236,7 +256,7 @@
       clearTimeout(layoutSaveTimer);
       layoutSaveTimer = null;
     }
-    if (!layoutHydrated || pendingLayoutJson === null) {
+    if (isPopout || !layoutHydrated || pendingLayoutJson === null) {
       return;
     }
     const json = pendingLayoutJson;
@@ -307,29 +327,41 @@
       threads = applied.state;
 
       if (isInitialHydration) {
-        const validThreadIds = new Set(threads.order);
-        const validWorkspaceRoots = new Set<string>();
-        for (const ws of wsList) {
-          for (const root of ws.roots) {
-            if (root) validWorkspaceRoots.add(root);
+        if (isPopout) {
+          let initial = createInitialTabStrip();
+          if (popout?.initialThreadId) {
+            initial = updateActiveTabLayout(initial, (l) =>
+              focusOrOpenThread(l, popout.initialThreadId!),
+            );
           }
-          for (const repo of ws.repos) {
-            if (repo.path) validWorkspaceRoots.add(repo.path);
+          tabStrip = updateAllTabLayouts(initial, (l) =>
+            pruneDetachedFromLayout(l, otherWindows(winList)),
+          );
+        } else {
+          const validThreadIds = new Set(threads.order);
+          const validWorkspaceRoots = new Set<string>();
+          for (const ws of wsList) {
+            for (const root of ws.roots) {
+              if (root) validWorkspaceRoots.add(root);
+            }
+            for (const repo of ws.repos) {
+              if (repo.path) validWorkspaceRoots.add(repo.path);
+            }
           }
+          const restored = deserializeTabStrip(
+            uiState?.layoutJson ?? '',
+            validThreadIds,
+            validWorkspaceRoots,
+          );
+          tabStrip = updateAllTabLayouts(restored ?? createInitialTabStrip(), (l) =>
+            pruneDetachedFromLayout(l, otherWindows(winList)),
+          );
         }
-        const restored = deserializeTabStrip(
-          uiState?.layoutJson ?? '',
-          validThreadIds,
-          validWorkspaceRoots,
-        );
-        tabStrip = updateAllTabLayouts(restored ?? createInitialTabStrip(), (l) =>
-          pruneDetachedFromLayout(l, winList),
-        );
       } else {
         for (const droppedId of applied.droppedIds) {
           updateAllLayouts((l) => pruneThread(l, droppedId));
         }
-        updateAllLayouts((l) => pruneDetachedFromLayout(l, winList));
+        updateAllLayouts((l) => pruneDetachedFromLayout(l, otherWindows(winList)));
       }
 
       if (isInitialHydration) {
@@ -376,10 +408,12 @@
     });
     const offWindows = client.onWindowsChanged((winList) => {
       windows = winList;
-      updateAllLayouts((l) => pruneDetachedFromLayout(l, winList));
+      updateAllLayouts((l) => pruneDetachedFromLayout(l, otherWindows(winList)));
     });
     const offRedocked = client.onWindowRedocked((ev) => {
-      updateLayout((l) => applyRedockEvent(l, threads, ev));
+      if (!isPopout) {
+        updateLayout((l) => applyRedockEvent(l, threads, ev));
+      }
     });
     const offApex = client.onApexChanged((ev) => {
       lastApexEvent = ev;
@@ -437,7 +471,7 @@
   // Debounce-save layout mutations strictly after initial hydration completes so an empty
   // initial layout never overwrites a persisted one.
   $effect(() => {
-    if (!layoutHydrated) {
+    if (isPopout || !layoutHydrated) {
       return;
     }
     const json = serializeTabStrip(tabStrip);
@@ -868,17 +902,19 @@
 
     if (shortcut.kind === 'open_palette' || shortcut.kind === 'open_settings') {
       event.preventDefault();
-      settingsOpen = !settingsOpen;
+      handleOpenSettings();
       return;
     }
 
     if (shortcut.kind === 'toggle_left_sidebar') {
+      if (isPopout) return;
       event.preventDefault();
       handleToggleSidebar('left');
       return;
     }
 
     if (shortcut.kind === 'toggle_right_sidebar') {
+      if (isPopout) return;
       event.preventDefault();
       handleToggleSidebar('right');
       return;
@@ -899,10 +935,6 @@
     if (shortcut.kind === 'zoom_reset') {
       event.preventDefault();
       handleUpdateUIPrefs({ ...uiPrefs, uiScale: DEFAULT_UI_SCALE });
-      return;
-    }
-
-    if (modalOpen) {
       return;
     }
 
@@ -941,7 +973,11 @@
         return;
       case 'detach_active':
         if (activeThreadId) {
-          void handleDetachThread(activeThreadId);
+          if (popout?.initialThreadId && activeThreadId === popout.initialThreadId) {
+            void handleRedockThread(activeThreadId);
+          } else {
+            void handleDetachThread(activeThreadId);
+          }
         }
         return;
     }
@@ -1054,7 +1090,7 @@
         label: 'Settings',
         shortcut: `${mod},`,
         action: () => {
-          settingsOpen = true;
+          handleOpenSettings();
         },
       },
     ]);
@@ -1094,7 +1130,7 @@
         label: 'Settings',
         shortcut: `${mod},`,
         action: () => {
-          settingsOpen = true;
+          handleOpenSettings();
         },
       },
     ]);
@@ -1128,6 +1164,12 @@
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
               tabStrip = selectWorkspaceTab(tabStrip, tab.id);
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              tabStrip = cycleWorkspaceTab(tabStrip, 1);
+            } else if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              tabStrip = cycleWorkspaceTab(tabStrip, -1);
             }
           }}
         >
@@ -1188,6 +1230,16 @@
           ZOOMED ⤡
         </button>
       {/if}
+      {#if popout?.initialThreadId}
+        <button
+          type="button"
+          class="zoom-pill"
+          onclick={() => void handleRedockThread(popout.initialThreadId!)}
+          title={isMac ? 'Re-dock to main window (⇧⌘O)' : 'Re-dock to main window (Ctrl+Shift+O)'}
+        >
+          ↙ Re-dock
+        </button>
+      {/if}
       <button
         type="button"
         class="ghostty-add-btn"
@@ -1203,7 +1255,7 @@
           class="topbar-btn win-close-btn"
           title="Close window"
           aria-label="Close window"
-          onclick={() => void handleCloseWindow('main')}
+          onclick={() => void handleCloseWindow(popout?.windowId ?? 'main')}
         >
           ×
         </button>
@@ -1213,9 +1265,10 @@
 
   <div
     class="body"
-    class:has-left={leftSidebarOpen}
-    class:has-right={rightSidebarOpen}
+    class:has-left={!isPopout && leftSidebarOpen}
+    class:has-right={!isPopout && rightSidebarOpen}
   >
+    {#if !isPopout}
     <Sidebar
       side="left"
       collapsed={!leftSidebarOpen}
@@ -1224,7 +1277,7 @@
       onToggleCollapse={() => handleToggleSidebar('left')}
       onMoveSection={handleMoveSidebarSection}
       onSpawnWindow={() => void handleSpawnExternalWindow()}
-      onOpenSettings={() => (settingsOpen = !settingsOpen)}
+      onOpenSettings={handleOpenSettings}
       {client}
       {workspaces}
       {activeWorkspaceId}
@@ -1257,6 +1310,7 @@
       onOpenLedger={handleOpenLedger}
       onOpenWorkerDiff={handleOpenWorkerDiff}
     />
+    {/if}
 
     <main class="stage">
       {#if globalError}
@@ -1271,7 +1325,7 @@
           node={layout.root}
           tabsById={layout.tabsById ?? {}}
           activePaneId={layout.activePaneId}
-          hotkeysEnabled={!modalOpen}
+          hotkeysEnabled={true}
           zoomedPaneId={layout.zoomedPaneId}
           {threads}
           {workspaces}
@@ -1283,7 +1337,10 @@
           showSystemLogs={Boolean(uiPrefs.showSystemLogs)}
           defaultHarness={uiPrefs.defaultHarness}
           acpPrefs={uiPrefs.acpPrefs}
+          {uiPrefs}
           {modelRepo}
+          onUpdatePrefs={handleUpdateUIPrefs}
+          onAddWorkspace={handleAddWorkspace}
           onFocusPane={handleFocusPane}
           onActivateTab={handleActivateTab}
           onCloseTab={handleCloseTab}
@@ -1301,8 +1358,14 @@
           onQuickLaunchInPane={handleQuickLaunchInPane}
           onOpenThreadInPane={handleOpenThreadInPane}
           onSelectWorkspace={handleSelectWorkspace}
-          onOpenSettings={() => (settingsOpen = true)}
-          onDetachThread={(tid) => void handleDetachThread(tid)}
+          onOpenSettings={handleOpenSettings}
+          onDetachThread={(tid) => {
+            if (popout?.initialThreadId && tid === popout.initialThreadId) {
+              void handleRedockThread(tid);
+            } else {
+              void handleDetachThread(tid);
+            }
+          }}
           onFocusThread={handleFocusThread}
           onOpenLedgerItem={(repoPath, agent, itemId) =>
             handleOpenLedger(repoPath, agent, itemId, 'active')}
@@ -1312,6 +1375,7 @@
       </div>
     </main>
 
+    {#if !isPopout}
     <Sidebar
       side="right"
       collapsed={!rightSidebarOpen}
@@ -1320,7 +1384,7 @@
       onToggleCollapse={() => handleToggleSidebar('right')}
       onMoveSection={handleMoveSidebarSection}
       onSpawnWindow={() => void handleSpawnExternalWindow()}
-      onOpenSettings={() => (settingsOpen = !settingsOpen)}
+      onOpenSettings={handleOpenSettings}
       {client}
       {workspaces}
       {activeWorkspaceId}
@@ -1353,6 +1417,7 @@
       onOpenLedger={handleOpenLedger}
       onOpenWorkerDiff={handleOpenWorkerDiff}
     />
+    {/if}
   </div>
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -1392,6 +1457,8 @@
         <span class="status-harness">[DIFF · worker {activeTab.workerId}]</span>
         <span>·</span>
         <span class="truncate" title={activeTab.repoPath}>{activeTab.repoPath}</span>
+      {:else if activeTab?.kind === 'settings'}
+        <span class="status-harness">[SETTINGS]</span>
       {:else if activeWorkspace}
         <span class="status-harness">[{activeWorkspace.name}]</span>
         <span>·</span>
@@ -1419,15 +1486,6 @@
     </div>
   </footer>
 </div>
-
-<SettingsModal
-  open={settingsOpen}
-  {client}
-  prefs={uiPrefs}
-  {agents}
-  onUpdatePrefs={handleUpdateUIPrefs}
-  onClose={() => (settingsOpen = false)}
-/>
 
 <ContextMenu />
 
@@ -1609,6 +1667,7 @@
   }
 
   .ghostty-tab:hover .ghostty-tab-close,
+  .ghostty-tab:focus-within .ghostty-tab-close,
   .ghostty-tab-close:focus-visible {
     opacity: 1;
   }

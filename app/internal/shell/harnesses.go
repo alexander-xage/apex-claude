@@ -244,7 +244,8 @@ func resolveManagedBin(dir, relPath string) string {
 	base := filepath.Join(dir, relPath)
 	candidates := []string{base}
 	if runtime.GOOS == "windows" && filepath.Ext(base) == "" {
-		candidates = append(candidates, base+".exe", base+".cmd", base+".bat")
+		// Prefer executable extensions on Windows (.cmd for npm shims, .exe for native binaries).
+		candidates = []string{base + ".exe", base + ".cmd", base + ".bat", base}
 	}
 	for _, c := range candidates {
 		if st, err := os.Stat(c); err == nil && !st.IsDir() {
@@ -252,6 +253,47 @@ func resolveManagedBin(dir, relPath string) string {
 		}
 	}
 	return ""
+}
+
+func (m *HarnessManager) downloadManagedBinary(ctx context.Context, spec harnessSpec, dir string) error {
+	if spec.id != "agy" {
+		return fmt.Errorf("%s binary not found; provide a local path to install", spec.id)
+	}
+	if runtime.GOOS == "windows" {
+		// Remove any existing agy.exe in the managed folder so the official installer performs a fresh install.
+		_ = os.Remove(filepath.Join(dir, "agy.exe"))
+		shellExe := "powershell.exe"
+		if p, err := exec.LookPath("pwsh"); err == nil {
+			shellExe = p
+		}
+		psScript := fmt.Sprintf(`$ErrorActionPreference = 'Stop'
+$tmp = Join-Path $env:TEMP ('agy-install-' + [guid]::NewGuid().ToString('N') + '.ps1')
+try {
+  Invoke-WebRequest -UseBasicParsing -Uri 'https://antigravity.google/cli/install.ps1' -OutFile $tmp
+  & $tmp -d %s
+} finally {
+  Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+}`, psQuote(dir))
+		out, err := m.runCmd(ctx, shellExe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encodePowerShellCommand(psScript))
+		if err != nil {
+			msg := strings.TrimSpace(string(out))
+			if msg != "" {
+				return fmt.Errorf("Antigravity CLI install failed: %w (%s)", err, msg)
+			}
+			return fmt.Errorf("Antigravity CLI install failed: %w", err)
+		}
+		return nil
+	}
+	cmdStr := fmt.Sprintf("curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir %s", shellQuote(dir))
+	out, err := m.runCmd(ctx, "sh", "-c", cmdStr)
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("Antigravity CLI install failed: %w (%s)", err, msg)
+		}
+		return fmt.Errorf("Antigravity CLI install failed: %w", err)
+	}
+	return nil
 }
 
 func (m *HarnessManager) registryPath() string {
@@ -364,10 +406,16 @@ func (m *HarnessManager) ListHarnesses() []ManagedHarnessStatus {
 
 		installSummary := fmt.Sprintf("npm install --prefix %q %s", dir, spec.npmPackage)
 		if spec.installKind == "binary" {
+			targetBin := filepath.Join(dir, spec.binRelPath)
+			if runtime.GOOS == "windows" && filepath.Ext(targetBin) == "" {
+				targetBin += ".exe"
+			}
 			if detectedSrc != "" {
-				installSummary = fmt.Sprintf("Copy %s into %s", detectedSrc, filepath.Join(dir, spec.binRelPath))
+				installSummary = fmt.Sprintf("Copy %s into %s", detectedSrc, targetBin)
+			} else if runtime.GOOS == "windows" {
+				installSummary = fmt.Sprintf("Download & install Antigravity CLI (agy.exe) into %s via https://antigravity.google/cli/install.ps1", dir)
 			} else {
-				installSummary = fmt.Sprintf("Copy %s binary into %s", spec.id, filepath.Join(dir, spec.binRelPath))
+				installSummary = fmt.Sprintf("Download & install Antigravity CLI (agy) into %s via https://antigravity.google/cli/install.sh", dir)
 			}
 		}
 
@@ -477,14 +525,9 @@ func (m *HarnessManager) InstallHarness(ctx context.Context, id, sourcePath stri
 			}
 			return ManagedHarnessStatus{}, fmt.Errorf("npm install %s failed: %w", spec.npmPackage, err)
 		}
-		binPath = filepath.Join(dir, spec.binRelPath)
-		if runtime.GOOS == "windows" {
-			if _, err := os.Stat(binPath + ".cmd"); err == nil {
-				binPath += ".cmd"
-			}
-		}
-		if _, err := os.Stat(binPath); err != nil {
-			return ManagedHarnessStatus{}, fmt.Errorf("installed package missing binary %s: %w", binPath, err)
+		binPath = resolveManagedBin(dir, spec.binRelPath)
+		if binPath == "" {
+			return ManagedHarnessStatus{}, fmt.Errorf("installed package missing binary under %s", filepath.Join(dir, spec.binRelPath))
 		}
 	case "binary":
 		src := strings.TrimSpace(sourcePath)
@@ -496,19 +539,26 @@ func (m *HarnessManager) InstallHarness(ctx context.Context, id, sourcePath stri
 				}
 			}
 		}
-		if src == "" {
-			return ManagedHarnessStatus{}, fmt.Errorf("%s binary not found; provide a local path to install", spec.id)
-		}
-		dest := filepath.Join(dir, spec.binRelPath)
-		if runtime.GOOS == "windows" && filepath.Ext(dest) == "" {
-			if ext := filepath.Ext(src); ext != "" {
-				dest += ext
+		if src != "" {
+			dest := filepath.Join(dir, spec.binRelPath)
+			if runtime.GOOS == "windows" && filepath.Ext(dest) == "" {
+				if ext := filepath.Ext(src); ext != "" {
+					dest += ext
+				}
+			}
+			if err := copyExecutableAtomic(src, dest); err != nil {
+				return ManagedHarnessStatus{}, fmt.Errorf("copy %s binary: %w", spec.id, err)
+			}
+			binPath = dest
+		} else {
+			if err := m.downloadManagedBinary(ctx, spec, dir); err != nil {
+				return ManagedHarnessStatus{}, err
+			}
+			binPath = resolveManagedBin(dir, spec.binRelPath)
+			if binPath == "" {
+				return ManagedHarnessStatus{}, fmt.Errorf("%s installer completed but binary was not found in %s", spec.id, dir)
 			}
 		}
-		if err := copyExecutableAtomic(src, dest); err != nil {
-			return ManagedHarnessStatus{}, fmt.Errorf("copy %s binary: %w", spec.id, err)
-		}
-		binPath = dest
 	default:
 		return ManagedHarnessStatus{}, fmt.Errorf("unsupported install kind %q", spec.installKind)
 	}

@@ -13,7 +13,14 @@
   import PaneTree from './PaneTree.svelte';
   import type { SessionState } from './stream';
   import type { ThreadsState } from './threads';
-  import type { AgentInfo, ApexChangedEvent, QuickLaunchOptions, Workspace } from './types';
+  import type {
+    AddWorkspaceRequest,
+    AgentInfo,
+    ApexChangedEvent,
+    QuickLaunchOptions,
+    UIPrefs,
+    Workspace,
+  } from './types';
 
   interface Props {
     node: LayoutNode;
@@ -32,7 +39,10 @@
     showSystemLogs?: boolean;
     defaultHarness?: string;
     acpPrefs?: Record<string, import('./types').ACPUIPrefs>;
+    uiPrefs?: UIPrefs;
     modelRepo?: import('./types').ModelRepositorySnapshot | null;
+    onUpdatePrefs?: (next: UIPrefs) => void;
+    onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
     onFocusPane: (paneId: string) => void;
     onActivateTab: (paneId: string, tabId: string) => void;
     onCloseTab: (paneId: string, tabId: string) => void;
@@ -80,7 +90,10 @@
     showSystemLogs = false,
     defaultHarness = '',
     acpPrefs,
+    uiPrefs,
     modelRepo = null,
+    onUpdatePrefs,
+    onAddWorkspace,
     onFocusPane,
     onActivateTab,
     onCloseTab,
@@ -196,7 +209,10 @@
     {showSystemLogs}
     {defaultHarness}
     {acpPrefs}
+    {uiPrefs}
     {modelRepo}
+    {onUpdatePrefs}
+    {onAddWorkspace}
     onFocus={onFocusPane}
     {onActivateTab}
     {onCloseTab}
@@ -240,7 +256,10 @@
     {showSystemLogs}
     {defaultHarness}
     {acpPrefs}
+    {uiPrefs}
     {modelRepo}
+    {onUpdatePrefs}
+    {onAddWorkspace}
     onFocus={onFocusPane}
     {onActivateTab}
     {onCloseTab}
@@ -288,6 +307,11 @@
         {lastApexEvent}
         {showSystemLogs}
         {defaultHarness}
+        {acpPrefs}
+        {uiPrefs}
+        {modelRepo}
+        {onUpdatePrefs}
+        {onAddWorkspace}
         {onFocusPane}
         {onActivateTab}
         {onCloseTab}
@@ -300,6 +324,8 @@
         {onUpdateSession}
         {onResumeThread}
         {onRestartThread}
+        {onArchiveThread}
+        {onCloseThread}
         {onQuickLaunchInPane}
         {onOpenThreadInPane}
         {onSelectWorkspace}
@@ -346,6 +372,11 @@
         {lastApexEvent}
         {showSystemLogs}
         {defaultHarness}
+        {acpPrefs}
+        {uiPrefs}
+        {modelRepo}
+        {onUpdatePrefs}
+        {onAddWorkspace}
         {onFocusPane}
         {onActivateTab}
         {onCloseTab}
@@ -358,6 +389,8 @@
         {onUpdateSession}
         {onResumeThread}
         {onRestartThread}
+        {onArchiveThread}
+        {onCloseThread}
         {onQuickLaunchInPane}
         {onOpenThreadInPane}
         {onSelectWorkspace}

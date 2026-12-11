@@ -2,7 +2,7 @@
   import antigravityIcon from '../assets/icons/antigravity.svg';
   import claudeIcon from '../assets/icons/claude.svg';
   import codexIcon from '../assets/icons/codex.svg';
-  import { harnessBadge } from './backend';
+  import { formatError, harnessBadge, type BackendClient } from './backend';
   import { shouldSubmitPrompt } from './commands';
   import { copyText, openContextMenu } from './contextMenu';
   import {
@@ -16,6 +16,7 @@
   import type { ThreadsState } from './threads';
   import type {
     ACPUIPrefs,
+    AddWorkspaceRequest,
     AgentInfo,
     ModelRepositorySnapshot,
     QuickLaunchOptions,
@@ -24,6 +25,8 @@
 
   interface Props {
     paneId: string;
+    focused?: boolean;
+    client?: BackendClient;
     workspaces: Workspace[];
     activeWorkspaceId: string;
     threads: ThreadsState;
@@ -32,6 +35,8 @@
     acpPrefs?: Record<string, ACPUIPrefs>;
     modelRepo?: ModelRepositorySnapshot | null;
     onSelectWorkspace: (id: string) => void;
+    onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
+    onOpenSettings?: () => void;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onQuickLaunchInPane: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
     onArchiveThread?: (threadId: string) => Promise<void>;
@@ -40,6 +45,8 @@
 
   let {
     paneId,
+    focused = false,
+    client,
     workspaces,
     activeWorkspaceId,
     threads,
@@ -48,12 +55,15 @@
     acpPrefs,
     modelRepo = null,
     onSelectWorkspace,
+    onAddWorkspace,
+    onOpenSettings,
     onOpenThreadInPane,
     onQuickLaunchInPane,
     onArchiveThread,
     onCloseThread,
   }: Props = $props();
 
+  let promptEl = $state<HTMLTextAreaElement | null>(null);
   let promptText = $state('');
   let launchMode = $state<'workspace' | 'scratch'>('workspace');
   let selectedWorkspaceId = $state('');
@@ -62,6 +72,25 @@
   let selectedEffort = $state<EffortLevel>('');
   let launching = $state(false);
   let launchError = $state<string | null>(null);
+
+  // Inline workspace creator state
+  let wsCreatorMode = $state<'closed' | 'path' | 'clone'>('closed');
+  let newWsName = $state('');
+  let newWsRoots = $state('');
+  let cloneUrl = $state('');
+  let cloneParentDir = $state('');
+  let cloneName = $state('');
+  let wsCreatorBusy = $state(false);
+  let wsCreatorError = $state<string | null>(null);
+
+  $effect(() => {
+    if (focused && promptEl && wsCreatorMode === 'closed') {
+      const active = document.activeElement;
+      if (!active || active === document.body) {
+        promptEl.focus();
+      }
+    }
+  });
 
   $effect(() => {
     if (activeWorkspaceId && workspaces.some((w) => w.id === activeWorkspaceId)) {
@@ -123,14 +152,123 @@
       .filter((r): r is NonNullable<typeof r> => Boolean(r) && !r.info.archived),
   );
 
+  async function handlePickWorkspaceFolder(): Promise<void> {
+    if (!client || !onAddWorkspace || wsCreatorBusy) return;
+    wsCreatorBusy = true;
+    wsCreatorError = null;
+    try {
+      const picked = (await client.pickFolder('Select Workspace Folder')).trim();
+      if (!picked) return;
+      const ok = await onAddWorkspace({ roots: [picked] });
+      if (ok) {
+        launchMode = 'workspace';
+        wsCreatorMode = 'closed';
+      }
+    } catch (err) {
+      wsCreatorError = formatError(err);
+    } finally {
+      wsCreatorBusy = false;
+    }
+  }
+
+  async function handleAddWorkspacePath(event: Event): Promise<void> {
+    event.preventDefault();
+    if (!onAddWorkspace || wsCreatorBusy) return;
+    const roots = newWsRoots
+      .split(/[\n,]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (roots.length === 0) {
+      wsCreatorError = 'Enter at least one folder path.';
+      return;
+    }
+    wsCreatorBusy = true;
+    wsCreatorError = null;
+    try {
+      const ok = await onAddWorkspace({ name: newWsName.trim() || undefined, roots });
+      if (ok) {
+        launchMode = 'workspace';
+        newWsName = '';
+        newWsRoots = '';
+        wsCreatorMode = 'closed';
+        promptEl?.focus();
+      }
+    } catch (err) {
+      wsCreatorError = formatError(err);
+    } finally {
+      wsCreatorBusy = false;
+    }
+  }
+
+  async function handlePickCloneParent(): Promise<void> {
+    if (!client || wsCreatorBusy) return;
+    try {
+      const picked = (await client.pickFolder('Select Clone Destination Folder')).trim();
+      if (picked) cloneParentDir = picked;
+    } catch (err) {
+      wsCreatorError = formatError(err);
+    }
+  }
+
+  async function handleCloneWorkspace(event: Event): Promise<void> {
+    event.preventDefault();
+    if (!client || wsCreatorBusy) return;
+    const url = cloneUrl.trim();
+    const parentDir = cloneParentDir.trim();
+    if (!url || !parentDir) {
+      wsCreatorError = 'Repository URL and destination folder are required.';
+      return;
+    }
+    wsCreatorBusy = true;
+    wsCreatorError = null;
+    try {
+      const created = await client.cloneWorkspace({
+        url,
+        parentDir,
+        name: cloneName.trim() || undefined,
+      });
+      launchMode = 'workspace';
+      selectedWorkspaceId = created.id;
+      onSelectWorkspace(created.id);
+      cloneUrl = '';
+      cloneParentDir = '';
+      cloneName = '';
+      wsCreatorMode = 'closed';
+      promptEl?.focus();
+    } catch (err) {
+      wsCreatorError = formatError(err);
+    } finally {
+      wsCreatorBusy = false;
+    }
+  }
+
+  function handleHarnessKeydown(event: KeyboardEvent, index: number): void {
+    if (agents.length === 0) return;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = agents[(index + 1) % agents.length];
+      selectedHarness = next.id;
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const prev = agents[(index - 1 + agents.length) % agents.length];
+      selectedHarness = prev.id;
+    }
+  }
+
   async function submitLaunch(): Promise<void> {
+    const trimmed = promptText.trim();
+    if (trimmed.toLowerCase() === '/settings' && onOpenSettings) {
+      promptText = '';
+      onOpenSettings();
+      return;
+    }
     const isScratch = launchMode === 'scratch';
     if (launching || (!isScratch && !selectedWorkspaceId)) return;
     launching = true;
     launchError = null;
     try {
       const { model, effort } = splitModelAndEffort(selectedModel, selectedEffort);
-      const initialPrompt = promptText.trim() || undefined;
+      const initialPrompt = trimmed || undefined;
       await onQuickLaunchInPane(paneId, {
         harness: selectedHarness,
         workspaceId: isScratch ? '' : selectedWorkspaceId,
@@ -168,9 +306,10 @@
       <div class="prompt-input-row">
         <span class="prompt-glyph" aria-hidden="true">&gt;</span>
         <textarea
+          bind:this={promptEl}
           bind:value={promptText}
           rows="2"
-          placeholder="Message…"
+          placeholder="Message… (or /settings)"
           aria-label="Prompt"
           disabled={launching}
           onkeydown={handleKeydown}
@@ -180,15 +319,18 @@
       <div class="controls-bar">
         <!-- Harness icon selector -->
         <div class="icon-group" role="radiogroup" aria-label="Harness">
-          {#each agents as agent (agent.id)}
+          {#each agents as agent, idx (agent.id)}
             <button
               type="button"
+              role="radio"
+              aria-checked={selectedHarness === agent.id}
               class="harness-icon-btn"
               class:selected={selectedHarness === agent.id}
               class:unavail={!agent.available}
               aria-label={agent.name}
               title={agent.available ? agent.name : `${agent.name} (${agent.detail || 'not installed'})`}
               onclick={() => (selectedHarness = agent.id)}
+              onkeydown={(e) => handleHarnessKeydown(e, idx)}
             >
               {#if agent.id === 'agy'}
                 <img src={antigravityIcon} alt="" class="brand-icon" width="16" height="16" draggable="false" />
@@ -225,16 +367,17 @@
           disabled={launching}
         >
           {#each effortOptions as ef (ef.value)}
-            <option value={ef.value}>Effort: {ef.label}</option>
+            <option value={ef.value}>{ef.label}</option>
           {/each}
         </select>
 
-        <!-- Scope selector -->
+        <!-- Scope & Workspace selector -->
         <div class="scope-group">
           <button
             type="button"
             class="scope-btn"
             class:selected={launchMode === 'workspace'}
+            aria-pressed={launchMode === 'workspace'}
             onclick={() => (launchMode = 'workspace')}
           >
             Workspace
@@ -243,6 +386,7 @@
             type="button"
             class="scope-btn"
             class:selected={launchMode === 'scratch'}
+            aria-pressed={launchMode === 'scratch'}
             onclick={() => (launchMode = 'scratch')}
           >
             Scratch
@@ -253,11 +397,29 @@
               bind:value={selectedWorkspaceId}
               aria-label="Workspace"
               disabled={launching}
+              onchange={() => {
+                if (selectedWorkspaceId) onSelectWorkspace(selectedWorkspaceId);
+              }}
             >
               {#each workspaces as ws (ws.id)}
                 <option value={ws.id}>{ws.name}</option>
               {/each}
             </select>
+          {/if}
+          {#if onAddWorkspace || client}
+            <button
+              type="button"
+              class="scope-btn"
+              class:selected={wsCreatorMode !== 'closed'}
+              aria-expanded={wsCreatorMode !== 'closed'}
+              title="Create or add workspace"
+              onclick={() => {
+                wsCreatorError = null;
+                wsCreatorMode = wsCreatorMode === 'closed' ? 'path' : 'closed';
+              }}
+            >
+              + New
+            </button>
           {/if}
         </div>
       </div>
@@ -267,10 +429,171 @@
       {/if}
     </form>
 
+    {#if wsCreatorMode !== 'closed' && (onAddWorkspace || client)}
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+      <section
+        class="card ws-creator"
+        aria-label="Create workspace"
+        onkeydown={(e) => {
+          if (e.key === 'Escape') {
+            e.preventDefault();
+            wsCreatorMode = 'closed';
+            promptEl?.focus();
+          }
+        }}
+      >
+        <div class="card-head-row">
+          <span class="card-title">New Workspace</span>
+          <div class="ws-creator-tabs" role="tablist" aria-label="Workspace creation method">
+            {#if client && onAddWorkspace}
+              <button
+                type="button"
+                class="scope-btn"
+                disabled={wsCreatorBusy}
+                onclick={() => void handlePickWorkspaceFolder()}
+              >
+                Pick Folder…
+              </button>
+            {/if}
+            {#if onAddWorkspace}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={wsCreatorMode === 'path'}
+                class="scope-btn"
+                class:selected={wsCreatorMode === 'path'}
+                onclick={() => {
+                  wsCreatorError = null;
+                  wsCreatorMode = 'path';
+                }}
+              >
+                Path
+              </button>
+            {/if}
+            {#if client}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={wsCreatorMode === 'clone'}
+                class="scope-btn"
+                class:selected={wsCreatorMode === 'clone'}
+                onclick={() => {
+                  wsCreatorError = null;
+                  wsCreatorMode = 'clone';
+                }}
+              >
+                Clone
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="scope-btn"
+              aria-label="Close workspace creator"
+              onclick={() => {
+                wsCreatorMode = 'closed';
+                promptEl?.focus();
+              }}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+
+        {#if wsCreatorError}
+          <div class="err">[err] {wsCreatorError}</div>
+        {/if}
+
+        {#if wsCreatorMode === 'path' && onAddWorkspace}
+          <form class="ws-form" onsubmit={handleAddWorkspacePath}>
+            <input
+              type="text"
+              class="ws-input"
+              bind:value={newWsRoots}
+              placeholder="Folder path (e.g. C:\Users\...\my-repo)"
+              aria-label="Workspace folder path"
+              disabled={wsCreatorBusy}
+              required
+            />
+            <div class="ws-form-row">
+              <input
+                type="text"
+                class="ws-input"
+                bind:value={newWsName}
+                placeholder="Optional display name"
+                aria-label="Workspace name"
+                disabled={wsCreatorBusy}
+              />
+              <button type="submit" class="scope-btn selected" disabled={wsCreatorBusy}>
+                {wsCreatorBusy ? 'Adding…' : 'Add Workspace'}
+              </button>
+            </div>
+          </form>
+        {:else if wsCreatorMode === 'clone' && client}
+          <form class="ws-form" onsubmit={handleCloneWorkspace}>
+            <input
+              type="text"
+              class="ws-input"
+              bind:value={cloneUrl}
+              placeholder="Git URL (https://… or git@…)"
+              aria-label="Git repository URL"
+              disabled={wsCreatorBusy}
+              required
+            />
+            <div class="ws-form-row">
+              <input
+                type="text"
+                class="ws-input"
+                bind:value={cloneParentDir}
+                placeholder="Destination parent folder"
+                aria-label="Clone destination folder"
+                disabled={wsCreatorBusy}
+                required
+              />
+              <button
+                type="button"
+                class="scope-btn"
+                disabled={wsCreatorBusy}
+                onclick={() => void handlePickCloneParent()}
+              >
+                Browse…
+              </button>
+            </div>
+            <div class="ws-form-row">
+              <input
+                type="text"
+                class="ws-input"
+                bind:value={cloneName}
+                placeholder="Optional folder name"
+                aria-label="Cloned folder name"
+                disabled={wsCreatorBusy}
+              />
+              <button type="submit" class="scope-btn selected" disabled={wsCreatorBusy}>
+                {wsCreatorBusy ? 'Cloning…' : 'Clone & Add'}
+              </button>
+            </div>
+          </form>
+        {/if}
+      </section>
+    {/if}
+
     <div class="launcher-grid">
       <!-- Active Workspaces -->
       <section class="card">
-        <div class="card-title">Workspaces</div>
+        <div class="card-head-row">
+          <span class="card-title">Workspaces</span>
+          {#if onAddWorkspace || client}
+            <button
+              type="button"
+              class="scope-btn"
+              onclick={() => {
+                wsCreatorError = null;
+                wsCreatorMode = wsCreatorMode === 'closed' ? 'path' : 'closed';
+              }}
+            >
+              + Add
+            </button>
+          {/if}
+        </div>
         {#if workspaces.length === 0}
           <div class="muted">None</div>
         {:else}
@@ -565,6 +888,52 @@
     color: var(--fg-muted);
     font-size: 11px;
     letter-spacing: 0.06em;
+  }
+
+  .card-head-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .ws-creator {
+    gap: 8px;
+  }
+
+  .ws-creator-tabs {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .ws-form {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .ws-form-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .ws-input {
+    flex: 1;
+    min-width: 0;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    padding: 4px 8px;
+    font: inherit;
+    font-size: 0.88em;
+  }
+
+  .ws-input:focus {
+    outline: none;
+    border-color: var(--accent);
   }
 
   .item-list {

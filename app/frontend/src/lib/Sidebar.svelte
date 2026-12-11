@@ -582,6 +582,7 @@
   class:sidebar-right={side === 'right'}
   aria-label={side === 'left' ? 'Left sidebar' : 'Right sidebar'}
   aria-hidden={collapsed && !peekOpen}
+  inert={collapsed && !peekOpen}
 >
   <div class="sidebar-top">
     {#if side === 'left'}

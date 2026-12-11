@@ -109,7 +109,12 @@ button:hover:not(:disabled) {
 
 button:focus-visible,
 input:focus-visible,
-textarea:focus-visible {
+textarea:focus-visible,
+select:focus-visible,
+[role='tab']:focus-visible,
+[role='menuitem']:focus-visible,
+[role='separator']:focus-visible,
+[tabindex]:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: -1px;
 }

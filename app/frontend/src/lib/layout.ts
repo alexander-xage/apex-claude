@@ -2,7 +2,7 @@ export type SplitDirection = 'horizontal' | 'vertical';
 export type FocusDirection = 'left' | 'right' | 'up' | 'down';
 export type DropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
 
-export type PaneTabKind = 'thread' | 'ledger' | 'worker-diff';
+export type PaneTabKind = 'thread' | 'ledger' | 'worker-diff' | 'settings';
 
 export interface ThreadPaneTab {
   kind: 'thread';
@@ -27,7 +27,13 @@ export interface WorkerDiffPaneTab {
   label?: string;
 }
 
-export type PaneTab = ThreadPaneTab | LedgerPaneTab | WorkerDiffPaneTab;
+export interface SettingsPaneTab {
+  kind: 'settings';
+  id: string;
+  label?: string;
+}
+
+export type PaneTab = ThreadPaneTab | LedgerPaneTab | WorkerDiffPaneTab | SettingsPaneTab;
 
 export interface LeafNode {
   kind: 'leaf';
@@ -127,6 +133,16 @@ export function workerDiffTab(
     tab.label = label;
   }
   return tab;
+}
+
+export const SETTINGS_TAB_ID = 'settings';
+
+export function settingsTab(label = 'Settings'): SettingsPaneTab {
+  return {
+    kind: 'settings',
+    id: SETTINGS_TAB_ID,
+    label,
+  };
 }
 
 export function resolveTab(state: LayoutState, tabId: string): PaneTab {
@@ -917,6 +933,13 @@ function sanitizeTabsById(raw: unknown): Record<string, PaneTab> {
         }
         out[key] = tab;
       }
+    } else if (value.kind === 'settings') {
+      const tab: SettingsPaneTab = {
+        kind: 'settings',
+        id: key,
+        label: typeof value.label === 'string' && value.label.length > 0 ? value.label : 'Settings',
+      };
+      out[key] = tab;
     }
   }
   return out;
@@ -938,6 +961,9 @@ function isValidPersistedTab(
   if (!tabId) return false;
   const meta = ctx.tabsById[tabId];
   if (meta) {
+    if (meta.kind === 'settings') {
+      return true;
+    }
     if (meta.kind === 'ledger' || meta.kind === 'worker-diff') {
       if (ctx.validWorkspaceRoots && ctx.validWorkspaceRoots.size > 0) {
         return isRepoPathInWorkspaceRoots(meta.repoPath, ctx.validWorkspaceRoots);

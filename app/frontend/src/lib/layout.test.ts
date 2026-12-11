@@ -34,6 +34,7 @@ import {
   serializeLayout,
   setActivePane,
   setSplitRatio,
+  settingsTab,
   splitPane,
   swapActiveWithNext,
   swapPanes,
@@ -480,5 +481,20 @@ describe('layout binary split-pane tree', () => {
     expect(sanitized!.activePaneId).toBe('p3');
     expect(sanitized!.zoomedPaneId).toBeNull();
     expect(sanitized!.nextId).toBeGreaterThan(10);
+  });
+
+  it('persists and restores settings tab in layout', () => {
+    let state = createInitialLayout();
+    state = focusOrOpenTab(state, settingsTab());
+    const serialized = serializeLayout(state);
+    const restored = sanitizeLayout(serialized, new Set(), new Set());
+    expect(restored).not.toBeNull();
+    const leaves = listLeaves(restored!.root);
+    expect(leaves[0].tabs).toEqual(['settings']);
+    expect(restored!.tabsById?.settings).toEqual({
+      kind: 'settings',
+      id: 'settings',
+      label: 'Settings',
+    });
   });
 });

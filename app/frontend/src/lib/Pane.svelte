@@ -19,13 +19,21 @@
     type SplitDirection,
   } from './layout';
   import LedgerPane from './LedgerPane.svelte';
+  import SettingsModal from './SettingsModal.svelte';
   import type { SessionState } from './stream';
   import {
     countChildWorkers,
     resolveWorkerRepoRoot,
     type ThreadsState,
   } from './threads';
-  import type { AgentInfo, ApexChangedEvent, QuickLaunchOptions, Workspace } from './types';
+  import type {
+    AddWorkspaceRequest,
+    AgentInfo,
+    ApexChangedEvent,
+    QuickLaunchOptions,
+    UIPrefs,
+    Workspace,
+  } from './types';
 
   interface Props {
     pane: LeafNode;
@@ -46,7 +54,10 @@
     showSystemLogs?: boolean;
     defaultHarness?: string;
     acpPrefs?: Record<string, import('./types').ACPUIPrefs>;
+    uiPrefs?: UIPrefs;
     modelRepo?: import('./types').ModelRepositorySnapshot | null;
+    onUpdatePrefs?: (next: UIPrefs) => void;
+    onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
     onFocus: (paneId: string) => void;
     onActivateTab: (paneId: string, tabId: string) => void;
     onCloseTab: (paneId: string, tabId: string) => void;
@@ -95,7 +106,10 @@
     showSystemLogs = false,
     defaultHarness = '',
     acpPrefs,
+    uiPrefs,
     modelRepo = null,
+    onUpdatePrefs,
+    onAddWorkspace,
     onFocus,
     onActivateTab,
     onCloseTab,
@@ -398,6 +412,30 @@
     );
     openContextMenu(event, items);
   }
+  function handleInnerTabKeydown(event: KeyboardEvent, tabId: string): void {
+    const idx = pane.tabs.indexOf(tabId);
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onActivateTab(pane.id, tabId);
+    } else if (event.key === 'ArrowRight' && pane.tabs.length > 1 && idx >= 0) {
+      event.preventDefault();
+      const nextId = pane.tabs[(idx + 1) % pane.tabs.length];
+      onActivateTab(pane.id, nextId);
+    } else if (event.key === 'ArrowLeft' && pane.tabs.length > 1 && idx >= 0) {
+      event.preventDefault();
+      const prevId = pane.tabs[(idx - 1 + pane.tabs.length) % pane.tabs.length];
+      onActivateTab(pane.id, prevId);
+    } else if (event.key === 'Home' && pane.tabs.length > 1) {
+      event.preventDefault();
+      onActivateTab(pane.id, pane.tabs[0]);
+    } else if (event.key === 'End' && pane.tabs.length > 1) {
+      event.preventDefault();
+      onActivateTab(pane.id, pane.tabs[pane.tabs.length - 1]);
+    } else if (event.key === 'Delete') {
+      event.preventDefault();
+      onCloseTab(pane.id, tabId);
+    }
+  }
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
@@ -436,12 +474,7 @@
               ondragstart={(e) => handleTabDragStart(e, tab.threadId)}
               onclick={() => onActivateTab(pane.id, tabId)}
               oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
-              onkeydown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onActivateTab(pane.id, tabId);
-                }
-              }}
+              onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
               <span
                 class="dot state-{rec?.session.runState ?? rec?.info.state ?? 'stopped'}"
@@ -474,15 +507,24 @@
               aria-selected={isSelected}
               tabindex={isSelected ? 0 : -1}
               onclick={() => onActivateTab(pane.id, tabId)}
-              onkeydown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onActivateTab(pane.id, tabId);
-                }
-              }}
+              onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
               <span class="tab-badge badge-ledger">LDG</span>
               <span class="tab-title" {title}>{title}</span>
+            </div>
+          {:else if tab.kind === 'settings'}
+            <div
+              class="tab tab-inspector"
+              class:selected={isSelected}
+              role="tab"
+              aria-selected={isSelected}
+              tabindex={isSelected ? 0 : -1}
+              onclick={() => onActivateTab(pane.id, tabId)}
+              oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
+              onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
+            >
+              <span class="tab-badge badge-settings">SET</span>
+              <span class="tab-title" title={tab.label ?? 'Settings'}>{tab.label ?? 'Settings'}</span>
             </div>
           {:else}
             {@const title = tab.label ?? `w${tab.workerId}`}
@@ -493,12 +535,7 @@
               aria-selected={isSelected}
               tabindex={isSelected ? 0 : -1}
               onclick={() => onActivateTab(pane.id, tabId)}
-              onkeydown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onActivateTab(pane.id, tabId);
-                }
-              }}
+              onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
               <span class="tab-badge badge-diff">DIFF</span>
               <span class="tab-title" {title}>{title}</span>
@@ -651,9 +688,22 @@
         {onOpenLedgerItem}
         onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
       />
+    {:else if activeTab?.kind === 'settings' && uiPrefs && onUpdatePrefs}
+      <SettingsModal
+        open={true}
+        embedded={true}
+        focused={isActive && hotkeysEnabled}
+        {client}
+        prefs={uiPrefs}
+        {agents}
+        {onUpdatePrefs}
+        onClose={() => onCloseTab(pane.id, activeTab.id)}
+      />
     {:else}
       <LauncherPane
         paneId={pane.id}
+        focused={isActive && hotkeysEnabled}
+        {client}
         {workspaces}
         {activeWorkspaceId}
         {threads}
@@ -662,6 +712,8 @@
         {acpPrefs}
         {modelRepo}
         {onSelectWorkspace}
+        {onAddWorkspace}
+        {onOpenSettings}
         {onOpenThreadInPane}
         {onQuickLaunchInPane}
         {onArchiveThread}

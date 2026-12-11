@@ -108,10 +108,17 @@ func FallbackDirs() []string {
 		}
 		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
 			dirs = append(dirs,
+				filepath.Join(localAppData, "agy", "bin"),
 				filepath.Join(localAppData, "Programs", "Antigravity", "bin"),
 				filepath.Join(localAppData, "Programs", "OpenAI", "Codex", "bin"),
+				filepath.Join(localAppData, "Programs", "nodejs"),
 				filepath.Join(localAppData, "Microsoft", "WinGet", "Links"),
 			)
+		}
+		if progFiles := strings.TrimSpace(os.Getenv("ProgramFiles")); progFiles != "" {
+			dirs = append(dirs, filepath.Join(progFiles, "nodejs"))
+		} else {
+			dirs = append(dirs, `C:\Program Files\nodejs`)
 		}
 		return dirs
 	}

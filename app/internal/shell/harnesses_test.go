@@ -192,3 +192,39 @@ func TestHarnessAuthCommandsAndProbes(t *testing.T) {
 		t.Fatalf("probeCodexAuth = (%v, %q), want (true, chatgpt)", ok, detail)
 	}
 }
+
+func TestHarnessAutoDownloadAgyIntoManagedFolder(t *testing.T) {
+	emptyEnv := t.TempDir()
+	t.Setenv("PATH", emptyEnv)
+	t.Setenv("HOME", emptyEnv)
+	t.Setenv("USERPROFILE", emptyEnv)
+	t.Setenv("APPDATA", emptyEnv)
+	t.Setenv("LOCALAPPDATA", emptyEnv)
+
+	stateDir := t.TempDir()
+	mgr := NewHarnessManager(stateDir, nil)
+	called := false
+	mgr.runCmd = func(_ context.Context, _ string, _ ...string) ([]byte, error) {
+		called = true
+		binDir := filepath.Join(stateDir, "harnesses", "bin", "agy")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			return nil, err
+		}
+		name := "agy"
+		if filepath.Separator == '\\' {
+			name = "agy.exe"
+		}
+		if err := os.WriteFile(filepath.Join(binDir, name), []byte("fake"), 0o755); err != nil {
+			return nil, err
+		}
+		return []byte("installed"), nil
+	}
+
+	st, err := mgr.InstallHarness(context.Background(), "agy", "")
+	if err != nil {
+		t.Fatalf("InstallHarness(agy, auto): %v", err)
+	}
+	if !called || !st.Installed || !strings.HasPrefix(st.BinPath, filepath.Join(stateDir, "harnesses", "bin", "agy")) {
+		t.Fatalf("unexpected auto-install status: called=%v status=%+v", called, st)
+	}
+}

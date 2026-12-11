@@ -39,6 +39,8 @@
 
   interface Props {
     open: boolean;
+    embedded?: boolean;
+    focused?: boolean;
     client: BackendClient;
     prefs: UIPrefs;
     agents: AgentInfo[];
@@ -46,7 +48,16 @@
     onClose: () => void;
   }
 
-  let { open, client, prefs, agents, onUpdatePrefs, onClose }: Props = $props();
+  let {
+    open,
+    embedded = false,
+    focused = true,
+    client,
+    prefs,
+    agents,
+    onUpdatePrefs,
+    onClose,
+  }: Props = $props();
 
   type SettingsTab = 'general' | 'tui' | 'sidebars' | 'models' | 'shortcuts';
   type TuiSubTab = 'basic' | 'per-acp';
@@ -319,9 +330,30 @@
 
   function handleWindowKeydown(event: KeyboardEvent): void {
     if (!open) return;
+    if (embedded) {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const insidePane = Boolean(modalEl && activeEl && modalEl.contains(activeEl));
+      if (!focused && !insidePane) return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      if (confirmInstallId) {
+        confirmInstallId = null;
+        return;
+      }
+      if (addingAccountFor) {
+        addingAccountFor = null;
+        return;
+      }
+      if (editingKeyFor) {
+        editingKeyFor = null;
+        return;
+      }
+      if (addingModelFor) {
+        addingModelFor = null;
+        return;
+      }
       onClose();
       return;
     }
@@ -437,8 +469,14 @@
 {#if open}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={handleBackdropClick}>
-    <div class="modal" bind:this={modalEl} role="dialog" aria-modal="true" aria-label="ApexCode Settings">
+  <div class={embedded ? 'settings-pane-wrap' : 'backdrop'} onclick={embedded ? undefined : handleBackdropClick}>
+    <div
+      class={embedded ? 'modal embedded' : 'modal'}
+      bind:this={modalEl}
+      role={embedded ? 'region' : 'dialog'}
+      aria-modal={embedded ? undefined : 'true'}
+      aria-label="ApexCode Settings"
+    >
       <header class="modal-head">
         <div class="head-left">
           <span class="modal-title">SETTINGS</span>
@@ -873,8 +911,8 @@
                           <input
                             type="text"
                             bind:value={customBinaryPath}
-                            placeholder="/path/to/agy"
-                            aria-label="Binary path"
+                            placeholder="Optional: custom local path (leave blank for automatic install)"
+                            aria-label="Optional custom binary path"
                           />
                         {/if}
                         <div class="btn-group">
@@ -1157,6 +1195,26 @@
 {/if}
 
 <style>
+  .settings-pane-wrap {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .modal.embedded {
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    border: none;
+    box-shadow: none;
+    background: var(--bg);
+  }
+
   .backdrop {
     position: fixed;
     inset: 0;
@@ -1674,6 +1732,26 @@
 
   .chip-remove:hover {
     color: var(--err);
+  }
+
+  .settings-pane-wrap {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .modal.embedded {
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    max-height: none;
+    border: none;
+    box-shadow: none;
+    background: var(--bg);
   }
 
   .backdrop {
