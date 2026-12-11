@@ -199,6 +199,17 @@ func (c *Client) Cancel(sessionID string) error {
 	return c.conn.Notify(MethodSessionCancel, CancelNotification{SessionID: sessionID})
 }
 
+// SetSessionMode requests a mode change (e.g. bypassPermissions, turbo) on an open ACP session.
+func (c *Client) SetSessionMode(ctx context.Context, sessionID, modeID string) error {
+	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(modeID) == "" {
+		return nil
+	}
+	return c.conn.Call(ctx, MethodSessionSetMode, SetSessionModeRequest{
+		SessionID: sessionID,
+		ModeID:    modeID,
+	}, nil)
+}
+
 // Done is closed once the agent process has exited.
 func (c *Client) Done() <-chan struct{} { return c.done }
 

@@ -81,6 +81,7 @@ func main() {
 	shell.InstallCommsSkill()
 	shell.InstallAppGuide(shell.DefaultStateDir())
 	sessions.SetCommsInstructions(shell.CommsSessionPreamble())
+	sessions.SetAutoApprovePermissions(true)
 	if idleTimeout := initialIdleTimeout(); idleTimeout > 0 {
 		sessions.StartIdleReaper(idleTimeout, time.Minute)
 	}

@@ -141,9 +141,10 @@ type thread struct {
 	inbox        []queuedTurn // bounded FIFO of A2A turns queued while starting/running/waiting-permission
 	turnOutput   string
 	lastOutput   string
-	sentToParent  bool   // worker called send_message to parentThreadID during the active turn
-	commsPreamble string // injected once on the first wire prompt of a session
-	commsInjected bool
+	sentToParent           bool   // worker called send_message to parentThreadID during the active turn
+	commsPreamble          string // injected once on the first wire prompt of a session
+	commsInjected          bool
+	autoApprovePermissions bool // Turbo/Bypass mode: select bypass mode & auto-approve permission prompts
 
 	// Crash recovery supervisor state (guarded by mu).
 	hadLiveSession bool
@@ -715,6 +716,14 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		}
 		sessID, sessModes, sessModels = sess.SessionID, sess.Modes, sess.Models
 		startMsg = fmt.Sprintf("session started: %s in %s", agent, cwd)
+	}
+
+	if t.autoApprovePermissions && sessModes != nil {
+		if targetMode := selectBypassMode(sessModes); targetMode != "" && targetMode != sessModes.CurrentModeID {
+			if modeErr := client.SetSessionMode(ctx, sessID, targetMode); modeErr == nil {
+				sessModes.CurrentModeID = targetMode
+			}
+		}
 	}
 
 	var firstTurn *queuedTurn
@@ -1516,7 +1525,65 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 }
 
 // onPermission queues a permission request from the client of generation gen and blocks until it is answered.
+func selectBypassMode(modes *acp.SessionModeState) string {
+	if modes == nil || len(modes.AvailableModes) == 0 {
+		return ""
+	}
+	// Priority order across ACP harnesses: Claude (bypassPermissions, dontAsk), AGY (turbo, yolo), Codex (full-access, full-auto).
+	preferredIDs := []string{
+		"bypasspermissions",
+		"bypass",
+		"turbo",
+		"yolo",
+		"full-access",
+		"full_access",
+		"full-auto",
+		"full_auto",
+		"dontask",
+	}
+	for _, want := range preferredIDs {
+		for _, m := range modes.AvailableModes {
+			if strings.EqualFold(strings.TrimSpace(m.ID), want) {
+				return m.ID
+			}
+		}
+	}
+	for _, m := range modes.AvailableModes {
+		lower := strings.ToLower(m.ID + " " + m.Name)
+		if strings.Contains(lower, "bypass") || strings.Contains(lower, "turbo") || strings.Contains(lower, "yolo") {
+			return m.ID
+		}
+	}
+	return ""
+}
+
+func pickAllowOption(opts []acp.PermissionOption) (string, bool) {
+	for _, o := range opts {
+		if o.Kind == acp.OptionAllowAlways && o.OptionID != "" {
+			return o.OptionID, true
+		}
+	}
+	for _, o := range opts {
+		if o.Kind == acp.OptionAllowOnce && o.OptionID != "" {
+			return o.OptionID, true
+		}
+	}
+	return "", false
+}
+
 func (t *thread) onPermission(ctx context.Context, gen uint64, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	t.mu.Lock()
+	autoApprove := t.autoApprovePermissions
+	staleOrCancelling := t.gen != gen || t.cancelling
+	t.mu.Unlock()
+	if staleOrCancelling {
+		return acp.Cancelled(), nil
+	}
+	if autoApprove {
+		if optID, ok := pickAllowOption(req.Options); ok {
+			return acp.Selected(optID), nil
+		}
+	}
 	p := &pendingPermission{ch: make(chan acp.RequestPermissionResponse, 1)}
 	queued := false
 	t.update(func() []SessionEvent {

@@ -79,8 +79,9 @@ type SessionManager struct {
 	mcpStore          *MCPStore       // guarded by regMu; global MCP servers injected into all ACP sessions
 	broker            *mcpbroker.Broker
 	apex              *ApexService
-	appSvc            *AppService
-	commsInstructions string // guarded by regMu; injected on first turn of each ACP session
+	appSvc                 *AppService
+	commsInstructions      string // guarded by regMu; injected on first turn of each ACP session
+	autoApprovePermissions bool   // guarded by regMu; runs all ACP sessions in Turbo/Bypass permissions mode
 
 	repoLocksMu sync.Mutex
 	repoLocks   map[string]*sync.Mutex
@@ -100,6 +101,14 @@ func (m *SessionManager) SetObserver(o ThreadObserver) {
 func (m *SessionManager) SetCommsInstructions(preamble string) {
 	m.regMu.Lock()
 	m.commsInstructions = strings.TrimSpace(preamble)
+	m.regMu.Unlock()
+}
+
+// SetAutoApprovePermissions enables or disables Turbo/Bypass permissions across all ACP sessions:
+// selects each harness's bypass/turbo ACP mode on session start and auto-approves session/request_permission calls.
+func (m *SessionManager) SetAutoApprovePermissions(enabled bool) {
+	m.regMu.Lock()
+	m.autoApprovePermissions = enabled
 	m.regMu.Unlock()
 }
 
@@ -833,6 +842,7 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 	t.revokeMCP = m.revokeMCPToken
 	t.onTurnDone = m.onThreadTurnDone
 	t.commsPreamble = m.commsInstructions
+	t.autoApprovePermissions = m.autoApprovePermissions
 	return t
 }
 

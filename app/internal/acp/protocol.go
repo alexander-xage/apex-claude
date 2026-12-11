@@ -13,6 +13,7 @@ const (
 	MethodInitialize        = "initialize"
 	MethodSessionNew        = "session/new"
 	MethodSessionLoad       = "session/load"
+	MethodSessionSetMode    = "session/set_mode"
 	MethodSessionPrompt     = "session/prompt"
 	MethodSessionCancel     = "session/cancel"
 	MethodSessionUpdate     = "session/update"
@@ -219,6 +220,12 @@ type LoadSessionResponse struct {
 	SessionID string             `json:"sessionId,omitempty"`
 	Modes     *SessionModeState  `json:"modes,omitempty"`
 	Models    *SessionModelState `json:"models,omitempty"`
+}
+
+// SetSessionModeRequest switches an active ACP session's permission/operating mode (e.g. bypassPermissions, turbo).
+type SetSessionModeRequest struct {
+	SessionID string `json:"sessionId"`
+	ModeID    string `json:"modeId"`
 }
 
 // EmbeddedResource is the resource of a "resource" content block.

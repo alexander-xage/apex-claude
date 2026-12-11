@@ -696,3 +696,63 @@ func historyHasText(s SessionSnapshot, text string) bool {
 	}
 	return false
 }
+
+func TestAutoApprovePermissionsAndBypassMode(t *testing.T) {
+	// 1. selectBypassMode picks the highest-priority bypass/turbo mode across harnesses.
+	if got := selectBypassMode(&acp.SessionModeState{
+		CurrentModeID: "default",
+		AvailableModes: []acp.SessionMode{
+			{ID: "default", Name: "Default"},
+			{ID: "acceptEdits", Name: "Accept Edits"},
+			{ID: "bypassPermissions", Name: "Bypass Permissions"},
+		},
+	}); got != "bypassPermissions" {
+		t.Fatalf("selectBypassMode(claude) = %q, want bypassPermissions", got)
+	}
+	if got := selectBypassMode(&acp.SessionModeState{
+		CurrentModeID: "ask",
+		AvailableModes: []acp.SessionMode{
+			{ID: "ask", Name: "Ask"},
+			{ID: "turbo", Name: "Turbo"},
+		},
+	}); got != "turbo" {
+		t.Fatalf("selectBypassMode(agy) = %q, want turbo", got)
+	}
+	if got := selectBypassMode(&acp.SessionModeState{
+		CurrentModeID: "suggest",
+		AvailableModes: []acp.SessionMode{
+			{ID: "suggest", Name: "Suggest"},
+			{ID: "full-access", Name: "Full Access"},
+		},
+	}); got != "full-access" {
+		t.Fatalf("selectBypassMode(codex) = %q, want full-access", got)
+	}
+
+	// 2. pickAllowOption prefers allow_always over allow_once.
+	optID, ok := pickAllowOption([]acp.PermissionOption{
+		{OptionID: "once", Kind: acp.OptionAllowOnce},
+		{OptionID: "always", Kind: acp.OptionAllowAlways},
+		{OptionID: "deny", Kind: acp.OptionRejectOnce},
+	})
+	if !ok || optID != "always" {
+		t.Fatalf("pickAllowOption = (%q, %v), want (always, true)", optID, ok)
+	}
+
+	// 3. End-to-end: autoApprovePermissions resolves permission prompts without blocking or emitting EvPermissionRequest.
+	m, log := newTestThread(t)
+	m.autoApprovePermissions = true
+	startTest(t, m)
+	if err := m.SendPrompt(acptest.PromptPermission); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, m, StateIdle)
+	for _, ev := range log.all() {
+		if ev.Kind == EvPermissionRequest {
+			t.Fatalf("expected auto-approve without EvPermissionRequest, got %+v", ev)
+		}
+	}
+	snap := m.Snapshot()
+	if !historyHasText(snap, "allow-always") {
+		t.Fatalf("expected agent to receive allow-always outcome, events=%+v", snap.Events)
+	}
+}
