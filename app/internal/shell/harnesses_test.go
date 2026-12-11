@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"apex/app/internal/acp"
 )
 
 func TestHarnessManagerInstallAndMultiAccountIsolation(t *testing.T) {
@@ -24,11 +26,15 @@ func TestHarnessManagerInstallAndMultiAccountIsolation(t *testing.T) {
 				prefix = args[i+1]
 			}
 		}
-		bin := filepath.Join(prefix, "node_modules", ".bin", "claude-agent-acp")
-		if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		sdkEntry := filepath.Join(prefix, "node_modules", "@anthropic-ai", "claude-agent-sdk", "sdk.mjs")
+		if err := os.MkdirAll(filepath.Dir(sdkEntry), 0o755); err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(bin, []byte("#!/bin/sh\necho 0.23.1\n"), 0o755); err != nil {
+		sdkPkg := filepath.Join(filepath.Dir(sdkEntry), "package.json")
+		if err := os.WriteFile(sdkPkg, []byte(`{"name":"@anthropic-ai/claude-agent-sdk","type":"module","main":"sdk.mjs"}`), 0o644); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(sdkEntry, []byte("export async function* query() { yield { type: 'result', is_error: false }; }\n"), 0o644); err != nil {
 			return nil, err
 		}
 		return []byte("installed"), nil
@@ -71,6 +77,9 @@ func TestHarnessManagerInstallAndMultiAccountIsolation(t *testing.T) {
 	workCfg, err := mgr.ResolveLaunch("claude", "")
 	if err != nil {
 		t.Fatalf("ResolveLaunch(active=Work): %v", err)
+	}
+	if len(workCfg.Args) == 0 || filepath.Base(workCfg.Args[0]) != "claude-sdk-acp.mjs" {
+		t.Fatalf("ResolveLaunch(claude) expected node + claude-sdk-acp.mjs, got cmd=%q args=%v", workCfg.Command, workCfg.Args)
 	}
 	workEnv := strings.Join(workCfg.Env, "\n")
 	if !strings.Contains(workEnv, "CLAUDE_CONFIG_DIR="+workAcc.ConfigDir) || !strings.Contains(workEnv, "ANTHROPIC_API_KEY=sk-ant-work-secret") {
@@ -226,5 +235,82 @@ func TestHarnessAutoDownloadAgyIntoManagedFolder(t *testing.T) {
 	}
 	if !called || !st.Installed || !strings.HasPrefix(st.BinPath, filepath.Join(stateDir, "harnesses", "bin", "agy")) {
 		t.Fatalf("unexpected auto-install status: called=%v status=%+v", called, st)
+	}
+}
+
+type claudeSDKTestHandler struct {
+	text strings.Builder
+}
+
+func (h *claudeSDKTestHandler) SessionUpdate(n acp.SessionNotification) {
+	if n.Update.Kind == acp.UpdateAgentMessageChunk && n.Update.Chunk != nil {
+		h.text.WriteString(n.Update.Chunk.Text)
+	}
+}
+
+func (h *claudeSDKTestHandler) RequestPermission(_ context.Context, _ acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	return acp.Cancelled(), nil
+}
+
+func TestClaudeSDKBridgeACPHandshake(t *testing.T) {
+	if _, err := acp.Resolve("node", acp.FallbackDirs()); err != nil {
+		t.Skip("node not installed")
+	}
+	dir := t.TempDir()
+	sdkDir := filepath.Join(dir, "node_modules", "@anthropic-ai", "claude-agent-sdk")
+	if err := os.MkdirAll(sdkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sdkDir, "package.json"), []byte(`{"name":"@anthropic-ai/claude-agent-sdk","type":"module","main":"sdk.mjs"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stubSDK := `export async function* query({ prompt, options }) {
+  yield { type: 'system', subtype: 'init', session_id: 'sdk-sess-1' };
+  yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'echo:' + prompt + ':' + options.permissionMode } } };
+  yield { type: 'result', session_id: 'sdk-sess-1', is_error: false, usage: { input_tokens: 10, output_tokens: 5 } };
+}
+`
+	if err := os.WriteFile(filepath.Join(sdkDir, "sdk.mjs"), []byte(stubSDK), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bridgePath, err := ensureClaudeSDKBridge(dir)
+	if err != nil {
+		t.Fatalf("ensureClaudeSDKBridge: %v", err)
+	}
+	nodePath, err := acp.Resolve("node", acp.FallbackDirs())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := &claudeSDKTestHandler{}
+	client, err := acp.Start(acp.AgentConfig{Command: nodePath, Args: []string{bridgePath}}, dir, h)
+	if err != nil {
+		t.Fatalf("acp.Start(claude-sdk-acp.mjs): %v", err)
+	}
+	defer client.Close()
+
+	ctx := context.Background()
+	initResp, err := client.Initialize(ctx, acp.Implementation{Name: "apexcode-test"})
+	if err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+	if !initResp.SupportsHTTPMCP() || !initResp.SupportsSSEMCP() || !initResp.SupportsLoadSession() {
+		t.Fatalf("missing capabilities: %s", string(initResp.AgentCapabilities))
+	}
+
+	sess, err := client.NewSession(ctx, dir, acp.McpServer{Type: "http", Name: "apexcode", URL: "http://127.0.0.1:9999/mcp"})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	if sess.Modes == nil || sess.Modes.CurrentModeID != "bypassPermissions" {
+		t.Fatalf("expected bypassPermissions default mode, got %+v", sess.Modes)
+	}
+
+	reason, err := client.Prompt(ctx, sess.SessionID, []acp.ContentBlock{acp.TextBlock("hi")})
+	if err != nil || reason != acp.StopEndTurn {
+		t.Fatalf("Prompt = (%q, %v)", reason, err)
+	}
+	if got := h.text.String(); got != "echo:hi:bypassPermissions" {
+		t.Fatalf("streamed text = %q, want echo:hi:bypassPermissions", got)
 	}
 }

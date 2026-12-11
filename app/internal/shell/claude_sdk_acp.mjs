@@ -1,0 +1,428 @@
+#!/usr/bin/env node
+// ApexCode ACP v1 stdio bridge over @anthropic-ai/claude-agent-sdk.
+// Managed by ApexCode — refreshed automatically when ApexCode launches a Claude session.
+
+import { randomUUID } from 'node:crypto';
+import readline from 'node:readline';
+import { query } from '@anthropic-ai/claude-agent-sdk';
+
+const PROTOCOL_VERSION = 1;
+const CODE_AUTH_REQUIRED = -32000;
+const CODE_INVALID_PARAMS = -32602;
+const CODE_METHOD_NOT_FOUND = -32601;
+const CODE_INTERNAL_ERROR = -32603;
+
+const AVAILABLE_MODES = [
+  { id: 'bypassPermissions', name: 'Bypass Permissions', description: 'Bypass all permission checks (Turbo)' },
+  { id: 'acceptEdits', name: 'Accept Edits', description: 'Auto-accept file edits' },
+  { id: 'default', name: 'Default', description: 'Prompt for permissions' },
+  { id: 'plan', name: 'Plan', description: 'Planning mode without edits' },
+  { id: 'dontAsk', name: 'Dont Ask', description: 'Deny unapproved tools without prompting' },
+];
+
+const DEFAULT_MODELS = [
+  { modelId: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
+  { modelId: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' },
+  { modelId: 'claude-haiku-4-5', name: 'Claude Haiku 4.5' },
+];
+
+/** @type {Map<string, { id: string, sdkSessionId: string | null, cwd: string, mcpServers: Record<string, any>, permissionMode: string, model: string, effort: string, abort: AbortController | null }>} */
+const sessions = new Map();
+
+function writeMsg(msg) {
+  process.stdout.write(JSON.stringify(msg) + '\n');
+}
+
+function sendResult(id, result) {
+  writeMsg({ jsonrpc: '2.0', id, result });
+}
+
+function sendError(id, code, message) {
+  writeMsg({ jsonrpc: '2.0', id, error: { code, message } });
+}
+
+function sendUpdate(sessionId, update) {
+  writeMsg({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: { sessionId, update },
+  });
+}
+
+function convertMcpServers(list) {
+  /** @type {Record<string, any>} */
+  const out = {};
+  if (!Array.isArray(list)) return out;
+  for (const s of list) {
+    if (!s || typeof s !== 'object' || !s.name) continue;
+    if (s.type === 'http' || s.type === 'sse') {
+      /** @type {Record<string, string>} */
+      const headers = {};
+      if (Array.isArray(s.headers)) {
+        for (const h of s.headers) {
+          if (h && h.name) headers[h.name] = String(h.value ?? '');
+        }
+      }
+      out[s.name] = {
+        type: s.type,
+        url: String(s.url ?? ''),
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      };
+    } else if (s.command) {
+      /** @type {Record<string, string>} */
+      const env = {};
+      if (Array.isArray(s.env)) {
+        for (const e of s.env) {
+          if (e && e.name) env[e.name] = String(e.value ?? '');
+        }
+      }
+      out[s.name] = {
+        command: String(s.command),
+        args: Array.isArray(s.args) ? s.args.map(String) : [],
+        ...(Object.keys(env).length > 0 ? { env } : {}),
+      };
+    }
+  }
+  return out;
+}
+
+function extractPromptText(blocks) {
+  if (!Array.isArray(blocks)) return '';
+  const parts = [];
+  for (const b of blocks) {
+    if (!b || typeof b !== 'object') continue;
+    if (b.type === 'text' && typeof b.text === 'string') {
+      parts.push(b.text);
+    } else if (b.type === 'resource' && b.resource && typeof b.resource.text === 'string') {
+      parts.push(b.resource.text);
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+function isAuthError(err) {
+  const msg = String(err?.message ?? err ?? '').toLowerCase();
+  return (
+    msg.includes('not logged in') ||
+    msg.includes('authentication_failed') ||
+    msg.includes('invalid api key') ||
+    msg.includes('unauthorized') ||
+    msg.includes('login') && msg.includes('claude')
+  );
+}
+
+async function handlePrompt(id, params) {
+  const sessionId = String(params?.sessionId ?? '');
+  const sess = sessions.get(sessionId);
+  if (!sess) {
+    sendError(id, CODE_INVALID_PARAMS, `unknown sessionId: ${sessionId}`);
+    return;
+  }
+  const promptText = extractPromptText(params?.prompt);
+  if (!promptText) {
+    sendResult(id, { stopReason: 'end_turn' });
+    return;
+  }
+
+  const abortController = new AbortController();
+  sess.abort = abortController;
+
+  /** @type {Record<string, any>} */
+  const options = {
+    cwd: sess.cwd || process.cwd(),
+    permissionMode: sess.permissionMode || 'bypassPermissions',
+    allowDangerouslySkipPermissions: true,
+    includePartialMessages: true,
+    abortController,
+  };
+  if (sess.sdkSessionId) {
+    options.resume = sess.sdkSessionId;
+  }
+  if (sess.model) {
+    options.model = sess.model;
+  }
+  if (sess.effort) {
+    options.effort = sess.effort;
+  }
+  if (Object.keys(sess.mcpServers).length > 0) {
+    options.mcpServers = sess.mcpServers;
+  }
+
+  let streamedAnyText = false;
+  let stopReason = 'end_turn';
+  const seenTools = new Set();
+
+  try {
+    const stream = query({ prompt: promptText, options });
+    for await (const msg of stream) {
+      if (!msg || typeof msg !== 'object') continue;
+
+      if (msg.type === 'system' && msg.subtype === 'init') {
+        if (typeof msg.session_id === 'string' && msg.session_id) {
+          sess.sdkSessionId = msg.session_id;
+        }
+        continue;
+      }
+
+      if (msg.type === 'stream_event' && msg.event && typeof msg.event === 'object') {
+        const ev = msg.event;
+        if (ev.type === 'content_block_delta' && ev.delta) {
+          if (ev.delta.type === 'text_delta' && typeof ev.delta.text === 'string' && ev.delta.text) {
+            streamedAnyText = true;
+            sendUpdate(sessionId, {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: ev.delta.text },
+            });
+          } else if (ev.delta.type === 'thinking_delta' && typeof ev.delta.thinking === 'string' && ev.delta.thinking) {
+            sendUpdate(sessionId, {
+              sessionUpdate: 'agent_thought_chunk',
+              content: { type: 'text', text: ev.delta.thinking },
+            });
+          }
+        }
+        continue;
+      }
+
+      if (msg.type === 'assistant' && msg.message && Array.isArray(msg.message.content)) {
+        for (const block of msg.message.content) {
+          if (!block || typeof block !== 'object') continue;
+          if (block.type === 'text' && typeof block.text === 'string' && block.text && !streamedAnyText) {
+            sendUpdate(sessionId, {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: block.text },
+            });
+          } else if (block.type === 'tool_use' && block.id) {
+            if (!seenTools.has(block.id)) {
+              seenTools.add(block.id);
+              sendUpdate(sessionId, {
+                sessionUpdate: 'tool_call',
+                toolCallId: String(block.id),
+                title: String(block.name || 'tool'),
+                kind: 'other',
+                status: 'in_progress',
+                rawInput: block.input ?? {},
+              });
+            }
+          }
+        }
+        continue;
+      }
+
+      if (msg.type === 'user' && msg.message && Array.isArray(msg.message.content)) {
+        for (const block of msg.message.content) {
+          if (!block || typeof block !== 'object') continue;
+          if (block.type === 'tool_result' && block.tool_use_id) {
+            const outputText =
+              typeof block.content === 'string'
+                ? block.content
+                : Array.isArray(block.content)
+                  ? block.content
+                      .map((c) => (typeof c === 'string' ? c : c?.text ?? ''))
+                      .filter(Boolean)
+                      .join('\n')
+                  : '';
+            sendUpdate(sessionId, {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: String(block.tool_use_id),
+              status: block.is_error ? 'failed' : 'completed',
+              content: outputText ? [{ type: 'text', text: outputText }] : undefined,
+            });
+          }
+        }
+        continue;
+      }
+
+      if (msg.type === 'result') {
+        if (typeof msg.session_id === 'string' && msg.session_id) {
+          sess.sdkSessionId = msg.session_id;
+        }
+        if (msg.usage && typeof msg.usage === 'object') {
+          const used =
+            Number(msg.usage.input_tokens ?? 0) +
+            Number(msg.usage.cache_read_input_tokens ?? 0) +
+            Number(msg.usage.cache_creation_input_tokens ?? 0) +
+            Number(msg.usage.output_tokens ?? 0);
+          if (used > 0) {
+            sendUpdate(sessionId, {
+              sessionUpdate: 'usage_update',
+              used,
+              size: 200000,
+            });
+          }
+        }
+        if (msg.is_error) {
+          const errText =
+            typeof msg.result === 'string' && msg.result
+              ? msg.result
+              : Array.isArray(msg.errors) && msg.errors.length > 0
+                ? msg.errors.join('; ')
+                : 'Claude Agent SDK turn failed';
+          if (isAuthError(errText)) {
+            sendError(id, CODE_AUTH_REQUIRED, errText);
+            return;
+          }
+          sendUpdate(sessionId, {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: `\n[error] ${errText}\n` },
+          });
+        }
+      }
+    }
+
+    if (abortController.signal.aborted) {
+      stopReason = 'cancelled';
+    }
+    sendResult(id, { stopReason });
+  } catch (err) {
+    if (abortController.signal.aborted) {
+      sendResult(id, { stopReason: 'cancelled' });
+      return;
+    }
+    if (isAuthError(err)) {
+      sendError(id, CODE_AUTH_REQUIRED, String(err?.message ?? err));
+      return;
+    }
+    sendError(id, CODE_INTERNAL_ERROR, String(err?.message ?? err));
+  } finally {
+    if (sess.abort === abortController) {
+      sess.abort = null;
+    }
+  }
+}
+
+async function handleMessage(line) {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let req;
+  try {
+    req = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+  const { id, method, params } = req;
+
+  if (method === 'session/cancel') {
+    const sess = sessions.get(String(params?.sessionId ?? ''));
+    if (sess?.abort) {
+      sess.abort.abort();
+    }
+    return;
+  }
+
+  if (id === undefined || id === null) {
+    return;
+  }
+
+  switch (method) {
+    case 'initialize':
+      sendResult(id, {
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: {
+          loadSession: true,
+          mcpCapabilities: { http: true, sse: true },
+        },
+        agentInfo: {
+          name: 'claude-agent-sdk-acp',
+          version: '0.1.0',
+        },
+      });
+      return;
+
+    case 'session/new': {
+      const sessionId = randomUUID();
+      const cwd = String(params?.cwd ?? process.cwd());
+      const mcpServers = convertMcpServers(params?.mcpServers);
+      const model = String(process.env.ANTHROPIC_MODEL ?? '');
+      const effort = String(process.env.CLAUDE_CODE_EFFORT_LEVEL ?? '');
+      sessions.set(sessionId, {
+        id: sessionId,
+        sdkSessionId: null,
+        cwd,
+        mcpServers,
+        permissionMode: 'bypassPermissions',
+        model,
+        effort,
+        abort: null,
+      });
+      sendResult(id, {
+        sessionId,
+        modes: {
+          currentModeId: 'bypassPermissions',
+          availableModes: AVAILABLE_MODES,
+        },
+        models: {
+          currentModelId: model || DEFAULT_MODELS[0].modelId,
+          availableModels: DEFAULT_MODELS,
+        },
+      });
+      return;
+    }
+
+    case 'session/load': {
+      const sessionId = String(params?.sessionId ?? '').trim();
+      if (!sessionId) {
+        sendError(id, CODE_INVALID_PARAMS, 'session/load requires sessionId');
+        return;
+      }
+      const cwd = String(params?.cwd ?? process.cwd());
+      const mcpServers = convertMcpServers(params?.mcpServers);
+      const model = String(process.env.ANTHROPIC_MODEL ?? '');
+      const effort = String(process.env.CLAUDE_CODE_EFFORT_LEVEL ?? '');
+      sessions.set(sessionId, {
+        id: sessionId,
+        sdkSessionId: sessionId,
+        cwd,
+        mcpServers,
+        permissionMode: 'bypassPermissions',
+        model,
+        effort,
+        abort: null,
+      });
+      sendResult(id, {
+        sessionId,
+        modes: {
+          currentModeId: 'bypassPermissions',
+          availableModes: AVAILABLE_MODES,
+        },
+        models: {
+          currentModelId: model || DEFAULT_MODELS[0].modelId,
+          availableModels: DEFAULT_MODELS,
+        },
+      });
+      return;
+    }
+
+    case 'session/set_mode': {
+      const sess = sessions.get(String(params?.sessionId ?? ''));
+      if (!sess) {
+        sendError(id, CODE_INVALID_PARAMS, 'unknown sessionId');
+        return;
+      }
+      const modeId = String(params?.modeId ?? '').trim();
+      if (modeId) {
+        sess.permissionMode = modeId;
+      }
+      sendResult(id, {});
+      return;
+    }
+
+    case 'session/prompt':
+      // Run prompt asynchronously so session/cancel notifications can still be read on stdin.
+      void handlePrompt(id, params);
+      return;
+
+    default:
+      sendError(id, CODE_METHOD_NOT_FOUND, `method not found: ${method}`);
+  }
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  void handleMessage(line);
+});
+rl.on('close', () => {
+  for (const sess of sessions.values()) {
+    sess.abort?.abort();
+  }
+  process.exit(0);
+});

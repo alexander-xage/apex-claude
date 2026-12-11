@@ -1,7 +1,9 @@
 package shell
 
 import (
+	"bytes"
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -18,6 +20,47 @@ import (
 
 	"apex/app/internal/acp"
 )
+
+//go:embed claude_sdk_acp.mjs
+var claudeSDKBridgeScript []byte
+
+const claudeSDKPackageJSON = "{\"name\":\"apexcode-claude-sdk\",\"private\":true,\"type\":\"module\"}\n"
+
+func claudeSDKEntryPath(dir string) string {
+	return filepath.Join(dir, "node_modules", "@anthropic-ai", "claude-agent-sdk", "sdk.mjs")
+}
+
+func isClaudeSDKInstalled(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	if st, err := os.Stat(claudeSDKEntryPath(dir)); err != nil || st.IsDir() {
+		return false
+	}
+	if st, err := os.Stat(filepath.Join(dir, "claude-sdk-acp.mjs")); err != nil || st.IsDir() {
+		return false
+	}
+	return true
+}
+
+func ensureClaudeSDKBridge(dir string) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	pkgPath := filepath.Join(dir, "package.json")
+	if _, err := os.Stat(pkgPath); err != nil {
+		if wErr := writeFileAtomic(pkgPath, []byte(claudeSDKPackageJSON), 0o644); wErr != nil {
+			return "", fmt.Errorf("write package.json: %w", wErr)
+		}
+	}
+	bridgePath := filepath.Join(dir, "claude-sdk-acp.mjs")
+	if existing, err := os.ReadFile(bridgePath); err != nil || !bytes.Equal(existing, claudeSDKBridgeScript) {
+		if wErr := writeFileAtomic(bridgePath, claudeSDKBridgeScript, 0o755); wErr != nil {
+			return "", fmt.Errorf("write claude-sdk-acp.mjs: %w", wErr)
+		}
+	}
+	return bridgePath, nil
+}
 
 // EventHarnessesChanged broadcasts updated managed harness & multi-account state across windows.
 const EventHarnessesChanged = "harnesses:changed"
@@ -97,9 +140,9 @@ var managedHarnessSpecs = []harnessSpec{
 		id:          "claude",
 		name:        "Claude Code",
 		badge:       "CLD",
-		installKind: "npm",
-		npmPackage:  "@zed-industries/claude-agent-acp",
-		binRelPath:  filepath.Join("node_modules", ".bin", "claude-agent-acp"),
+		installKind: "claude-sdk",
+		npmPackage:  "@anthropic-ai/claude-agent-sdk",
+		binRelPath:  "claude-sdk-acp.mjs",
 		authEnvKey:  "ANTHROPIC_API_KEY",
 		signInCmd:   "claude auth login",
 	},
@@ -388,7 +431,12 @@ func (m *HarnessManager) ListHarnesses() []ManagedHarnessStatus {
 			binPath = resolveManagedBin(dir, spec.binRelPath)
 		}
 		installed := false
-		if binPath != "" {
+		if spec.installKind == "claude-sdk" {
+			installed = isClaudeSDKInstalled(dir)
+			if installed {
+				binPath = filepath.Join(dir, spec.binRelPath)
+			}
+		} else if binPath != "" {
 			if st, err := os.Stat(binPath); err == nil && !st.IsDir() {
 				installed = true
 			}
@@ -405,7 +453,9 @@ func (m *HarnessManager) ListHarnesses() []ManagedHarnessStatus {
 		}
 
 		installSummary := fmt.Sprintf("npm install --prefix %q %s", dir, spec.npmPackage)
-		if spec.installKind == "binary" {
+		if spec.installKind == "claude-sdk" {
+			installSummary = fmt.Sprintf("npm install --prefix %q %s + Claude Agent SDK ACP bridge", dir, spec.npmPackage)
+		} else if spec.installKind == "binary" {
 			targetBin := filepath.Join(dir, spec.binRelPath)
 			if runtime.GOOS == "windows" && filepath.Ext(targetBin) == "" {
 				targetBin += ".exe"
@@ -516,6 +566,26 @@ func (m *HarnessManager) InstallHarness(ctx context.Context, id, sourcePath stri
 
 	var binPath string
 	switch spec.installKind {
+	case "claude-sdk":
+		if _, err := ensureClaudeSDKBridge(dir); err != nil {
+			return ManagedHarnessStatus{}, fmt.Errorf("prepare claude-sdk bridge: %w", err)
+		}
+		out, err := m.runCmd(ctx, "npm", "install", "--prefix", dir, "--no-audit", "--no-fund", spec.npmPackage)
+		if err != nil {
+			msg := strings.TrimSpace(string(out))
+			if msg != "" {
+				return ManagedHarnessStatus{}, fmt.Errorf("npm install %s failed: %w (%s)", spec.npmPackage, err, msg)
+			}
+			return ManagedHarnessStatus{}, fmt.Errorf("npm install %s failed: %w", spec.npmPackage, err)
+		}
+		if st, err := os.Stat(claudeSDKEntryPath(dir)); err != nil || st.IsDir() {
+			return ManagedHarnessStatus{}, fmt.Errorf("installed package missing SDK entry %s", claudeSDKEntryPath(dir))
+		}
+		bridgePath, err := ensureClaudeSDKBridge(dir)
+		if err != nil {
+			return ManagedHarnessStatus{}, fmt.Errorf("install claude-sdk bridge: %w", err)
+		}
+		binPath = bridgePath
 	case "npm":
 		out, err := m.runCmd(ctx, "npm", "install", "--prefix", dir, "--no-audit", "--no-fund", spec.npmPackage)
 		if err != nil {
@@ -857,6 +927,35 @@ func (m *HarnessManager) ResolveLaunch(harnessID, accountID string) (acp.AgentCo
 		}
 	}
 	m.mu.Unlock()
+
+	if spec.installKind == "claude-sdk" {
+		dir := m.installDir(spec.id)
+		if !isClaudeSDKInstalled(dir) {
+			return acp.AgentConfig{}, fmt.Errorf("%w: %s (install @anthropic-ai/claude-agent-sdk in Settings → Models)", ErrHarnessNotInstalled, spec.name)
+		}
+		bridgePath, err := ensureClaudeSDKBridge(dir)
+		if err != nil {
+			return acp.AgentConfig{}, fmt.Errorf("refresh claude-sdk bridge: %w", err)
+		}
+		nodePath, err := acp.Resolve("node", acp.FallbackDirs())
+		if err != nil {
+			return acp.AgentConfig{}, fmt.Errorf("node runtime not found for Claude Agent SDK: %w", err)
+		}
+		env := accountEnvPairs(spec.id, accDir)
+		for k, v := range readAccountEnvFile(accDir) {
+			env = append(env, k+"="+v)
+		}
+		args := append([]string{bridgePath}, spec.defaultArgs...)
+		args = append(args, accountArgs(spec.id, accDir)...)
+		return acp.AgentConfig{
+			ID:      spec.id,
+			Name:    spec.name,
+			Badge:   spec.badge,
+			Command: nodePath,
+			Args:    args,
+			Env:     env,
+		}, nil
+	}
 
 	if binPath == "" {
 		return acp.AgentConfig{}, fmt.Errorf("%w: %s (install it in Settings → Harnesses)", ErrHarnessNotInstalled, spec.name)
