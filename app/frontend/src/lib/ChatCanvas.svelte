@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { formatError, harnessBadge, type BackendClient } from './backend';
   import { copyTextToClipboard } from './clipboard';
   import CollapsibleBlock from './CollapsibleBlock.svelte';
@@ -299,13 +299,17 @@
     const totalHeight = layoutMetrics.totalHeight;
     if (!pinnedToBottom || !streamEl || (searchOpen && activeSearchQuery.length > 0)) return;
     const targetTop = Math.max(0, totalHeight - viewportHeight);
-    if (Math.abs(scrollTop - targetTop) > 1) {
+    const currentTop = untrack(() => scrollTop);
+    if (Math.abs(currentTop - targetTop) > 1) {
       scrollTop = targetTop;
     }
     void tick().then(() => {
       if (streamEl && pinnedToBottom) {
         streamEl.scrollTop = streamEl.scrollHeight;
-        scrollTop = streamEl.scrollTop;
+        const clamped = streamEl.scrollTop;
+        if (Math.abs(untrack(() => scrollTop) - clamped) > 1) {
+          scrollTop = clamped;
+        }
       }
     });
   });
