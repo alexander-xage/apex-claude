@@ -241,11 +241,11 @@ export function resolveLayoutShortcut(
   }
 
   if (!event.shiftKey && event.key === ']') {
-    return { kind: 'cycle_tab', delta: 1 };
+    return { kind: 'toggle_left_sidebar' };
   }
 
   if (!event.shiftKey && event.key === '[') {
-    return { kind: 'cycle_tab', delta: -1 };
+    return { kind: 'toggle_right_sidebar' };
   }
 
   if (!event.shiftKey && lower === 'w') {
@@ -337,8 +337,8 @@ export const HELP_TEXT = [
   'commands: /rename <title> · /resume · /restart · /stop · /cancel · /clear · /detach · /redock · /settings · /help',
   'prompt: Enter send · Shift+Enter newline · / command & skill menu · Esc/Ctrl+C cancel turn',
   'tabs & windows: Cmd/Ctrl+T new tab · Cmd/Ctrl+Shift+T new window · Cmd/Ctrl+W close tab · Cmd/Ctrl+Shift+O pop out / re-dock',
-  'sidebars & settings: Cmd/Ctrl+B left sidebar · Cmd/Ctrl+Shift+B right sidebar · Cmd/Ctrl+, settings · Cmd/Ctrl+K palette · Cmd/Ctrl+=/-/0 zoom',
-  'panes: Shift+Tab next split pane · Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom · Cmd/Ctrl+[ ] cycle tabs · Cmd/Ctrl+Shift+S swap',
+  'sidebars & settings: Cmd/Ctrl+] or B left sidebar · Cmd/Ctrl+[ or Shift+B right sidebar · Cmd/Ctrl+, settings · Cmd/Ctrl+K palette · Cmd/Ctrl+=/-/0 zoom',
+  'panes: Shift+Tab next split pane · Ctrl+Tab / Ctrl+Shift+Tab cycle tabs · Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom · Cmd/Ctrl+Shift+S swap',
   'stream: j/k or ↑/↓ focus block · Space/Enter toggle block · i or / focus prompt',
   'permission: y allow once · a allow session · n/Esc deny',
 ].join('\n');

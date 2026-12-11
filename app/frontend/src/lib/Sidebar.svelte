@@ -568,8 +568,8 @@
     class="sidebar-rail"
     class:sidebar-rail-right={side === 'right'}
     title={side === 'left'
-      ? 'Hover to peek or click to pin left sidebar (Cmd/Ctrl+B)'
-      : 'Hover to peek or click to pin right sidebar (Cmd/Ctrl+Shift+B)'}
+      ? 'Hover to peek or click to pin left sidebar (Cmd/Ctrl+] or Cmd/Ctrl+B)'
+      : 'Hover to peek or click to pin right sidebar (Cmd/Ctrl+[ or Cmd/Ctrl+Shift+B)'}
     aria-label={side === 'left' ? 'Open left sidebar' : 'Open right sidebar'}
     aria-hidden={!collapsed || peekOpen}
     tabindex={collapsed && !peekOpen ? 0 : -1}
@@ -600,8 +600,8 @@
         class="sidebar-top-btn pin-btn"
         class:pinned={!collapsed}
         title={collapsed
-          ? 'Pin left sidebar open (Cmd/Ctrl+B)'
-          : 'Unpin left sidebar to auto-collapse (Cmd/Ctrl+B)'}
+          ? 'Pin left sidebar open (Cmd/Ctrl+] or Cmd/Ctrl+B)'
+          : 'Unpin left sidebar to auto-collapse (Cmd/Ctrl+] or Cmd/Ctrl+B)'}
         aria-label={collapsed ? 'Pin left sidebar open' : 'Unpin left sidebar'}
         aria-pressed={!collapsed}
         onclick={handleTogglePin}
@@ -619,8 +619,8 @@
         class="sidebar-top-btn pin-btn"
         class:pinned={!collapsed}
         title={collapsed
-          ? 'Pin right sidebar open (Cmd/Ctrl+Shift+B)'
-          : 'Unpin right sidebar to auto-collapse (Cmd/Ctrl+Shift+B)'}
+          ? 'Pin right sidebar open (Cmd/Ctrl+[ or Cmd/Ctrl+Shift+B)'
+          : 'Unpin right sidebar to auto-collapse (Cmd/Ctrl+[ or Cmd/Ctrl+Shift+B)'}
         aria-label={collapsed ? 'Pin right sidebar open' : 'Unpin right sidebar'}
         aria-pressed={!collapsed}
         onclick={handleTogglePin}

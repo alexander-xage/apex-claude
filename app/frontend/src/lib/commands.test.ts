@@ -156,12 +156,10 @@ describe('resolveLayoutShortcut', () => {
       kind: 'toggle_zoom',
     });
     expect(resolveLayoutShortcut({ ...base, metaKey: true, key: ']' })).toEqual({
-      kind: 'cycle_tab',
-      delta: 1,
+      kind: 'toggle_left_sidebar',
     });
     expect(resolveLayoutShortcut({ ...base, ctrlKey: true, key: '[' })).toEqual({
-      kind: 'cycle_tab',
-      delta: -1,
+      kind: 'toggle_right_sidebar',
     });
     expect(resolveLayoutShortcut({ ...base, ctrlKey: true, key: 'Tab' })).toEqual({
       kind: 'cycle_tab',
