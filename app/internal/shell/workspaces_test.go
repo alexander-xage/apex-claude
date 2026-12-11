@@ -131,7 +131,7 @@ func TestAddWorkspaceValidation(t *testing.T) {
 	other := realTemp(t)
 	link := filepath.Join(realTemp(t), "link")
 	if err := os.Symlink(dir, link); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks unavailable: %v", err)
 	}
 	e, err := reg.Add(AddWorkspaceRequest{Roots: []string{dir + "/", link, other}})
 	if err != nil {
@@ -241,7 +241,7 @@ func TestWithinRoots(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(sibling) })
 	escape := filepath.Join(realTemp(t), "escape")
 	if err := os.Symlink(realTemp(t), escape); err != nil {
-		t.Fatal(err)
+		t.Skipf("symlinks unavailable: %v", err)
 	}
 	inside := filepath.Join(a, "link-out")
 	if err := os.Symlink(realTemp(t), inside); err != nil {

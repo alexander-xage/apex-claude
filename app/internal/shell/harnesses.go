@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"apex/app/internal/acp"
 )
@@ -195,21 +197,61 @@ func defaultRunCmd(ctx context.Context, name string, args ...string) ([]byte, er
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
+	hideWindow(cmd)
 	cmd.Env = append(os.Environ(), "CI=1", "NO_COLOR=1")
 	return cmd.CombinedOutput()
 }
 
 func defaultLaunchTerminal(shellCmd string) error {
-	if runtime.GOOS != "darwin" {
-		return fmt.Errorf("automatic terminal launch is supported on macOS; run the command in your terminal")
-	}
-	escaped := strings.ReplaceAll(shellCmd, `\`, `\\`)
-	escaped = strings.ReplaceAll(escaped, `"`, `\"`)
-	script := fmt.Sprintf(`tell application "Terminal"
+	switch runtime.GOOS {
+	case "darwin":
+		escaped := strings.ReplaceAll(shellCmd, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+		script := fmt.Sprintf(`tell application "Terminal"
 activate
 do script "%s"
 end tell`, escaped)
-	return exec.Command("osascript", "-e", script).Start()
+		return exec.Command("osascript", "-e", script).Start()
+	case "windows":
+		shellExe := "powershell.exe"
+		if p, err := exec.LookPath("pwsh"); err == nil {
+			shellExe = p
+		}
+		encoded := encodePowerShellCommand(shellCmd)
+		launcher := fmt.Sprintf("Start-Process -FilePath %s -ArgumentList @('-NoExit','-EncodedCommand','%s')", psQuote(shellExe), encoded)
+		cmd := exec.Command(shellExe, "-NoProfile", "-WindowStyle", "Hidden", "-Command", launcher)
+		hideWindow(cmd)
+		return cmd.Start()
+	default:
+		return fmt.Errorf("automatic terminal launch is supported on macOS and Windows; run the command in your terminal")
+	}
+}
+
+func encodePowerShellCommand(script string) string {
+	u16 := utf16.Encode([]rune(script))
+	buf := make([]byte, len(u16)*2)
+	for i, v := range u16 {
+		buf[i*2] = byte(v)
+		buf[i*2+1] = byte(v >> 8)
+	}
+	return base64.StdEncoding.EncodeToString(buf)
+}
+
+func resolveManagedBin(dir, relPath string) string {
+	if dir == "" || relPath == "" {
+		return ""
+	}
+	base := filepath.Join(dir, relPath)
+	candidates := []string{base}
+	if runtime.GOOS == "windows" && filepath.Ext(base) == "" {
+		candidates = append(candidates, base+".exe", base+".cmd", base+".bat")
+	}
+	for _, c := range candidates {
+		if st, err := os.Stat(c); err == nil && !st.IsDir() {
+			return c
+		}
+	}
+	return ""
 }
 
 func (m *HarnessManager) registryPath() string {
@@ -301,10 +343,7 @@ func (m *HarnessManager) ListHarnesses() []ManagedHarnessStatus {
 		rec := m.installs[spec.id]
 		binPath := rec.BinPath
 		if binPath == "" && dir != "" {
-			candidate := filepath.Join(dir, spec.binRelPath)
-			if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
-				binPath = candidate
-			}
+			binPath = resolveManagedBin(dir, spec.binRelPath)
 		}
 		installed := false
 		if binPath != "" {
@@ -461,6 +500,11 @@ func (m *HarnessManager) InstallHarness(ctx context.Context, id, sourcePath stri
 			return ManagedHarnessStatus{}, fmt.Errorf("%s binary not found; provide a local path to install", spec.id)
 		}
 		dest := filepath.Join(dir, spec.binRelPath)
+		if runtime.GOOS == "windows" && filepath.Ext(dest) == "" {
+			if ext := filepath.Ext(src); ext != "" {
+				dest += ext
+			}
+		}
 		if err := copyExecutableAtomic(src, dest); err != nil {
 			return ManagedHarnessStatus{}, fmt.Errorf("copy %s binary: %w", spec.id, err)
 		}
@@ -721,10 +765,14 @@ func (m *HarnessManager) LaunchAccountSignIn(harnessID, accountID string) (SignI
 			Detail:   err.Error(),
 		}, nil
 	}
+	detail := "Opened Terminal for interactive sign-in"
+	if runtime.GOOS == "windows" {
+		detail = "Opened PowerShell for interactive sign-in"
+	}
 	return SignInResult{
 		Launched: true,
 		Command:  fullCmd,
-		Detail:   "Opened Terminal for interactive sign-in",
+		Detail:   detail,
 	}, nil
 }
 
@@ -744,10 +792,7 @@ func (m *HarnessManager) ResolveLaunch(harnessID, accountID string) (acp.AgentCo
 	rec := m.installs[spec.id]
 	binPath := rec.BinPath
 	if binPath == "" && m.root != "" {
-		candidate := filepath.Join(m.installDir(spec.id), spec.binRelPath)
-		if st, err := os.Stat(candidate); err == nil && !st.IsDir() {
-			binPath = candidate
-		}
+		binPath = resolveManagedBin(m.installDir(spec.id), spec.binRelPath)
 	}
 	if accountID == "" {
 		accountID = m.activeAccounts[spec.id]
@@ -816,6 +861,9 @@ func accountArgs(harnessID, accDir string) []string {
 }
 
 func buildSignInCommand(spec harnessSpec, binPath, accDir string) string {
+	if runtime.GOOS == "windows" {
+		return buildWindowsSignInCommand(spec, binPath, accDir)
+	}
 	switch spec.id {
 	case "agy":
 		bin := binPath
@@ -863,6 +911,56 @@ func buildSignInCommand(spec harnessSpec, binPath, accDir string) string {
 	default:
 		return spec.signInCmd
 	}
+}
+
+func buildWindowsSignInCommand(spec harnessSpec, binPath, accDir string) string {
+	switch spec.id {
+	case "agy":
+		bin := binPath
+		if bin == "" {
+			if p, err := acp.Resolve("agy", acp.FallbackDirs()); err == nil {
+				bin = p
+			} else {
+				bin = "agy"
+			}
+		}
+		args := []string{"&", psQuote(bin), "acp"}
+		if accDir != "" {
+			args = append(args,
+				"--gemini-dir", psQuote(accDir),
+				"--app-data-dir", "antigravity-cli",
+			)
+		}
+		args = append(args, "--login")
+		return strings.Join(args, " ")
+
+	case "claude":
+		cmd := "npx -y @anthropic-ai/claude-code auth login"
+		if p, err := acp.Resolve("claude", acp.FallbackDirs()); err == nil {
+			cmd = "& " + psQuote(p) + " auth login"
+		}
+		if accDir != "" {
+			return fmt.Sprintf("$env:CLAUDE_CONFIG_DIR=%s; %s", psQuote(accDir), cmd)
+		}
+		return cmd
+
+	case "codex":
+		cmd := "npx -y @openai/codex login"
+		if p, err := acp.Resolve("codex", acp.FallbackDirs()); err == nil {
+			cmd = "& " + psQuote(p) + " login"
+		}
+		if accDir != "" {
+			return fmt.Sprintf("$env:CODEX_HOME=%s; %s", psQuote(accDir), cmd)
+		}
+		return cmd
+
+	default:
+		return spec.signInCmd
+	}
+}
+
+func psQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
 }
 
 func readAccountEnvFile(accDir string) map[string]string {
@@ -936,6 +1034,7 @@ func probeClaudeAuth(accDir string) (bool, string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, claudePath, "auth", "status")
+		hideWindow(cmd)
 		cmd.Env = append(os.Environ(), "CLAUDE_CONFIG_DIR="+accDir, "NO_COLOR=1")
 		if out, err := cmd.Output(); err == nil {
 			var st struct {
@@ -988,6 +1087,7 @@ func probeCodexAuth(accDir string) (bool, string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, codexPath, "login", "status")
+		hideWindow(cmd)
 		cmd.Env = append(os.Environ(), "CODEX_HOME="+accDir, "NO_COLOR=1")
 		if out, err := cmd.CombinedOutput(); err == nil {
 			line := strings.TrimSpace(string(out))
@@ -1028,7 +1128,9 @@ func copyExecutableAtomic(src, dst string) error {
 func probeBinaryVersion(ctx context.Context, binPath string) string {
 	c, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(c, binPath, "--version").CombinedOutput()
+	cmd := exec.CommandContext(c, binPath, "--version")
+	hideWindow(cmd)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return ""
 	}

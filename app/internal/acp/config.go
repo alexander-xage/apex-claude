@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -100,6 +101,19 @@ func FallbackDirs() []string {
 	var dirs []string
 	if home, err := os.UserHomeDir(); err == nil {
 		dirs = append(dirs, filepath.Join(home, ".local", "bin"))
+	}
+	if runtime.GOOS == "windows" {
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			dirs = append(dirs, filepath.Join(appData, "npm"))
+		}
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			dirs = append(dirs,
+				filepath.Join(localAppData, "Programs", "Antigravity", "bin"),
+				filepath.Join(localAppData, "Programs", "OpenAI", "Codex", "bin"),
+				filepath.Join(localAppData, "Microsoft", "WinGet", "Links"),
+			)
+		}
+		return dirs
 	}
 	return append(dirs, "/opt/homebrew/bin", "/usr/local/bin")
 }

@@ -406,7 +406,10 @@ func (a *agent) prompt(id json.RawMessage, reqSessionID, text string, cancel cha
 			end("end_turn")
 		case strings.HasPrefix(text, PrefixWaitFile):
 			rest := strings.TrimPrefix(text, PrefixWaitFile)
-			path, reply, _ := strings.Cut(rest, ":")
+			path, reply := rest, ""
+			if idx := strings.LastIndex(rest, ":"); idx >= 0 {
+				path, reply = rest[:idx], rest[idx+1:]
+			}
 			a.chunk("waiting")
 			ticker := time.NewTicker(5 * time.Millisecond)
 			defer ticker.Stop()

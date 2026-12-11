@@ -199,9 +199,10 @@ func TestEnsureChannelMCP(t *testing.T) {
 		t.Fatalf("case 1: %v", err)
 	}
 	got, _ := os.ReadFile(logFile)
+	gotStr := strings.ReplaceAll(string(got), "\r\n", "\n")
 	wantAdd := "mcp add --scope user apex-channel -- /fake/apex channel serve\n"
-	if string(got) != wantAdd {
-		t.Fatalf("case 1 log:\n got  %q\n want %q", string(got), wantAdd)
+	if gotStr != wantAdd {
+		t.Fatalf("case 1 log:\n got  %q\n want %q", gotStr, wantAdd)
 	}
 
 	// Case 2: .claude.json matches -> does not invoke claude.
@@ -221,9 +222,10 @@ func TestEnsureChannelMCP(t *testing.T) {
 		t.Fatalf("case 3: %v", err)
 	}
 	got, _ = os.ReadFile(logFile)
+	gotStr = strings.ReplaceAll(string(got), "\r\n", "\n")
 	wantStale := "mcp remove --scope user apex-channel\n" + wantAdd
-	if string(got) != wantStale {
-		t.Fatalf("case 3 log:\n got  %q\n want %q", string(got), wantStale)
+	if gotStr != wantStale {
+		t.Fatalf("case 3 log:\n got  %q\n want %q", gotStr, wantStale)
 	}
 }
 

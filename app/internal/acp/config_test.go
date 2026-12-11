@@ -4,16 +4,28 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
-func TestResolveSearchesFallbackDirsAfterPath(t *testing.T) {
-	dir := t.TempDir()
-	bin := filepath.Join(dir, "fake-harness-xyz")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+func writeFakeBin(t *testing.T, dir, name string) string {
+	t.Helper()
+	bin := filepath.Join(dir, name)
+	content := "#!/bin/sh\n"
+	if runtime.GOOS == "windows" {
+		bin += ".cmd"
+		content = "@echo off\r\n"
+	}
+	if err := os.WriteFile(bin, []byte(content), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	return bin
+}
+
+func TestResolveSearchesFallbackDirsAfterPath(t *testing.T) {
+	dir := t.TempDir()
+	bin := writeFakeBin(t, dir, "fake-harness-xyz")
 	t.Setenv("PATH", t.TempDir())
 	got, err := Resolve("fake-harness-xyz", []string{filepath.Join(dir, "missing"), dir})
 	if err != nil || got != bin {
@@ -46,17 +58,18 @@ func TestRegistryAndOverride(t *testing.T) {
 	if agents[0].Command != "agy" || len(agents[0].Args) != 2 || agents[0].Args[0] != "acp" || agents[0].Args[1] != "--stdio" {
 		t.Fatalf("agy = %+v", agents[0])
 	}
-	t.Setenv(EnvCommandOverride, "/bin/sh -c true")
+	fakeSh := writeFakeBin(t, t.TempDir(), "fake-sh")
+	t.Setenv(EnvCommandOverride, fakeSh+" -c true")
 	a, err := Lookup("")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a.ID != "agy" || a.Command != "/bin/sh" || len(a.Args) != 2 || a.Args[1] != "true" {
+	if a.ID != "agy" || a.Command != fakeSh || len(a.Args) != 2 || a.Args[1] != "true" {
 		t.Fatalf("override = %+v", a)
 	}
 	// The generic override is agy's only; each harness has its own.
-	t.Setenv(OverrideEnv("codex"), "/bin/sh -c codex")
-	if a, err := Lookup("codex"); err != nil || a.Command != "/bin/sh" || a.Args[1] != "codex" {
+	t.Setenv(OverrideEnv("codex"), fakeSh+" -c codex")
+	if a, err := Lookup("codex"); err != nil || a.Command != fakeSh || a.Args[1] != "codex" {
 		t.Fatalf("codex override = %+v, %v", a, err)
 	}
 	if _, err := Lookup("nope"); !errors.Is(err, ErrUnknownAgent) {
@@ -66,24 +79,22 @@ func TestRegistryAndOverride(t *testing.T) {
 
 func TestLookupTriesAlternatesInOrder(t *testing.T) {
 	t.Setenv(OverrideEnv("claude"), "")
-	t.Setenv("HOME", t.TempDir()) // keep ~/.local/bin out of the fallback search
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome) // keep ~/.local/bin out of the fallback search
+	t.Setenv("USERPROFILE", emptyHome)
+	t.Setenv("APPDATA", emptyHome)
+	t.Setenv("LOCALAPPDATA", emptyHome)
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	if _, err := Lookup("claude"); err == nil || !strings.Contains(err.Error(), "claude-agent-acp, claude-code-acp not found") {
 		t.Fatalf("missing claude err = %v", err)
 	}
-	alt := filepath.Join(dir, "claude-code-acp")
-	if err := os.WriteFile(alt, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	alt := writeFakeBin(t, dir, "claude-code-acp")
 	a, err := Lookup("claude")
 	if err != nil || a.Command != alt || len(a.Args) != 0 || a.Alternates != nil {
 		t.Fatalf("alternate = %+v, %v", a, err)
 	}
-	primary := filepath.Join(dir, "claude-agent-acp")
-	if err := os.WriteFile(primary, []byte("#!/bin/sh\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	primary := writeFakeBin(t, dir, "claude-agent-acp")
 	if a, err := Lookup("claude"); err != nil || a.Command != primary {
 		t.Fatalf("primary = %+v, %v", a, err)
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -94,6 +95,9 @@ func TestWorkspaceMatchesApexWhere(t *testing.T) {
 		t.Skip("go is not on PATH")
 	}
 	bin := filepath.Join(t.TempDir(), "apex")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
 	build := exec.Command("go", "build", "-o", bin, "apex/cmd/apex")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build apex/cmd/apex: %v\n%s", err, out)

@@ -171,6 +171,13 @@ func TestHarnessAuthCommandsAndProbes(t *testing.T) {
 	}
 
 	// Codex auth.json probe: empty JSON is not ready; valid tokens JSON is ready.
+	// Isolate PATH and fallback dirs so host keyring logins via `codex login status` do not leak into the test.
+	emptyEnv := t.TempDir()
+	t.Setenv("PATH", emptyEnv)
+	t.Setenv("HOME", emptyEnv)
+	t.Setenv("USERPROFILE", emptyEnv)
+	t.Setenv("APPDATA", emptyEnv)
+	t.Setenv("LOCALAPPDATA", emptyEnv)
 	codexDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)

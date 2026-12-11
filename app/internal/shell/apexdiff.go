@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"apex/internal/worker"
 )
@@ -249,6 +250,7 @@ func apexGit(dir string, args ...string) (string, error) {
 func gitCapped(dir string, max int, args ...string) (string, bool, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	cmd.Env = gitEnv()
+	cmd.WaitDelay = 2 * time.Second
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	stdout, err := cmd.StdoutPipe()
@@ -260,6 +262,7 @@ func gitCapped(dir string, max int, args ...string) (string, bool, error) {
 	}
 	data, rerr := io.ReadAll(io.LimitReader(stdout, int64(max)+1))
 	if len(data) > max {
+		_ = stdout.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 		data = data[:max]

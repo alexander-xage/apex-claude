@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -144,8 +145,13 @@ func TestBoundsStoreUnwritableKeepsMemory(t *testing.T) {
 	if got, ok := s.Last(); !ok || got != b {
 		t.Fatalf("memory lost after failed write: %+v, %v", got, ok)
 	}
-	if logs.n() != 2 { // the unreadable file at load, then the first failed save only
-		t.Fatalf("logged %d times, want 2", logs.n())
+	wantLogs := 2 // the unreadable file at load, then the first failed save only
+	if runtime.GOOS == "windows" {
+		// Windows returns ERROR_PATH_NOT_FOUND (os.ErrNotExist) when traversing through a file on load.
+		wantLogs = 1
+	}
+	if logs.n() != wantLogs {
+		t.Fatalf("logged %d times, want %d", logs.n(), wantLogs)
 	}
 }
 

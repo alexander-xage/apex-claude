@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -311,7 +312,11 @@ func TestCloseKillsStubbornAgent(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Close never returned for an agent ignoring EOF and SIGTERM")
 	}
-	if err := c.ExitErr(); err == nil || !strings.Contains(err.Error(), "killed") {
+	err := c.ExitErr()
+	if err == nil {
+		t.Fatal("exit err = nil, want terminated process error")
+	}
+	if runtime.GOOS != "windows" && !strings.Contains(err.Error(), "killed") {
 		t.Fatalf("exit err = %v, want killed", err)
 	}
 }
