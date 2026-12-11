@@ -26,6 +26,12 @@
     UI_THEME_LABELS,
     UI_THEMES,
   } from './prefs';
+  import {
+    buildSettingsCommandCompletions,
+    SETTINGS_TABS,
+    type SettingsCommandSuggestion,
+    type SettingsTab,
+  } from './settingsCommands';
   import type {
     ACPUIPrefs,
     AgentInfo,
@@ -60,15 +66,7 @@
     onClose,
   }: Props = $props();
 
-  type SettingsTab = 'general' | 'tui' | 'sidebars' | 'models' | 'shortcuts';
   type TuiSubTab = 'basic' | 'per-acp';
-  const SETTINGS_TABS: readonly SettingsTab[] = [
-    'general',
-    'tui',
-    'sidebars',
-    'models',
-    'shortcuts',
-  ] as const;
 
   let activeTab = $state<SettingsTab>('general');
   let activeTuiSubTab = $state<TuiSubTab>('basic');
@@ -84,6 +82,28 @@
   let cmdInputEl = $state<HTMLInputElement | null>(null);
   let cmdText = $state('');
   let cmdFeedback = $state<string | null>(null);
+  let cmdFocused = $state(false);
+  let cmdMenuDismissed = $state(false);
+  let cmdActiveIdx = $state(0);
+
+  let cmdMenuItems = $derived.by((): SettingsCommandSuggestion[] => {
+    if (!cmdFocused || cmdMenuDismissed) return [];
+    return buildSettingsCommandCompletions(cmdText, {
+      activeTab,
+      currentTheme: prefs.theme,
+      currentScale: prefs.uiScale,
+      currentFontSize: prefs.fontSize,
+      defaultHarness: prefs.defaultHarness,
+      agents,
+      harnesses,
+    });
+  });
+
+  $effect(() => {
+    if (cmdActiveIdx >= cmdMenuItems.length) {
+      cmdActiveIdx = 0;
+    }
+  });
 
   // Explicit user-permission confirmation state for installing a harness
   let confirmInstallId = $state<string | null>(null);
@@ -369,8 +389,9 @@
 
     if (!isTextOrNative && event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
+      cmdMenuDismissed = false;
+      cmdActiveIdx = 0;
       cmdInputEl?.focus();
-      if (!cmdText.startsWith('/')) cmdText = '/';
       return;
     }
 
@@ -404,7 +425,12 @@
     }
 
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      if (tag === 'SELECT' || tag === 'TEXTAREA' || (tag === 'INPUT' && (active as HTMLInputElement).type === 'range')) {
+      if (
+        active === cmdInputEl ||
+        tag === 'SELECT' ||
+        tag === 'TEXTAREA' ||
+        (tag === 'INPUT' && (active as HTMLInputElement).type === 'range')
+      ) {
         return;
       }
       if (!modalEl) return;
@@ -477,9 +503,78 @@
 
   function runSettingsCommand(event: Event): void {
     event.preventDefault();
-    const raw = cmdText.trim();
+    executeSettingsCommand(cmdText);
+  }
+
+  function applyCmdSuggestion(item: SettingsCommandSuggestion): void {
+    if (item.kind === 'prefix') {
+      cmdText = item.completion;
+      cmdMenuDismissed = false;
+      cmdActiveIdx = 0;
+      cmdInputEl?.focus();
+      return;
+    }
+    if (item.command) {
+      executeSettingsCommand(item.command);
+      cmdMenuDismissed = false;
+      cmdActiveIdx = 0;
+    }
+  }
+
+  function handleCmdKeydown(event: KeyboardEvent): void {
+    if (cmdMenuItems.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        event.stopPropagation();
+        cmdActiveIdx = (cmdActiveIdx + 1) % cmdMenuItems.length;
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        event.stopPropagation();
+        cmdActiveIdx = (cmdActiveIdx - 1 + cmdMenuItems.length) % cmdMenuItems.length;
+        return;
+      }
+      if (event.key === 'Tab') {
+        event.preventDefault();
+        event.stopPropagation();
+        const item = cmdMenuItems[cmdActiveIdx];
+        if (item) {
+          cmdText = item.completion;
+          cmdMenuDismissed = false;
+          cmdActiveIdx = 0;
+        }
+        return;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        event.stopPropagation();
+        const item = cmdMenuItems[cmdActiveIdx];
+        if (item) {
+          applyCmdSuggestion(item);
+        }
+        return;
+      }
+    }
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      if (cmdMenuItems.length > 0 && cmdText.trim().length > 0) {
+        cmdMenuDismissed = true;
+        return;
+      }
+      cmdText = '';
+      cmdMenuDismissed = false;
+      cmdFocused = false;
+      cmdInputEl?.blur();
+    }
+  }
+
+  function executeSettingsCommand(rawInput: string): void {
+    const raw = rawInput.trim();
     if (!raw) return;
-    const normalized = raw.startsWith('/') ? raw : '/' + raw;
+    const normalized = '/' + raw.replace(/^\/+/, '');
     const parts = normalized.split(/\s+/);
     const cmd = parts[0].toLowerCase();
     const arg = parts.slice(1).join(' ').trim().toLowerCase();
@@ -668,28 +763,61 @@
         </button>
       </header>
 
-      <form class="settings-cmd-bar" onsubmit={runSettingsCommand}>
-        <span class="cmd-glyph" aria-hidden="true">/</span>
-        <input
-          bind:this={cmdInputEl}
-          type="text"
-          class="cmd-input"
-          bind:value={cmdText}
-          placeholder="Command… (/tab models, /theme, /scale 110, /font 14, /harness claude, /discover, /install agy)"
-          aria-label="Settings command"
-          onkeydown={(e) => {
-            if (e.key === 'Escape') {
-              e.preventDefault();
-              e.stopPropagation();
-              cmdText = '';
-              cmdInputEl?.blur();
-            }
-          }}
-        />
-        {#if cmdFeedback}
-          <span class="cmd-feedback">✓ {cmdFeedback}</span>
+      <div class="settings-cmd-wrap">
+        <form class="settings-cmd-bar" onsubmit={runSettingsCommand}>
+          <span class="cmd-glyph" aria-hidden="true">/</span>
+          <input
+            bind:this={cmdInputEl}
+            type="text"
+            class="cmd-input"
+            bind:value={cmdText}
+            placeholder="Command… (/tab models, /theme, /scale 110, /font 14, /harness claude, /discover, /install agy)"
+            aria-label="Settings command"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-controls="settings-cmd-listbox"
+            aria-expanded={cmdMenuItems.length > 0}
+            onfocus={() => {
+              cmdFocused = true;
+              cmdMenuDismissed = false;
+              cmdActiveIdx = 0;
+            }}
+            onblur={() => {
+              cmdFocused = false;
+            }}
+            oninput={() => {
+              cmdMenuDismissed = false;
+              cmdActiveIdx = 0;
+              cmdFeedback = null;
+            }}
+            onkeydown={handleCmdKeydown}
+          />
+          {#if cmdFeedback}
+            <span class="cmd-feedback">✓ {cmdFeedback}</span>
+          {/if}
+        </form>
+
+        {#if cmdMenuItems.length > 0}
+          <div id="settings-cmd-listbox" class="cmd-menu" role="listbox" aria-label="Settings commands">
+            {#each cmdMenuItems as item, idx (item.id)}
+              <button
+                type="button"
+                role="option"
+                aria-selected={idx === cmdActiveIdx}
+                class="cmd-item"
+                class:active={idx === cmdActiveIdx}
+                tabindex="-1"
+                onmousedown={(e) => e.preventDefault()}
+                onmouseenter={() => (cmdActiveIdx = idx)}
+                onclick={() => applyCmdSuggestion(item)}
+              >
+                <span class="cmd-label">{item.label}</span>
+                <span class="cmd-detail">{item.detail}</span>
+              </button>
+            {/each}
+          </div>
         {/if}
-      </form>
+      </div>
 
       <div class="modal-body">
         {#if activeTab === 'general'}
@@ -1354,6 +1482,11 @@
     background: var(--bg);
   }
 
+  .settings-cmd-wrap {
+    position: relative;
+    flex-shrink: 0;
+  }
+
   .settings-cmd-bar {
     display: flex;
     align-items: center;
@@ -1362,6 +1495,57 @@
     border-bottom: 1px solid var(--border);
     background: var(--bg);
     flex-shrink: 0;
+  }
+
+  .cmd-menu {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    border-bottom: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+    padding: 4px 6px;
+    max-height: 220px;
+    overflow-y: auto;
+    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+  }
+
+  .cmd-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 4px 8px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg);
+    text-align: left;
+    font-size: 0.86em;
+  }
+
+  .cmd-item.active,
+  .cmd-item:hover {
+    background: var(--bg-hover);
+    border-color: var(--border);
+  }
+
+  .cmd-label {
+    color: var(--accent);
+    font-weight: 600;
+    flex-shrink: 0;
+  }
+
+  .cmd-detail {
+    color: var(--fg-muted);
+    font-size: 0.9em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .cmd-glyph {
@@ -1922,37 +2106,6 @@
     border: none;
     box-shadow: none;
     background: var(--bg);
-  }
-
-  .settings-cmd-bar {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 14px;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg);
-    flex-shrink: 0;
-  }
-
-  .cmd-glyph {
-    color: var(--accent);
-    font-weight: 600;
-  }
-
-  .cmd-input {
-    flex: 1;
-    min-width: 0;
-    border: none;
-    background: transparent;
-    padding: 2px 0;
-    font-size: 0.88em;
-    outline: none;
-  }
-
-  .cmd-feedback {
-    color: var(--ok);
-    font-size: 0.84em;
-    flex-shrink: 0;
   }
 
   .backdrop {
