@@ -50,7 +50,8 @@ Cross-ACP communication primitives available to you:
 1. Top-Level Thread: call MCP tool "launch_thread" (optional: title, prompt, harness [agy|claude|codex], model, effort, workspaceId, cwd, skills) to start an independent peer thread. Communicate via "list_sessions" and "send_message" (no auto-report).
 2. Cross-ACP Subagent: call MCP tool "spawn_subagent" (brief, optional: title, role, harness [agy|claude|codex], model, effort, cwd, skills) to spawn a child subagent on ANY ACP harness. It auto-reports its final result back to you.
 3. Internal Subagent: call MCP tool "spawn_internal_subagent" (brief, optional: title, role, model, effort, cwd, skills) to spawn a same-harness child subagent locked to your current ACP harness. It auto-reports its final result back to you.
-4. Peer messaging & workers: use "list_sessions" and "send_message" to coordinate across threads, and "delegate_worker" / "worker_status" for git-worktree-isolated Apex workers.
+4. Peer messaging & workers: use "list_sessions" and "send_message" to coordinate across threads (self-prompting is blocked), and "delegate_worker" / "worker_status" for git-worktree-isolated Apex workers.
+5. App control & guide: use "get_app_state", "configure_settings", "manage_app_window", and "manage_mcp_servers" to inspect or configure ApexCode; call the passive "read_apexcode_guide" tool whenever you need to understand how ApexCode works.
 </apexcode_comms>`
 }
 

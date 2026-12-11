@@ -79,6 +79,7 @@ func main() {
 	sessions.SetHarnessManager(harnesses)
 	sessions.SetMCPStore(mcpStore)
 	shell.InstallCommsSkill()
+	shell.InstallAppGuide(shell.DefaultStateDir())
 	sessions.SetCommsInstructions(shell.CommsSessionPreamble())
 	if idleTimeout := initialIdleTimeout(); idleTimeout > 0 {
 		sessions.StartIdleReaper(idleTimeout, time.Minute)
@@ -96,6 +97,7 @@ func main() {
 	appService := shell.NewAppService(windows, dir)
 	appService.SetStateStore(stateStore, workspaces, host)
 	appService.SetMCPStore(mcpStore)
+	sessions.SetAppService(appService)
 	wsService := shell.NewWorkspaceService(workspaces, sessions)
 	wsService.SetFolderPicker(host)
 

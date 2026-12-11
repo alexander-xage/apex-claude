@@ -139,6 +139,46 @@ func (s *stubBackend) WorkerStatus(_ context.Context, caller string, _ mcpbroker
 	}, nil
 }
 
+func (s *stubBackend) GetAppState(_ context.Context, caller string) (mcpbroker.AppStateResult, error) {
+	s.record("app_state:" + caller)
+	if s.errToRet != nil {
+		return mcpbroker.AppStateResult{}, s.errToRet
+	}
+	return mcpbroker.AppStateResult{ActiveWorkspaceID: "w1"}, nil
+}
+
+func (s *stubBackend) ConfigureSettings(_ context.Context, caller string, _ mcpbroker.ConfigureSettingsArgs) (mcpbroker.ConfigureSettingsResult, error) {
+	s.record("configure:" + caller)
+	if s.errToRet != nil {
+		return mcpbroker.ConfigureSettingsResult{}, s.errToRet
+	}
+	return mcpbroker.ConfigureSettingsResult{UIPrefs: map[string]any{"theme": "dark-tui"}}, nil
+}
+
+func (s *stubBackend) ManageAppWindow(_ context.Context, caller string, args mcpbroker.ManageAppWindowArgs) (mcpbroker.ManageAppWindowResult, error) {
+	s.record("window:" + caller)
+	if s.errToRet != nil {
+		return mcpbroker.ManageAppWindowResult{}, s.errToRet
+	}
+	return mcpbroker.ManageAppWindowResult{Action: args.Action, OK: true}, nil
+}
+
+func (s *stubBackend) ManageMCPServers(_ context.Context, caller string, args mcpbroker.ManageMCPServersArgs) (mcpbroker.ManageMCPServersResult, error) {
+	s.record("mcp:" + caller)
+	if s.errToRet != nil {
+		return mcpbroker.ManageMCPServersResult{}, s.errToRet
+	}
+	return mcpbroker.ManageMCPServersResult{Action: args.Action, Servers: []any{}}, nil
+}
+
+func (s *stubBackend) ReadApexCodeGuide(_ context.Context, caller string, args mcpbroker.ReadApexCodeGuideArgs) (mcpbroker.ReadApexCodeGuideResult, error) {
+	s.record("guide:" + caller)
+	if s.errToRet != nil {
+		return mcpbroker.ReadApexCodeGuideResult{}, s.errToRet
+	}
+	return mcpbroker.ReadApexCodeGuideResult{Topic: args.Topic, Content: "# Guide"}, nil
+}
+
 func startStubBroker(t *testing.T, sb *stubBackend) *mcpbroker.Broker {
 	t.Helper()
 	b, err := mcpbroker.Start(sb)
@@ -303,7 +343,11 @@ func TestStreamableHTTPProtocolAndToolDispatch(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("tools/list HTTP %d", code)
 	}
-	for _, tool := range []string{"list_sessions", "send_message", "launch_thread", "spawn_subagent", "spawn_internal_subagent", "delegate_worker", "worker_status"} {
+	for _, tool := range []string{
+		"list_sessions", "send_message", "launch_thread", "spawn_subagent", "spawn_internal_subagent",
+		"delegate_worker", "worker_status", "get_app_state", "configure_settings", "manage_app_window",
+		"manage_mcp_servers", "read_apexcode_guide",
+	} {
 		if !strings.Contains(string(raw), `"`+tool+`"`) {
 			t.Fatalf("tools/list missing %s: %s", tool, string(raw))
 		}

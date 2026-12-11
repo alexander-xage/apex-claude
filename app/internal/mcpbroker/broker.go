@@ -60,16 +60,23 @@ const (
 	ToolSpawnInternalSubagent = "spawn_internal_subagent"
 	ToolDelegateWorker        = "delegate_worker"
 	ToolWorkerStatus          = "worker_status"
+	ToolGetAppState           = "get_app_state"
+	ToolConfigureSettings     = "configure_settings"
+	ToolManageAppWindow       = "manage_app_window"
+	ToolManageMCPServers      = "manage_mcp_servers"
+	ToolReadApexCodeGuide     = "read_apexcode_guide"
 )
 
 // ServerInstructions is returned in MCP initialize responses so every ACP agent knows how to use ApexCode's
-// cross-ACP communication tools.
-const ServerInstructions = `ApexCode provides native cross-ACP communication tools via this MCP server:
+// cross-ACP communication and app-control tools.
+const ServerInstructions = `ApexCode provides native cross-ACP communication and app-control tools via this MCP server:
 - launch_thread: Start an independent top-level peer thread on any ACP harness (agy, claude, codex) with optional model, effort, workspace/cwd, skills, and initial prompt. Communicates peer-to-peer via send_message; does not auto-report.
 - spawn_subagent: Start a cross-ACP child subagent on any ACP harness (can differ from your own) nested under your thread. Auto-reports its final result back to you; use for parallel slices or delegating to another provider/model.
 - spawn_internal_subagent: Start a same-harness child subagent locked to your current ACP harness (e.g. a lighter model or fresh context on the same provider). Auto-reports its final result back to you.
-- list_sessions / send_message: Discover active threads and message any peer or child thread directly.
-- delegate_worker / worker_status: Spawn and monitor git-worktree-isolated Apex workers when .apex/workers/ is enabled.`
+- list_sessions / send_message: Discover active threads and message any peer or child thread directly (self-prompting is blocked).
+- delegate_worker / worker_status: Spawn and monitor git-worktree-isolated Apex workers when .apex/workers/ is enabled.
+- get_app_state / configure_settings / manage_app_window / manage_mcp_servers: Inspect and configure ApexCode settings, windows, workspaces, and global MCP servers.
+- read_apexcode_guide: Passive guide tool—call with an optional topic (overview, architecture, settings, windows, mcp, comms, shortcuts, all) whenever you need to understand how ApexCode works.`
 
 // ErrBrokerClosed is returned when issuing tokens on a closed broker.
 var ErrBrokerClosed = errors.New("mcpbroker: broker closed")
@@ -217,6 +224,102 @@ type SpawnSubagentResult struct {
 	State          string `json:"state"`
 }
 
+// AppStateResult is the read-only snapshot returned by get_app_state.
+type AppStateResult struct {
+	StateDir          string `json:"stateDir,omitempty"`
+	GuidePath         string `json:"guidePath,omitempty"`
+	ActiveWorkspaceID string `json:"activeWorkspaceId,omitempty"`
+	UIPrefs           any    `json:"uiPrefs,omitempty"`
+	Workspaces        any    `json:"workspaces,omitempty"`
+	Windows           any    `json:"windows,omitempty"`
+	MCPServers        any    `json:"mcpServers,omitempty"`
+	Harnesses         any    `json:"harnesses,omitempty"`
+}
+
+// ConfigureSettingsArgs patches ApexCode UI preferences; omitted fields stay unchanged.
+type ConfigureSettingsArgs struct {
+	Theme                 *string                       `json:"theme,omitempty"`
+	FontSize              *int                          `json:"fontSize,omitempty"`
+	UIScale               *float64                      `json:"uiScale,omitempty"`
+	ShowSystemLogs        *bool                         `json:"showSystemLogs,omitempty"`
+	DefaultHarness        *string                       `json:"defaultHarness,omitempty"`
+	LeftSidebarCollapsed  *bool                         `json:"leftSidebarCollapsed,omitempty"`
+	RightSidebarCollapsed *bool                         `json:"rightSidebarCollapsed,omitempty"`
+	SidebarPlacement      *ConfigureSidebarPlacement    `json:"sidebarPlacement,omitempty"`
+	ACPPrefs              map[string]ConfigureACPUIPref `json:"acpPrefs,omitempty"`
+}
+
+// ConfigureSidebarPlacement moves sidebar sections between "left" and "right".
+type ConfigureSidebarPlacement struct {
+	Workspaces *string `json:"workspaces,omitempty"`
+	Threads    *string `json:"threads,omitempty"`
+	Apex       *string `json:"apex,omitempty"`
+	Windows    *string `json:"windows,omitempty"`
+}
+
+// ConfigureACPUIPref patches per-harness ACP preferences.
+type ConfigureACPUIPref struct {
+	DefaultModel    *string `json:"defaultModel,omitempty"`
+	DefaultEffort   *string `json:"defaultEffort,omitempty"`
+	ShowThoughts    *bool   `json:"showThoughts,omitempty"`
+	AutoExpandTools *bool   `json:"autoExpandTools,omitempty"`
+}
+
+// ConfigureSettingsResult returns the updated normalized UI preferences.
+type ConfigureSettingsResult struct {
+	UIPrefs any `json:"uiPrefs"`
+}
+
+// ManageAppWindowArgs controls ApexCode windows and workspace focus (no self-prompting).
+type ManageAppWindowArgs struct {
+	Action      string `json:"action"` // spawn_secondary | focus_window | close_window | detach_thread | redock_thread | set_active_workspace
+	WindowID    string `json:"windowId,omitempty"`
+	ThreadID    string `json:"threadId,omitempty"`
+	WorkspaceID string `json:"workspaceId,omitempty"`
+	Title       string `json:"title,omitempty"`
+}
+
+// ManageAppWindowResult reports the outcome of manage_app_window.
+type ManageAppWindowResult struct {
+	Action            string `json:"action"`
+	OK                bool   `json:"ok"`
+	Window            any    `json:"window,omitempty"`
+	ActiveWorkspaceID string `json:"activeWorkspaceId,omitempty"`
+}
+
+// ManageMCPServersArgs lists, creates/updates, toggles, or deletes global MCP servers.
+type ManageMCPServersArgs struct {
+	Action    string            `json:"action"` // list | save | toggle | delete
+	ID        string            `json:"id,omitempty"`
+	Name      string            `json:"name,omitempty"`
+	Transport string            `json:"transport,omitempty"` // stdio | http | sse
+	Enabled   *bool             `json:"enabled,omitempty"`
+	Command   string            `json:"command,omitempty"`
+	Args      []string          `json:"args,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+}
+
+// ManageMCPServersResult returns the current (secret-redacted) list of global MCP servers.
+type ManageMCPServersResult struct {
+	Action  string `json:"action"`
+	Servers any    `json:"servers"`
+}
+
+// ReadApexCodeGuideArgs selects an optional topic from ApexCode's internal passive guide.
+type ReadApexCodeGuideArgs struct {
+	Topic string `json:"topic,omitempty"` // all | overview | architecture | settings | windows | mcp | comms | shortcuts
+}
+
+// ReadApexCodeGuideResult returns the requested guide section and available topics.
+type ReadApexCodeGuideResult struct {
+	Topic     string   `json:"topic"`
+	Topics    []string `json:"topics"`
+	GuidePath string   `json:"guidePath,omitempty"`
+	Content   string   `json:"content"`
+}
+
 // Backend executes authenticated MCP tool calls for callerThreadID.
 type Backend interface {
 	ListSessions(ctx context.Context, callerThreadID string, args ListSessionsArgs) (ListSessionsResult, error)
@@ -226,6 +329,11 @@ type Backend interface {
 	SpawnInternalSubagent(ctx context.Context, callerThreadID string, args SpawnSubagentArgs) (SpawnSubagentResult, error)
 	DelegateWorker(ctx context.Context, callerThreadID string, args DelegateWorkerArgs) (DelegateWorkerResult, error)
 	WorkerStatus(ctx context.Context, callerThreadID string, args WorkerStatusArgs) (WorkerStatusResult, error)
+	GetAppState(ctx context.Context, callerThreadID string) (AppStateResult, error)
+	ConfigureSettings(ctx context.Context, callerThreadID string, args ConfigureSettingsArgs) (ConfigureSettingsResult, error)
+	ManageAppWindow(ctx context.Context, callerThreadID string, args ManageAppWindowArgs) (ManageAppWindowResult, error)
+	ManageMCPServers(ctx context.Context, callerThreadID string, args ManageMCPServersArgs) (ManageMCPServersResult, error)
+	ReadApexCodeGuide(ctx context.Context, callerThreadID string, args ReadApexCodeGuideArgs) (ReadApexCodeGuideResult, error)
 }
 
 // Broker is an in-process Streamable HTTP MCP server bound to 127.0.0.1:<ephemeral>.
@@ -661,6 +769,45 @@ func (b *Broker) callTool(ctx context.Context, callerID, name string, rawArgs js
 		res, err := b.backend.WorkerStatus(ctx, callerID, args)
 		return toolOutcome(res, err), nil
 
+	case ToolGetAppState:
+		if err := decodeOptionalStrict(rawArgs, &struct{}{}); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "get_app_state arguments: " + err.Error()}
+		}
+		res, err := b.backend.GetAppState(ctx, callerID)
+		return toolOutcome(res, err), nil
+
+	case ToolConfigureSettings:
+		var args ConfigureSettingsArgs
+		if err := decodeOptionalStrict(rawArgs, &args); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "configure_settings arguments: " + err.Error()}
+		}
+		res, err := b.backend.ConfigureSettings(ctx, callerID, args)
+		return toolOutcome(res, err), nil
+
+	case ToolManageAppWindow:
+		var args ManageAppWindowArgs
+		if err := decodeOptionalStrict(rawArgs, &args); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "manage_app_window arguments: " + err.Error()}
+		}
+		res, err := b.backend.ManageAppWindow(ctx, callerID, args)
+		return toolOutcome(res, err), nil
+
+	case ToolManageMCPServers:
+		var args ManageMCPServersArgs
+		if err := decodeOptionalStrict(rawArgs, &args); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "manage_mcp_servers arguments: " + err.Error()}
+		}
+		res, err := b.backend.ManageMCPServers(ctx, callerID, args)
+		return toolOutcome(res, err), nil
+
+	case ToolReadApexCodeGuide:
+		var args ReadApexCodeGuideArgs
+		if err := decodeOptionalStrict(rawArgs, &args); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "read_apexcode_guide arguments: " + err.Error()}
+		}
+		res, err := b.backend.ReadApexCodeGuide(ctx, callerID, args)
+		return toolOutcome(res, err), nil
+
 	default:
 		return nil, &rpcError{Code: codeInvalidParams, Message: fmt.Sprintf("unknown tool %q", name)}
 	}
@@ -962,6 +1109,169 @@ func toolDefinitions() []toolDefinition {
 					"workerId": map[string]any{
 						"type":        "string",
 						"description": "Optional workerId (e.g. \"001\") or child threadId filter.",
+					},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        ToolGetAppState,
+			Description: "Read ApexCode's live configuration and state: UI preferences (theme, fontSize, uiScale, sidebars, acpPrefs), workspaces, open windows, global MCP servers (secrets redacted), and installed harnesses.",
+			InputSchema: map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        ToolConfigureSettings,
+			Description: "Update ApexCode UI preferences (theme, fontSize, uiScale, showSystemLogs, defaultHarness, leftSidebarCollapsed, rightSidebarCollapsed, sidebarPlacement, acpPrefs). Only provided fields are modified; changes persist and broadcast immediately.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"theme": map[string]any{
+						"type":        "string",
+						"enum":        []string{"dark-tui", "high-contrast", "light-tui"},
+						"description": "UI theme.",
+					},
+					"fontSize": map[string]any{
+						"type":        "integer",
+						"description": "Monospace font size in px (11-18).",
+					},
+					"uiScale": map[string]any{
+						"type":        "number",
+						"description": "Native WebView zoom scale (0.75-2.5, e.g. 1.0 = 100%).",
+					},
+					"showSystemLogs": map[string]any{
+						"type":        "boolean",
+						"description": "Show internal system log notices in chat scrollback.",
+					},
+					"defaultHarness": map[string]any{
+						"type":        "string",
+						"description": "Default ACP harness id (agy, claude, codex).",
+					},
+					"leftSidebarCollapsed": map[string]any{
+						"type":        "boolean",
+						"description": "false pins the left sidebar open; true auto-collapses it.",
+					},
+					"rightSidebarCollapsed": map[string]any{
+						"type":        "boolean",
+						"description": "false pins the right sidebar open; true auto-collapses it.",
+					},
+					"sidebarPlacement": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"workspaces": map[string]any{"type": "string", "enum": []string{"left", "right"}},
+							"threads":    map[string]any{"type": "string", "enum": []string{"left", "right"}},
+							"apex":       map[string]any{"type": "string", "enum": []string{"left", "right"}},
+							"windows":    map[string]any{"type": "string", "enum": []string{"left", "right"}},
+						},
+						"additionalProperties": false,
+					},
+					"acpPrefs": map[string]any{
+						"type":        "object",
+						"description": "Per-harness defaults merged by harness id (defaultModel, defaultEffort, showThoughts, autoExpandTools).",
+					},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        ToolManageAppWindow,
+			Description: "Control ApexCode windows and workspace focus (spawn_secondary, focus_window, close_window, detach_thread, redock_thread, set_active_workspace). Cannot self-prompt or close the main window.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action": map[string]any{
+						"type":        "string",
+						"enum":        []string{"spawn_secondary", "focus_window", "close_window", "detach_thread", "redock_thread", "set_active_workspace"},
+						"description": "Window or workspace action to perform.",
+					},
+					"windowId": map[string]any{
+						"type":        "string",
+						"description": "Target window id (for focus_window, close_window).",
+					},
+					"threadId": map[string]any{
+						"type":        "string",
+						"description": "Target thread id (for detach_thread, redock_thread).",
+					},
+					"workspaceId": map[string]any{
+						"type":        "string",
+						"description": "Target workspace id (for set_active_workspace).",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Optional window title (for spawn_secondary).",
+					},
+				},
+				"required":             []string{"action"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        ToolManageMCPServers,
+			Description: "List, save (create/update), toggle, or delete ApexCode global MCP servers injected into all ACP sessions (stdio, http, or sse). Env and header secret values are redacted in responses.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"action": map[string]any{
+						"type":        "string",
+						"enum":        []string{"list", "save", "toggle", "delete"},
+						"description": "Operation to perform.",
+					},
+					"id": map[string]any{
+						"type":        "string",
+						"description": "Server id (required for toggle/delete; optional for save to update an existing server).",
+					},
+					"name": map[string]any{
+						"type":        "string",
+						"description": "Unique server name (required for save; \"apexcode\" is reserved).",
+					},
+					"transport": map[string]any{
+						"type":        "string",
+						"enum":        []string{"stdio", "http", "sse"},
+						"description": "MCP transport type (for save).",
+					},
+					"enabled": map[string]any{
+						"type":        "boolean",
+						"description": "Enable or disable the server (defaults to true on save; required for toggle).",
+					},
+					"command": map[string]any{
+						"type":        "string",
+						"description": "Executable command (for stdio save).",
+					},
+					"args": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Command arguments (for stdio save).",
+					},
+					"env": map[string]any{
+						"type":        "object",
+						"description": "Environment variable map (for stdio save).",
+					},
+					"url": map[string]any{
+						"type":        "string",
+						"description": "http:// or https:// endpoint URL (for http/sse save).",
+					},
+					"headers": map[string]any{
+						"type":        "object",
+						"description": "HTTP headers map (for http/sse save).",
+					},
+				},
+				"required":             []string{"action"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        ToolReadApexCodeGuide,
+			Description: "Passive internal guide tool: read documentation explaining ApexCode's architecture, state files, settings, windows, global MCP servers, cross-ACP communication, and keyboard shortcuts.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"topic": map[string]any{
+						"type":        "string",
+						"enum":        []string{"all", "overview", "architecture", "settings", "windows", "mcp", "comms", "shortcuts"},
+						"description": "Optional topic section to read (default \"all\").",
 					},
 				},
 				"additionalProperties": false,

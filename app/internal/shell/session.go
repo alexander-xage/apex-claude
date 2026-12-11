@@ -79,6 +79,7 @@ type SessionManager struct {
 	mcpStore          *MCPStore       // guarded by regMu; global MCP servers injected into all ACP sessions
 	broker            *mcpbroker.Broker
 	apex              *ApexService
+	appSvc            *AppService
 	commsInstructions string // guarded by regMu; injected on first turn of each ACP session
 
 	repoLocksMu sync.Mutex
