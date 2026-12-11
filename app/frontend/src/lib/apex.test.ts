@@ -8,6 +8,7 @@ import {
   filterWorkers,
   formatCloseReason,
   formatLedgerId,
+  isApexAgentSkill,
   isConventionalCommitMessage,
   parseSkillCsv,
   parseWorkerItemRef,
@@ -202,5 +203,13 @@ describe('apex drawer & inspector helpers', () => {
     expect(apexEventMatches({ repoPath: '/other', scope: 'all' }, '/repo', 'workers')).toBe(false);
 
     expect(parseSkillCsv(' go-dev , , svelte-ui ')).toEqual(['go-dev', 'svelte-ui']);
+
+    expect(isApexAgentSkill({ kind: 'agent' })).toBe(true);
+    expect(isApexAgentSkill({ kind: 'orchestrator' })).toBe(true);
+    expect(isApexAgentSkill({ kind: 'Orchestrator' })).toBe(true);
+    expect(isApexAgentSkill({ kind: 'skill' })).toBe(false);
+    expect(isApexAgentSkill({ kind: 'protocol' })).toBe(false);
+    expect(isApexAgentSkill({ kind: 'worker-skill' })).toBe(false);
+    expect(isApexAgentSkill({ kind: '' })).toBe(false);
   });
 });

@@ -185,3 +185,12 @@ export function parseSkillCsv(input: string): string[] {
     .map((s) => s.trim())
     .filter(Boolean);
 }
+
+/**
+ * Returns true only for Apex Agent role skills (`agent` or `orchestrator`),
+ * excluding default/user harness skills, protocol skills, and worker-skills.
+ */
+export function isApexAgentSkill(skill: Pick<SkillSummary, 'kind'>): boolean {
+  const kind = (skill.kind ?? '').trim().toLowerCase();
+  return kind === 'agent' || kind === 'orchestrator';
+}

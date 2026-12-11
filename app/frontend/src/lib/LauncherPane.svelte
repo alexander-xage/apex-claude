@@ -3,6 +3,7 @@
   import claudeIcon from '../assets/icons/claude.svg';
   import codexIcon from '../assets/icons/codex.svg';
   import ApexSelect, { type ApexSelectOption } from './ApexSelect.svelte';
+  import { isApexAgentSkill } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
   import { shouldSubmitPrompt } from './commands';
   import { copyText, openContextMenu } from './contextMenu';
@@ -146,10 +147,10 @@
     }
     const seq = ++skillsSeq;
     void client
-      .listSkills(repoRoot, '', 50)
+      .listSkills(repoRoot, '', 0)
       .then((res) => {
         if (seq !== skillsSeq) return;
-        repoSkills = res.skills ?? [];
+        repoSkills = (res.skills ?? []).filter(isApexAgentSkill);
         selectedSkills = selectedSkills.filter((name) =>
           repoSkills.some((s) => s.name === name),
         );
