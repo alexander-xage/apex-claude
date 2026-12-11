@@ -193,6 +193,42 @@ describe('resolveLayoutShortcut', () => {
     expect(resolveLayoutShortcut({ ...base, metaKey: true, key: 'o' })).toBeNull();
     expect(resolveLayoutShortcut({ ...base, key: 'j' })).toBeNull();
   });
+
+  it('unbinds Ctrl+T / Ctrl+Shift+T / Ctrl+W on macOS and binds Command only', () => {
+    expect(resolveLayoutShortcut({ ...base, ctrlKey: true, key: 't' }, true)).toBeNull();
+    expect(
+      resolveLayoutShortcut({ ...base, ctrlKey: true, shiftKey: true, key: 'T' }, true),
+    ).toBeNull();
+    expect(resolveLayoutShortcut({ ...base, ctrlKey: true, key: 'w' }, true)).toBeNull();
+    expect(
+      resolveLayoutShortcut({ ...base, metaKey: true, ctrlKey: true, key: 'w' }, true),
+    ).toBeNull();
+
+    expect(resolveLayoutShortcut({ ...base, metaKey: true, key: 't' }, true)).toEqual({
+      kind: 'new_tab',
+    });
+    expect(
+      resolveLayoutShortcut({ ...base, metaKey: true, shiftKey: true, key: 'T' }, true),
+    ).toEqual({
+      kind: 'new_window',
+    });
+    expect(resolveLayoutShortcut({ ...base, metaKey: true, key: 'w' }, true)).toEqual({
+      kind: 'close_tab',
+    });
+
+    // Non-macOS keeps Ctrl+T / Ctrl+Shift+T / Ctrl+W active.
+    expect(resolveLayoutShortcut({ ...base, ctrlKey: true, key: 't' }, false)).toEqual({
+      kind: 'new_tab',
+    });
+    expect(
+      resolveLayoutShortcut({ ...base, ctrlKey: true, shiftKey: true, key: 'T' }, false),
+    ).toEqual({
+      kind: 'new_window',
+    });
+    expect(resolveLayoutShortcut({ ...base, ctrlKey: true, key: 'w' }, false)).toEqual({
+      kind: 'close_tab',
+    });
+  });
 });
 
 describe('resolveDetachedShortcut', () => {
@@ -205,10 +241,17 @@ describe('resolveDetachedShortcut', () => {
     expect(resolveDetachedShortcut({ ...base, ctrlKey: true, shiftKey: true, key: 'o' })).toEqual({
       kind: 'redock',
     });
-    expect(resolveDetachedShortcut({ ...base, metaKey: true, shiftKey: true, key: 'W' })).toEqual({
+    expect(
+      resolveDetachedShortcut({ ...base, metaKey: true, shiftKey: true, key: 'W' }, true),
+    ).toEqual({
       kind: 'terminate',
     });
-    expect(resolveDetachedShortcut({ ...base, ctrlKey: true, shiftKey: true, key: 'w' })).toEqual({
+    expect(
+      resolveDetachedShortcut({ ...base, ctrlKey: true, shiftKey: true, key: 'w' }, true),
+    ).toBeNull();
+    expect(
+      resolveDetachedShortcut({ ...base, ctrlKey: true, shiftKey: true, key: 'w' }, false),
+    ).toEqual({
       kind: 'terminate',
     });
   });

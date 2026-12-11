@@ -863,7 +863,7 @@
   // --- Global pane & tab keyboard shortcuts ---
 
   function handleShellKeydown(event: KeyboardEvent): void {
-    const shortcut = resolveLayoutShortcut(event);
+    const shortcut = resolveLayoutShortcut(event, isMac);
     if (!shortcut) return;
 
     if (shortcut.kind === 'open_palette' || shortcut.kind === 'open_settings') {
@@ -1134,7 +1134,7 @@
           <button
             type="button"
             class="ghostty-tab-close"
-            title="Close tab (Cmd/Ctrl+W)"
+            title={isMac ? 'Close tab (⌘W)' : 'Close tab (Ctrl+W)'}
             aria-label={`Close ${singleLabel}`}
             onclick={(e) => {
               e.stopPropagation();
@@ -1191,7 +1191,7 @@
       <button
         type="button"
         class="ghostty-add-btn"
-        title="New Tab (Cmd/Ctrl+T)"
+        title={isMac ? 'New Tab (⌘T)' : 'New Tab (Ctrl+T)'}
         aria-label="New Tab"
         onclick={() => (tabStrip = addWorkspaceTab(tabStrip))}
       >

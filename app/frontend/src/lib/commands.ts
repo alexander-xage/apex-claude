@@ -190,8 +190,16 @@ export interface ShortcutKeyEvent {
   shiftKey: boolean;
 }
 
-export function resolveLayoutShortcut(event: ShortcutKeyEvent): LayoutShortcut | null {
+function detectMac(): boolean {
+  return typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
+}
+
+export function resolveLayoutShortcut(
+  event: ShortcutKeyEvent,
+  isMac: boolean = detectMac(),
+): LayoutShortcut | null {
   const mod = event.metaKey || event.ctrlKey;
+  const tabWindowMod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey || event.metaKey;
 
   // Directional focus: Alt+Arrow or Cmd+Opt+Arrow
   if (event.altKey && !event.ctrlKey && !event.shiftKey) {
@@ -235,11 +243,11 @@ export function resolveLayoutShortcut(event: ShortcutKeyEvent): LayoutShortcut |
   }
 
   if (!event.shiftKey && lower === 'w') {
-    return { kind: 'close_tab' };
+    return tabWindowMod ? { kind: 'close_tab' } : null;
   }
 
   if (lower === 't') {
-    return { kind: event.shiftKey ? 'new_window' : 'new_tab' };
+    return tabWindowMod ? { kind: event.shiftKey ? 'new_window' : 'new_tab' } : null;
   }
 
   if (lower === 'b') {
@@ -288,7 +296,10 @@ export function resolveLayoutShortcut(event: ShortcutKeyEvent): LayoutShortcut |
  * - Cmd/Ctrl+= / - / 0: zoom UI scale in / out / reset.
  * Plain Cmd/Ctrl+W never terminates the session.
  */
-export function resolveDetachedShortcut(event: ShortcutKeyEvent): DetachedShortcut | null {
+export function resolveDetachedShortcut(
+  event: ShortcutKeyEvent,
+  isMac: boolean = detectMac(),
+): DetachedShortcut | null {
   const mod = event.metaKey || event.ctrlKey;
   if (!mod || event.altKey) {
     return null;
@@ -310,7 +321,8 @@ export function resolveDetachedShortcut(event: ShortcutKeyEvent): DetachedShortc
     return { kind: 'redock' };
   }
   if (lower === 'w') {
-    return { kind: 'terminate' };
+    const closeMod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey || event.metaKey;
+    return closeMod ? { kind: 'terminate' } : null;
   }
   return null;
 }

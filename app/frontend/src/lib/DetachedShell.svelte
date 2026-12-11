@@ -144,7 +144,7 @@
   }
 
   function handleDetachedKeydown(event: KeyboardEvent): void {
-    const shortcut = resolveDetachedShortcut(event);
+    const shortcut = resolveDetachedShortcut(event, isMac);
     if (!shortcut) return;
 
     event.preventDefault();
