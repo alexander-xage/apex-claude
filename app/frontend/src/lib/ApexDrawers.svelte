@@ -90,11 +90,14 @@
     });
   });
 
+  let watchedRoot = $derived(
+    overview?.root && (overview.isGit || overview.hasApex) ? overview.root : '',
+  );
+
   // Watch/Unwatch canonical root so terminal-side apex edits trigger live updates.
   $effect(() => {
-    const root = overview?.root ?? '';
-    const watchable = Boolean(root && (overview?.isGit || overview?.hasApex));
-    if (!watchable) return;
+    const root = watchedRoot;
+    if (!root) return;
 
     void client.watchRepo(root).catch(() => {});
     return () => {
@@ -102,12 +105,15 @@
     };
   });
 
+  let lastHandledApexRev = 0;
+
   // Refresh overview (agent counts, gitPolicy, tiers) on apex:changed for this root.
   $effect(() => {
     const rev = apexRevision;
     const ev = lastApexEvent;
-    const root = overview?.root ?? '';
-    if (rev > 0 && ev && root && ev.repoPath === root) {
+    const root = untrack(() => overview?.root ?? '');
+    if (rev > 0 && rev !== lastHandledApexRev && ev && root && ev.repoPath === root) {
+      lastHandledApexRev = rev;
       untrack(() => {
         void loadOverview(root);
       });
