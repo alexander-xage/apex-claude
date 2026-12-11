@@ -630,6 +630,7 @@ func (m *Manager) Prune() (removed, skipped []Manifest, err error) {
 
 func git(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	hideWindow(cmd)
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

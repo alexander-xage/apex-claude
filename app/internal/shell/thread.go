@@ -1581,10 +1581,14 @@ func (t *thread) resolveCwd(req string) (string, error) {
 
 // gitBranch is dir's current branch (also before the first commit), "HEAD" when detached, or "" outside git.
 func gitBranch(dir string) string {
-	if out, err := exec.Command("git", "-C", dir, "symbolic-ref", "--short", "-q", "HEAD").Output(); err == nil {
+	cmd := exec.Command("git", "-C", dir, "symbolic-ref", "--short", "-q", "HEAD")
+	hideWindow(cmd)
+	if out, err := cmd.Output(); err == nil {
 		return strings.TrimSpace(string(out))
 	}
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD").Output()
+	cmd = exec.Command("git", "-C", dir, "rev-parse", "--abbrev-ref", "HEAD")
+	hideWindow(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return ""
 	}

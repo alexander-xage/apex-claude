@@ -229,6 +229,7 @@ func gitEnv() []string { return append(os.Environ(), "LC_ALL=C", "GIT_OPTIONAL_L
 // gitRaw runs git in dir and returns its untrimmed stdout.
 func gitRaw(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	hideWindow(cmd)
 	cmd.Env = gitEnv()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -249,6 +250,7 @@ func apexGit(dir string, args ...string) (string, error) {
 // output is longer, git is killed and truncated is true.
 func gitCapped(dir string, max int, args ...string) (string, bool, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	hideWindow(cmd)
 	cmd.Env = gitEnv()
 	cmd.WaitDelay = 2 * time.Second
 	var stderr bytes.Buffer

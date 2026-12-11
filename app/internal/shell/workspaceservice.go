@@ -90,6 +90,7 @@ func (s *WorkspaceService) CloneWorkspace(req CloneWorkspaceRequest) (WorkspaceE
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", "clone", "--", rawURL, dest)
+	hideWindow(cmd)
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))

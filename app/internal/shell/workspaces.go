@@ -619,7 +619,9 @@ func sameSet(a, b []string) bool {
 
 // gitToplevel is the top level of the git checkout containing dir, symlinks resolved.
 func gitToplevel(dir string) (string, bool) {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	cmd := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel")
+	hideWindow(cmd)
+	out, err := cmd.Output()
 	if err != nil {
 		return "", false
 	}

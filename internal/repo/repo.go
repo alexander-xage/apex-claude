@@ -46,6 +46,7 @@ var errNotRepo = errors.New("not a git repository")
 
 func gitOut(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
+	hideWindow(cmd)
 	cmd.Dir = dir
 	// Git localizes its messages; the "outside any repo" check below matches the English text.
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
