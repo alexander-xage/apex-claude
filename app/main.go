@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -84,6 +85,7 @@ func main() {
 	// windows, so closing or re-docking a window leaves the agent running.
 	windows.SetThreads(sessions)
 	windows.SetBoundsStore(shell.NewBoundsStore(shell.DefaultBoundsPath()))
+	windows.SetWindowClosedHandler(stateStore.DeleteWindowLayout)
 	sessions.SetObserver(windows)
 
 	appService := shell.NewAppService(windows, dir)
@@ -109,11 +111,14 @@ func main() {
 	initialZoom := initialUIScale(stateStore.UIState("").Prefs.UIScale)
 	host.SetZoomValue(initialZoom)
 
+	mainSavedBounds := windows.MainBounds()
+	mainPlacement := shell.FitBounds(mainSavedBounds, nil, 1280, 800, 640, 400)
+
 	mainWindow := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:               shell.MainID,
 		Title:              title,
-		Width:              1280,
-		Height:             800,
+		Width:              mainPlacement.Width,
+		Height:             mainPlacement.Height,
 		MinWidth:           640,
 		MinHeight:          400,
 		URL:                "/",
@@ -126,12 +131,23 @@ func main() {
 			DisableEscapeExitsFullscreen: true,
 		},
 	})
+	host.AttachWindowBounds(mainWindow, shell.MainID)
 	// Secondary and detached windows are subscribers of the main window's app; closing main quits the app (agents
 	// are stopped by SessionService.ServiceShutdown). Shutdown first, so tearing down detached windows does not
 	// re-dock them one by one.
 	mainWindow.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
 		windows.Shutdown()
 		app.Quit()
+	})
+
+	var restoreOnce sync.Once
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
+		restoreOnce.Do(func() {
+			go func() {
+				host.RestoreMainBounds(mainWindow, mainSavedBounds, 1280, 800, 640, 400)
+				windows.RestoreOpenWindows()
+			}()
+		})
 	})
 
 	if err := app.Run(); err != nil {

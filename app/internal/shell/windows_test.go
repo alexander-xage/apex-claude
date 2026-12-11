@@ -3,6 +3,7 @@ package shell
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
@@ -273,5 +274,92 @@ func TestAppServiceDelegates(t *testing.T) {
 	}
 	if _, err := s.GetWorkspaceInfo(); err != nil {
 		t.Error(err)
+	}
+}
+
+type fakeThreadLookup map[string]string
+
+func (f fakeThreadLookup) ThreadTitle(id string) (string, error) {
+	if title, ok := f[id]; ok {
+		return title, nil
+	}
+	return "", ErrUnknownThread
+}
+
+func TestWindowManagerRestoreAcrossRestart(t *testing.T) {
+	boundsPath := filepath.Join(t.TempDir(), "windows.json")
+
+	// Session 1: resize main, spawn secondary, detach two threads, move them, then shut down.
+	h1 := &fakeHost{}
+	m1 := NewWindowManager(h1, "ApexCode")
+	m1.SetBoundsStore(NewBoundsStore(boundsPath))
+	m1.SetThreads(fakeThreadLookup{"t1": "Alpha", "t2": "Beta"})
+	var closedCallbacks []string
+	m1.SetWindowClosedHandler(func(id string) { closedCallbacks = append(closedCallbacks, id) })
+
+	mainB := Bounds{X: 25, Y: 35, Width: 1500, Height: 920, ScreenID: "P"}
+	secB := Bounds{X: 100, Y: 120, Width: 950, Height: 650, ScreenID: "P"}
+	detB := Bounds{X: 220, Y: 140, Width: 880, Height: 610, ScreenID: "S"}
+
+	m1.BoundsChanged(MainID, mainB)
+	sec, err := m1.Spawn("Extra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m1.BoundsChanged(sec.ID, secB)
+	det1, err := m1.DetachThread("t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m1.BoundsChanged(det1.ID, detB)
+	if _, err := m1.DetachThread("t2"); err != nil {
+		t.Fatal(err)
+	}
+	// Shutdown must preserve the open windows list and must not trigger user-close callbacks.
+	m1.Shutdown()
+	if len(closedCallbacks) != 0 {
+		t.Fatalf("Shutdown triggered closed callbacks: %v", closedCallbacks)
+	}
+
+	// Session 2: t1 still exists, t2 was archived/deleted; restore main bounds + open windows.
+	h2 := &fakeHost{}
+	m2 := NewWindowManager(h2, "ApexCode")
+	m2.SetBoundsStore(NewBoundsStore(boundsPath))
+	m2.SetThreads(fakeThreadLookup{"t1": "Alpha Renamed"})
+	t.Cleanup(m2.Shutdown)
+
+	gotMain := m2.MainBounds()
+	if gotMain == nil || *gotMain != mainB {
+		t.Fatalf("restored MainBounds = %+v, want %+v", gotMain, mainB)
+	}
+	m2.RestoreOpenWindows()
+	if got := ids(m2.List()); !slices.Equal(got, []string{"main", sec.ID, det1.ID}) {
+		t.Fatalf("restored roster = %v, want [main %s %s]", got, sec.ID, det1.ID)
+	}
+	if len(h2.opened) != 2 {
+		t.Fatalf("opened %d windows, want 2", len(h2.opened))
+	}
+	if h2.opened[0].Bounds == nil || *h2.opened[0].Bounds != secB {
+		t.Fatalf("restored secondary bounds = %+v, want %+v", h2.opened[0].Bounds, secB)
+	}
+	if h2.opened[1].Bounds == nil || *h2.opened[1].Bounds != detB || h2.opened[1].Title != DetachedTitle("Alpha Renamed") {
+		t.Fatalf("restored detached spec = %+v", h2.opened[1])
+	}
+	// Next spawned window must not collide with restored IDs.
+	wNext, err := m2.Spawn("New")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wNext.ID == sec.ID || wNext.ID == det1.ID {
+		t.Fatalf("spawned window collided with restored ID: %s", wNext.ID)
+	}
+	// User-initiated close fires the closed handler.
+	var userClosed []string
+	m2.SetWindowClosedHandler(func(id string) { userClosed = append(userClosed, id) })
+	if err := m2.Close(sec.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(userClosed, []string{sec.ID}) {
+		t.Fatalf("userClosed = %v, want [%s]", userClosed, sec.ID)
 	}
 }

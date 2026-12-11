@@ -215,9 +215,10 @@ func ValidateLayoutJSON(raw string) (json.RawMessage, error) {
 
 // UIState is the persisted UI snapshot returned by AppService.GetUIState.
 type UIState struct {
-	ActiveWorkspaceID string  `json:"activeWorkspaceId"`
-	LayoutJSON        string  `json:"layoutJson"`
-	Prefs             UIPrefs `json:"prefs"`
+	ActiveWorkspaceID string            `json:"activeWorkspaceId"`
+	LayoutJSON        string            `json:"layoutJson"`
+	WindowLayouts     map[string]string `json:"windowLayouts,omitempty"`
+	Prefs             UIPrefs           `json:"prefs"`
 }
 
 type persistedWorkspace struct {
@@ -235,9 +236,10 @@ type workspacesFile struct {
 }
 
 type uiStateFile struct {
-	Version int             `json:"version"`
-	Layout  json.RawMessage `json:"layout,omitempty"`
-	Prefs   UIPrefs         `json:"prefs"`
+	Version       int                        `json:"version"`
+	Layout        json.RawMessage            `json:"layout,omitempty"`
+	WindowLayouts map[string]json.RawMessage `json:"windowLayouts,omitempty"`
+	Prefs         UIPrefs                    `json:"prefs"`
 }
 
 type persistedThread struct {
@@ -312,6 +314,7 @@ type StateStore struct {
 
 	mu                 sync.Mutex
 	uiLayout           json.RawMessage
+	windowLayouts      map[string]json.RawMessage
 	uiPrefs            UIPrefs
 	wsProvider         func() workspacesFile
 	threadsProvider    func() threadsFile
@@ -337,6 +340,7 @@ func newStateStore(dir string, logf func(format string, args ...any)) *StateStor
 		dir:                strings.TrimSpace(dir),
 		delay:              stateSaveDelay,
 		logf:               logf,
+		windowLayouts:      map[string]json.RawMessage{},
 		uiPrefs:            DefaultUIPrefs(),
 		dirtyTranscripts:   map[string]bool{},
 		deletedTranscripts: map[string]bool{},
@@ -385,6 +389,15 @@ func (s *StateStore) loadUIState() {
 			s.uiLayout = valid
 		} else {
 			s.logOnce("read-ui-layout", "apexcode: ignoring invalid layout in %s: %v", path, lerr)
+		}
+	}
+	for id, raw := range f.WindowLayouts {
+		id = strings.TrimSpace(id)
+		if id == "" || id == MainID || len(s.windowLayouts) >= maxSavedOpenWindows {
+			continue
+		}
+		if valid, lerr := ValidateLayoutJSON(string(raw)); lerr == nil && len(valid) > 0 {
+			s.windowLayouts[id] = valid
 		}
 	}
 }
@@ -573,9 +586,17 @@ func (s *StateStore) UIState(activeWorkspaceID string) UIState {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var winLayouts map[string]string
+	if len(s.windowLayouts) > 0 {
+		winLayouts = make(map[string]string, len(s.windowLayouts))
+		for id, raw := range s.windowLayouts {
+			winLayouts[id] = string(raw)
+		}
+	}
 	return UIState{
 		ActiveWorkspaceID: activeWorkspaceID,
 		LayoutJSON:        string(s.uiLayout),
+		WindowLayouts:     winLayouts,
 		Prefs:             s.uiPrefs,
 	}
 }
@@ -595,6 +616,53 @@ func (s *StateStore) SaveLayout(layoutJSON string) error {
 	s.dirtyUI = true
 	s.scheduleLocked(s.delay)
 	return nil
+}
+
+// SaveWindowLayout validates and records a non-main window's pane layout JSON.
+func (s *StateStore) SaveWindowLayout(windowID, layoutJSON string) error {
+	windowID = strings.TrimSpace(windowID)
+	if windowID == "" || windowID == MainID {
+		return s.SaveLayout(layoutJSON)
+	}
+	raw, err := ValidateLayoutJSON(layoutJSON)
+	if err != nil {
+		return err
+	}
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.windowLayouts == nil {
+		s.windowLayouts = map[string]json.RawMessage{}
+	}
+	if len(raw) == 0 {
+		delete(s.windowLayouts, windowID)
+	} else {
+		if _, exists := s.windowLayouts[windowID]; !exists && len(s.windowLayouts) >= maxSavedOpenWindows {
+			return nil
+		}
+		s.windowLayouts[windowID] = raw
+	}
+	s.dirtyUI = true
+	s.scheduleLocked(s.delay)
+	return nil
+}
+
+// DeleteWindowLayout removes a closed secondary/detached window's saved layout.
+func (s *StateStore) DeleteWindowLayout(windowID string) {
+	windowID = strings.TrimSpace(windowID)
+	if s == nil || windowID == "" || windowID == MainID {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.windowLayouts[windowID]; !ok {
+		return
+	}
+	delete(s.windowLayouts, windowID)
+	s.dirtyUI = true
+	s.scheduleLocked(s.delay)
 }
 
 // SaveUIPrefs validates and records prefs, scheduling a debounced disk write.
@@ -739,10 +807,18 @@ func (s *StateStore) Flush() error {
 	}
 	s.dirtyWS, s.dirtyUI, s.dirtyThreads = false, false, false
 
+	var winLayouts map[string]json.RawMessage
+	if len(s.windowLayouts) > 0 {
+		winLayouts = make(map[string]json.RawMessage, len(s.windowLayouts))
+		for id, raw := range s.windowLayouts {
+			winLayouts[id] = append(json.RawMessage(nil), raw...)
+		}
+	}
 	uiFile := uiStateFile{
-		Version: stateFileVersion,
-		Layout:  append(json.RawMessage(nil), s.uiLayout...),
-		Prefs:   s.uiPrefs,
+		Version:       stateFileVersion,
+		Layout:        append(json.RawMessage(nil), s.uiLayout...),
+		WindowLayouts: winLayouts,
+		Prefs:         s.uiPrefs,
 	}
 	wsFn := s.wsProvider
 	threadsFn := s.threadsProvider

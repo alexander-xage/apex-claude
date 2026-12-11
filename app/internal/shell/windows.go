@@ -120,6 +120,7 @@ func DetachedTitle(threadTitle string) string { return threadTitle + " — ApexC
 // ThreadRenamed set the title, which then wins over the title DetachThread looked up.
 type window struct {
 	info    WindowInfo
+	bounds  *Bounds
 	opening bool
 	renamed bool
 }
@@ -138,16 +139,17 @@ type WindowManager struct {
 	emitMu  sync.Mutex
 	titleMu sync.Mutex
 
-	mu           sync.Mutex
-	threads      ThreadLookup
-	store        *BoundsStore
-	seq          int
-	order        []string
-	windows      map[string]*window
-	byThread     map[string]string // threadId -> detached window id
-	threadBounds map[string]Bounds // last bounds of each thread's window, this run only
-	closedThread map[string]bool   // tombstones: thread ids are never reused, so a closed one never detaches
-	shuttingDown bool
+	mu             sync.Mutex
+	threads        ThreadLookup
+	store          *BoundsStore
+	onWindowClosed func(id string)
+	seq            int
+	order          []string
+	windows        map[string]*window
+	byThread       map[string]string // threadId -> detached window id
+	threadBounds   map[string]Bounds // last bounds of each thread's window, this run only
+	closedThread   map[string]bool   // tombstones: thread ids are never reused, so a closed one never detaches
+	shuttingDown   bool
 }
 
 func NewWindowManager(host Host, mainTitle string) *WindowManager {
@@ -174,6 +176,196 @@ func (m *WindowManager) SetBoundsStore(s *BoundsStore) {
 	m.mu.Lock()
 	m.store = s
 	m.mu.Unlock()
+}
+
+// SetWindowClosedHandler registers a callback invoked when a non-main window is closed by the user (not on Shutdown).
+func (m *WindowManager) SetWindowClosedHandler(fn func(id string)) {
+	m.mu.Lock()
+	m.onWindowClosed = fn
+	m.mu.Unlock()
+}
+
+// MainBounds returns the saved bounds of the main window, or nil if none were saved.
+func (m *WindowManager) MainBounds() *Bounds {
+	m.mu.Lock()
+	store := m.store
+	m.mu.Unlock()
+	if store == nil {
+		return nil
+	}
+	if b, ok := store.MainBounds(); ok {
+		return &b
+	}
+	return nil
+}
+
+func (m *WindowManager) openWindowsSnapshotLocked() []SavedWindow {
+	out := make([]SavedWindow, 0, len(m.order))
+	for _, id := range m.order {
+		if id == MainID {
+			continue
+		}
+		w := m.windows[id]
+		if w == nil || w.opening {
+			continue
+		}
+		sw := SavedWindow{
+			ID:       w.info.ID,
+			Kind:     w.info.Kind,
+			Title:    w.info.Title,
+			ThreadID: w.info.ThreadID,
+		}
+		if w.bounds != nil && w.bounds.valid() {
+			b := *w.bounds
+			sw.Bounds = &b
+		}
+		out = append(out, sw)
+	}
+	return out
+}
+
+func (m *WindowManager) persistOpenWindows() {
+	m.mu.Lock()
+	if m.shuttingDown || m.store == nil {
+		m.mu.Unlock()
+		return
+	}
+	snap := m.openWindowsSnapshotLocked()
+	store := m.store
+	m.mu.Unlock()
+	store.PutOpenWindows(snap)
+}
+
+func (m *WindowManager) notifyWindowClosed(id string) {
+	m.mu.Lock()
+	fn := m.onWindowClosed
+	shuttingDown := m.shuttingDown
+	m.mu.Unlock()
+	if !shuttingDown && fn != nil {
+		fn(id)
+	}
+}
+
+func (m *WindowManager) reserveIDLocked(preferred string) string {
+	if preferred != "" && preferred != MainID {
+		if _, exists := m.windows[preferred]; !exists {
+			if len(preferred) > 1 && preferred[0] == 'w' {
+				if n, err := strconv.Atoi(preferred[1:]); err == nil && n > m.seq {
+					m.seq = n
+				}
+			}
+			return preferred
+		}
+	}
+	return m.nextIDLocked()
+}
+
+// RestoreOpenWindows re-opens secondary and detached windows saved from the previous run. Stale detached windows
+// whose threads no longer exist are skipped.
+func (m *WindowManager) RestoreOpenWindows() {
+	m.mu.Lock()
+	if m.shuttingDown || m.store == nil {
+		m.mu.Unlock()
+		return
+	}
+	saved := m.store.OpenWindows()
+	threads := m.threads
+	m.mu.Unlock()
+	if len(saved) == 0 {
+		return
+	}
+
+	restoredAny := false
+	for _, sw := range saved {
+		var bounds *Bounds
+		if sw.Bounds != nil && sw.Bounds.valid() {
+			b := *sw.Bounds
+			bounds = &b
+		}
+		switch sw.Kind {
+		case KindSecondary:
+			m.mu.Lock()
+			if m.shuttingDown {
+				m.mu.Unlock()
+				return
+			}
+			id := m.reserveIDLocked(sw.ID)
+			title := sw.Title
+			if title == "" {
+				title = "Window " + id
+			}
+			w := &window{info: WindowInfo{ID: id, Kind: KindSecondary, Title: title}, bounds: bounds}
+			m.addLocked(w)
+			m.mu.Unlock()
+
+			spec := WindowSpec{
+				ID: id, Title: title, URL: SecondaryURL(id),
+				Width: detachedWidth, Height: detachedHeight, MinWidth: detachedMinWidth, MinHeight: detachedMinHeight,
+				Bounds: bounds,
+			}
+			if err := m.host.OpenWindow(spec); err != nil {
+				m.forgetEntry(id, w)
+				continue
+			}
+			restoredAny = true
+
+		case KindDetached:
+			if sw.ThreadID == "" || threads == nil {
+				continue
+			}
+			title, err := threads.ThreadTitle(sw.ThreadID)
+			if err != nil {
+				continue
+			}
+			m.mu.Lock()
+			if m.shuttingDown || m.closedThread[sw.ThreadID] {
+				m.mu.Unlock()
+				continue
+			}
+			if _, exists := m.byThread[sw.ThreadID]; exists {
+				m.mu.Unlock()
+				continue
+			}
+			id := m.reserveIDLocked(sw.ID)
+			w := &window{
+				info:    WindowInfo{ID: id, Kind: KindDetached, Title: title, ThreadID: sw.ThreadID},
+				bounds:  bounds,
+				opening: true,
+			}
+			m.addLocked(w)
+			if bounds != nil {
+				m.threadBounds[sw.ThreadID] = *bounds
+			}
+			m.mu.Unlock()
+
+			spec := WindowSpec{
+				ID: id, Title: DetachedTitle(title), URL: DetachedURL(id, sw.ThreadID),
+				Width: detachedWidth, Height: detachedHeight, MinWidth: detachedMinWidth, MinHeight: detachedMinHeight,
+				Bounds: bounds,
+			}
+			if err := m.host.OpenWindow(spec); err != nil {
+				m.forgetEntry(id, w)
+				continue
+			}
+			m.mu.Lock()
+			still := m.windows[id] == w && !m.shuttingDown
+			if still {
+				w.opening = false
+			}
+			m.mu.Unlock()
+			if !still {
+				m.forgetEntry(id, w)
+				_ = m.host.CloseWindow(id)
+				continue
+			}
+			restoredAny = true
+		}
+	}
+
+	m.persistOpenWindows()
+	if restoredAny {
+		m.emit()
+	}
 }
 
 // List returns the roster, main window first, then the others in the order they opened.
@@ -220,10 +412,11 @@ func (m *WindowManager) Spawn(title string) (WindowInfo, error) {
 	m.addLocked(w)
 	m.mu.Unlock()
 
-	if err := m.host.OpenWindow(WindowSpec{ID: id, Title: title, URL: SecondaryURL(id), Width: 900, Height: 600}); err != nil {
+	if err := m.host.OpenWindow(WindowSpec{ID: id, Title: title, URL: SecondaryURL(id), Width: 900, Height: 600, MinWidth: detachedMinWidth, MinHeight: detachedMinHeight}); err != nil {
 		m.forget(id)
 		return WindowInfo{}, fmt.Errorf("open window %s: %w", id, err)
 	}
+	m.persistOpenWindows()
 	m.emit()
 	return w.info, nil
 }
@@ -319,6 +512,7 @@ func (m *WindowManager) DetachThread(threadID string) (WindowInfo, error) {
 	if retitle {
 		m.syncTitle(id)
 	}
+	m.persistOpenWindows()
 	m.emit()
 	return info, nil
 }
@@ -371,6 +565,8 @@ func (m *WindowManager) Close(id string) error {
 		m.finishRedock(w, RedockExplicit)
 		return nil
 	}
+	m.persistOpenWindows()
+	m.notifyWindowClosed(id)
 	err := m.host.CloseWindow(id)
 	m.emit()
 	if err != nil {
@@ -395,6 +591,8 @@ func (m *WindowManager) Closed(id string) {
 	if w == nil {
 		return
 	}
+	m.persistOpenWindows()
+	m.notifyWindowClosed(id)
 	m.emit()
 	if w.info.Kind == KindDetached {
 		store.FlushSoon()
@@ -431,6 +629,8 @@ func (m *WindowManager) ThreadClosed(threadID string) {
 	if !w.opening { // an opening window is closed by DetachThread's reconcile
 		_ = m.host.CloseWindow(id)
 	}
+	m.persistOpenWindows()
+	m.notifyWindowClosed(id)
 	m.emit()
 	m.emitRedock(w, RedockTerminated)
 }
@@ -451,6 +651,8 @@ func (m *WindowManager) ThreadArchived(threadID string) {
 	if !w.opening {
 		_ = m.host.CloseWindow(id)
 	}
+	m.persistOpenWindows()
+	m.notifyWindowClosed(id)
 	m.emit()
 	m.emitRedock(w, RedockArchived)
 }
@@ -469,25 +671,52 @@ func (m *WindowManager) ThreadRenamed(threadID, title string) {
 		return
 	}
 	m.syncTitle(id)
+	m.persistOpenWindows()
 	m.emit()
 }
 
-// BoundsChanged records a detached window's new bounds (the host reports moves and resizes). It only touches
-// memory and arms the store's debounce timer, so it never waits on the disk.
+// BoundsChanged records a window's new bounds (the host reports moves and resizes for main, secondary, and detached
+// windows). It only touches memory and arms the store's debounce timer, so it never waits on the disk.
 func (m *WindowManager) BoundsChanged(id string, b Bounds) {
 	if !b.valid() {
 		return
 	}
 	m.mu.Lock()
 	w, ok := m.windows[id]
-	ok = ok && w.info.Kind == KindDetached && !m.shuttingDown
-	if ok {
-		m.threadBounds[w.info.ThreadID] = b
+	if !ok || m.shuttingDown {
+		m.mu.Unlock()
+		return
 	}
 	store := m.store
+	kind := w.info.Kind
+	var snap []SavedWindow
+	switch kind {
+	case KindMain:
+		cp := b
+		w.bounds = &cp
+	case KindDetached:
+		cp := b
+		w.bounds = &cp
+		m.threadBounds[w.info.ThreadID] = b
+		snap = m.openWindowsSnapshotLocked()
+	case KindSecondary:
+		cp := b
+		w.bounds = &cp
+		snap = m.openWindowsSnapshotLocked()
+	}
 	m.mu.Unlock()
-	if ok {
+
+	if store == nil {
+		return
+	}
+	switch kind {
+	case KindMain:
+		store.PutMain(b)
+	case KindDetached:
 		store.Put(b)
+		store.PutOpenWindows(snap)
+	case KindSecondary:
+		store.PutOpenWindows(snap)
 	}
 }
 
@@ -528,6 +757,8 @@ func (m *WindowManager) finishRedock(w *window, reason RedockReason) {
 	if !w.opening { // an opening window is closed by DetachThread's reconcile
 		_ = m.host.CloseWindow(w.info.ID) // a window already gone natively needs nothing more
 	}
+	m.persistOpenWindows()
+	m.notifyWindowClosed(w.info.ID)
 	m.mu.Lock()
 	store := m.store
 	m.mu.Unlock()

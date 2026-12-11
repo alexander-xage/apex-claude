@@ -127,19 +127,31 @@ func clamp(v, lo, hi int) int { return max(lo, min(v, hi)) }
 
 // Bounds file limits.
 const (
-	boundsFileVersion = 1
-	maxBoundsFileSize = 64 << 10
-	maxSavedScreens   = 32
+	boundsFileVersion   = 1
+	maxBoundsFileSize   = 64 << 10
+	maxSavedScreens     = 32
+	maxSavedOpenWindows = 32
 )
 
 // boundsSaveDelay debounces writes: a burst of moves and resizes becomes one write.
 var boundsSaveDelay = 500 * time.Millisecond
+
+// SavedWindow is one non-main window persisted across restarts.
+type SavedWindow struct {
+	ID       string  `json:"id"`
+	Kind     Kind    `json:"kind"`
+	Title    string  `json:"title,omitempty"`
+	ThreadID string  `json:"threadId,omitempty"`
+	Bounds   *Bounds `json:"bounds,omitempty"`
+}
 
 // boundsFile is the JSON written to disk.
 type boundsFile struct {
 	Version      int               `json:"version"`
 	LastScreenID string            `json:"lastScreenId"`
 	Screens      map[string]Bounds `json:"screens"`
+	MainBounds   *Bounds           `json:"mainBounds,omitempty"`
+	OpenWindows  []SavedWindow     `json:"openWindows,omitempty"`
 }
 
 // DefaultBoundsPath is <state dir>/windows.json, or "" (memory only) when there is no config dir.
@@ -164,13 +176,15 @@ type BoundsStore struct {
 
 	writeMu sync.Mutex
 
-	mu      sync.Mutex
-	last    string
-	screens map[string]Bounds
-	dirty   bool
-	timer   *time.Timer
-	closed  bool
-	logged  bool // a failed save was logged; later ones are not
+	mu          sync.Mutex
+	last        string
+	screens     map[string]Bounds
+	mainBounds  *Bounds
+	openWindows []SavedWindow
+	dirty       bool
+	timer       *time.Timer
+	closed      bool
+	logged      bool // a failed save was logged; later ones are not
 }
 
 // NewBoundsStore loads the store at path; an empty path keeps it in memory only. A missing or bad file starts empty.
@@ -203,8 +217,56 @@ func newBoundsStore(path string, logf func(format string, args ...any)) *BoundsS
 		if _, ok := s.screens[f.LastScreenID]; ok {
 			s.last = f.LastScreenID
 		}
+		if f.MainBounds != nil && f.MainBounds.valid() {
+			mb := *f.MainBounds
+			s.mainBounds = &mb
+		}
+		if len(f.OpenWindows) > 0 {
+			s.openWindows = sanitizeSavedWindows(f.OpenWindows)
+		}
 	}
 	return s
+}
+
+func sanitizeSavedWindows(in []SavedWindow) []SavedWindow {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]SavedWindow, 0, min(len(in), maxSavedOpenWindows))
+	seenID := make(map[string]bool, len(in))
+	seenThread := make(map[string]bool, len(in))
+	for _, w := range in {
+		if len(out) >= maxSavedOpenWindows {
+			break
+		}
+		if w.ID == "" || w.ID == MainID || seenID[w.ID] {
+			continue
+		}
+		switch w.Kind {
+		case KindSecondary:
+			w.ThreadID = ""
+		case KindDetached:
+			if w.ThreadID == "" || seenThread[w.ThreadID] {
+				continue
+			}
+			seenThread[w.ThreadID] = true
+		default:
+			continue
+		}
+		seenID[w.ID] = true
+		cp := SavedWindow{
+			ID:       w.ID,
+			Kind:     w.Kind,
+			Title:    w.Title,
+			ThreadID: w.ThreadID,
+		}
+		if w.Bounds != nil && w.Bounds.valid() {
+			b := *w.Bounds
+			cp.Bounds = &b
+		}
+		out = append(out, cp)
+	}
+	return out
 }
 
 func readBoundsFile(path string) (boundsFile, error) {
@@ -270,6 +332,52 @@ func (s *BoundsStore) Screen(id string) (Bounds, bool) {
 	return b, ok
 }
 
+// MainBounds returns the last saved bounds of the main window.
+func (s *BoundsStore) MainBounds() (Bounds, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mainBounds == nil {
+		return Bounds{}, false
+	}
+	return *s.mainBounds, true
+}
+
+// PutMain records the main window's bounds and schedules a debounced save.
+func (s *BoundsStore) PutMain(b Bounds) {
+	if !b.valid() {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	cp := b
+	s.mainBounds = &cp
+	s.dirty = true
+	s.scheduleLocked(s.delay)
+}
+
+// OpenWindows returns a copy of the saved non-main windows roster.
+func (s *BoundsStore) OpenWindows() []SavedWindow {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return sanitizeSavedWindows(s.openWindows)
+}
+
+// PutOpenWindows records the current non-main windows roster and schedules a debounced save.
+func (s *BoundsStore) PutOpenWindows(wins []SavedWindow) {
+	clean := sanitizeSavedWindows(wins)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	s.openWindows = clean
+	s.dirty = true
+	s.scheduleLocked(s.delay)
+}
+
 // FlushSoon asks for a write right away, on the timer's goroutine; it does not wait for it.
 func (s *BoundsStore) FlushSoon() {
 	s.mu.Lock()
@@ -308,7 +416,16 @@ func (s *BoundsStore) Flush() error {
 		s.mu.Unlock()
 		return nil
 	}
-	f := boundsFile{Version: boundsFileVersion, LastScreenID: s.last, Screens: make(map[string]Bounds, len(s.screens))}
+	f := boundsFile{
+		Version:      boundsFileVersion,
+		LastScreenID: s.last,
+		Screens:      make(map[string]Bounds, len(s.screens)),
+		OpenWindows:  sanitizeSavedWindows(s.openWindows),
+	}
+	if s.mainBounds != nil {
+		mb := *s.mainBounds
+		f.MainBounds = &mb
+	}
 	for id, b := range s.screens {
 		f.Screens[id] = b
 	}

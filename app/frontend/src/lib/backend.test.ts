@@ -899,6 +899,7 @@ describe('normalizers & helpers', () => {
   it('wires CP6 persistence, resume, harness health RPCs, and ui:prefs-changed event contract', async () => {
     expect(METHODS.getUIState).toBe('apex/app/internal/shell.AppService.GetUIState');
     expect(METHODS.saveLayout).toBe('apex/app/internal/shell.AppService.SaveLayout');
+    expect(METHODS.saveWindowLayout).toBe('apex/app/internal/shell.AppService.SaveWindowLayout');
     expect(METHODS.saveUIPrefs).toBe('apex/app/internal/shell.AppService.SaveUIPrefs');
     expect(WORKSPACE_METHODS.setActiveWorkspace).toBe(
       'apex/app/internal/shell.WorkspaceService.SetActiveWorkspace',

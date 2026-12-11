@@ -258,7 +258,7 @@
       clearTimeout(layoutSaveTimer);
       layoutSaveTimer = null;
     }
-    if (isPopout || !layoutHydrated || pendingLayoutJson === null) {
+    if (!layoutHydrated || pendingLayoutJson === null) {
       return;
     }
     const json = pendingLayoutJson;
@@ -267,7 +267,11 @@
       return;
     }
     lastSavedLayoutJson = json;
-    void client.saveLayout(json).catch(() => {});
+    if (isPopout && popout?.windowId) {
+      void client.saveWindowLayout(popout.windowId, json).catch(() => {});
+    } else {
+      void client.saveLayout(json).catch(() => {});
+    }
   }
 
   function handleUpdateUIPrefs(next: UIPrefs): void {
@@ -329,9 +333,24 @@
       threads = applied.state;
 
       if (isInitialHydration) {
+        const validThreadIds = new Set(threads.order);
+        const validWorkspaceRoots = new Set<string>();
+        for (const ws of wsList) {
+          for (const root of ws.roots) {
+            if (root) validWorkspaceRoots.add(root);
+          }
+          for (const repo of ws.repos) {
+            if (repo.path) validWorkspaceRoots.add(repo.path);
+          }
+        }
         if (isPopout) {
-          let initial = createInitialTabStrip();
-          if (popout?.initialThreadId) {
+          const savedPopoutJson = popout?.windowId
+            ? (uiState?.windowLayouts?.[popout.windowId] ?? '')
+            : '';
+          let initial =
+            deserializeTabStrip(savedPopoutJson, validThreadIds, validWorkspaceRoots) ??
+            createInitialTabStrip();
+          if (popout?.initialThreadId && !findTabWithThread(initial, popout.initialThreadId)) {
             initial = updateActiveTabLayout(initial, (l) =>
               focusOrOpenThread(l, popout.initialThreadId!),
             );
@@ -340,16 +359,6 @@
             pruneDetachedFromLayout(l, otherWindows(winList)),
           );
         } else {
-          const validThreadIds = new Set(threads.order);
-          const validWorkspaceRoots = new Set<string>();
-          for (const ws of wsList) {
-            for (const root of ws.roots) {
-              if (root) validWorkspaceRoots.add(root);
-            }
-            for (const repo of ws.repos) {
-              if (repo.path) validWorkspaceRoots.add(repo.path);
-            }
-          }
           const restored = deserializeTabStrip(
             uiState?.layoutJson ?? '',
             validThreadIds,
@@ -473,7 +482,7 @@
   // Debounce-save layout mutations strictly after initial hydration completes so an empty
   // initial layout never overwrites a persisted one.
   $effect(() => {
-    if (isPopout || !layoutHydrated) {
+    if (!layoutHydrated) {
       return;
     }
     const json = serializeTabStrip(tabStrip);

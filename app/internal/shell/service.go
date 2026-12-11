@@ -106,6 +106,11 @@ func (s *AppService) SaveLayout(layoutJSON string) error {
 	return s.store.SaveLayout(layoutJSON)
 }
 
+// SaveWindowLayout validates and persists a secondary or detached window's pane layout JSON.
+func (s *AppService) SaveWindowLayout(windowID, layoutJSON string) error {
+	return s.store.SaveWindowLayout(windowID, layoutJSON)
+}
+
 // ZoomApplier is optionally implemented by the native window host to apply WebView zoom across all open windows.
 type ZoomApplier interface {
 	SetAllZoom(scale float64)

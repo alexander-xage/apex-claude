@@ -293,3 +293,38 @@ func TestRelativeBounds(t *testing.T) {
 		t.Fatalf("round trip placement = %+v", p)
 	}
 }
+
+func TestBoundsStoreMainAndOpenWindowsRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "windows.json")
+	s := NewBoundsStore(path)
+	mainB := Bounds{X: 40, Y: 60, Width: 1440, Height: 900, ScreenID: "P"}
+	secB := Bounds{X: 120, Y: 80, Width: 960, Height: 640, ScreenID: "P"}
+	detB := Bounds{X: 200, Y: 100, Width: 880, Height: 620, ScreenID: "S"}
+	s.PutMain(mainB)
+	s.PutOpenWindows([]SavedWindow{
+		{ID: "w1", Kind: KindSecondary, Title: "Workspace 2", Bounds: &secB},
+		{ID: "w2", Kind: KindDetached, Title: "Build", ThreadID: "t3", Bounds: &detB},
+		{ID: MainID, Kind: KindMain},                                 // ignored
+		{ID: "w3", Kind: KindDetached, Title: "Missing ThreadID"},    // ignored
+		{ID: "w2", Kind: KindDetached, Title: "Dup", ThreadID: "t4"}, // duplicate ID ignored
+	})
+	s.Close()
+
+	reloaded := NewBoundsStore(path)
+	t.Cleanup(reloaded.Close)
+
+	gotMain, ok := reloaded.MainBounds()
+	if !ok || gotMain != mainB {
+		t.Fatalf("MainBounds = %+v, %v; want %+v", gotMain, ok, mainB)
+	}
+	gotWins := reloaded.OpenWindows()
+	if len(gotWins) != 2 {
+		t.Fatalf("OpenWindows = %+v, want 2 entries", gotWins)
+	}
+	if gotWins[0].ID != "w1" || gotWins[0].Kind != KindSecondary || gotWins[0].Bounds == nil || *gotWins[0].Bounds != secB {
+		t.Fatalf("OpenWindows[0] = %+v", gotWins[0])
+	}
+	if gotWins[1].ID != "w2" || gotWins[1].Kind != KindDetached || gotWins[1].ThreadID != "t3" || gotWins[1].Bounds == nil || *gotWins[1].Bounds != detB {
+		t.Fatalf("OpenWindows[1] = %+v", gotWins[1])
+	}
+}

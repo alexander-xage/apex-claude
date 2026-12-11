@@ -82,11 +82,30 @@ func (h *wailsHost) OpenWindow(spec shell.WindowSpec) error {
 	w := h.app.Window.NewWithOptions(opts)
 	// The OS close button reaches the roster here; an app-side Close lands here too and is a no-op.
 	w.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) { h.windows.Closed(spec.ID) })
+	h.AttachWindowBounds(w, spec.ID)
+	return nil
+}
+
+// AttachWindowBounds subscribes to move and resize events for any window (main, secondary, or detached).
+func (h *wailsHost) AttachWindowBounds(w application.Window, id string) {
 	// Listeners run on their own goroutines, so reading the bounds here never blocks the UI thread.
-	record := func(*application.WindowEvent) { h.recordBounds(w, spec.ID) }
+	record := func(*application.WindowEvent) { h.recordBounds(w, id) }
 	w.OnWindowEvent(events.Common.WindowDidMove, record)
 	w.OnWindowEvent(events.Common.WindowDidResize, record)
-	return nil
+}
+
+// RestoreMainBounds repositions and resizes the main window once native screens are available.
+func (h *wailsHost) RestoreMainBounds(w application.Window, saved *shell.Bounds, defW, defH, minW, minH int) {
+	if w == nil || saved == nil {
+		return
+	}
+	p := shell.FitBounds(saved, h.screens(), defW, defH, minW, minH)
+	w.SetSize(p.Width, p.Height)
+	if !p.Centered {
+		if s := h.screen(p.ScreenID); s != nil {
+			w.SetPosition(s.WorkArea.X+p.X, s.WorkArea.Y+p.Y)
+		}
+	}
 }
 
 func (h *wailsHost) recordBounds(w application.Window, id string) {

@@ -601,6 +601,7 @@ export interface UIPrefs {
 export interface UIState {
   activeWorkspaceId: string;
   layoutJson: string;
+  windowLayouts?: Record<string, string>;
   prefs: UIPrefs;
 }
 

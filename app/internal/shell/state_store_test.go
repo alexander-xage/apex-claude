@@ -304,3 +304,29 @@ func TestStateStoreCorruptOversizedAndUnwritableFallbacks(t *testing.T) {
 		t.Fatalf("write failure logged %d times, want logOnce (1)", count)
 	}
 }
+
+func TestStateStoreWindowLayoutsRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	s := NewStateStore(dir)
+	if err := s.SaveLayout(`{"version":2,"tabs":[{"id":"tab-1"}]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveWindowLayout("w1", `{"version":2,"tabs":[{"id":"tab-9"}]}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveWindowLayout("w2", `{"version":2,"tabs":[{"id":"tab-10"}]}`); err != nil {
+		t.Fatal(err)
+	}
+	s.DeleteWindowLayout("w2")
+	s.Close()
+
+	reloaded := NewStateStore(dir)
+	t.Cleanup(reloaded.Close)
+	ui := reloaded.UIState("")
+	if ui.LayoutJSON != `{"version":2,"tabs":[{"id":"tab-1"}]}` {
+		t.Fatalf("main LayoutJSON = %q", ui.LayoutJSON)
+	}
+	if len(ui.WindowLayouts) != 1 || ui.WindowLayouts["w1"] != `{"version":2,"tabs":[{"id":"tab-9"}]}` {
+		t.Fatalf("WindowLayouts = %+v", ui.WindowLayouts)
+	}
+}

@@ -95,6 +95,7 @@ export const METHODS = {
   focusThreadWindow: `${APP_SERVICE_FQN}.FocusThreadWindow`,
   getUIState: `${APP_SERVICE_FQN}.GetUIState`,
   saveLayout: `${APP_SERVICE_FQN}.SaveLayout`,
+  saveWindowLayout: `${APP_SERVICE_FQN}.SaveWindowLayout`,
   saveUIPrefs: `${APP_SERVICE_FQN}.SaveUIPrefs`,
 } as const;
 
@@ -183,6 +184,7 @@ export interface BackendClient {
   focusThreadWindow(threadId: string): Promise<void>;
   getUIState(): Promise<UIState>;
   saveLayout(layoutJson: string): Promise<void>;
+  saveWindowLayout(windowId: string, layoutJson: string): Promise<void>;
   saveUIPrefs(prefs: UIPrefs): Promise<void>;
   onWindowsChanged(handler: (windows: WindowInfo[]) => void): () => void;
   onWindowRedocked(handler: (event: RedockEvent) => void): () => void;
@@ -1137,9 +1139,22 @@ export function normalizeUIPrefs(raw: unknown): UIPrefs {
 export function normalizeUIState(raw: unknown): UIState {
   const candidate = unwrapEventData(raw);
   const src = isRecord(candidate) ? candidate : {};
+  let windowLayouts: Record<string, string> | undefined;
+  if (isRecord(src.windowLayouts)) {
+    const map: Record<string, string> = {};
+    for (const [k, v] of Object.entries(src.windowLayouts)) {
+      if (k && typeof v === 'string' && v.trim()) {
+        map[k] = v;
+      }
+    }
+    if (Object.keys(map).length > 0) {
+      windowLayouts = map;
+    }
+  }
   return {
     activeWorkspaceId: asString(src.activeWorkspaceId),
     layoutJson: asString(src.layoutJson),
+    ...(windowLayouts ? { windowLayouts } : {}),
     prefs: normalizeUIPrefs(src.prefs),
   };
 }
@@ -1237,6 +1252,10 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
 
     async saveLayout(layoutJson: string): Promise<void> {
       await adapter.callByName(METHODS.saveLayout, layoutJson);
+    },
+
+    async saveWindowLayout(windowId: string, layoutJson: string): Promise<void> {
+      await adapter.callByName(METHODS.saveWindowLayout, windowId, layoutJson);
     },
 
     async saveUIPrefs(prefs: UIPrefs): Promise<void> {
