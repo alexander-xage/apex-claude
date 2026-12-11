@@ -960,6 +960,18 @@
       return;
     }
 
+    if (shortcut.kind === 'cycle_pane') {
+      const leaves = listLeaves(layout.root);
+      if (leaves.length <= 1) return;
+      event.preventDefault();
+      const idx = leaves.findIndex((leaf) => leaf.id === layout.activePaneId);
+      const next = leaves[(idx + 1) % leaves.length];
+      if (next) {
+        updateLayout((l) => setActivePane(l, next.id));
+      }
+      return;
+    }
+
     event.preventDefault();
     switch (shortcut.kind) {
       case 'new_tab':

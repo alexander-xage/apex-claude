@@ -20,6 +20,7 @@ export type LayoutShortcut =
   | { kind: 'split'; direction: SplitDirection }
   | { kind: 'toggle_zoom' }
   | { kind: 'cycle_tab'; delta: 1 | -1 }
+  | { kind: 'cycle_pane' }
   | { kind: 'select_tab_index'; index: number }
   | { kind: 'close_tab' }
   | { kind: 'new_tab' }
@@ -220,6 +221,11 @@ export function resolveLayoutShortcut(
     return { kind: 'cycle_tab', delta: event.shiftKey ? -1 : 1 };
   }
 
+  // Shift+Tab cycles split panes in order (1 -> 2 -> 3 -> 1)
+  if (event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === 'Tab') {
+    return { kind: 'cycle_pane' };
+  }
+
   if (!mod || event.altKey) {
     return null;
   }
@@ -332,7 +338,7 @@ export const HELP_TEXT = [
   'prompt: Enter send · Shift+Enter newline · / command & skill menu · Esc/Ctrl+C cancel turn',
   'tabs & windows: Cmd/Ctrl+T new tab · Cmd/Ctrl+Shift+T new window · Cmd/Ctrl+W close tab · Cmd/Ctrl+Shift+O pop out / re-dock',
   'sidebars & settings: Cmd/Ctrl+B left sidebar · Cmd/Ctrl+Shift+B right sidebar · Cmd/Ctrl+, settings · Cmd/Ctrl+K palette · Cmd/Ctrl+=/-/0 zoom',
-  'panes: Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom · Cmd/Ctrl+[ ] cycle tabs · Cmd/Ctrl+Shift+S swap',
+  'panes: Shift+Tab next split pane · Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom · Cmd/Ctrl+[ ] cycle tabs · Cmd/Ctrl+Shift+S swap',
   'stream: j/k or ↑/↓ focus block · Space/Enter toggle block · i or / focus prompt',
   'permission: y allow once · a allow session · n/Esc deny',
 ].join('\n');

@@ -1305,6 +1305,7 @@
               <span>⌘/Ctrl + Shift + T</span><span>New external window</span>
               <span>⌘/Ctrl + W</span><span>Close pane or tab</span>
               <span>⌘/Ctrl + D / ⇧D</span><span>Split pane right / down inside current tab</span>
+              <span>Shift + Tab</span><span>Cycle split panes in order (1 → 2 → 3)</span>
               <span>⌘/Ctrl + [ / ]</span><span>Previous / next tab</span>
               <span>⌘/Ctrl + B / ⇧B</span><span>Toggle left / right sidebar</span>
               <span>⌘/Ctrl + K or ,</span><span>Open Settings</span>

@@ -171,6 +171,9 @@ describe('resolveLayoutShortcut', () => {
       kind: 'cycle_tab',
       delta: -1,
     });
+    expect(resolveLayoutShortcut({ ...base, shiftKey: true, key: 'Tab' })).toEqual({
+      kind: 'cycle_pane',
+    });
     expect(resolveLayoutShortcut({ ...base, metaKey: true, key: 'w' })).toEqual({
       kind: 'close_tab',
     });
