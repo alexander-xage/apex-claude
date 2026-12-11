@@ -115,6 +115,8 @@ type SessionEvent struct {
 	Branch         string   `json:"branch,omitempty"`
 	Cwd            string   `json:"cwd,omitempty"`
 	PermissionMode string   `json:"permissionMode,omitempty"`
+	ContextUsed    int64    `json:"contextUsed,omitempty"`
+	ContextSize    int64    `json:"contextSize,omitempty"`
 	Error          string   `json:"error,omitempty"`
 	Recovering     bool     `json:"recovering,omitempty"`
 	CrashCount     int      `json:"crashCount,omitempty"`
@@ -187,6 +189,8 @@ type SessionSnapshot struct {
 	Branch             string              `json:"branch"`
 	Cwd                string              `json:"cwd"`
 	PermissionMode     string              `json:"permissionMode"`
+	ContextUsed        int64               `json:"contextUsed,omitempty"`
+	ContextSize        int64               `json:"contextSize,omitempty"`
 	Error              string              `json:"error"`
 	Recovering         bool                `json:"recovering,omitempty"`
 	CrashCount         int                 `json:"crashCount,omitempty"`

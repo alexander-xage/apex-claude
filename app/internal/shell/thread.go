@@ -129,6 +129,8 @@ type thread struct {
 	suppressReplay bool   // true while resuming a session with existing scrollback so replayed frames do not duplicate
 	model          string
 	mode         string
+	contextUsed  int64
+	contextSize  int64
 	errMsg       string
 	client       *acp.Client
 	startCancel  context.CancelFunc
@@ -227,7 +229,8 @@ func (t *thread) update(fn func() []SessionEvent) {
 func (t *thread) stateEventLocked() SessionEvent {
 	return SessionEvent{
 		Kind: EvState, State: t.state, Harness: t.harness, Model: t.model, Branch: t.branchName, Cwd: t.cwd,
-		PermissionMode: t.mode, Error: t.errMsg, Recovering: t.recovering, CrashCount: t.crashCount,
+		PermissionMode: t.mode, ContextUsed: t.contextUsed, ContextSize: t.contextSize,
+		Error: t.errMsg, Recovering: t.recovering, CrashCount: t.crashCount,
 	}
 }
 
@@ -247,7 +250,8 @@ func (t *thread) Snapshot() SessionSnapshot {
 		ThreadID: t.id, WorkspaceID: t.workspaceID, Scratch: t.scratch, Title: t.title, TitleSource: t.titleSource,
 		SessionID: t.sessionID, State: t.state, Archived: t.archived, Harness: t.harness, AccountID: t.accountID,
 		Model: t.model, Effort: t.effort, Branch: t.branchName, Cwd: t.cwd,
-		PermissionMode: t.mode, Error: t.errMsg, Recovering: t.recovering, CrashCount: t.crashCount,
+		PermissionMode: t.mode, ContextUsed: t.contextUsed, ContextSize: t.contextSize,
+		Error: t.errMsg, Recovering: t.recovering, CrashCount: t.crashCount,
 		LastActiveAt: lastActive,
 		ParentThreadID: t.parentThreadID, WorkerID: t.workerID, WorkerRepoPath: t.workerRepoPath, Role: t.role,
 		LastSeq: t.seq, Truncated: t.ring.truncated, PendingPermissions: perms, Events: t.ring.snapshot(),
@@ -1425,6 +1429,13 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 		if t.suppressReplay {
 			if u.Kind == acp.UpdateCurrentMode {
 				t.mode = u.CurrentModeID
+			} else if u.Kind == acp.UpdateUsage && u.Usage != nil {
+				if u.Usage.Used >= 0 {
+					t.contextUsed = u.Usage.Used
+				}
+				if u.Usage.Size > 0 {
+					t.contextSize = u.Usage.Size
+				}
 			}
 			return nil
 		}
@@ -1462,6 +1473,17 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 			return []SessionEvent{{Kind: EvPlan, Entries: entries}}
 		case acp.UpdateCurrentMode:
 			t.mode = u.CurrentModeID
+			return []SessionEvent{t.stateEventLocked()}
+		case acp.UpdateUsage:
+			if u.Usage == nil {
+				return nil
+			}
+			if u.Usage.Used >= 0 {
+				t.contextUsed = u.Usage.Used
+			}
+			if u.Usage.Size > 0 {
+				t.contextSize = u.Usage.Size
+			}
 			return []SessionEvent{t.stateEventLocked()}
 		default:
 			return nil // user_message_chunk, available_commands_update and kinds from later ACP versions

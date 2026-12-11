@@ -269,7 +269,14 @@ const (
 	UpdateCurrentMode       = "current_mode_update"
 	UpdateSessionInfo       = "session_info_update"
 	UpdateAvailableCommands = "available_commands_update"
+	UpdateUsage             = "usage_update"
 )
+
+// UsageUpdate reports current context window usage from an ACP usage_update notification.
+type UsageUpdate struct {
+	Used int64 `json:"used"`
+	Size int64 `json:"size"`
+}
 
 // SessionUpdate is the decoded "update" of a session/update notification. Kind is the wire's sessionUpdate; exactly
 // the fields for that kind are set. Unknown kinds keep only Kind and Raw.
@@ -281,6 +288,7 @@ type SessionUpdate struct {
 	CurrentModeID     string             // current_mode_update
 	SessionTitle      string             // session_info_update
 	AvailableCommands []AvailableCommand // available_commands_update
+	Usage             *UsageUpdate       // usage_update
 	Raw               json.RawMessage
 }
 
@@ -342,6 +350,35 @@ func (u *SessionUpdate) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("%s: %w", u.Kind, err)
 		}
 		u.AvailableCommands = v.AvailableCommands
+	case UpdateUsage:
+		var v struct {
+			Used          int64 `json:"used"`
+			Size          int64 `json:"size"`
+			ContextUsed   int64 `json:"contextUsed"`
+			ContextSize   int64 `json:"contextSize"`
+			InputTokens   int64 `json:"inputTokens"`
+			ContextWindow int64 `json:"contextWindow"`
+		}
+		if err := json.Unmarshal(b, &v); err != nil {
+			return fmt.Errorf("%s: %w", u.Kind, err)
+		}
+		used := v.Used
+		if used == 0 {
+			if v.ContextUsed > 0 {
+				used = v.ContextUsed
+			} else if v.InputTokens > 0 {
+				used = v.InputTokens
+			}
+		}
+		size := v.Size
+		if size == 0 {
+			if v.ContextSize > 0 {
+				size = v.ContextSize
+			} else if v.ContextWindow > 0 {
+				size = v.ContextWindow
+			}
+		}
+		u.Usage = &UsageUpdate{Used: used, Size: size}
 	}
 	return nil
 }

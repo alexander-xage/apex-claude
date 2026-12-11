@@ -650,6 +650,12 @@ export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
   if (typeof src.effort === 'string' && src.effort.length > 0) {
     snap.effort = src.effort;
   }
+  if (typeof src.contextUsed === 'number' && Number.isFinite(src.contextUsed) && src.contextUsed > 0) {
+    snap.contextUsed = Math.floor(src.contextUsed);
+  }
+  if (typeof src.contextSize === 'number' && Number.isFinite(src.contextSize) && src.contextSize > 0) {
+    snap.contextSize = Math.floor(src.contextSize);
+  }
   if (typeof src.lastActiveAt === 'string' && src.lastActiveAt.length > 0) {
     snap.lastActiveAt = src.lastActiveAt;
   }

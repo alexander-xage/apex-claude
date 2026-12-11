@@ -104,6 +104,8 @@ export interface SessionState {
   branch: string;
   cwd: string;
   permissionMode: string;
+  contextUsed: number;
+  contextSize: number;
   error: string;
   recovering: boolean;
   crashCount: number;
@@ -159,6 +161,51 @@ export function normalizeCrashCount(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
+export function normalizeTokenCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+}
+
+export function formatTokenCount(n: number): string {
+  if (n >= 1_000_000) {
+    const m = n / 1_000_000;
+    return m >= 10 || Number.isInteger(m) ? `${Math.round(m)}M` : `${m.toFixed(1).replace(/\.0$/, '')}M`;
+  }
+  if (n >= 1_000) {
+    const k = n / 1_000;
+    return k >= 100 || Number.isInteger(k) ? `${Math.round(k)}k` : `${k.toFixed(1).replace(/\.0$/, '')}k`;
+  }
+  return String(Math.max(0, Math.floor(n)));
+}
+
+export interface ContextUsageDisplay {
+  label: string;
+  tooltip: string;
+  pct: number | null;
+  level: 'normal' | 'warn' | 'err';
+}
+
+export function formatContextUsage(used: number, size: number): ContextUsageDisplay | null {
+  const u = normalizeTokenCount(used);
+  const s = normalizeTokenCount(size);
+  if (u === 0 && s === 0) return null;
+  if (s > 0) {
+    const pct = Math.min(100, Math.round((u / s) * 100));
+    const level: 'normal' | 'warn' | 'err' = pct >= 90 ? 'err' : pct >= 70 ? 'warn' : 'normal';
+    return {
+      label: `ctx ${formatTokenCount(u)} / ${formatTokenCount(s)} (${pct}%)`,
+      tooltip: `Context window: ${u.toLocaleString()} / ${s.toLocaleString()} tokens (${pct}%)`,
+      pct,
+      level,
+    };
+  }
+  return {
+    label: `ctx ${formatTokenCount(u)}`,
+    tooltip: `Context used: ${u.toLocaleString()} tokens`,
+    pct: null,
+    level: 'normal',
+  };
+}
+
 export function createInitialSessionState(): SessionState {
   return {
     sessionId: '',
@@ -168,6 +215,8 @@ export function createInitialSessionState(): SessionState {
     branch: '',
     cwd: '',
     permissionMode: '',
+    contextUsed: 0,
+    contextSize: 0,
     error: '',
     recovering: false,
     crashCount: 0,
@@ -648,6 +697,10 @@ export function applySessionEvent(
         branch: ev.branch ?? '',
         cwd: ev.cwd ?? '',
         permissionMode: ev.permissionMode ?? '',
+        contextUsed:
+          typeof ev.contextUsed === 'number' ? normalizeTokenCount(ev.contextUsed) : next.contextUsed,
+        contextSize:
+          typeof ev.contextSize === 'number' ? normalizeTokenCount(ev.contextSize) : next.contextSize,
         error: ev.error ?? '',
         recovering: Boolean(ev.recovering),
         crashCount: normalizeCrashCount(ev.crashCount),
@@ -899,6 +952,8 @@ export function hydrateSnapshot(
     branch: snapshot.branch,
     cwd: snapshot.cwd,
     permissionMode: snapshot.permissionMode,
+    contextUsed: normalizeTokenCount(snapshot.contextUsed),
+    contextSize: normalizeTokenCount(snapshot.contextSize),
     error: snapshot.error,
     recovering: Boolean(snapshot.recovering),
     crashCount: normalizeCrashCount(snapshot.crashCount),

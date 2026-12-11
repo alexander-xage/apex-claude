@@ -64,7 +64,7 @@
     stepUIScale,
   } from './prefs';
   import Sidebar from './Sidebar.svelte';
-  import type { SessionState } from './stream';
+  import { formatContextUsage, type SessionState } from './stream';
   import {
     applyThreadRoster,
     applyThreadSnapshot,
@@ -1503,6 +1503,16 @@
         </span>
         <span>·</span>
         <span>perm: {activeThread.session.permissionMode || 'ask'}</span>
+        {@const ctxInfo = formatContextUsage(
+          activeThread.session.contextUsed,
+          activeThread.session.contextSize,
+        )}
+        {#if ctxInfo}
+          <span>·</span>
+          <span class="status-ctx ctx-{ctxInfo.level}" title={ctxInfo.tooltip}>
+            {ctxInfo.label}
+          </span>
+        {/if}
       {:else if activeTab?.kind === 'ledger'}
         <span class="status-harness">[LEDGER · {activeTab.agent} · #{formatLedgerId(activeTab.itemId)}]</span>
         <span>·</span>
@@ -1926,6 +1936,19 @@
   .status-detached {
     color: var(--accent);
     flex-shrink: 0;
+  }
+
+  .status-ctx {
+    color: var(--fg-muted);
+    flex-shrink: 0;
+  }
+
+  .status-ctx.ctx-warn {
+    color: var(--warn);
+  }
+
+  .status-ctx.ctx-err {
+    color: var(--err);
   }
 
   .status-state {

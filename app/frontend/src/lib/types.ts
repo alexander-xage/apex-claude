@@ -236,6 +236,8 @@ export interface SessionEvent {
   branch?: string;
   cwd?: string;
   permissionMode?: string;
+  contextUsed?: number;
+  contextSize?: number;
   error?: string;
   recovering?: boolean;
   crashCount?: number;
@@ -294,6 +296,8 @@ export interface SessionSnapshot {
   branch: string;
   cwd: string;
   permissionMode: string;
+  contextUsed?: number;
+  contextSize?: number;
   error: string;
   lastActiveAt?: string;
   lastSeq: number;
