@@ -75,6 +75,8 @@ func main() {
 	sessions.AttachStore(stateStore)
 	sessions.SetApex(apex)
 	sessions.SetHarnessManager(harnesses)
+	shell.InstallCommsSkill()
+	sessions.SetCommsInstructions(shell.CommsSessionPreamble())
 	if idleTimeout := initialIdleTimeout(); idleTimeout > 0 {
 		sessions.StartIdleReaper(idleTimeout, time.Minute)
 	}

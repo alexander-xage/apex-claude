@@ -227,6 +227,370 @@ func (m *SessionManager) resolveTargetThread(to string) (*thread, error) {
 	}
 }
 
+// LaunchThread implements mcpbroker.Backend. It creates and starts a new independent top-level ACP thread
+// (parentThreadId == "") on any configured harness, optionally delivering an initial prompt with autoReport:false.
+func (m *SessionManager) LaunchThread(ctx context.Context, callerThreadID string, args mcpbroker.LaunchThreadArgs) (mcpbroker.LaunchThreadResult, error) {
+	caller, err := m.get(callerThreadID)
+	if err != nil {
+		return mcpbroker.LaunchThreadResult{}, err
+	}
+
+	caller.mu.Lock()
+	callerWS := caller.workspaceID
+	callerCwd := caller.cwd
+	callerHarness := caller.harness
+	callerClosed := caller.closed
+	caller.mu.Unlock()
+	if callerClosed {
+		return mcpbroker.LaunchThreadResult{}, ErrThreadClosed
+	}
+
+	workspaceID := strings.TrimSpace(args.WorkspaceID)
+	if workspaceID == "" {
+		workspaceID = callerWS
+	}
+	cwd, err := m.resolveSessionCwd(workspaceID, callerCwd, args.Cwd)
+	if err != nil {
+		return mcpbroker.LaunchThreadResult{}, err
+	}
+
+	reqHarness := strings.TrimSpace(args.Harness)
+	if reqHarness == "" {
+		reqHarness = callerHarness
+	}
+	cfg, err := m.lookup(reqHarness)
+	if err != nil {
+		return mcpbroker.LaunchThreadResult{}, err
+	}
+	harness := cfg.ID
+	if harness == "" {
+		harness = reqHarness
+	}
+
+	title := strings.TrimSpace(args.Title)
+	if title == "" {
+		title = fmt.Sprintf("thread (%s)", harness)
+	}
+
+	m.regMu.Lock()
+	var capErr error
+	switch {
+	case m.closed:
+		capErr = ErrShuttingDown
+	case len(m.order) >= maxThreads:
+		capErr = fmt.Errorf("%w: the limit is %d; close one first", ErrTooManyThreads, maxThreads)
+	case workspaceID != "" && !m.workspaces.has(workspaceID):
+		capErr = fmt.Errorf("%w: %q", ErrUnknownWorkspace, workspaceID)
+	}
+	if capErr != nil {
+		m.regMu.Unlock()
+		return mcpbroker.LaunchThreadResult{}, capErr
+	}
+	m.nextID++
+	n := strconv.Itoa(m.nextID)
+	child := m.newThread("t"+n, workspaceID, title)
+	if strings.TrimSpace(args.Title) != "" {
+		child.titleSource = TitleSourceUser
+	}
+	child.requestedModel = strings.TrimSpace(args.Model)
+	child.effort = NormalizeEffort(args.Effort)
+	m.threads[child.id] = child
+	m.order = append(m.order, child)
+	m.starts.Add(1)
+	m.regMu.Unlock()
+
+	p, err := child.begin(StartSessionRequest{
+		Harness: harness,
+		Cwd:     cwd,
+	})
+	if err != nil {
+		m.starts.Done()
+		m.drop(child)
+		return mcpbroker.LaunchThreadResult{}, fmt.Errorf("launch_thread: ACP session failed to begin: %w", err)
+	}
+
+	handshakeCh := make(chan error, 1)
+	go func() {
+		defer m.starts.Done()
+		_, fErr := child.finish(p)
+		handshakeCh <- fErr
+	}()
+
+	select {
+	case fErr := <-handshakeCh:
+		if fErr != nil {
+			m.drop(child)
+			return mcpbroker.LaunchThreadResult{}, fmt.Errorf("launch_thread: ACP session failed to start: %w", fErr)
+		}
+	case <-ctx.Done():
+		m.drop(child)
+		<-handshakeCh
+		return mcpbroker.LaunchThreadResult{}, fmt.Errorf("launch_thread: ACP handshake cancelled: %w", ctx.Err())
+	}
+
+	initialPrompt := prependSkillsPrompt(args.Skills, args.Prompt)
+	if initialPrompt != "" {
+		summary := deriveA2ASummary(fmt.Sprintf("launched thread: %s", title), initialPrompt)
+		ev := SessionEvent{
+			A2AFrom:         caller.displayLabel(),
+			A2AFromThreadID: caller.id,
+			A2ATo:           child.displayLabel(),
+			A2AToThreadID:   child.id,
+			A2ASummary:      summary,
+			A2ABody:         initialPrompt,
+		}
+		if _, _, dErr := child.deliverIncoming(ev, queuedTurn{prompt: initialPrompt, autoReport: false}); dErr != nil {
+			m.drop(child)
+			return mcpbroker.LaunchThreadResult{}, fmt.Errorf("launch_thread: initial prompt delivery failed: %w", dErr)
+		}
+		caller.recordOutgoing(ev, child.id)
+	}
+
+	m.notifyThreadCreated(child.id)
+	m.emitRoster()
+
+	snap := child.Snapshot()
+	return mcpbroker.LaunchThreadResult{
+		ThreadID:    child.id,
+		Title:       snap.Title,
+		WorkspaceID: workspaceID,
+		Harness:     harness,
+		Model:       snap.Model,
+		Effort:      snap.Effort,
+		Cwd:         cwd,
+		State:       string(snap.State),
+	}, nil
+}
+
+// SpawnSubagent implements mcpbroker.Backend. It launches a cross-ACP child subagent thread nested under the caller
+// on any configured harness (can differ from caller's harness) and automatically reports completion back to the caller.
+func (m *SessionManager) SpawnSubagent(ctx context.Context, callerThreadID string, args mcpbroker.SpawnSubagentArgs) (mcpbroker.SpawnSubagentResult, error) {
+	return m.spawnSubagent(ctx, callerThreadID, args, false)
+}
+
+// SpawnInternalSubagent implements mcpbroker.Backend. It launches a same-harness internal child subagent nested under
+// the caller (locked to the caller's current ACP harness) and automatically reports completion back to the caller.
+func (m *SessionManager) SpawnInternalSubagent(ctx context.Context, callerThreadID string, args mcpbroker.SpawnSubagentArgs) (mcpbroker.SpawnSubagentResult, error) {
+	return m.spawnSubagent(ctx, callerThreadID, args, true)
+}
+
+func (m *SessionManager) spawnSubagent(ctx context.Context, callerThreadID string, args mcpbroker.SpawnSubagentArgs, internal bool) (mcpbroker.SpawnSubagentResult, error) {
+	caller, err := m.get(callerThreadID)
+	if err != nil {
+		return mcpbroker.SpawnSubagentResult{}, err
+	}
+
+	caller.mu.Lock()
+	workspaceID := caller.workspaceID
+	callerCwd := caller.cwd
+	callerHarness := caller.harness
+	callerRole := caller.role
+	callerParent := caller.parentThreadID
+	callerClosed := caller.closed
+	caller.mu.Unlock()
+
+	if callerClosed {
+		return mcpbroker.SpawnSubagentResult{}, ErrThreadClosed
+	}
+	if callerRole == RoleWorker || callerRole == RoleSubagent || callerParent != "" {
+		return mcpbroker.SpawnSubagentResult{}, ErrWorkerCannotDelegate
+	}
+	if strings.TrimSpace(args.Brief) == "" {
+		return mcpbroker.SpawnSubagentResult{}, ErrEmptyPrompt
+	}
+
+	reqHarness := strings.TrimSpace(args.Harness)
+	mode := "cross-acp"
+	if internal {
+		mode = "internal"
+		reqHarness = callerHarness
+	} else if reqHarness == "" {
+		reqHarness = callerHarness
+	}
+	cfg, err := m.lookup(reqHarness)
+	if err != nil {
+		return mcpbroker.SpawnSubagentResult{}, err
+	}
+	harness := cfg.ID
+	if harness == "" {
+		harness = reqHarness
+	}
+
+	if err := m.checkDelegateCapacity(caller.id); err != nil {
+		return mcpbroker.SpawnSubagentResult{}, err
+	}
+
+	cwd, err := m.resolveSessionCwd(workspaceID, callerCwd, args.Cwd)
+	if err != nil {
+		return mcpbroker.SpawnSubagentResult{}, err
+	}
+
+	roleLabel := strings.TrimSpace(args.Role)
+	childTitle := strings.TrimSpace(args.Title)
+	if childTitle == "" {
+		if roleLabel != "" {
+			childTitle = fmt.Sprintf("%s (%s)", roleLabel, harness)
+		} else if internal {
+			childTitle = fmt.Sprintf("subagent (%s)", harness)
+		} else {
+			childTitle = fmt.Sprintf("cross-acp subagent (%s)", harness)
+		}
+	}
+
+	m.regMu.Lock()
+	var capErr error
+	switch {
+	case m.closed:
+		capErr = ErrShuttingDown
+	case len(m.order) >= maxThreads:
+		capErr = fmt.Errorf("%w: the limit is %d; close one first", ErrTooManyThreads, maxThreads)
+	case workspaceID != "" && !m.workspaces.has(workspaceID):
+		capErr = fmt.Errorf("%w: %q", ErrUnknownWorkspace, workspaceID)
+	case m.liveWorkerCountLocked(caller.id) >= maxWorkersPerParent:
+		capErr = fmt.Errorf("%w: limit is %d live children per parent", ErrTooManyWorkers, maxWorkersPerParent)
+	}
+	if capErr != nil {
+		m.regMu.Unlock()
+		return mcpbroker.SpawnSubagentResult{}, capErr
+	}
+	m.nextID++
+	n := strconv.Itoa(m.nextID)
+	child := m.newThread("t"+n, workspaceID, childTitle)
+	child.parentThreadID = caller.id
+	child.role = RoleSubagent
+	child.titleSource = TitleSourceUser
+	child.requestedModel = strings.TrimSpace(args.Model)
+	child.effort = NormalizeEffort(args.Effort)
+	m.threads[child.id] = child
+	m.order = append(m.order, child)
+	m.starts.Add(1)
+	m.regMu.Unlock()
+
+	p, err := child.begin(StartSessionRequest{
+		Harness: harness,
+		Cwd:     cwd,
+	})
+	if err != nil {
+		m.starts.Done()
+		m.drop(child)
+		return mcpbroker.SpawnSubagentResult{}, fmt.Errorf("spawn subagent: ACP session failed to begin: %w", err)
+	}
+
+	handshakeCh := make(chan error, 1)
+	go func() {
+		defer m.starts.Done()
+		_, fErr := child.finish(p)
+		handshakeCh <- fErr
+	}()
+
+	select {
+	case fErr := <-handshakeCh:
+		if fErr != nil {
+			m.drop(child)
+			return mcpbroker.SpawnSubagentResult{}, fmt.Errorf("spawn subagent: ACP session failed to start: %w", fErr)
+		}
+	case <-ctx.Done():
+		m.drop(child)
+		<-handshakeCh
+		return mcpbroker.SpawnSubagentResult{}, fmt.Errorf("spawn subagent: ACP handshake cancelled: %w", ctx.Err())
+	}
+
+	caller.promoteOrchestrator()
+
+	briefPrompt := prependSkillsPrompt(args.Skills, args.Brief)
+	briefSummary := deriveA2ASummary(fmt.Sprintf("%s brief: %s", mode, childTitle), briefPrompt)
+	briefEv := SessionEvent{
+		A2AFrom:         caller.displayLabel(),
+		A2AFromThreadID: caller.id,
+		A2ATo:           child.displayLabel(),
+		A2AToThreadID:   child.id,
+		A2ASummary:      briefSummary,
+		A2ABody:         briefPrompt,
+	}
+	if _, _, dErr := child.deliverIncoming(briefEv, queuedTurn{prompt: briefPrompt, autoReport: true}); dErr != nil {
+		m.drop(child)
+		return mcpbroker.SpawnSubagentResult{}, fmt.Errorf("spawn subagent: initial brief delivery failed: %w", dErr)
+	}
+	caller.recordOutgoing(briefEv, child.id)
+	m.notifyThreadCreated(child.id)
+	m.emitRoster()
+
+	snap := child.Snapshot()
+	return mcpbroker.SpawnSubagentResult{
+		ThreadID:       child.id,
+		ParentThreadID: caller.id,
+		Title:          childTitle,
+		Harness:        harness,
+		Model:          snap.Model,
+		Effort:         snap.Effort,
+		Cwd:            cwd,
+		Mode:           mode,
+		State:          string(snap.State),
+	}, nil
+}
+
+func prependSkillsPrompt(skills []string, prompt string) string {
+	var prefixes []string
+	for _, sk := range skills {
+		name := strings.TrimSpace(strings.TrimPrefix(sk, "/"))
+		if name != "" {
+			prefixes = append(prefixes, "/"+name)
+		}
+	}
+	body := strings.TrimSpace(prompt)
+	if len(prefixes) == 0 {
+		return body
+	}
+	if body == "" {
+		return strings.Join(prefixes, " ")
+	}
+	return strings.Join(prefixes, " ") + "\n" + body
+}
+
+func (m *SessionManager) resolveSessionCwd(workspaceID, callerCwd, reqCwd string) (string, error) {
+	if workspaceID == "" {
+		if c := strings.TrimSpace(reqCwd); c != "" {
+			return canonicalDir(c)
+		}
+		return callerCwd, nil
+	}
+	wsRoots, err := m.workspaces.roots(workspaceID)
+	if err != nil {
+		return "", err
+	}
+	var canonRoots []string
+	for _, r := range wsRoots {
+		if d, err := canonicalDir(r); err == nil {
+			canonRoots = append(canonRoots, d)
+		}
+	}
+	if len(canonRoots) == 0 {
+		return "", apexErr(CodeNotFound, "workspace %s has no accessible root directories", workspaceID)
+	}
+	candidate := strings.TrimSpace(reqCwd)
+	if candidate == "" {
+		if callerCwd != "" {
+			if d, err := canonicalDir(callerCwd); err == nil {
+				if _, err := withinRoots(d, canonRoots); err == nil {
+					return d, nil
+				}
+			}
+		}
+		return canonRoots[0], nil
+	}
+	if !filepath.IsAbs(candidate) {
+		return "", apexErr(CodeUsage, "cwd %q is not an absolute path", candidate)
+	}
+	dir, err := canonicalDir(candidate)
+	if err != nil {
+		return "", &ApexError{Code: CodeNotFound, Err: err}
+	}
+	if _, err := withinRoots(dir, canonRoots); err != nil {
+		return "", apexErr(CodeOutsideWorkspace, "%s is not inside workspace %s", candidate, workspaceID)
+	}
+	return dir, nil
+}
+
 // DelegateWorker implements mcpbroker.Backend.
 func (m *SessionManager) DelegateWorker(ctx context.Context, callerThreadID string, args mcpbroker.DelegateWorkerArgs) (mcpbroker.DelegateWorkerResult, error) {
 	caller, err := m.get(callerThreadID)
@@ -498,47 +862,69 @@ func (m *SessionManager) onThreadTurnDone(w *thread, outcome turnOutcome) {
 	w.mu.Lock()
 	stopped := w.closed || w.state == StateStopped
 	parentID := w.parentThreadID
+	role := w.role
 	wID := w.workerID
 	repoPath := w.workerRepoPath
 	slug := w.workerSlug
 	branch := w.branchName
+	harness := w.harness
 	w.mu.Unlock()
 
-	if stopped || parentID == "" || wID == "" {
+	if stopped || parentID == "" || (wID == "" && role != RoleSubagent) {
 		return
 	}
 	if outcome.turnErr == nil && outcome.stopReason == acp.StopCancelled {
 		return
 	}
 
-	ahead, dirty, liveBranch := m.workerGitLive(repoPath, wID)
-	if liveBranch != "" {
-		branch = liveBranch
-	}
 	outText := strings.TrimSpace(outcome.output)
-	if outcome.turnErr == nil && outText == "" && ahead == 0 && dirty == 0 {
-		return
+	var summary, body string
+	if wID != "" {
+		ahead, dirty, liveBranch := m.workerGitLive(repoPath, wID)
+		if liveBranch != "" {
+			branch = liveBranch
+		}
+		if outcome.turnErr == nil && outText == "" && ahead == 0 && dirty == 0 {
+			return
+		}
+		var header string
+		if outcome.turnErr != nil {
+			summary = deriveA2ASummary(fmt.Sprintf("worker %s (%s) failed", wID, slug), outcome.turnErr.Error())
+			header = fmt.Sprintf("Worker %s (%s) failed: %v", wID, slug, outcome.turnErr)
+		} else {
+			summary = deriveA2ASummary(fmt.Sprintf("worker %s (%s) completed", wID, slug), outText)
+			header = fmt.Sprintf("Worker %s (%s) completed (%s).", wID, slug, outcome.stopReason)
+		}
+		body = fmt.Sprintf("%s\nBranch: %s (ahead %d, dirty %d)", header, branch, ahead, dirty)
+		if outText != "" {
+			body += "\n\n" + outText
+		}
+	} else {
+		if outcome.turnErr == nil && outText == "" {
+			return
+		}
+		label := w.displayLabel()
+		var header string
+		if outcome.turnErr != nil {
+			summary = deriveA2ASummary(fmt.Sprintf("subagent %s failed", label), outcome.turnErr.Error())
+			header = fmt.Sprintf("Subagent %s (%s) failed: %v", label, harness, outcome.turnErr)
+		} else {
+			summary = deriveA2ASummary(fmt.Sprintf("subagent %s completed", label), outText)
+			header = fmt.Sprintf("Subagent %s (%s) completed (%s).", label, harness, outcome.stopReason)
+		}
+		body = header
+		if outText != "" {
+			body += "\n\n" + outText
+		}
 	}
 
 	parent, err := m.get(parentID)
 	if err != nil {
-		return // parent thread was closed; orphan worker stays quiet
+		return // parent thread was closed; orphan child stays quiet
 	}
 
 	wLabel := w.displayLabel()
 	pLabel := parent.displayLabel()
-	var summary, header string
-	if outcome.turnErr != nil {
-		summary = deriveA2ASummary(fmt.Sprintf("worker %s (%s) failed", wID, slug), outcome.turnErr.Error())
-		header = fmt.Sprintf("Worker %s (%s) failed: %v", wID, slug, outcome.turnErr)
-	} else {
-		summary = deriveA2ASummary(fmt.Sprintf("worker %s (%s) completed", wID, slug), outText)
-		header = fmt.Sprintf("Worker %s (%s) completed (%s).", wID, slug, outcome.stopReason)
-	}
-	body := fmt.Sprintf("%s\nBranch: %s (ahead %d, dirty %d)", header, branch, ahead, dirty)
-	if outText != "" {
-		body += "\n\n" + outText
-	}
 
 	prompt := formatA2APrompt(wLabel, w.id, summary, body)
 	ev := SessionEvent{

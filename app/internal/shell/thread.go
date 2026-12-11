@@ -140,7 +140,9 @@ type thread struct {
 	inbox        []queuedTurn // bounded FIFO of A2A turns queued while starting/running/waiting-permission
 	turnOutput   string
 	lastOutput   string
-	sentToParent bool // worker called send_message to parentThreadID during the active turn
+	sentToParent  bool   // worker called send_message to parentThreadID during the active turn
+	commsPreamble string // injected once on the first wire prompt of a session
+	commsInjected bool
 
 	// Crash recovery supervisor state (guarded by mu).
 	hadLiveSession bool
@@ -428,6 +430,7 @@ func (t *thread) begin(req StartSessionRequest) (*startPlan, error) {
 		t.ring.reset()
 		t.suppressReplay = false
 		t.turnOutput, t.lastOutput, t.sentToParent = "", "", false
+		t.commsInjected = false
 		t.state, t.harness, t.cwd, t.branchName = StateStarting, harness, cwd, branch
 		t.sessionID, t.lastSessionID, t.model, t.mode, t.errMsg = "", "", "", "", ""
 		t.startCancel = cancel
@@ -506,6 +509,7 @@ func (t *thread) beginResume() (*startPlan, error) {
 		p.gen = t.gen
 		t.suppressReplay = p.hadHistory
 		t.turnOutput, t.sentToParent = "", false
+		t.commsInjected = false
 		t.state, t.harness, t.cwd, t.branchName = StateStarting, harness, cwd, branch
 		t.sessionID, t.model, t.mode, t.errMsg = "", "", "", ""
 		t.startCancel = cancel
@@ -575,6 +579,7 @@ func (t *thread) beginAutoResume(expectedGen uint64, attempt int) (*startPlan, e
 		t.crashCount = attempt
 		t.suppressReplay = p.hadHistory
 		t.turnOutput, t.sentToParent = "", false
+		t.commsInjected = false
 		t.state, t.harness, t.cwd, t.branchName = StateStarting, harness, cwd, branch
 		t.sessionID, t.model, t.mode, t.errMsg = "", "", "", ""
 		t.startCancel = cancel
@@ -1200,7 +1205,14 @@ func (t *thread) recordOutgoing(ev SessionEvent, targetThreadID string) {
 
 func (t *thread) runTurn(gen uint64, client *acp.Client, sid string, current queuedTurn) {
 	for {
-		reason, err := client.Prompt(context.Background(), sid, []acp.ContentBlock{acp.TextBlock(current.prompt)})
+		wirePrompt := current.prompt
+		t.mu.Lock()
+		if !t.commsInjected && t.commsPreamble != "" {
+			t.commsInjected = true
+			wirePrompt = t.commsPreamble + "\n\n" + wirePrompt
+		}
+		t.mu.Unlock()
+		reason, err := client.Prompt(context.Background(), sid, []acp.ContentBlock{acp.TextBlock(wirePrompt)})
 		dead := err != nil && errors.Is(err, acp.ErrClosed)
 		if dead {
 			// The agent is going away; give the exit watcher the chance to report why.

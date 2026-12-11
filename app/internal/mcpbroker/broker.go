@@ -53,11 +53,23 @@ const (
 
 // Tool names exposed by the broker.
 const (
-	ToolListSessions   = "list_sessions"
-	ToolSendMessage    = "send_message"
-	ToolDelegateWorker = "delegate_worker"
-	ToolWorkerStatus   = "worker_status"
+	ToolListSessions          = "list_sessions"
+	ToolSendMessage           = "send_message"
+	ToolLaunchThread          = "launch_thread"
+	ToolSpawnSubagent         = "spawn_subagent"
+	ToolSpawnInternalSubagent = "spawn_internal_subagent"
+	ToolDelegateWorker        = "delegate_worker"
+	ToolWorkerStatus          = "worker_status"
 )
+
+// ServerInstructions is returned in MCP initialize responses so every ACP agent knows how to use ApexCode's
+// cross-ACP communication tools.
+const ServerInstructions = `ApexCode provides native cross-ACP communication tools via this MCP server:
+- launch_thread: Start an independent top-level peer thread on any ACP harness (agy, claude, codex) with optional model, effort, workspace/cwd, skills, and initial prompt. Communicates peer-to-peer via send_message; does not auto-report.
+- spawn_subagent: Start a cross-ACP child subagent on any ACP harness (can differ from your own) nested under your thread. Auto-reports its final result back to you; use for parallel slices or delegating to another provider/model.
+- spawn_internal_subagent: Start a same-harness child subagent locked to your current ACP harness (e.g. a lighter model or fresh context on the same provider). Auto-reports its final result back to you.
+- list_sessions / send_message: Discover active threads and message any peer or child thread directly.
+- delegate_worker / worker_status: Spawn and monitor git-worktree-isolated Apex workers when .apex/workers/ is enabled.`
 
 // ErrBrokerClosed is returned when issuing tokens on a closed broker.
 var ErrBrokerClosed = errors.New("mcpbroker: broker closed")
@@ -155,10 +167,63 @@ type WorkerStatusResult struct {
 	Workers []DelegatedWorkerStatus `json:"workers"`
 }
 
+// LaunchThreadArgs are the arguments to launch_thread (top-level peer thread).
+type LaunchThreadArgs struct {
+	Title       string   `json:"title,omitempty"`
+	Prompt      string   `json:"prompt,omitempty"`
+	Harness     string   `json:"harness,omitempty"`
+	Model       string   `json:"model,omitempty"`
+	Effort      string   `json:"effort,omitempty"`
+	WorkspaceID string   `json:"workspaceId,omitempty"`
+	Cwd         string   `json:"cwd,omitempty"`
+	Skills      []string `json:"skills,omitempty"`
+}
+
+// LaunchThreadResult is the structured output of launch_thread.
+type LaunchThreadResult struct {
+	ThreadID    string `json:"threadId"`
+	Title       string `json:"title"`
+	WorkspaceID string `json:"workspaceId"`
+	Harness     string `json:"harness"`
+	Model       string `json:"model,omitempty"`
+	Effort      string `json:"effort,omitempty"`
+	Cwd         string `json:"cwd"`
+	State       string `json:"state"`
+}
+
+// SpawnSubagentArgs are the arguments to spawn_subagent (cross-ACP child subagent) and spawn_internal_subagent
+// (same-harness child subagent).
+type SpawnSubagentArgs struct {
+	Brief   string   `json:"brief"`
+	Title   string   `json:"title,omitempty"`
+	Role    string   `json:"role,omitempty"`
+	Harness string   `json:"harness,omitempty"`
+	Model   string   `json:"model,omitempty"`
+	Effort  string   `json:"effort,omitempty"`
+	Cwd     string   `json:"cwd,omitempty"`
+	Skills  []string `json:"skills,omitempty"`
+}
+
+// SpawnSubagentResult is the structured output of spawn_subagent and spawn_internal_subagent.
+type SpawnSubagentResult struct {
+	ThreadID       string `json:"threadId"`
+	ParentThreadID string `json:"parentThreadId"`
+	Title          string `json:"title"`
+	Harness        string `json:"harness"`
+	Model          string `json:"model,omitempty"`
+	Effort         string `json:"effort,omitempty"`
+	Cwd            string `json:"cwd"`
+	Mode           string `json:"mode"` // "cross-acp" | "internal"
+	State          string `json:"state"`
+}
+
 // Backend executes authenticated MCP tool calls for callerThreadID.
 type Backend interface {
 	ListSessions(ctx context.Context, callerThreadID string, args ListSessionsArgs) (ListSessionsResult, error)
 	SendMessage(ctx context.Context, callerThreadID string, args SendMessageArgs) (SendMessageResult, error)
+	LaunchThread(ctx context.Context, callerThreadID string, args LaunchThreadArgs) (LaunchThreadResult, error)
+	SpawnSubagent(ctx context.Context, callerThreadID string, args SpawnSubagentArgs) (SpawnSubagentResult, error)
+	SpawnInternalSubagent(ctx context.Context, callerThreadID string, args SpawnSubagentArgs) (SpawnSubagentResult, error)
 	DelegateWorker(ctx context.Context, callerThreadID string, args DelegateWorkerArgs) (DelegateWorkerResult, error)
 	WorkerStatus(ctx context.Context, callerThreadID string, args WorkerStatusArgs) (WorkerStatusResult, error)
 }
@@ -509,6 +574,7 @@ func (b *Broker) dispatch(ctx context.Context, callerID, method string, params j
 				"name":    ServerName,
 				"version": ServerVersion,
 			},
+			"instructions": ServerInstructions,
 		}, nil
 
 	case "ping":
@@ -553,6 +619,30 @@ func (b *Broker) callTool(ctx context.Context, callerID, name string, rawArgs js
 			return nil, &rpcError{Code: codeInvalidParams, Message: "send_message arguments: " + err.Error()}
 		}
 		res, err := b.backend.SendMessage(ctx, callerID, args)
+		return toolOutcome(res, err), nil
+
+	case ToolLaunchThread:
+		var args LaunchThreadArgs
+		if err := decodeOptionalStrict(rawArgs, &args); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "launch_thread arguments: " + err.Error()}
+		}
+		res, err := b.backend.LaunchThread(ctx, callerID, args)
+		return toolOutcome(res, err), nil
+
+	case ToolSpawnSubagent:
+		var args SpawnSubagentArgs
+		if err := decodeOptionalStrict(rawArgs, &args); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "spawn_subagent arguments: " + err.Error()}
+		}
+		res, err := b.backend.SpawnSubagent(ctx, callerID, args)
+		return toolOutcome(res, err), nil
+
+	case ToolSpawnInternalSubagent:
+		var args SpawnSubagentArgs
+		if err := decodeOptionalStrict(rawArgs, &args); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "spawn_internal_subagent arguments: " + err.Error()}
+		}
+		res, err := b.backend.SpawnInternalSubagent(ctx, callerID, args)
 		return toolOutcome(res, err), nil
 
 	case ToolDelegateWorker:
@@ -689,6 +779,133 @@ func toolDefinitions() []toolDefinition {
 					},
 				},
 				"required":             []string{"to", "body"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        ToolLaunchThread,
+			Description: "Launch a new independent top-level ACP thread on any harness (agy, claude, codex) with optional model, effort, workspace, skills, and initial prompt. Communicates peer-to-peer via send_message and does not auto-report.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Optional display title for the new top-level thread.",
+					},
+					"prompt": map[string]any{
+						"type":        "string",
+						"description": "Optional initial prompt to deliver once the ACP session starts.",
+					},
+					"harness": map[string]any{
+						"type":        "string",
+						"description": "Optional ACP harness id (agy, claude, codex). Defaults to caller's harness.",
+					},
+					"model": map[string]any{
+						"type":        "string",
+						"description": "Optional model id for the new session.",
+					},
+					"effort": map[string]any{
+						"type":        "string",
+						"description": "Optional reasoning effort level (e.g. low, medium, high).",
+					},
+					"workspaceId": map[string]any{
+						"type":        "string",
+						"description": "Optional target workspaceId. Defaults to caller's workspace.",
+					},
+					"cwd": map[string]any{
+						"type":        "string",
+						"description": "Optional working directory inside the target workspace.",
+					},
+					"skills": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optional Apex Agent skill names to invoke at session start (e.g. [\"main\"]).",
+					},
+				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        ToolSpawnSubagent,
+			Description: "Spawn a cross-ACP child subagent thread nested under the caller on any ACP harness (agy, claude, codex), send the task brief, and automatically report completion back to the caller.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"brief": map[string]any{
+						"type":        "string",
+						"description": "Task assignment brief sent to the subagent via session/prompt.",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Optional display title for the subagent thread.",
+					},
+					"role": map[string]any{
+						"type":        "string",
+						"description": "Optional short role label (e.g. \"reviewer\", \"researcher\").",
+					},
+					"harness": map[string]any{
+						"type":        "string",
+						"description": "Target ACP harness id (agy, claude, codex). Defaults to caller's harness.",
+					},
+					"model": map[string]any{
+						"type":        "string",
+						"description": "Optional model id for the subagent session.",
+					},
+					"effort": map[string]any{
+						"type":        "string",
+						"description": "Optional reasoning effort level.",
+					},
+					"cwd": map[string]any{
+						"type":        "string",
+						"description": "Optional working directory inside the caller's workspace.",
+					},
+					"skills": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optional skill names prepended to the brief.",
+					},
+				},
+				"required":             []string{"brief"},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        ToolSpawnInternalSubagent,
+			Description: "Spawn a same-harness internal child subagent nested under the caller (locked to the caller's current ACP harness), send the task brief, and automatically report completion back to the caller.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"brief": map[string]any{
+						"type":        "string",
+						"description": "Task assignment brief sent to the internal subagent via session/prompt.",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Optional display title for the subagent thread.",
+					},
+					"role": map[string]any{
+						"type":        "string",
+						"description": "Optional short role label (e.g. \"researcher\", \"verifier\").",
+					},
+					"model": map[string]any{
+						"type":        "string",
+						"description": "Optional model id on the same harness.",
+					},
+					"effort": map[string]any{
+						"type":        "string",
+						"description": "Optional reasoning effort level.",
+					},
+					"cwd": map[string]any{
+						"type":        "string",
+						"description": "Optional working directory inside the caller's workspace.",
+					},
+					"skills": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "Optional skill names prepended to the brief.",
+					},
+				},
+				"required":             []string{"brief"},
 				"additionalProperties": false,
 			},
 		},

@@ -61,6 +61,53 @@ func (s *stubBackend) SendMessage(_ context.Context, caller string, args mcpbrok
 	}, nil
 }
 
+func (s *stubBackend) LaunchThread(_ context.Context, caller string, args mcpbroker.LaunchThreadArgs) (mcpbroker.LaunchThreadResult, error) {
+	s.record("launch:" + caller)
+	if s.errToRet != nil {
+		return mcpbroker.LaunchThreadResult{}, s.errToRet
+	}
+	return mcpbroker.LaunchThreadResult{
+		ThreadID:    "t10",
+		Title:       args.Title,
+		WorkspaceID: args.WorkspaceID,
+		Harness:     args.Harness,
+		Cwd:         "/repo",
+		State:       "idle",
+	}, nil
+}
+
+func (s *stubBackend) SpawnSubagent(_ context.Context, caller string, args mcpbroker.SpawnSubagentArgs) (mcpbroker.SpawnSubagentResult, error) {
+	s.record("subagent:" + caller)
+	if s.errToRet != nil {
+		return mcpbroker.SpawnSubagentResult{}, s.errToRet
+	}
+	return mcpbroker.SpawnSubagentResult{
+		ThreadID:       "t11",
+		ParentThreadID: caller,
+		Title:          args.Title,
+		Harness:        args.Harness,
+		Cwd:            "/repo",
+		Mode:           "cross-acp",
+		State:          "running",
+	}, nil
+}
+
+func (s *stubBackend) SpawnInternalSubagent(_ context.Context, caller string, args mcpbroker.SpawnSubagentArgs) (mcpbroker.SpawnSubagentResult, error) {
+	s.record("internal_subagent:" + caller)
+	if s.errToRet != nil {
+		return mcpbroker.SpawnSubagentResult{}, s.errToRet
+	}
+	return mcpbroker.SpawnSubagentResult{
+		ThreadID:       "t12",
+		ParentThreadID: caller,
+		Title:          args.Title,
+		Harness:        "agy",
+		Cwd:            "/repo",
+		Mode:           "internal",
+		State:          "running",
+	}, nil
+}
+
 func (s *stubBackend) DelegateWorker(_ context.Context, caller string, args mcpbroker.DelegateWorkerArgs) (mcpbroker.DelegateWorkerResult, error) {
 	s.record("delegate:" + caller)
 	if s.errToRet != nil {
@@ -256,7 +303,7 @@ func TestStreamableHTTPProtocolAndToolDispatch(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("tools/list HTTP %d", code)
 	}
-	for _, tool := range []string{"list_sessions", "send_message", "delegate_worker", "worker_status"} {
+	for _, tool := range []string{"list_sessions", "send_message", "launch_thread", "spawn_subagent", "spawn_internal_subagent", "delegate_worker", "worker_status"} {
 		if !strings.Contains(string(raw), `"`+tool+`"`) {
 			t.Fatalf("tools/list missing %s: %s", tool, string(raw))
 		}

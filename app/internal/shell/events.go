@@ -63,6 +63,7 @@ const (
 const (
 	RoleOrchestrator = "orchestrator"
 	RoleWorker       = "worker"
+	RoleSubagent     = "subagent"
 
 	A2AIncoming = "incoming"
 	A2AOutgoing = "outgoing"

@@ -73,11 +73,12 @@ type SessionManager struct {
 	rosterMu      sync.Mutex
 	rosterVersion int64
 
-	observer  ThreadObserver  // guarded by regMu; nil for none
-	harnesses *HarnessManager // guarded by regMu; nil in unit tests using lookup directly
-	store    *StateStore    // guarded by regMu; nil for memory-only
-	broker   *mcpbroker.Broker
-	apex     *ApexService
+	observer          ThreadObserver  // guarded by regMu; nil for none
+	harnesses         *HarnessManager // guarded by regMu; nil in unit tests using lookup directly
+	store             *StateStore     // guarded by regMu; nil for memory-only
+	broker            *mcpbroker.Broker
+	apex              *ApexService
+	commsInstructions string // guarded by regMu; injected on first turn of each ACP session
 
 	repoLocksMu sync.Mutex
 	repoLocks   map[string]*sync.Mutex
@@ -90,6 +91,13 @@ type SessionManager struct {
 func (m *SessionManager) SetObserver(o ThreadObserver) {
 	m.regMu.Lock()
 	m.observer = o
+	m.regMu.Unlock()
+}
+
+// SetCommsInstructions sets the cross-ACP communication preamble injected into the first turn of each ACP session.
+func (m *SessionManager) SetCommsInstructions(preamble string) {
+	m.regMu.Lock()
+	m.commsInstructions = strings.TrimSpace(preamble)
 	m.regMu.Unlock()
 }
 
@@ -804,6 +812,7 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 	t.mcpServer = m.issueMCPServer
 	t.revokeMCP = m.revokeMCPToken
 	t.onTurnDone = m.onThreadTurnDone
+	t.commsPreamble = m.commsInstructions
 	return t
 }
 
