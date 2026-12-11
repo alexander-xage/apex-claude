@@ -1502,7 +1502,8 @@
     left: 0;
     width: 268px;
     height: 100%;
-    border-right: 1px solid var(--border);
+    border-right: none;
+    box-shadow: 4px 0 14px rgba(0, 0, 0, 0.22);
     background: var(--bg-elevated);
     overflow-y: auto;
     padding: 8px;
@@ -1522,7 +1523,8 @@
     left: auto;
     right: 0;
     border-right: none;
-    border-left: 1px solid var(--border);
+    border-left: none;
+    box-shadow: -4px 0 14px rgba(0, 0, 0, 0.22);
   }
 
   .sidebar-shell.collapsed:not(.peeking) .sidebar {

@@ -738,13 +738,14 @@
     height: 100%;
     min-width: 0;
     min-height: 0;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    border: none;
+    background: color-mix(in srgb, var(--bg) 94%, var(--bg-elevated));
     overflow: hidden;
+    transition: background-color 120ms ease;
   }
 
   .pane.active {
-    border-color: var(--accent);
+    background: var(--bg);
   }
 
   .pane-bar {
@@ -752,8 +753,9 @@
     grid-template-columns: 1fr auto 1fr;
     align-items: center;
     gap: 6px;
-    background: var(--bg-elevated);
-    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--bg-elevated) 72%, var(--bg));
+    border-bottom: none;
+    box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.025);
     padding: 0 4px;
     height: 28px;
     flex-shrink: 0;
@@ -765,7 +767,7 @@
   }
 
   .pane.active .pane-bar {
-    border-bottom-color: rgba(88, 166, 255, 0.35);
+    background: var(--bg-elevated);
   }
 
   .tabs {
@@ -1004,8 +1006,8 @@
     justify-content: space-between;
     gap: 8px;
     padding: 2px 8px;
-    background: var(--bg-elevated);
-    border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--bg-elevated) 55%, var(--bg));
+    border-bottom: none;
     font-size: 11px;
     flex-shrink: 0;
     min-width: 0;

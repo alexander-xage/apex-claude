@@ -438,44 +438,45 @@
 
   .divider {
     flex-shrink: 0;
-    background: var(--bg);
+    background: color-mix(in srgb, var(--bg-elevated) 55%, var(--bg));
     position: relative;
-    transition: background-color 80ms ease;
+    transition: background-color 120ms ease;
   }
 
   .divider::after {
     content: '';
     position: absolute;
-    background: var(--border);
+    background: transparent;
+    transition: background-color 120ms ease;
   }
 
   .divider-horizontal {
-    width: 6px;
+    width: 4px;
     cursor: col-resize;
   }
 
   .divider-horizontal::after {
     top: 0;
     bottom: 0;
-    left: 2px;
+    left: 1px;
     width: 2px;
   }
 
   .divider-vertical {
-    height: 6px;
+    height: 4px;
     cursor: row-resize;
   }
 
   .divider-vertical::after {
     left: 0;
     right: 0;
-    top: 2px;
+    top: 1px;
     height: 2px;
   }
 
   .divider:hover::after,
   .divider:focus-visible::after,
   .split.dragging .divider::after {
-    background: var(--accent);
+    background: color-mix(in srgb, var(--accent) 55%, transparent);
   }
 </style>

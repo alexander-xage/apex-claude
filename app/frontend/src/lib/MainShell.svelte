@@ -1581,10 +1581,15 @@
     font-size: var(--topbar-font-size, 11.5px);
     overflow: hidden;
     min-width: 320px;
-    background: var(--bg);
-    border-bottom: 1px solid var(--border);
+    background: var(--bg-elevated);
+    border-bottom: none;
+    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.22);
     flex-shrink: 0;
     --wails-draggable: drag;
+  }
+
+  :global([data-theme='light-tui']) .topbar {
+    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
   }
 
   .topbar.mac-inset {
@@ -1611,15 +1616,14 @@
     display: flex;
     align-items: stretch;
     border-radius: var(--topbar-radius, 3px);
-    background: rgba(255, 255, 255, 0.04);
-    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.035);
+    border: none;
     padding: 0;
     overflow: hidden;
   }
 
   :global([data-theme='light-tui']) .ghostty-tab-track {
-    background: rgba(0, 0, 0, 0.04);
-    border-color: rgba(0, 0, 0, 0.12);
+    background: rgba(0, 0, 0, 0.045);
   }
 
   .ghostty-tab {
@@ -1651,28 +1655,28 @@
   .ghostty-tab.selected {
     color: var(--fg);
     font-weight: 500;
-    background: rgba(255, 255, 255, 0.11);
-    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.085);
+    box-shadow: none;
   }
 
   :global([data-theme='light-tui']) .ghostty-tab.selected {
-    background: #ffffff;
-    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.12);
+    background: rgba(255, 255, 255, 0.92);
+    box-shadow: none;
   }
 
   .ghostty-tab.has-divider::after {
     content: '';
     position: absolute;
     right: 0;
-    top: 22%;
-    bottom: 22%;
+    top: 26%;
+    bottom: 26%;
     width: 1px;
-    background: rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
     pointer-events: none;
   }
 
   :global([data-theme='light-tui']) .ghostty-tab.has-divider::after {
-    background: rgba(0, 0, 0, 0.14);
+    background: rgba(0, 0, 0, 0.07);
   }
 
   .ghostty-tab-label {
