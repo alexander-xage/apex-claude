@@ -15,6 +15,7 @@ import {
   countChildWorkers,
   createInitialThreadsState,
   createSessionEventBatcher,
+  drainInitialPrompts,
   isBatchableSessionEvent,
   isUnreadActivityEvent,
   removeThread,
@@ -723,5 +724,49 @@ describe('CP7 high-frequency RAF event batching & crash recovery routing', () =>
     expect(store.byId.t1.info.crashCount).toBeUndefined();
     expect(store.byId.t1.session.recovering).toBe(false);
     expect(store.byId.t1.session.crashCount).toBe(0);
+  });
+
+  it('drains queued initial prompts once threads reach idle and drops errored/stopped ones', () => {
+    let store = createInitialThreadsState();
+    const visible = new Set<string>(['t1', 't2']);
+
+    // Empty pending map is a no-op.
+    const empty = drainInitialPrompts({}, store);
+    expect(empty.changed).toBe(false);
+    expect(empty.ready).toEqual([]);
+
+    // Queue prompts for starting threads t1 and t2 and hydrate them (as MainShell does).
+    let pending: Record<string, string> = {
+      t1: '/main',
+      t2: 'fix the build',
+    };
+    store = upsertThreadInfo(store, makeThreadInfo('t1', { state: 'starting' }));
+    store = upsertThreadInfo(store, makeThreadInfo('t2', { state: 'starting' }));
+    store = applyThreadSnapshot(store, makeSnapshot('t1', { state: 'starting', lastSeq: 0 }), visible);
+    store = applyThreadSnapshot(store, makeSnapshot('t2', { state: 'starting', lastSeq: 0 }), visible);
+
+    const whileStarting = drainInitialPrompts(pending, store);
+    expect(whileStarting.changed).toBe(false);
+    expect(whileStarting.ready).toEqual([]);
+    expect(whileStarting.remaining).toBe(pending);
+
+    // t1 transitions to idle -> drained and ready to send; t2 stays queued.
+    store = routeSessionEvent(store, makeEvent('t1', 1, 'state', { state: 'idle' }), visible);
+    const afterT1Idle = drainInitialPrompts(pending, store);
+    expect(afterT1Idle.changed).toBe(true);
+    expect(afterT1Idle.ready).toEqual([{ threadId: 't1', text: '/main' }]);
+    expect(afterT1Idle.remaining).toEqual({ t2: 'fix the build' });
+    pending = afterT1Idle.remaining;
+
+    // t2 transitions to error -> dropped without sending.
+    store = routeSessionEvent(
+      store,
+      makeEvent('t2', 1, 'state', { state: 'error', error: 'boom' }),
+      visible,
+    );
+    const afterT2Error = drainInitialPrompts(pending, store);
+    expect(afterT2Error.changed).toBe(true);
+    expect(afterT2Error.ready).toEqual([]);
+    expect(afterT2Error.remaining).toEqual({});
   });
 });

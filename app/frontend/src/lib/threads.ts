@@ -859,3 +859,42 @@ export function countChildWorkers(state: ThreadsState, parentThreadId: string): 
   }
   return count;
 }
+
+export interface DrainInitialPromptsResult {
+  remaining: Record<string, string>;
+  ready: Array<{ threadId: string; text: string }>;
+  changed: boolean;
+}
+
+/**
+ * Separates queued initial prompts into those ready to send (thread reached `idle`),
+ * those to discard (thread reached `error` or `stopped`), and those still waiting.
+ */
+export function drainInitialPrompts(
+  pending: Record<string, string>,
+  threads: ThreadsState,
+): DrainInitialPromptsResult {
+  const entries = Object.entries(pending);
+  if (entries.length === 0) {
+    return { remaining: pending, ready: [], changed: false };
+  }
+  const remaining: Record<string, string> = {};
+  const ready: Array<{ threadId: string; text: string }> = [];
+  let changed = false;
+  for (const [threadId, text] of entries) {
+    const rec = threads.byId[threadId];
+    if (!rec) {
+      remaining[threadId] = text;
+      continue;
+    }
+    if (rec.session.runState === 'idle') {
+      ready.push({ threadId, text });
+      changed = true;
+    } else if (rec.session.runState === 'error' || rec.session.runState === 'stopped') {
+      changed = true;
+    } else {
+      remaining[threadId] = text;
+    }
+  }
+  return { remaining: changed ? remaining : pending, ready, changed };
+}

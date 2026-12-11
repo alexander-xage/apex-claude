@@ -16,6 +16,7 @@
     applyThreadSnapshot,
     createInitialThreadsState,
     createSessionEventBatcher,
+    drainInitialPrompts,
     routeSessionEvents,
     updateThreadSession,
     upsertThreadInfo,
@@ -98,20 +99,16 @@
     }
   }
 
-  const pendingInitialPrompts = new Map<string, string>();
+  let pendingInitialPrompts = $state<Record<string, string>>({});
 
   $effect(() => {
-    for (const [tid, text] of pendingInitialPrompts) {
-      const rec = threads.byId[tid];
-      if (!rec) continue;
-      if (rec.session.runState === 'idle') {
-        pendingInitialPrompts.delete(tid);
-        void client.sendPrompt(tid, text).catch((err) => {
-          error = formatError(err);
-        });
-      } else if (rec.session.runState === 'error' || rec.session.runState === 'stopped') {
-        pendingInitialPrompts.delete(tid);
-      }
+    const { remaining, ready, changed } = drainInitialPrompts(pendingInitialPrompts, threads);
+    if (!changed) return;
+    pendingInitialPrompts = remaining;
+    for (const { threadId, text } of ready) {
+      void client.sendPrompt(threadId, text).catch((err) => {
+        error = formatError(err);
+      });
     }
   });
 
@@ -125,7 +122,7 @@
       effort: opts.effort,
     });
     if (opts.initialPrompt) {
-      pendingInitialPrompts.set(info.threadId, opts.initialPrompt);
+      pendingInitialPrompts = { ...pendingInitialPrompts, [info.threadId]: opts.initialPrompt };
     }
     threads = upsertThreadInfo(threads, info);
     activeThreadId = info.threadId;
