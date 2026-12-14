@@ -419,6 +419,7 @@ func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, erro
 	t.userRenamed = (titleSource == TitleSourceUser)
 	t.setAccountID(req.AccountID)
 	t.setModelAndEffort(req.Model, req.Effort)
+	t.setUltracode(req.Ultracode)
 	m.threads[t.id] = t
 	m.order = append(m.order, t)
 	m.starts.Add(1)
@@ -805,6 +806,9 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 		}
 		reqModel, reqEffort := t.getModelAndEffort()
 		cfg, _, _ = ApplyModelAndEffort(cfg, reqModel, reqEffort)
+		if t.getUltracode() && cfg.ID == "claude" {
+			cfg.Env = append(cfg.Env, "APEXCODE_CLAUDE_ULTRACODE=1")
+		}
 		return cfg, nil
 	}
 	t.branch, t.now = m.branch, m.now

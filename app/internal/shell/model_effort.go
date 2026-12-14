@@ -7,9 +7,9 @@ import (
 )
 
 // ValidEffortLevels lists canonical normalized reasoning/thinking effort levels.
-var ValidEffortLevels = []string{"low", "medium", "high", "xhigh", "max", "ultracode"}
+var ValidEffortLevels = []string{"low", "medium", "high", "xhigh", "max"}
 
-// NormalizeEffort returns a canonical lowercase effort level ("low", "medium", "high", "xhigh", "max", "ultracode"),
+// NormalizeEffort returns a canonical lowercase effort level ("low", "medium", "high", "xhigh", "max"),
 // or "" for default/unrecognized values.
 func NormalizeEffort(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
@@ -23,8 +23,6 @@ func NormalizeEffort(raw string) string {
 		return "xhigh"
 	case "max":
 		return "max"
-	case "ultracode", "ultra-code", "ultra_code":
-		return "ultracode"
 	default:
 		return ""
 	}

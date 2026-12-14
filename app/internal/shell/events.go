@@ -234,6 +234,7 @@ type CreateThreadRequest struct {
 	AccountID   string `json:"accountId,omitempty"`
 	Model       string `json:"model,omitempty"`
 	Effort      string `json:"effort,omitempty"`
+	Ultracode   bool   `json:"ultracode,omitempty"`
 	Title       string `json:"title,omitempty"`
 	Cwd         string `json:"cwd,omitempty"`
 }

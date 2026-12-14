@@ -108,6 +108,7 @@ export interface CreateThreadRequest {
   accountId?: string;
   model?: string;
   effort?: string;
+  ultracode?: boolean;
   title?: string;
   cwd?: string;
 }
@@ -118,6 +119,7 @@ export interface QuickLaunchOptions {
   scratch?: boolean;
   model?: string;
   effort?: string;
+  ultracode?: boolean;
   initialPrompt?: string;
 }
 
@@ -593,6 +595,7 @@ export interface ACPUIPrefs {
   defaultEffort?: string;
   showThoughts?: boolean;
   autoExpandTools?: boolean;
+  ultracode?: boolean;
 }
 
 export interface UIPrefs {

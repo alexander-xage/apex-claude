@@ -1,6 +1,6 @@
 import type { ACPUIPrefs, ModelRepositorySnapshot, RegisteredModel } from './types';
 
-export type EffortLevel = '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultracode';
+export type EffortLevel = '' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export interface SelectOption<T extends string = string> {
   value: T;
@@ -13,7 +13,6 @@ const EFFORT_LABELS: Record<Exclude<EffortLevel, ''>, string> = {
   high: 'High',
   xhigh: 'XHigh',
   max: 'Max',
-  ultracode: 'Ultracode',
 };
 
 export const HARNESS_EFFORTS: Record<string, readonly SelectOption<EffortLevel>[]> = {
@@ -28,8 +27,8 @@ export const HARNESS_EFFORTS: Record<string, readonly SelectOption<EffortLevel>[
     { value: 'low', label: 'Low' },
     { value: 'medium', label: 'Medium' },
     { value: 'high', label: 'High' },
+    { value: 'xhigh', label: 'XHigh' },
     { value: 'max', label: 'Max' },
-    { value: 'ultracode', label: 'Ultracode' },
   ],
   codex: [
     { value: 'low', label: 'Low' },
@@ -142,10 +141,6 @@ export function normalizeEffort(raw: string): EffortLevel {
       return 'xhigh';
     case 'max':
       return 'max';
-    case 'ultracode':
-    case 'ultra-code':
-    case 'ultra_code':
-      return 'ultracode';
     default:
       return '';
   }

@@ -111,6 +111,7 @@ type thread struct {
 	accountID      string
 	requestedModel string
 	effort         string
+	ultracode      bool
 	parentThreadID string
 	workerID       string
 	workerRepoPath string
@@ -308,6 +309,18 @@ func (t *thread) getModelAndEffort() (string, string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.requestedModel, t.effort
+}
+
+func (t *thread) setUltracode(enabled bool) {
+	t.mu.Lock()
+	t.ultracode = enabled
+	t.mu.Unlock()
+}
+
+func (t *thread) getUltracode() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.ultracode
 }
 
 // setTitle renames the thread explicitly (blocks future agent auto-renames).

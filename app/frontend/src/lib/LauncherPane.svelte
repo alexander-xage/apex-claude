@@ -75,6 +75,7 @@
   let selectedHarness = $state('agy');
   let selectedModel = $state('');
   let selectedEffort = $state<EffortLevel>('');
+  let ultracodeEnabled = $state(false);
   let launching = $state(false);
   let launchError = $state<string | null>(null);
   let commandNotice = $state<string | null>(null);
@@ -210,12 +211,14 @@
   $effect(() => {
     const defModel = defaultModelForHarness(selectedHarness, acpPrefs, modelRepo);
     const defEffort = defaultEffortForHarness(selectedHarness, acpPrefs, defModel, modelRepo);
-    const sig = `${selectedHarness}:${defModel}:${defEffort}`;
+    const defUltra = selectedHarness === 'claude' && Boolean(acpPrefs?.claude?.ultracode);
+    const sig = `${selectedHarness}:${defModel}:${defEffort}:${defUltra}`;
     if (selectedHarness !== lastAppliedHarness || sig !== lastAppliedPrefSig) {
       lastAppliedHarness = selectedHarness;
       lastAppliedPrefSig = sig;
       selectedModel = defModel;
       selectedEffort = defEffort;
+      ultracodeEnabled = defUltra;
       return;
     }
     if (modelOptions.length > 0 && !modelOptions.some((m) => m.value === selectedModel)) {
@@ -514,6 +517,15 @@
       showNotice('Mode → Scratch');
       return true;
     }
+    if (cmd === '/ultracode') {
+      if (selectedHarness !== 'claude') {
+        selectedHarness = 'claude';
+      }
+      ultracodeEnabled = argLower === 'off' || argLower === 'false' ? false : argLower === 'on' || argLower === 'true' ? true : !ultracodeEnabled;
+      promptText = '';
+      showNotice(`Ultracode → ${ultracodeEnabled ? 'ON' : 'OFF'}`);
+      return true;
+    }
     if ((cmd === '/acp' || cmd === '/harness') && arg) {
       const match = agents.find(
         (a) =>
@@ -762,6 +774,7 @@
         scratch: isScratch,
         model: model || undefined,
         effort: effort || undefined,
+        ultracode: selectedHarness === 'claude' && ultracodeEnabled ? true : undefined,
         initialPrompt: combinedPrompt || undefined,
       });
       promptText = '';
@@ -951,6 +964,20 @@
           disabled={launching}
           options={effortSelectOptions}
         />
+
+        {#if selectedHarness === 'claude'}
+          <button
+            type="button"
+            class="scope-btn"
+            class:selected={ultracodeEnabled}
+            disabled={launching}
+            aria-pressed={ultracodeEnabled}
+            title="Toggle Claude Ultracode (standing dynamic-workflow orchestration alongside any effort level)"
+            onclick={() => (ultracodeEnabled = !ultracodeEnabled)}
+          >
+            Ultracode
+          </button>
+        {/if}
 
         <!-- Pre-launch Apex Skill picker (from selected repo's installed skills) -->
         {#if repoSkills.length > 0}

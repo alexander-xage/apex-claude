@@ -200,6 +200,9 @@ export function normalizeACPPrefs(raw: unknown): Record<string, ACPUIPrefs> | un
     if (src.autoExpandTools === true) {
       entry.autoExpandTools = true;
     }
+    if (src.ultracode === true) {
+      entry.ultracode = true;
+    }
     if (Object.keys(entry).length > 0) {
       out[id] = entry;
     }

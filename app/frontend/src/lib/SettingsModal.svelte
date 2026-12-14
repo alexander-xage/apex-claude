@@ -621,6 +621,7 @@
       if (patch.showThoughts === true) delete merged.showThoughts;
     }
     if (!merged.autoExpandTools) delete merged.autoExpandTools;
+    if (!merged.ultracode) delete merged.ultracode;
 
     const nextMap: Record<string, ACPUIPrefs> = { ...prev };
     if (Object.keys(merged).length === 0) {
@@ -1200,6 +1201,22 @@
                         {cfg.autoExpandTools ? 'On' : 'Off'}
                       </button>
                     </div>
+
+                    {#if agent.id === 'claude'}
+                      <div class="pref-row">
+                        <span class="pref-label">Ultracode (Default)</span>
+                        <button
+                          type="button"
+                          class:selected={Boolean(cfg.ultracode)}
+                          onclick={() =>
+                            updateAcpPref(agent.id, {
+                              ultracode: !cfg.ultracode,
+                            })}
+                        >
+                          {cfg.ultracode ? 'On' : 'Off'}
+                        </button>
+                      </div>
+                    {/if}
                   </div>
                 {/each}
               </div>

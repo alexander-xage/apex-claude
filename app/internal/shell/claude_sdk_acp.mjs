@@ -35,13 +35,90 @@ const AVAILABLE_MODES = [
   { id: 'dontAsk', name: 'Dont Ask', description: 'Deny unapproved tools without prompting' },
 ];
 
-const DEFAULT_MODELS = [
-  { modelId: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
-  { modelId: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' },
-  { modelId: 'claude-haiku-4-5', name: 'Claude Haiku 4.5' },
-];
+/** @type {{ currentModelId: string, availableModels: { modelId: string, name: string, description?: string }[] } | null} */
+let cachedModels = null;
 
-/** @type {Map<string, { id: string, sdkSessionId: string | null, cwd: string, mcpServers: Record<string, any>, permissionMode: string, model: string, effort: string, abort: AbortController | null }>} */
+function deriveModelLabel(m) {
+  const desc = String(m?.description ?? '').trim();
+  const display = String(m?.displayName ?? '').trim();
+  const firstSegment = desc.split('·')[0]?.trim() ?? '';
+  // e.g. displayName="Opus", description="Opus 5.5 · For complex work..." -> "Opus 5.5"
+  if (firstSegment && display && firstSegment.toLowerCase().startsWith(display.toLowerCase()) && firstSegment.length <= 40) {
+    return firstSegment;
+  }
+  return display || String(m?.resolvedModel || m?.value || '');
+}
+
+async function discoverSupportedModels(cwd) {
+  if (cachedModels) return cachedModels;
+  const abortController = new AbortController();
+  let timer = null;
+  let q = null;
+  try {
+    async function* neverYield() {
+      await new Promise((_, reject) => {
+        abortController.signal.addEventListener('abort', () => reject(new Error('probe-done')), { once: true });
+      });
+    }
+    q = query({
+      prompt: neverYield(),
+      options: {
+        cwd: cwd || process.cwd(),
+        allowedTools: [],
+        mcpServers: {},
+        strictMcpConfig: true,
+        abortController,
+      },
+    });
+    const raw = await Promise.race([
+      q.supportedModels(),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('supportedModels timeout')), 15000);
+      }),
+    ]);
+    let defaultResolved = '';
+    /** @type {Map<string, { modelId: string, name: string, description?: string }>} */
+    const byId = new Map();
+    if (Array.isArray(raw)) {
+      for (const m of raw) {
+        if (!m || typeof m !== 'object') continue;
+        const val = String(m.value ?? '').trim();
+        const resolved = String(m.resolvedModel ?? '').trim();
+        if (val === 'default') {
+          if (resolved) defaultResolved = resolved;
+          continue;
+        }
+        const modelId = resolved || val;
+        if (!modelId || byId.has(modelId)) continue;
+        byId.set(modelId, {
+          modelId,
+          name: deriveModelLabel(m),
+          ...(m.description ? { description: String(m.description) } : {}),
+        });
+      }
+      // If only a "default" row was returned, include it.
+      if (byId.size === 0 && defaultResolved) {
+        byId.set(defaultResolved, { modelId: defaultResolved, name: defaultResolved });
+      }
+    }
+    const availableModels = Array.from(byId.values());
+    const currentModelId = defaultResolved || availableModels[0]?.modelId || '';
+    cachedModels = { currentModelId, availableModels };
+    return cachedModels;
+  } catch {
+    return { currentModelId: '', availableModels: [] };
+  } finally {
+    if (timer) clearTimeout(timer);
+    abortController.abort();
+    try {
+      q?.close?.();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
+/** @type {Map<string, { id: string, sdkSessionId: string | null, cwd: string, mcpServers: Record<string, any>, permissionMode: string, model: string, effort: string, ultracode: boolean, abort: AbortController | null }>} */
 const sessions = new Map();
 
 function writeMsg(msg) {
@@ -158,6 +235,9 @@ async function handlePrompt(id, params) {
   }
   if (sess.effort) {
     options.effort = sess.effort;
+  }
+  if (sess.ultracode) {
+    options.settings = { ultracode: true };
   }
   if (Object.keys(sess.mcpServers).length > 0) {
     options.mcpServers = sess.mcpServers;
@@ -388,6 +468,7 @@ async function handleMessage(line) {
       const mcpServers = convertMcpServers(params?.mcpServers);
       const model = String(process.env.ANTHROPIC_MODEL ?? '');
       const effort = String(process.env.CLAUDE_CODE_EFFORT_LEVEL ?? '');
+      const ultracode = process.env.APEXCODE_CLAUDE_ULTRACODE === '1';
       sessions.set(sessionId, {
         id: sessionId,
         sdkSessionId: null,
@@ -396,8 +477,10 @@ async function handleMessage(line) {
         permissionMode: 'bypassPermissions',
         model,
         effort,
+        ultracode,
         abort: null,
       });
+      const discovered = await discoverSupportedModels(cwd);
       sendResult(id, {
         sessionId,
         modes: {
@@ -405,8 +488,8 @@ async function handleMessage(line) {
           availableModes: AVAILABLE_MODES,
         },
         models: {
-          currentModelId: model || DEFAULT_MODELS[0].modelId,
-          availableModels: DEFAULT_MODELS,
+          currentModelId: model || discovered.currentModelId,
+          availableModels: discovered.availableModels,
         },
       });
       return;
@@ -422,6 +505,7 @@ async function handleMessage(line) {
       const mcpServers = convertMcpServers(params?.mcpServers);
       const model = String(process.env.ANTHROPIC_MODEL ?? '');
       const effort = String(process.env.CLAUDE_CODE_EFFORT_LEVEL ?? '');
+      const ultracode = process.env.APEXCODE_CLAUDE_ULTRACODE === '1';
       sessions.set(sessionId, {
         id: sessionId,
         sdkSessionId: sessionId,
@@ -430,8 +514,10 @@ async function handleMessage(line) {
         permissionMode: 'bypassPermissions',
         model,
         effort,
+        ultracode,
         abort: null,
       });
+      const discovered = await discoverSupportedModels(cwd);
       sendResult(id, {
         sessionId,
         modes: {
@@ -439,8 +525,8 @@ async function handleMessage(line) {
           availableModes: AVAILABLE_MODES,
         },
         models: {
-          currentModelId: model || DEFAULT_MODELS[0].modelId,
-          availableModels: DEFAULT_MODELS,
+          currentModelId: model || discovered.currentModelId,
+          availableModels: discovered.availableModels,
         },
       });
       return;

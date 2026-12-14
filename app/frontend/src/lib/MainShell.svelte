@@ -641,6 +641,7 @@
         harness: opts.harness,
         model: opts.model,
         effort: opts.effort,
+        ultracode: opts.ultracode,
       });
       if (opts.initialPrompt) {
         pendingInitialPrompts = { ...pendingInitialPrompts, [info.threadId]: opts.initialPrompt };

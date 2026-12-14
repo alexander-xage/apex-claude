@@ -132,12 +132,13 @@ func normalizeSidebarPlacement(p SidebarPlacement) SidebarPlacement {
 	}
 }
 
-// ACPUIPrefs holds per-ACP harness TUI defaults (model, effort, and display toggles).
+// ACPUIPrefs holds per-ACP harness TUI defaults (model, effort, ultracode, and display toggles).
 type ACPUIPrefs struct {
 	DefaultModel    string `json:"defaultModel,omitempty"`
 	DefaultEffort   string `json:"defaultEffort,omitempty"`
 	ShowThoughts    *bool  `json:"showThoughts,omitempty"`
 	AutoExpandTools bool   `json:"autoExpandTools,omitempty"`
+	Ultracode       bool   `json:"ultracode,omitempty"`
 }
 
 func normalizeACPPrefs(raw map[string]ACPUIPrefs) map[string]ACPUIPrefs {
@@ -154,12 +155,13 @@ func normalizeACPPrefs(raw map[string]ACPUIPrefs) map[string]ACPUIPrefs {
 			DefaultModel:    strings.TrimSpace(v.DefaultModel),
 			DefaultEffort:   NormalizeEffort(v.DefaultEffort),
 			AutoExpandTools: v.AutoExpandTools,
+			Ultracode:       v.Ultracode,
 		}
 		if v.ShowThoughts != nil {
 			b := *v.ShowThoughts
 			entry.ShowThoughts = &b
 		}
-		if entry.DefaultModel != "" || entry.DefaultEffort != "" || entry.ShowThoughts != nil || entry.AutoExpandTools {
+		if entry.DefaultModel != "" || entry.DefaultEffort != "" || entry.ShowThoughts != nil || entry.AutoExpandTools || entry.Ultracode {
 			out[id] = entry
 		}
 	}
