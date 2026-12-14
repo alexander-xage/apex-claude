@@ -51,7 +51,7 @@ func Start(cfg AgentConfig, dir string, h Handler) (*Client, error) {
 	}
 	cmd := exec.Command(cfg.Command, cfg.Args...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), cfg.Env...)
+	cmd.Env = append(SanitizedEnviron(), cfg.Env...)
 	setProcAttr(cmd)
 
 	// Own pipes, not cmd.*Pipe: Wait must not close our read ends or wait on copies that a grandchild holding the

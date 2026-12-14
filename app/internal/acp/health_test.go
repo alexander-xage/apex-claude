@@ -100,18 +100,29 @@ printf '\033[32magy 1.4.2\033[0m\nextra line\n'
 		t.Fatalf("CheckHealth mutated cfgDir: %+v", entries)
 	}
 
-	// Pass 2: create read-only credential stat indicator for agy and set ANTHROPIC_API_KEY for claude -> both ready.
+	// Pass 2: ambient ANTHROPIC_API_KEY must NOT authenticate claude; credential files authenticate both.
+	envMap["ANTHROPIC_API_KEY"] = "sk-ant-ambient-ignored"
+	res = acp.CheckHealth(context.Background(), opts)
+	if res[1].Status != acp.HealthAuthNeeded {
+		t.Fatalf("claude must ignore ambient ANTHROPIC_API_KEY, got %+v", res[1])
+	}
+
 	if err := os.MkdirAll(filepath.Join(homeDir, ".gemini", "antigravity-cli"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	envMap["ANTHROPIC_API_KEY"] = "sk-ant-test"
+	if err := os.MkdirAll(filepath.Join(homeDir, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(homeDir, ".claude", ".credentials.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	res = acp.CheckHealth(context.Background(), opts)
 	if res[0].Status != acp.HealthReady || res[0].Detail != "ready" {
 		t.Fatalf("agy after stat file = %+v", res[0])
 	}
 	if res[1].Status != acp.HealthReady || res[1].Detail != "ready" {
-		t.Fatalf("claude after env = %+v", res[1])
+		t.Fatalf("claude after credentials file = %+v", res[1])
 	}
 }
 

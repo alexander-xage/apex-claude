@@ -6,6 +6,14 @@ import { randomUUID } from 'node:crypto';
 import readline from 'node:readline';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 
+// Defense-in-depth: never use ambient shell API key env vars unless ApexCode explicitly injected
+// a user-configured account API key (marked via APEXCODE_EXPLICIT_API_KEY=1).
+if (process.env.APEXCODE_EXPLICIT_API_KEY !== '1') {
+  delete process.env.ANTHROPIC_API_KEY;
+  delete process.env.ANTHROPIC_AUTH_TOKEN;
+  delete process.env.CLAUDE_API_KEY;
+}
+
 const PROTOCOL_VERSION = 1;
 const CODE_AUTH_REQUIRED = -32000;
 const CODE_INVALID_PARAMS = -32602;

@@ -241,7 +241,7 @@ func defaultRunCmd(ctx context.Context, name string, args ...string) ([]byte, er
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	hideWindow(cmd)
-	cmd.Env = append(os.Environ(), "CI=1", "NO_COLOR=1")
+	cmd.Env = append(acp.SanitizedEnviron(), "CI=1", "NO_COLOR=1")
 	return cmd.CombinedOutput()
 }
 
@@ -965,8 +965,12 @@ func (m *HarnessManager) ResolveLaunch(harnessID, accountID string) (acp.AgentCo
 	}
 
 	env := accountEnvPairs(spec.id, accDir)
-	for k, v := range readAccountEnvFile(accDir) {
-		env = append(env, k+"="+v)
+	accEnv := readAccountEnvFile(accDir)
+	if len(accEnv) > 0 {
+		env = append(env, "APEXCODE_EXPLICIT_API_KEY=1")
+		for k, v := range accEnv {
+			env = append(env, k+"="+v)
+		}
 	}
 	args := append([]string(nil), spec.defaultArgs...)
 	args = append(args, accountArgs(spec.id, accDir)...)
@@ -1184,7 +1188,7 @@ func probeClaudeAuth(accDir string) (bool, string) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, claudePath, "auth", "status")
 		hideWindow(cmd)
-		cmd.Env = append(os.Environ(), "CLAUDE_CONFIG_DIR="+accDir, "NO_COLOR=1")
+		cmd.Env = append(acp.SanitizedEnviron(), "CLAUDE_CONFIG_DIR="+accDir, "NO_COLOR=1")
 		if out, err := cmd.Output(); err == nil {
 			var st struct {
 				LoggedIn   bool   `json:"loggedIn"`
@@ -1237,7 +1241,7 @@ func probeCodexAuth(accDir string) (bool, string) {
 		defer cancel()
 		cmd := exec.CommandContext(ctx, codexPath, "login", "status")
 		hideWindow(cmd)
-		cmd.Env = append(os.Environ(), "CODEX_HOME="+accDir, "NO_COLOR=1")
+		cmd.Env = append(acp.SanitizedEnviron(), "CODEX_HOME="+accDir, "NO_COLOR=1")
 		if out, err := cmd.CombinedOutput(); err == nil {
 			line := strings.TrimSpace(string(out))
 			if line != "" && !strings.Contains(strings.ToLower(line), "not logged in") {

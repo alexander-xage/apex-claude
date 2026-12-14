@@ -167,7 +167,7 @@ func runVersionProbe(parent context.Context, binPath string, timeout time.Durati
 
 	cmd := exec.CommandContext(probeCtx, binPath, "--version")
 	cmd.Stdin = nil // /dev/null: never block on interactive terminal reads
-	cmd.Env = append(os.Environ(), "CI=1", "NO_COLOR=1", "TERM=dumb")
+	cmd.Env = append(SanitizedEnviron(), "CI=1", "NO_COLOR=1", "TERM=dumb")
 	setProcAttr(cmd)
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -229,22 +229,21 @@ func checkAuthHint(id string, getenv func(string) string, homeDir, configDir str
 
 	switch id {
 	case "agy":
-		if hasEnv("ANTIGRAVITY_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY") ||
-			hasPath(
-				joinIf(homeDir, ".gemini", "antigravity-cli"),
-				joinIf(homeDir, ".gemini", "oauth_creds.json"),
-				joinIf(homeDir, ".gemini", "google_accounts.json"),
-				joinIf(homeDir, ".antigravity"),
-				joinIf(configDir, "agy"),
-				joinIf(configDir, "antigravity"),
-			) {
+		if hasPath(
+			joinIf(homeDir, ".gemini", "antigravity-cli"),
+			joinIf(homeDir, ".gemini", "oauth_creds.json"),
+			joinIf(homeDir, ".gemini", "google_accounts.json"),
+			joinIf(homeDir, ".antigravity"),
+			joinIf(configDir, "agy"),
+			joinIf(configDir, "antigravity"),
+		) {
 			return true, ""
 		}
 		return false, "no Antigravity credentials detected; sign in with agy in a terminal"
 
 	case "claude":
 		claudeCfg := strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR"))
-		if hasEnv("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX") ||
+		if hasEnv("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX") ||
 			hasPath(
 				joinIf(claudeCfg, ".credentials.json"),
 				joinIf(claudeCfg, "settings.json"),
@@ -254,19 +253,18 @@ func checkAuthHint(id string, getenv func(string) string, homeDir, configDir str
 			) {
 			return true, ""
 		}
-		return false, "no Anthropic API key or Claude login detected; run claude login or set ANTHROPIC_API_KEY"
+		return false, "no Claude login detected; sign in via Settings → Models or run claude auth login"
 
 	case "codex":
 		codexHome := strings.TrimSpace(getenv("CODEX_HOME"))
-		if hasEnv("OPENAI_API_KEY", "CODEX_API_KEY") ||
-			hasPath(
-				joinIf(codexHome, "auth.json"),
-				joinIf(homeDir, ".codex", "auth.json"),
-				joinIf(configDir, "codex", "auth.json"),
-			) {
+		if hasPath(
+			joinIf(codexHome, "auth.json"),
+			joinIf(homeDir, ".codex", "auth.json"),
+			joinIf(configDir, "codex", "auth.json"),
+		) {
 			return true, ""
 		}
-		return false, "no OpenAI API key or ~/.codex/auth.json detected; run codex login or set OPENAI_API_KEY"
+		return false, "no Codex login detected; sign in via Settings → Models or run codex login"
 
 	default:
 		return true, ""

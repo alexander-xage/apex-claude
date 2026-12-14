@@ -16,6 +16,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
 
+	"apex/app/internal/acp"
 	"apex/app/internal/shell"
 )
 
@@ -43,6 +44,10 @@ func init() {
 }
 
 func main() {
+	// Never inherit ambient provider API keys (e.g. ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY)
+	// from the user's shell or launchd environment.
+	acp.ScrubAmbientAPIKeyEnv()
+
 	dist, err := fs.Sub(assets, "frontend/dist")
 	if err != nil {
 		log.Fatal(err)
