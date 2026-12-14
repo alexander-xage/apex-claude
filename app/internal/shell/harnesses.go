@@ -805,6 +805,9 @@ func (m *HarnessManager) RemoveAccount(harnessID, accountID string) error {
 	m.mu.Unlock()
 
 	if accDir != "" {
+		if spec.id == "claude" {
+			logoutClaudeAccount(accDir)
+		}
 		_ = os.RemoveAll(accDir)
 	}
 	m.emitChanged()
@@ -942,8 +945,12 @@ func (m *HarnessManager) ResolveLaunch(harnessID, accountID string) (acp.AgentCo
 			return acp.AgentConfig{}, fmt.Errorf("node runtime not found for Claude Agent SDK: %w", err)
 		}
 		env := accountEnvPairs(spec.id, accDir)
-		for k, v := range readAccountEnvFile(accDir) {
-			env = append(env, k+"="+v)
+		accEnv := readAccountEnvFile(accDir)
+		if len(accEnv) > 0 {
+			env = append(env, "APEXCODE_EXPLICIT_API_KEY=1")
+			for k, v := range accEnv {
+				env = append(env, k+"="+v)
+			}
 		}
 		args := append([]string{bridgePath}, spec.defaultArgs...)
 		args = append(args, accountArgs(spec.id, accDir)...)
@@ -985,12 +992,17 @@ func (m *HarnessManager) ResolveLaunch(harnessID, accountID string) (acp.AgentCo
 }
 
 func accountEnvPairs(harnessID, accDir string) []string {
+	if harnessID == "claude" {
+		env := []string{"CLAUDE_CODE_ENTRYPOINT=apexcode"}
+		if accDir != "" {
+			env = append(env, "CLAUDE_CONFIG_DIR="+accDir)
+		}
+		return env
+	}
 	if accDir == "" {
 		return nil
 	}
 	switch harnessID {
-	case "claude":
-		return []string{"CLAUDE_CONFIG_DIR=" + accDir}
 	case "codex":
 		return []string{"CODEX_HOME=" + accDir}
 	case "agy":
@@ -998,6 +1010,21 @@ func accountEnvPairs(harnessID, accDir string) []string {
 	default:
 		return []string{"XDG_CONFIG_HOME=" + accDir}
 	}
+}
+
+// logoutClaudeAccount runs a bounded best-effort `claude auth logout` for accDir so macOS Keychain
+// entries keyed by CLAUDE_CONFIG_DIR are cleaned up when an account is removed.
+func logoutClaudeAccount(accDir string) {
+	claudePath, err := acp.Resolve("claude", acp.FallbackDirs())
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, claudePath, "auth", "logout")
+	hideWindow(cmd)
+	cmd.Env = append(acp.SanitizedEnviron(), "CLAUDE_CONFIG_DIR="+accDir, "NO_COLOR=1")
+	_ = cmd.Run()
 }
 
 func accountArgs(harnessID, accDir string) []string {

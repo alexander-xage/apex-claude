@@ -19,6 +19,10 @@ func TestSanitizeEnvStripsAmbientAPIKeys(t *testing.T) {
 		"GOOGLE_API_KEY=goog-ambient",
 		"GOOGLE_GENAI_API_KEY=genai-ambient",
 		"ANTIGRAVITY_API_KEY=agy-ambient",
+		"CLAUDECODE=1",
+		"CLAUDE_CODE_ENTRYPOINT=cli",
+		"CLAUDE_CODE_SESSION_ID=sess-123",
+		"CLAUDE_AGENT_SDK_VERSION=0.1.0",
 		"CLAUDE_CONFIG_DIR=/tmp/claude",
 	}
 
@@ -35,6 +39,10 @@ func TestSanitizeEnvStripsAmbientAPIKeys(t *testing.T) {
 		"GOOGLE_API_KEY=",
 		"GOOGLE_GENAI_API_KEY=",
 		"ANTIGRAVITY_API_KEY=",
+		"CLAUDECODE=",
+		"CLAUDE_CODE_ENTRYPOINT=",
+		"CLAUDE_CODE_SESSION_ID=",
+		"CLAUDE_AGENT_SDK_VERSION=",
 	} {
 		if strings.Contains(joined, forbidden) {
 			t.Fatalf("SanitizeEnv leaked %q in %v", forbidden, got)

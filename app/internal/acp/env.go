@@ -22,10 +22,31 @@ var AmbientAPIKeyEnvVars = []string{
 	"OPENROUTER_API_KEY",
 }
 
+// InheritedSessionEnvVars lists parent coding-agent session variables that must never bleed into
+// child ACP subprocesses (prevents inheriting a parent session's entrypoint or session tokens).
+var InheritedSessionEnvVars = []string{
+	"CLAUDECODE",
+	"CLAUDE_CODE_SESSION_ID",
+	"CLAUDE_CODE_ENTRYPOINT",
+	"CLAUDE_CODE_MESSAGING_TOKEN",
+	"CLAUDE_AGENT_SDK_VERSION",
+	"CLAUDE_CODE_SSE_PORT",
+}
+
 // IsAmbientAPIKeyEnv reports whether name matches one of AmbientAPIKeyEnvVars (case-insensitively).
 func IsAmbientAPIKeyEnv(name string) bool {
 	trimmed := strings.TrimSpace(name)
 	for _, blocked := range AmbientAPIKeyEnvVars {
+		if strings.EqualFold(trimmed, blocked) {
+			return true
+		}
+	}
+	return false
+}
+
+func isInheritedSessionEnv(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	for _, blocked := range InheritedSessionEnvVars {
 		if strings.EqualFold(trimmed, blocked) {
 			return true
 		}
@@ -38,12 +59,12 @@ func SanitizedEnviron() []string {
 	return SanitizeEnv(os.Environ())
 }
 
-// SanitizeEnv returns a copy of env with all AmbientAPIKeyEnvVars entries removed.
+// SanitizeEnv returns a copy of env with all AmbientAPIKeyEnvVars and InheritedSessionEnvVars removed.
 func SanitizeEnv(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, entry := range env {
 		key, _, ok := strings.Cut(entry, "=")
-		if ok && IsAmbientAPIKeyEnv(key) {
+		if ok && (IsAmbientAPIKeyEnv(key) || isInheritedSessionEnv(key)) {
 			continue
 		}
 		out = append(out, entry)

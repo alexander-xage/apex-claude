@@ -45,12 +45,14 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   JSON (detecting macOS Keychain-backed OAuth logins) with `.credentials.json` fallback.
 - **Codex (`codex`):** Managed `@zed-industries/codex-acp` npm install; isolates via `CODEX_HOME`, signs in with
   `codex login` (or `npx -y @openai/codex login`), and probes `$CODEX_HOME/auth.json` plus `codex login status`.
-- **Ambient API key isolation (`acp/env.go`, `main.go`, `acp/client.go`, `acp/health.go`, `harnesses.go`, `claude_sdk_acp.mjs`):**
+- **Ambient API key & session env isolation (`acp/env.go`, `main.go`, `acp/client.go`, `acp/health.go`, `harnesses.go`, `claude_sdk_acp.mjs`):**
   ApexCode scrubs ambient provider API key environment variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
   `CLAUDE_API_KEY`, `OPENAI_API_KEY`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `GOOGLE_GENAI_API_KEY`,
   `ANTIGRAVITY_API_KEY`, `XAI_API_KEY`, `OPENROUTER_API_KEY`) on app startup and from every spawned ACP/health/auth
-  subprocess so shell-exported API keys are never consumed instead of OAuth/managed accounts (explicit in-app account
-  keys saved via Settings → Models still apply when configured).
+  subprocess, strips inherited parent-session vars (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_ENTRYPOINT`,
+  `CLAUDE_CODE_MESSAGING_TOKEN`, `CLAUDE_AGENT_SDK_VERSION`, `CLAUDE_CODE_SSE_PORT`), sets honest
+  `CLAUDE_CODE_ENTRYPOINT=apexcode` for Claude launches, runs `claude auth logout` before deleting removed Claude
+  accounts, and preserves explicit in-app BYOK keys (`APEXCODE_EXPLICIT_API_KEY=1`) when configured.
 
 ### 2. Model Repository, Discovery & Effort Separation (`models_repo.go`, `model_effort.go`)
 - **Model Repository (`<stateDir>/models.json`):** Self-describing versioned catalog storing per-provider

@@ -82,8 +82,11 @@ func TestHarnessManagerInstallAndMultiAccountIsolation(t *testing.T) {
 		t.Fatalf("ResolveLaunch(claude) expected node + claude-sdk-acp.mjs, got cmd=%q args=%v", workCfg.Command, workCfg.Args)
 	}
 	workEnv := strings.Join(workCfg.Env, "\n")
-	if !strings.Contains(workEnv, "CLAUDE_CONFIG_DIR="+workAcc.ConfigDir) || !strings.Contains(workEnv, "ANTHROPIC_API_KEY=sk-ant-work-secret") {
-		t.Fatalf("Work env missing isolation/key:\n%s", workEnv)
+	if !strings.Contains(workEnv, "CLAUDE_CONFIG_DIR="+workAcc.ConfigDir) ||
+		!strings.Contains(workEnv, "CLAUDE_CODE_ENTRYPOINT=apexcode") ||
+		!strings.Contains(workEnv, "APEXCODE_EXPLICIT_API_KEY=1") ||
+		!strings.Contains(workEnv, "ANTHROPIC_API_KEY=sk-ant-work-secret") {
+		t.Fatalf("Work env missing isolation/entrypoint/key:\n%s", workEnv)
 	}
 
 	defCfg, err := mgr.ResolveLaunch("claude", defaultAcc.ID)
@@ -91,8 +94,11 @@ func TestHarnessManagerInstallAndMultiAccountIsolation(t *testing.T) {
 		t.Fatalf("ResolveLaunch(Default): %v", err)
 	}
 	defEnv := strings.Join(defCfg.Env, "\n")
-	if !strings.Contains(defEnv, "CLAUDE_CONFIG_DIR="+defaultAcc.ConfigDir) || strings.Contains(defEnv, "ANTHROPIC_API_KEY=") {
-		t.Fatalf("Default env leaked Work key:\n%s", defEnv)
+	if !strings.Contains(defEnv, "CLAUDE_CONFIG_DIR="+defaultAcc.ConfigDir) ||
+		!strings.Contains(defEnv, "CLAUDE_CODE_ENTRYPOINT=apexcode") ||
+		strings.Contains(defEnv, "ANTHROPIC_API_KEY=") ||
+		strings.Contains(defEnv, "APEXCODE_EXPLICIT_API_KEY=") {
+		t.Fatalf("Default env leaked Work key or missing entrypoint:\n%s", defEnv)
 	}
 
 	// LaunchAccountSignIn exports isolated CLAUDE_CONFIG_DIR.
