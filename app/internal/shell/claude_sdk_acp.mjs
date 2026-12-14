@@ -172,9 +172,48 @@ async function handlePrompt(id, params) {
     for await (const msg of stream) {
       if (!msg || typeof msg !== 'object') continue;
 
-      if (msg.type === 'system' && msg.subtype === 'init') {
-        if (typeof msg.session_id === 'string' && msg.session_id) {
-          sess.sdkSessionId = msg.session_id;
+      if (msg.type === 'system') {
+        if (msg.subtype === 'init') {
+          if (typeof msg.session_id === 'string' && msg.session_id) {
+            sess.sdkSessionId = msg.session_id;
+          }
+        } else if (msg.subtype === 'task_started' && msg.task_id) {
+          const tcId = `task:${msg.task_id}`;
+          if (!seenTools.has(tcId)) {
+            seenTools.add(tcId);
+            const label = String(msg.description || msg.task_type || 'subagent');
+            sendUpdate(sessionId, {
+              sessionUpdate: 'tool_call',
+              toolCallId: tcId,
+              title: `[subagent] ${label}`,
+              kind: 'other',
+              status: 'in_progress',
+              rawInput: {
+                taskId: msg.task_id,
+                taskType: msg.task_type ?? 'subagent',
+                description: msg.description ?? '',
+              },
+            });
+          }
+        } else if (msg.subtype === 'task_progress' && msg.task_id) {
+          const tcId = `task:${msg.task_id}`;
+          const summary = String(msg.summary || msg.description || msg.last_tool_name || '');
+          sendUpdate(sessionId, {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: tcId,
+            status: 'in_progress',
+            content: summary ? [{ type: 'text', text: summary }] : undefined,
+          });
+        } else if (msg.subtype === 'task_notification' && msg.task_id) {
+          const tcId = `task:${msg.task_id}`;
+          const status = msg.status === 'failed' || msg.status === 'stopped' ? 'failed' : 'completed';
+          const summary = String(msg.summary || '');
+          sendUpdate(sessionId, {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: tcId,
+            status,
+            content: summary ? [{ type: 'text', text: summary }] : undefined,
+          });
         }
         continue;
       }
