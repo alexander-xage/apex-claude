@@ -13,6 +13,7 @@ import {
   dropThreadOnPane,
   findLeaf,
   focusDirection,
+  filesTab,
   focusOrOpenTab,
   focusOrOpenThread,
   getActivePane,
@@ -496,5 +497,17 @@ describe('layout binary split-pane tree', () => {
       id: 'settings',
       label: 'Settings',
     });
+  });
+
+  it('persists and restores files tab in layout', () => {
+    let state = createInitialLayout();
+    const tab = filesTab('/tmp/repo', 'Files: repo', '/tmp/repo/README.md');
+    state = focusOrOpenTab(state, tab);
+    const serialized = serializeLayout(state);
+    const restored = sanitizeLayout(serialized, new Set(), new Set());
+    expect(restored).not.toBeNull();
+    const leaves = listLeaves(restored!.root);
+    expect(leaves[0].tabs).toEqual([tab.id]);
+    expect(restored!.tabsById?.[tab.id]).toEqual(tab);
   });
 });

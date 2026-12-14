@@ -61,6 +61,7 @@
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onSelectWorkspace: (id: string) => void;
     onOpenSettings: () => void;
+    onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onDetachThread: (threadId: string) => void;
     onFocusThread: (threadId: string) => void;
     onOpenLedgerItem: (repoPath: string, agent: string, itemId: number) => void;
@@ -112,6 +113,7 @@
     onOpenThreadInPane,
     onSelectWorkspace,
     onOpenSettings,
+    onOpenFilesInPane,
     onDetachThread,
     onFocusThread,
     onOpenLedgerItem,
@@ -230,6 +232,7 @@
     {onOpenThreadInPane}
     {onSelectWorkspace}
     {onOpenSettings}
+    {onOpenFilesInPane}
     {onDetachThread}
     {onFocusThread}
     {onOpenLedgerItem}
@@ -277,6 +280,7 @@
     {onOpenThreadInPane}
     {onSelectWorkspace}
     {onOpenSettings}
+    {onOpenFilesInPane}
     {onDetachThread}
     {onFocusThread}
     {onOpenLedgerItem}

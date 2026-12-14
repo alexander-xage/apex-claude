@@ -10,6 +10,10 @@ import type {
   CloneWorkspaceRequest,
   CreateThreadRequest,
   DiffFileStat,
+  DirEntry,
+  DirListing,
+  FileEntryKind,
+  FilePreview,
   GitPolicy,
   GitPolicyRow,
   GlobalMCPServer,
@@ -134,6 +138,8 @@ export const WORKSPACE_METHODS = {
   renameWorkspace: `${WORKSPACE_SERVICE_FQN}.RenameWorkspace`,
   setActiveWorkspace: `${WORKSPACE_SERVICE_FQN}.SetActiveWorkspace`,
   getActiveWorkspace: `${WORKSPACE_SERVICE_FQN}.GetActiveWorkspace`,
+  listDirectory: `${WORKSPACE_SERVICE_FQN}.ListDirectory`,
+  readFilePreview: `${WORKSPACE_SERVICE_FQN}.ReadFilePreview`,
 } as const;
 
 export const APEX_METHODS = {
@@ -207,6 +213,8 @@ export interface BackendClient {
   addWorkspace(req: AddWorkspaceRequest): Promise<Workspace>;
   pickFolder(title?: string): Promise<string>;
   cloneWorkspace(req: CloneWorkspaceRequest): Promise<Workspace>;
+  listDirectory(dirPath?: string, showHidden?: boolean): Promise<DirListing>;
+  readFilePreview(filePath: string): Promise<FilePreview>;
   removeWorkspace(id: string): Promise<void>;
   pinWorkspace(id: string, pinned: boolean): Promise<void>;
   renameWorkspace(id: string, name: string): Promise<void>;
@@ -1391,6 +1399,63 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
         throw new Error('Invalid workspace response from backend');
       }
       return ws;
+    },
+
+    async listDirectory(dirPath = '', showHidden = false): Promise<DirListing> {
+      const raw = unwrapEventData(
+        await adapter.callByName(WORKSPACE_METHODS.listDirectory, dirPath, showHidden),
+      );
+      const rec = isRecord(raw) ? raw : {};
+      const rawEntries = Array.isArray(rec.entries) ? rec.entries : [];
+      const entries: DirEntry[] = rawEntries
+        .filter((e): e is Record<string, unknown> => isRecord(e))
+        .map((e) => {
+          const k = asString(e.kind);
+          const kind: FileEntryKind =
+            k === 'dir' || k === 'text' || k === 'image' || k === 'pdf' || k === 'binary'
+              ? k
+              : e.isDir
+                ? 'dir'
+                : 'text';
+          return {
+            name: asString(e.name),
+            path: asString(e.path),
+            isDir: Boolean(e.isDir),
+            size: typeof e.size === 'number' && Number.isFinite(e.size) ? e.size : 0,
+            modTime: asString(e.modTime) || undefined,
+            ext: asString(e.ext) || undefined,
+            kind,
+          };
+        });
+      return {
+        path: asString(rec.path),
+        parent: asString(rec.parent) || undefined,
+        entries,
+        truncated: Boolean(rec.truncated) || undefined,
+      };
+    },
+
+    async readFilePreview(filePath: string): Promise<FilePreview> {
+      const raw = unwrapEventData(
+        await adapter.callByName(WORKSPACE_METHODS.readFilePreview, filePath),
+      );
+      const rec = isRecord(raw) ? raw : {};
+      const k = asString(rec.kind);
+      const kind: FilePreview['kind'] =
+        k === 'text' || k === 'image' || k === 'pdf' || k === 'binary' ? k : 'binary';
+      return {
+        path: asString(rec.path),
+        name: asString(rec.name),
+        kind,
+        mime: asString(rec.mime),
+        lang: asString(rec.lang) || undefined,
+        size: typeof rec.size === 'number' && Number.isFinite(rec.size) ? rec.size : 0,
+        modTime: asString(rec.modTime) || undefined,
+        text: typeof rec.text === 'string' ? rec.text : undefined,
+        dataBase64: asString(rec.dataBase64) || undefined,
+        truncated: Boolean(rec.truncated) || undefined,
+        message: asString(rec.message) || undefined,
+      };
     },
 
     async removeWorkspace(id: string): Promise<void> {

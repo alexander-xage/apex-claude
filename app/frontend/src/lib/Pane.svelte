@@ -9,6 +9,7 @@
     type ContextMenuItem,
   } from './contextMenu';
   import DiffPane from './DiffPane.svelte';
+  import FilesPane from './FilesPane.svelte';
   import LauncherPane from './LauncherPane.svelte';
   import {
     THREAD_DRAG_MIME,
@@ -75,6 +76,7 @@
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onSelectWorkspace: (id: string) => void;
     onOpenSettings: () => void;
+    onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onDetachThread: (threadId: string) => void;
     onFocusThread: (threadId: string) => void;
     onOpenLedgerItem: (repoPath: string, agent: string, itemId: number) => void;
@@ -127,6 +129,7 @@
     onOpenThreadInPane,
     onSelectWorkspace,
     onOpenSettings,
+    onOpenFilesInPane,
     onDetachThread,
     onFocusThread,
     onOpenLedgerItem,
@@ -526,6 +529,20 @@
               <span class="tab-badge badge-settings">SET</span>
               <span class="tab-title" title={tab.label ?? 'Settings'}>{tab.label ?? 'Settings'}</span>
             </div>
+          {:else if tab.kind === 'files'}
+            <div
+              class="tab tab-inspector"
+              class:selected={isSelected}
+              role="tab"
+              aria-selected={isSelected}
+              tabindex={isSelected ? 0 : -1}
+              onclick={() => onActivateTab(pane.id, tabId)}
+              oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
+              onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
+            >
+              <span class="tab-badge badge-files">FILES</span>
+              <span class="tab-title" title={tab.label ?? 'Files'}>{tab.label ?? 'Files'}</span>
+            </div>
           {:else}
             {@const title = tab.label ?? `w${tab.workerId}`}
             <div
@@ -699,6 +716,14 @@
         {onUpdatePrefs}
         onClose={() => onCloseTab(pane.id, activeTab.id)}
       />
+    {:else if activeTab?.kind === 'files'}
+      <FilesPane
+        {client}
+        rootPath={activeTab.rootPath}
+        initialFilePath={activeTab.filePath}
+        {workspaces}
+        onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
+      />
     {:else}
       <LauncherPane
         paneId={pane.id}
@@ -714,6 +739,7 @@
         {onSelectWorkspace}
         {onAddWorkspace}
         {onOpenSettings}
+        {onOpenFilesInPane}
         {onOpenThreadInPane}
         {onQuickLaunchInPane}
         {onArchiveThread}

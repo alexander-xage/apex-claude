@@ -66,9 +66,12 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   `CreateThreadRequest` and `ThreadInfo`. `ApplyModelAndEffort` injects both generic (`APEXCODE_MODEL`, `APEXCODE_EFFORT`)
   and harness-specific environment variables without mutating unsupported ACP CLI flags.
 
-### 3. Workspaces & Scratch Threads (`workspaces.go`, `session.go`, `main.go`)
+### 3. Workspaces, File Browser & Scratch Threads (`workspaces.go`, `files.go`, `session.go`, `main.go`)
 - Supports native OS folder selection (`WorkspaceService.PickFolder`) and repository cloning
   (`WorkspaceService.CloneWorkspace`).
+- Exposes `WorkspaceService.ListDirectory` and `WorkspaceService.ReadFilePreview` (`files.go`) powering the built-in
+  **File Browser** tab (`FilesPane.svelte`) with directory navigation and bounded previews for text/code
+  (syntax-highlighted), images, and PDFs.
 - Supports workspaceless scratch threads (`CreateThreadRequest.Scratch`), provisioned in an isolated scratch directory.
 - Prevents macOS `.app` bundle `os.Getwd() == "/"` from ever being seeded as a workspace and auto-prunes persisted
   filesystem-root entries on `AttachStore`.

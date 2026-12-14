@@ -40,6 +40,7 @@
     onSelectWorkspace: (id: string) => void;
     onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
     onOpenSettings?: () => void;
+    onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onQuickLaunchInPane: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
     onArchiveThread?: (threadId: string) => Promise<void>;
@@ -60,6 +61,7 @@
     onSelectWorkspace,
     onAddWorkspace,
     onOpenSettings,
+    onOpenFilesInPane,
     onOpenThreadInPane,
     onQuickLaunchInPane,
     onArchiveThread,
@@ -445,6 +447,17 @@
           onOpenSettings?.();
         },
       },
+      {
+        id: 'files',
+        label: '/files',
+        detail: 'Open File Browser tab (text, images, PDFs)',
+        completion: '/files',
+        execute: () => {
+          promptText = '';
+          const ws = workspaces.find((w) => w.id === selectedWorkspaceId) ?? workspaces[0];
+          onOpenFilesInPane?.(paneId, ws?.roots[0] ?? '');
+        },
+      },
     ];
 
     // Also allow typing `/<skillName>` directly for installed repo skills (e.g. `/orchestrator`, `/main`).
@@ -487,6 +500,12 @@
     if (cmd === '/settings') {
       promptText = '';
       onOpenSettings?.();
+      return true;
+    }
+    if (cmd === '/files') {
+      promptText = '';
+      const ws = workspaces.find((w) => w.id === selectedWorkspaceId) ?? workspaces[0];
+      onOpenFilesInPane?.(paneId, arg || ws?.roots[0] || '');
       return true;
     }
     if (cmd === '/scratch') {
@@ -797,6 +816,26 @@
 
 <div class="launcher">
   <div class="launcher-inner">
+    <div class="tab-type-bar" role="tablist" aria-label="New tab type">
+      <button type="button" role="tab" aria-selected="true" class="tab-type-btn selected">
+        Agent Thread
+      </button>
+      {#if onOpenFilesInPane}
+        <button
+          type="button"
+          role="tab"
+          aria-selected="false"
+          class="tab-type-btn"
+          onclick={() => {
+            const ws = workspaces.find((w) => w.id === selectedWorkspaceId) ?? workspaces[0];
+            onOpenFilesInPane(paneId, ws?.roots[0] ?? '');
+          }}
+        >
+          File Browser
+        </button>
+      {/if}
+    </div>
+
     <!-- Clean TUI prompt box -->
     <div class="prompt-card">
       <div class="prompt-input-row">
@@ -805,7 +844,7 @@
           bind:this={promptEl}
           bind:value={promptText}
           rows="2"
-          placeholder="Message… (or /acp, /model, /effort, /skill, /settings)"
+          placeholder="Message… (or /acp, /model, /effort, /skill, /files, /settings)"
           aria-label="Prompt"
           disabled={launching}
           oninput={() => {
@@ -1152,6 +1191,14 @@
                       },
                       ...(ws.roots[0]
                         ? [
+                            ...(onOpenFilesInPane
+                              ? [
+                                  {
+                                    label: 'Browse Files',
+                                    action: () => onOpenFilesInPane(paneId, ws.roots[0]),
+                                  },
+                                ]
+                              : []),
                             {
                               label: 'Copy Path',
                               action: () => copyText(ws.roots[0]),
@@ -1277,6 +1324,36 @@
     display: flex;
     flex-direction: column;
     gap: 14px;
+  }
+
+  .tab-type-bar {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    align-self: flex-start;
+    padding: 3px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+  }
+
+  .tab-type-btn {
+    padding: 3px 10px;
+    font-size: 11px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    cursor: pointer;
+  }
+
+  .tab-type-btn:hover:not(.selected) {
+    color: var(--fg);
+    background: var(--bg-hover);
+  }
+
+  .tab-type-btn.selected {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
   }
 
   .prompt-card {

@@ -2,7 +2,7 @@ export type SplitDirection = 'horizontal' | 'vertical';
 export type FocusDirection = 'left' | 'right' | 'up' | 'down';
 export type DropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
 
-export type PaneTabKind = 'thread' | 'ledger' | 'worker-diff' | 'settings';
+export type PaneTabKind = 'thread' | 'ledger' | 'worker-diff' | 'settings' | 'files';
 
 export interface ThreadPaneTab {
   kind: 'thread';
@@ -33,7 +33,20 @@ export interface SettingsPaneTab {
   label?: string;
 }
 
-export type PaneTab = ThreadPaneTab | LedgerPaneTab | WorkerDiffPaneTab | SettingsPaneTab;
+export interface FilesPaneTab {
+  kind: 'files';
+  id: string;
+  rootPath: string;
+  filePath?: string;
+  label?: string;
+}
+
+export type PaneTab =
+  | ThreadPaneTab
+  | LedgerPaneTab
+  | WorkerDiffPaneTab
+  | SettingsPaneTab
+  | FilesPaneTab;
 
 export interface LeafNode {
   kind: 'leaf';
@@ -143,6 +156,24 @@ export function settingsTab(label = 'Settings'): SettingsPaneTab {
     id: SETTINGS_TAB_ID,
     label,
   };
+}
+
+let filesTabSeq = 0;
+
+export function filesTab(rootPath = '', label?: string, filePath?: string): FilesPaneTab {
+  filesTabSeq += 1;
+  const id = `files:${Date.now().toString(36)}-${filesTabSeq}`;
+  const baseName = rootPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+  const tab: FilesPaneTab = {
+    kind: 'files',
+    id,
+    rootPath,
+    label: label || (baseName ? `Files: ${baseName}` : 'Files'),
+  };
+  if (filePath) {
+    tab.filePath = filePath;
+  }
+  return tab;
 }
 
 export function resolveTab(state: LayoutState, tabId: string): PaneTab {
@@ -940,6 +971,17 @@ function sanitizeTabsById(raw: unknown): Record<string, PaneTab> {
         label: typeof value.label === 'string' && value.label.length > 0 ? value.label : 'Settings',
       };
       out[key] = tab;
+    } else if (value.kind === 'files') {
+      const tab: FilesPaneTab = {
+        kind: 'files',
+        id: key,
+        rootPath: typeof value.rootPath === 'string' ? value.rootPath : '',
+        label: typeof value.label === 'string' && value.label.length > 0 ? value.label : 'Files',
+      };
+      if (typeof value.filePath === 'string' && value.filePath.length > 0) {
+        tab.filePath = value.filePath;
+      }
+      out[key] = tab;
     }
   }
   return out;
@@ -961,7 +1003,7 @@ function isValidPersistedTab(
   if (!tabId) return false;
   const meta = ctx.tabsById[tabId];
   if (meta) {
-    if (meta.kind === 'settings') {
+    if (meta.kind === 'settings' || meta.kind === 'files') {
       return true;
     }
     if (meta.kind === 'ledger' || meta.kind === 'worker-diff') {

@@ -707,3 +707,36 @@ export interface ModelRepositorySnapshot {
   providers: ProviderModelCatalog[];
   accounts?: ProviderModelCatalog[];
 }
+
+export type FileEntryKind = 'dir' | 'text' | 'image' | 'pdf' | 'binary';
+
+export interface DirEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  modTime?: string;
+  ext?: string;
+  kind: FileEntryKind;
+}
+
+export interface DirListing {
+  path: string;
+  parent?: string;
+  entries: DirEntry[];
+  truncated?: boolean;
+}
+
+export interface FilePreview {
+  path: string;
+  name: string;
+  kind: Exclude<FileEntryKind, 'dir'>;
+  mime: string;
+  lang?: string;
+  size: number;
+  modTime?: string;
+  text?: string;
+  dataBase64?: string;
+  truncated?: boolean;
+  message?: string;
+}

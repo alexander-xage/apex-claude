@@ -30,6 +30,7 @@
     closePane,
     closeTab,
     dropThreadOnPane,
+    filesTab,
     focusDirection,
     focusOrOpenTab,
     focusOrOpenThread,
@@ -38,6 +39,7 @@
     getVisibleThreadIds,
     ledgerTab,
     listLeaves,
+    openTabInPane,
     openThreadInPane,
     pruneThread,
     setActivePane,
@@ -142,6 +144,10 @@
     updateLayout((l) => focusOrOpenTab(l, settingsTab()));
   }
 
+  function handleOpenFilesInPane(paneId: string, rootPath: string): void {
+    updateLayout((l) => openTabInPane(l, paneId, filesTab(rootPath)));
+  }
+
   function otherWindows(list: WindowInfo[]): WindowInfo[] {
     if (!popout) return list;
     return list.filter((w) => w.id !== popout.windowId);
@@ -168,6 +174,9 @@
     }
     if (meta.kind === 'settings') {
       return meta.label ?? 'Settings';
+    }
+    if (meta.kind === 'files') {
+      return meta.label ?? 'Files';
     }
     return meta.label ?? `diff:${meta.workerId}`;
   }
@@ -1422,6 +1431,7 @@
           onOpenThreadInPane={handleOpenThreadInPane}
           onSelectWorkspace={handleSelectWorkspace}
           onOpenSettings={handleOpenSettings}
+          onOpenFilesInPane={handleOpenFilesInPane}
           onDetachThread={(tid) => {
             if (popout?.initialThreadId && tid === popout.initialThreadId) {
               void handleRedockThread(tid);
