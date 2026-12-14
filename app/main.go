@@ -39,6 +39,7 @@ func init() {
 	application.RegisterEvent[[]shell.ManagedHarnessStatus](shell.EventHarnessesChanged)
 	application.RegisterEvent[shell.ModelRepositorySnapshot](shell.EventModelsChanged)
 	application.RegisterEvent[[]shell.GlobalMCPServer](shell.EventMCPServersChanged)
+	application.RegisterEvent[shell.OpenFileEvent](shell.EventOpenFile)
 }
 
 func main() {

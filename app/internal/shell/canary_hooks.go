@@ -419,6 +419,16 @@ func (h *CanaryHooks) executeAction(ctx context.Context, action string, raw json
 		}
 		return map[string]any{"closed": true, "threadId": req.ThreadID}, nil
 
+	case "open_file":
+		if h.cfg.Sessions == nil {
+			return nil, errors.New("session manager unavailable")
+		}
+		var args mcpbroker.OpenFileArgs
+		if err := decodeCanaryArgs(raw, &args); err != nil {
+			return nil, err
+		}
+		return h.cfg.Sessions.OpenFileInUI(args.Path, "", args.Mode, args.Title, "")
+
 	case "thread_snapshot":
 		if h.cfg.Sessions == nil {
 			return nil, errors.New("session manager unavailable")
@@ -723,6 +733,7 @@ func canaryMCPTools() []map[string]any {
 		{"name": "canary_configure_settings", "description": "Patch ApexCode Canary UI preferences live.", "inputSchema": obj(map[string]any{"theme": map[string]any{"type": "string"}, "fontSize": map[string]any{"type": "integer"}, "uiScale": map[string]any{"type": "number"}, "leftSidebarCollapsed": map[string]any{"type": "boolean"}, "rightSidebarCollapsed": map[string]any{"type": "boolean"}})},
 		{"name": "canary_manage_window", "description": "Control Canary windows or active workspace (spawn_secondary, focus_window, close_window, detach_thread, redock_thread, set_active_workspace).", "inputSchema": obj(map[string]any{"action": map[string]any{"type": "string"}, "windowId": map[string]any{"type": "string"}, "threadId": map[string]any{"type": "string"}, "workspaceId": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}}, "action")},
 		{"name": "canary_manage_mcp_servers", "description": "List, save, toggle, or delete global MCP servers in Canary.", "inputSchema": obj(map[string]any{"action": map[string]any{"type": "string"}, "id": map[string]any{"type": "string"}, "name": map[string]any{"type": "string"}, "transport": map[string]any{"type": "string"}, "enabled": map[string]any{"type": "boolean"}, "command": map[string]any{"type": "string"}, "url": map[string]any{"type": "string"}}, "action")},
+		{"name": "canary_open_file", "description": "Open a local file or directory in an ApexCode Canary File Browser tab (mode: tab | split).", "inputSchema": obj(map[string]any{"path": map[string]any{"type": "string"}, "mode": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}}, "path")},
 		{"name": "canary_list_threads", "description": "List all threads in Canary.", "inputSchema": obj(map[string]any{})},
 		{"name": "canary_create_thread", "description": "Create and start an ACP thread in Canary for automated testing.", "inputSchema": obj(map[string]any{"workspaceId": map[string]any{"type": "string"}, "title": map[string]any{"type": "string"}, "harness": map[string]any{"type": "string"}, "cwd": map[string]any{"type": "string"}})},
 		{"name": "canary_thread_snapshot", "description": "Read a thread's full event snapshot in Canary.", "inputSchema": obj(map[string]any{"threadId": map[string]any{"type": "string"}}, "threadId")},

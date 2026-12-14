@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -418,5 +419,71 @@ func (m *SessionManager) ReadApexCodeGuide(_ context.Context, callerThreadID str
 		Topics:    append([]string(nil), AppGuideTopics...),
 		GuidePath: guidePath,
 		Content:   content,
+	}, nil
+}
+
+// OpenFile implements mcpbroker.Backend. It resolves path (relative to the caller thread's cwd when not absolute),
+// verifies that it exists, and emits EventOpenFile so ApexCode opens it in a File Browser tab.
+func (m *SessionManager) OpenFile(_ context.Context, callerThreadID string, args mcpbroker.OpenFileArgs) (mcpbroker.OpenFileResult, error) {
+	th, err := m.get(callerThreadID)
+	if err != nil {
+		return mcpbroker.OpenFileResult{}, err
+	}
+	return m.OpenFileInUI(args.Path, th.info().Cwd, args.Mode, args.Title, callerThreadID)
+}
+
+// OpenFileInUI resolves rawPath (relative to baseCwd when not absolute) and emits EventOpenFile to the UI.
+func (m *SessionManager) OpenFileInUI(rawPath, baseCwd, rawMode, rawTitle, threadID string) (mcpbroker.OpenFileResult, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return mcpbroker.OpenFileResult{}, errors.New("open_file requires non-empty path")
+	}
+	mode := strings.ToLower(strings.TrimSpace(rawMode))
+	if mode == "" {
+		mode = "tab"
+	}
+	if mode != "tab" && mode != "split" {
+		return mcpbroker.OpenFileResult{}, fmt.Errorf("invalid mode %q: must be \"tab\" or \"split\"", rawMode)
+	}
+
+	candidate := trimmed
+	if !filepath.IsAbs(candidate) && candidate != "~" && !strings.HasPrefix(candidate, "~/") && !strings.HasPrefix(candidate, `~\`) {
+		if base := strings.TrimSpace(baseCwd); base != "" {
+			candidate = filepath.Join(base, candidate)
+		}
+	}
+	resolved, err := expandCleanPath(candidate)
+	if err != nil {
+		return mcpbroker.OpenFileResult{}, err
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return mcpbroker.OpenFileResult{}, fmt.Errorf("open_file stat %q: %w", resolved, err)
+	}
+
+	rootPath := resolved
+	filePath := ""
+	isDir := info.IsDir()
+	if !isDir {
+		rootPath = filepath.Dir(resolved)
+		filePath = resolved
+	}
+
+	if m.emitter != nil {
+		m.emitter.Emit(EventOpenFile, OpenFileEvent{
+			RootPath: rootPath,
+			FilePath: filePath,
+			Title:    strings.TrimSpace(rawTitle),
+			Mode:     mode,
+			ThreadID: threadID,
+		})
+	}
+
+	return mcpbroker.OpenFileResult{
+		OK:       true,
+		Path:     resolved,
+		RootPath: rootPath,
+		IsDir:    isDir,
+		Mode:     mode,
 	}, nil
 }

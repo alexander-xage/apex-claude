@@ -443,6 +443,17 @@
       uiPrefs = prefs;
       applyUIPrefsToDocument(prefs);
     });
+    const offOpenFile = client.onOpenFile((ev) => {
+      if (isPopout) return;
+      const tab = filesTab(ev.rootPath, ev.title, ev.filePath);
+      updateLayout((l) => {
+        if (ev.mode === 'split') {
+          const split = splitPane(l, l.activePaneId, 'horizontal');
+          return openTabInPane(split, split.activePaneId, tab);
+        }
+        return openTabInPane(l, l.activePaneId, tab);
+      });
+    });
     const offHarnesses = client.onHarnessesChanged(() => {
       void client
         .listAgents()
@@ -480,6 +491,7 @@
       offRedocked();
       offApex();
       offPrefs();
+      offOpenFile();
       offHarnesses();
       offModels();
       window.removeEventListener('focus', onWindowFocus);

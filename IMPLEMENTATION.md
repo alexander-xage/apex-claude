@@ -71,7 +71,8 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   (`WorkspaceService.CloneWorkspace`).
 - Exposes `WorkspaceService.ListDirectory` and `WorkspaceService.ReadFilePreview` (`files.go`) powering the built-in
   **File Browser** tab (`FilesPane.svelte`) with directory navigation and bounded previews for text/code
-  (syntax-highlighted), images, and PDFs.
+  (syntax-highlighted), images, and PDFs, plus the built-in `open_file` MCP tool (`mcpbroker`, `mcp_app.go`,
+  `ui:open-file` event) so running agents can open files or directories in a tab or side-by-side split.
 - Supports workspaceless scratch threads (`CreateThreadRequest.Scratch`), provisioned in an isolated scratch directory.
 - Prevents macOS `.app` bundle `os.Getwd() == "/"` from ever being seeded as a workspace and auto-prunes persisted
   filesystem-root entries on `AttachStore`.

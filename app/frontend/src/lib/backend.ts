@@ -23,6 +23,7 @@ import type {
   ManagedHarnessStatus,
   MCPTransport,
   ModelRepositorySnapshot,
+  OpenFileEvent,
   SignInResult,
   LedgerCounts,
   LedgerItem,
@@ -172,6 +173,7 @@ export const EVENTS = {
   workspacesChanged: 'workspaces:changed',
   apexChanged: 'apex:changed',
   uiPrefsChanged: 'ui:prefs-changed',
+  openFile: 'ui:open-file',
   harnessesChanged: 'harnesses:changed',
   modelsChanged: 'models:changed',
   mcpServersChanged: 'mcp:servers-changed',
@@ -206,6 +208,7 @@ export interface BackendClient {
   onWindowsChanged(handler: (windows: WindowInfo[]) => void): () => void;
   onWindowRedocked(handler: (event: RedockEvent) => void): () => void;
   onUIPrefsChanged(handler: (prefs: UIPrefs) => void): () => void;
+  onOpenFile(handler: (event: OpenFileEvent) => void): () => void;
   onMCPServersChanged(handler: (servers: GlobalMCPServer[]) => void): () => void;
 
   // WorkspaceService (CP2 + CP6)
@@ -1364,6 +1367,24 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
     onUIPrefsChanged(handler: (prefs: UIPrefs) => void): () => void {
       return adapter.onEvent(EVENTS.uiPrefsChanged, (event) => {
         handler(normalizeUIPrefs(event.data));
+      });
+    },
+
+    onOpenFile(handler: (event: OpenFileEvent) => void): () => void {
+      return adapter.onEvent(EVENTS.openFile, (event) => {
+        const raw = unwrapEventData(event.data);
+        if (!isRecord(raw)) return;
+        const rootPath = asString(raw.rootPath);
+        const filePath = asString(raw.filePath) || undefined;
+        if (!rootPath && !filePath) return;
+        const mode = asString(raw.mode) === 'split' ? 'split' : 'tab';
+        handler({
+          rootPath,
+          filePath,
+          title: asString(raw.title) || undefined,
+          mode,
+          threadId: asString(raw.threadId) || undefined,
+        });
       });
     },
 

@@ -143,4 +143,28 @@ func TestAppControlMCPToolsAndPassiveGuide(t *testing.T) {
 	if strings.Contains(guideSettings.Content, "## Keyboard Shortcuts") {
 		t.Fatalf("topic=settings leaked other sections")
 	}
+
+	// 7. open_file resolves relative path against caller cwd, validates existence, and emits EventOpenFile.
+	sampleFile := filepath.Join(wsDir, "notes.md")
+	if err := os.WriteFile(sampleFile, []byte("# hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	openRes, err := m.OpenFile(context.Background(), caller.ThreadID, mcpbroker.OpenFileArgs{
+		Path:  "notes.md",
+		Mode:  "split",
+		Title: "Notes",
+	})
+	if err != nil {
+		t.Fatalf("OpenFile: %v", err)
+	}
+	wantFile, _ := filepath.EvalSymlinks(sampleFile)
+	wantDir, _ := filepath.EvalSymlinks(wsDir)
+	if !openRes.OK || openRes.Path != wantFile || openRes.RootPath != wantDir || openRes.IsDir || openRes.Mode != "split" {
+		t.Fatalf("unexpected OpenFile result: %+v (want path=%q root=%q)", openRes, wantFile, wantDir)
+	}
+	if _, err := m.OpenFile(context.Background(), caller.ThreadID, mcpbroker.OpenFileArgs{
+		Path: "does-not-exist.txt",
+	}); err == nil {
+		t.Fatal("expected OpenFile to reject nonexistent path")
+	}
 }

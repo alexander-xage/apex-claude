@@ -15,7 +15,18 @@ const (
 	EventThreadsChanged = "threads:changed"
 	// EventWorkspacesChanged carries the full []WorkspaceEntry after any workspace change.
 	EventWorkspacesChanged = "workspaces:changed"
+	// EventOpenFile asks the main window to open a file or directory in a File Browser tab.
+	EventOpenFile = "ui:open-file"
 )
+
+// OpenFileEvent instructs the frontend to open a local file or directory inside a File Browser tab.
+type OpenFileEvent struct {
+	RootPath string `json:"rootPath"`
+	FilePath string `json:"filePath,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Mode     string `json:"mode"` // "tab" | "split"
+	ThreadID string `json:"threadId,omitempty"`
+}
 
 // RunState is the session's lifecycle state.
 type RunState string

@@ -740,3 +740,11 @@ export interface FilePreview {
   truncated?: boolean;
   message?: string;
 }
+
+export interface OpenFileEvent {
+  rootPath: string;
+  filePath?: string;
+  title?: string;
+  mode: 'tab' | 'split';
+  threadId?: string;
+}

@@ -65,6 +65,7 @@ const (
 	ToolManageAppWindow       = "manage_app_window"
 	ToolManageMCPServers      = "manage_mcp_servers"
 	ToolReadApexCodeGuide     = "read_apexcode_guide"
+	ToolOpenFile              = "open_file"
 )
 
 // ServerInstructions is returned in MCP initialize responses so every ACP agent knows how to use ApexCode's
@@ -76,6 +77,7 @@ const ServerInstructions = `ApexCode provides native cross-ACP communication and
 - list_sessions / send_message: Discover active threads and message any peer or child thread directly (self-prompting is blocked).
 - delegate_worker / worker_status: Spawn and monitor git-worktree-isolated Apex workers when .apex/workers/ is enabled.
 - get_app_state / configure_settings / manage_app_window / manage_mcp_servers: Inspect and configure ApexCode settings, windows, workspaces, and global MCP servers.
+- open_file: Open a local file (text/code, image, PDF) or directory in an ApexCode File Browser tab for the user to inspect (optional mode: "tab" or "split").
 - read_apexcode_guide: Passive guide tool—call with an optional topic (overview, architecture, settings, windows, mcp, comms, shortcuts, all) whenever you need to understand how ApexCode works.`
 
 // ErrBrokerClosed is returned when issuing tokens on a closed broker.
@@ -320,6 +322,22 @@ type ReadApexCodeGuideResult struct {
 	Content   string   `json:"content"`
 }
 
+// OpenFileArgs requests opening a local file or directory in an ApexCode File Browser tab.
+type OpenFileArgs struct {
+	Path  string `json:"path"`
+	Mode  string `json:"mode,omitempty"`  // "tab" (default) | "split"
+	Title string `json:"title,omitempty"` // optional custom tab title
+}
+
+// OpenFileResult reports the resolved file/directory opened in the UI.
+type OpenFileResult struct {
+	OK       bool   `json:"ok"`
+	Path     string `json:"path"`
+	RootPath string `json:"rootPath"`
+	IsDir    bool   `json:"isDir"`
+	Mode     string `json:"mode"`
+}
+
 // Backend executes authenticated MCP tool calls for callerThreadID.
 type Backend interface {
 	ListSessions(ctx context.Context, callerThreadID string, args ListSessionsArgs) (ListSessionsResult, error)
@@ -334,6 +352,7 @@ type Backend interface {
 	ManageAppWindow(ctx context.Context, callerThreadID string, args ManageAppWindowArgs) (ManageAppWindowResult, error)
 	ManageMCPServers(ctx context.Context, callerThreadID string, args ManageMCPServersArgs) (ManageMCPServersResult, error)
 	ReadApexCodeGuide(ctx context.Context, callerThreadID string, args ReadApexCodeGuideArgs) (ReadApexCodeGuideResult, error)
+	OpenFile(ctx context.Context, callerThreadID string, args OpenFileArgs) (OpenFileResult, error)
 }
 
 // Broker is an in-process Streamable HTTP MCP server bound to 127.0.0.1:<ephemeral>.
@@ -806,6 +825,14 @@ func (b *Broker) callTool(ctx context.Context, callerID, name string, rawArgs js
 			return nil, &rpcError{Code: codeInvalidParams, Message: "read_apexcode_guide arguments: " + err.Error()}
 		}
 		res, err := b.backend.ReadApexCodeGuide(ctx, callerID, args)
+		return toolOutcome(res, err), nil
+
+	case ToolOpenFile:
+		var args OpenFileArgs
+		if err := decodeStrict(rawArgs, &args); err != nil {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "open_file arguments: " + err.Error()}
+		}
+		res, err := b.backend.OpenFile(ctx, callerID, args)
 		return toolOutcome(res, err), nil
 
 	default:
@@ -1284,6 +1311,30 @@ func toolDefinitions() []toolDefinition {
 						"description": "Optional topic section to read (default \"all\").",
 					},
 				},
+				"additionalProperties": false,
+			},
+		},
+		{
+			Name:        ToolOpenFile,
+			Description: "Open a local file (text/code, image, PDF) or directory in an ApexCode File Browser tab so the user can view it directly.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"path": map[string]any{
+						"type":        "string",
+						"description": "File or directory path (absolute, ~, or relative to your thread's working directory).",
+					},
+					"mode": map[string]any{
+						"type":        "string",
+						"enum":        []string{"tab", "split"},
+						"description": "Where to open the tab: \"tab\" (default, in the active pane) or \"split\" (side-by-side split pane).",
+					},
+					"title": map[string]any{
+						"type":        "string",
+						"description": "Optional custom label for the opened tab.",
+					},
+				},
+				"required":             []string{"path"},
 				"additionalProperties": false,
 			},
 		},

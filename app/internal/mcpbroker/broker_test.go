@@ -179,6 +179,18 @@ func (s *stubBackend) ReadApexCodeGuide(_ context.Context, caller string, args m
 	return mcpbroker.ReadApexCodeGuideResult{Topic: args.Topic, Content: "# Guide"}, nil
 }
 
+func (s *stubBackend) OpenFile(_ context.Context, caller string, args mcpbroker.OpenFileArgs) (mcpbroker.OpenFileResult, error) {
+	s.record("open_file:" + caller + ":" + args.Path)
+	if s.errToRet != nil {
+		return mcpbroker.OpenFileResult{}, s.errToRet
+	}
+	mode := args.Mode
+	if mode == "" {
+		mode = "tab"
+	}
+	return mcpbroker.OpenFileResult{OK: true, Path: args.Path, RootPath: "/tmp", Mode: mode}, nil
+}
+
 func startStubBroker(t *testing.T, sb *stubBackend) *mcpbroker.Broker {
 	t.Helper()
 	b, err := mcpbroker.Start(sb)

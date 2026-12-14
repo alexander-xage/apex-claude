@@ -63,6 +63,12 @@ Control windows and workspace focus with `manage_app_window`:
 | `redock_thread` | `threadId` | Re-docks a detached thread back into the main window. |
 | `set_active_workspace` | `workspaceId` | Switches the active workspace in the sidebar. |
 
+Open a local file (text/code, image, PDF) or directory directly in a File Browser tab for the user with `open_file`:
+
+- `path` (required) — absolute path, `~`, or path relative to your thread's working directory.
+- `mode` (optional) — `"tab"` (default, active pane) or `"split"` (side-by-side split pane).
+- `title` (optional) — custom tab label.
+
 ---
 
 ## Global MCP Servers
