@@ -152,10 +152,11 @@ describe('buildPaletteItems & filterPaletteItems', () => {
       false,
     );
 
-    // All three themes exist and current theme is marked active.
+    // All themes exist and current theme is marked active.
     const themeItems = items.filter((i) => i.action.kind === 'set-theme');
-    expect(themeItems).toHaveLength(3);
+    expect(themeItems).toHaveLength(9);
     expect(themeItems.find((i) => i.id === 'theme:dark-tui')?.active).toBe(true);
+    expect(themeItems.some((i) => i.id === 'theme:midnight-black')).toBe(true);
   });
 
   it('filters and ranks commands cleanly by fuzzy query and wraps keyboard stepping', () => {

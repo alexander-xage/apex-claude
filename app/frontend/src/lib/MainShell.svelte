@@ -1588,7 +1588,7 @@
     --wails-draggable: drag;
   }
 
-  :global([data-theme='light-tui']) .topbar {
+  :global([data-color-scheme='light']) .topbar {
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
   }
 
@@ -1622,7 +1622,7 @@
     overflow: hidden;
   }
 
-  :global([data-theme='light-tui']) .ghostty-tab-track {
+  :global([data-color-scheme='light']) .ghostty-tab-track {
     background: rgba(0, 0, 0, 0.045);
   }
 
@@ -1648,7 +1648,7 @@
     background: rgba(255, 255, 255, 0.04);
   }
 
-  :global([data-theme='light-tui']) .ghostty-tab:hover:not(.selected) {
+  :global([data-color-scheme='light']) .ghostty-tab:hover:not(.selected) {
     background: rgba(0, 0, 0, 0.04);
   }
 
@@ -1659,7 +1659,7 @@
     box-shadow: none;
   }
 
-  :global([data-theme='light-tui']) .ghostty-tab.selected {
+  :global([data-color-scheme='light']) .ghostty-tab.selected {
     background: rgba(255, 255, 255, 0.92);
     box-shadow: none;
   }
@@ -1675,7 +1675,7 @@
     pointer-events: none;
   }
 
-  :global([data-theme='light-tui']) .ghostty-tab.has-divider::after {
+  :global([data-color-scheme='light']) .ghostty-tab.has-divider::after {
     background: rgba(0, 0, 0, 0.07);
   }
 
@@ -1786,7 +1786,7 @@
     flex-shrink: 0;
   }
 
-  :global([data-theme='light-tui']) .ghostty-add-btn {
+  :global([data-color-scheme='light']) .ghostty-add-btn {
     background: rgba(0, 0, 0, 0.04);
     border-color: rgba(0, 0, 0, 0.12);
   }
@@ -1827,9 +1827,9 @@
   }
 
   .win-close-btn:hover {
-    background: rgba(248, 81, 73, 0.22);
+    background: color-mix(in srgb, var(--err) 22%, transparent);
     color: var(--err);
-    border-color: rgba(248, 81, 73, 0.45);
+    border-color: color-mix(in srgb, var(--err) 45%, transparent);
   }
 
   .brand {
@@ -1853,7 +1853,7 @@
     padding: 1px 7px;
     color: var(--accent);
     border-color: var(--accent);
-    background: rgba(88, 166, 255, 0.12);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
   }
 
   .spawn-form {
@@ -1911,7 +1911,7 @@
     border: 1px solid var(--err);
     color: var(--err);
     padding: 4px 10px;
-    background: rgba(248, 81, 73, 0.08);
+    background: color-mix(in srgb, var(--err) 8%, transparent);
     flex-shrink: 0;
     font-size: 12px;
   }

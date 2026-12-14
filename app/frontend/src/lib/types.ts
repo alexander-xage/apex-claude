@@ -567,7 +567,16 @@ export interface SkillListResult {
 
 // --- CP6: Persistence, Resume & Multi-Harness Polish ---
 
-export type UITheme = 'dark-tui' | 'high-contrast' | 'light-tui';
+export type UITheme =
+  | 'dark-tui'
+  | 'midnight-black'
+  | 'high-contrast'
+  | 'tokyo-night'
+  | 'gruvbox-dark'
+  | 'nord'
+  | 'catppuccin-mocha'
+  | 'light-tui'
+  | 'solarized-light';
 
 export type SidebarSide = 'left' | 'right';
 export type SidebarSectionId = 'workspaces' | 'threads' | 'apex' | 'windows';

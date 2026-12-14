@@ -9,6 +9,7 @@
     resolvePermissionKey,
     shouldSubmitPrompt,
   } from './commands';
+  import HighlightedCode from './HighlightedCode.svelte';
   import HighlightedText from './HighlightedText.svelte';
   import { parseMessageSegments, type MessageSegment } from './markdown';
   import PermissionPrompt from './PermissionPrompt.svelte';
@@ -1070,8 +1071,9 @@
                               {copiedCodeKey === copyKey ? 'Copied' : 'Copy'}
                             </button>
                           </div>
-                          <pre class="code-pre"><code><HighlightedText
-                                text={seg.code}
+                          <pre class="code-pre"><code><HighlightedCode
+                                code={seg.code}
+                                lang={seg.lang}
                                 query={activeSearchQuery}
                                 baseMatchIndex={segOffsets[sIdx] ?? 0}
                                 activeMatchIndex={activeMatchIdx}
@@ -1443,13 +1445,13 @@
 
   .banner.error {
     color: var(--err);
-    background: rgba(248, 81, 73, 0.08);
+    background: color-mix(in srgb, var(--err) 8%, transparent);
     border-bottom-color: var(--err);
   }
 
   .banner.recovering {
     color: var(--warn);
-    background: rgba(210, 153, 34, 0.1);
+    background: color-mix(in srgb, var(--warn) 10%, transparent);
     border-bottom-color: var(--warn);
   }
 

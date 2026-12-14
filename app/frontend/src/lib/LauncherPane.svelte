@@ -1373,7 +1373,7 @@
     font-size: 0.82em;
     color: var(--accent);
     border: 1px solid var(--accent);
-    background: rgba(88, 166, 255, 0.1);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
 
   .controls-bar {
@@ -1409,7 +1409,7 @@
 
   .harness-icon-btn.selected {
     border-color: var(--accent);
-    background: rgba(88, 166, 255, 0.14);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
   }
 
   .harness-icon-btn.unavail {
@@ -1432,7 +1432,7 @@
   .scope-btn.selected {
     color: var(--accent);
     border-color: var(--accent);
-    background: rgba(88, 166, 255, 0.1);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
 
   .ws-menu-anchor {
@@ -1577,7 +1577,7 @@
 
   .list-btn.active {
     border-color: var(--accent);
-    background: rgba(88, 166, 255, 0.08);
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
   }
 
   .item-name {

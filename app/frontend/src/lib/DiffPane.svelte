@@ -621,7 +621,7 @@
 
   .state-pill.state-active {
     color: var(--ok);
-    border-color: rgba(63, 185, 80, 0.5);
+    border-color: color-mix(in srgb, var(--ok) 50%, transparent);
   }
 
   .state-pill.state-merged {
@@ -692,7 +692,7 @@
     padding: 0 6px;
     font-size: 11px;
     color: var(--accent);
-    border-color: rgba(88, 166, 255, 0.4);
+    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
   }
 
   .policy-bar {
@@ -758,7 +758,7 @@
     gap: 4px;
     padding: 8px 12px;
     border-bottom: 1px solid var(--err);
-    background: rgba(248, 81, 73, 0.12);
+    background: color-mix(in srgb, var(--err) 12%, transparent);
     color: var(--err);
     font-size: 12px;
     flex-shrink: 0;
@@ -785,7 +785,7 @@
     gap: 8px;
     padding: 5px 12px;
     border-bottom: 1px solid var(--err);
-    background: rgba(248, 81, 73, 0.08);
+    background: color-mix(in srgb, var(--err) 8%, transparent);
     color: var(--err);
     font-size: 12px;
     flex-shrink: 0;
@@ -798,7 +798,7 @@
     gap: 8px;
     padding: 5px 12px;
     border-bottom: 1px solid var(--ok);
-    background: rgba(63, 185, 80, 0.08);
+    background: color-mix(in srgb, var(--ok) 8%, transparent);
     color: var(--ok);
     font-size: 12px;
     flex-shrink: 0;
@@ -807,7 +807,7 @@
   .warn-banner {
     padding: 4px 12px;
     border-bottom: 1px solid var(--warn);
-    background: rgba(210, 153, 34, 0.1);
+    background: color-mix(in srgb, var(--warn) 10%, transparent);
     color: var(--warn);
     font-size: 11px;
     flex-shrink: 0;
@@ -823,7 +823,7 @@
 
   .files-panel {
     border-bottom: 1px solid var(--border);
-    background: rgba(19, 25, 34, 0.55);
+    background: color-mix(in srgb, var(--bg-elevated) 55%, transparent);
     max-height: 150px;
     overflow-y: auto;
     padding: 6px 10px;
@@ -973,7 +973,7 @@
     text-align: right;
     color: var(--fg-dim);
     user-select: none;
-    border-right: 1px solid rgba(38, 48, 64, 0.5);
+    border-right: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
     font-size: 11px;
   }
 
@@ -983,17 +983,17 @@
   }
 
   .diff-line.kind-add {
-    background: rgba(63, 185, 80, 0.14);
-    color: #9be9a8;
+    background: color-mix(in srgb, var(--syn-add) 14%, transparent);
+    color: var(--syn-add);
   }
 
   .diff-line.kind-del {
-    background: rgba(248, 81, 73, 0.14);
-    color: #ffa198;
+    background: color-mix(in srgb, var(--syn-del) 14%, transparent);
+    color: var(--syn-del);
   }
 
   .diff-line.kind-hunk {
-    background: rgba(88, 166, 255, 0.12);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
     color: var(--accent);
   }
 

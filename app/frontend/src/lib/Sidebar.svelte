@@ -1487,8 +1487,8 @@
 
   .pin-btn.pinned {
     color: var(--accent);
-    border-color: rgba(88, 166, 255, 0.35);
-    background: rgba(88, 166, 255, 0.1);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
 
   .pin-btn.pinned .pin-icon {
@@ -1798,7 +1798,7 @@
   }
 
   .thread-item.detached {
-    border-color: rgba(88, 166, 255, 0.45);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
     border-style: dashed;
   }
 
@@ -1807,7 +1807,7 @@
   }
 
   .thread-item.unread-a2a {
-    border-color: rgba(63, 185, 80, 0.55);
+    border-color: color-mix(in srgb, var(--ok) 55%, transparent);
   }
 
   .tree-prefix {
@@ -1834,7 +1834,7 @@
   .worker-chip {
     font-size: 9px;
     color: var(--warn);
-    border: 1px solid rgba(210, 153, 34, 0.45);
+    border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
     padding: 0 3px;
     line-height: 1.25;
     flex-shrink: 0;
@@ -1853,8 +1853,8 @@
     font-size: 9px;
     font-weight: 600;
     color: var(--ok);
-    border: 1px solid rgba(63, 185, 80, 0.65);
-    background: rgba(63, 185, 80, 0.14);
+    border: 1px solid color-mix(in srgb, var(--ok) 65%, transparent);
+    background: color-mix(in srgb, var(--ok) 14%, transparent);
     padding: 0 4px;
     line-height: 1.3;
     flex-shrink: 0;
@@ -1982,8 +1982,8 @@
     font-size: 11px;
     font-weight: 600;
     padding: 0 3px;
-    border: 1px solid rgba(88, 166, 255, 0.45);
-    background: rgba(88, 166, 255, 0.1);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
     line-height: 1.25;
     flex-shrink: 0;
   }
@@ -1993,8 +1993,8 @@
     font-size: 10px;
     font-weight: 600;
     padding: 0 4px;
-    border: 1px solid rgba(210, 153, 34, 0.55);
-    background: rgba(210, 153, 34, 0.12);
+    border: 1px solid color-mix(in srgb, var(--warn) 55%, transparent);
+    background: color-mix(in srgb, var(--warn) 12%, transparent);
     line-height: 1.3;
     flex-shrink: 0;
   }
@@ -2052,7 +2052,7 @@
     font-size: 11px;
     color: var(--err);
     border: 1px solid var(--err);
-    background: rgba(248, 81, 73, 0.08);
+    background: color-mix(in srgb, var(--err) 8%, transparent);
     padding: 4px 6px;
     word-break: break-word;
   }

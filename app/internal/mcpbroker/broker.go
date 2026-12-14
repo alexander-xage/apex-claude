@@ -1130,8 +1130,18 @@ func toolDefinitions() []toolDefinition {
 				"type": "object",
 				"properties": map[string]any{
 					"theme": map[string]any{
-						"type":        "string",
-						"enum":        []string{"dark-tui", "high-contrast", "light-tui"},
+						"type": "string",
+						"enum": []string{
+							"dark-tui",
+							"midnight-black",
+							"high-contrast",
+							"tokyo-night",
+							"gruvbox-dark",
+							"nord",
+							"catppuccin-mocha",
+							"light-tui",
+							"solarized-light",
+						},
 						"description": "UI theme.",
 					},
 					"fontSize": map[string]any{

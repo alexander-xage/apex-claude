@@ -364,7 +364,7 @@
 
   .status-pill.status-open {
     color: var(--ok);
-    border-color: rgba(63, 185, 80, 0.5);
+    border-color: color-mix(in srgb, var(--ok) 50%, transparent);
   }
 
   .status-pill.status-closed {
@@ -426,7 +426,7 @@
     gap: 8px;
     padding: 5px 12px;
     border-bottom: 1px solid var(--err);
-    background: rgba(248, 81, 73, 0.08);
+    background: color-mix(in srgb, var(--err) 8%, transparent);
     color: var(--err);
     font-size: 12px;
     flex-shrink: 0;
@@ -438,7 +438,7 @@
     gap: 3px;
     padding: 6px 12px;
     border-bottom: 1px solid var(--border);
-    background: rgba(19, 25, 34, 0.55);
+    background: color-mix(in srgb, var(--bg-elevated) 55%, transparent);
     font-size: 11px;
     flex-shrink: 0;
   }

@@ -36,7 +36,7 @@ Inspect live settings with `get_app_state` and update any subset with `configure
 
 | Setting | Valid values | Notes |
 |---|---|---|
-| `theme` | `dark-tui`, `high-contrast`, `light-tui` | Applies across all windows. |
+| `theme` | `dark-tui`, `midnight-black`, `high-contrast`, `tokyo-night`, `gruvbox-dark`, `nord`, `catppuccin-mocha`, `light-tui`, `solarized-light` | Applies across all windows. |
 | `fontSize` | `11`–`18` (integer px) | Chat/editor monospace font size. |
 | `uiScale` | `0.75`–`2.5` (float) | Native WebView zoom factor (e.g. `1.0` = 100%, `1.25` = 125%). |
 | `showSystemLogs` | `true` / `false` | Show or hide internal system notices in chat scrollback. |

@@ -39,6 +39,13 @@ func TestStateStoreUIValidationPermsAndRoundTrip(t *testing.T) {
 		}
 	}
 
+	// Accept all supported themes including midnight-black and curated palettes.
+	for _, theme := range ValidThemes() {
+		if err := s.SaveUIPrefs(UIPrefs{Theme: theme, FontSize: 13}); err != nil {
+			t.Fatalf("theme %q rejected: %v", theme, err)
+		}
+	}
+
 	// Valid UI layout & prefs + workspaces + threads + transcripts.
 	layoutJSON := `{"root":{"kind":"leaf","id":"p1","tabs":["t1"],"activeTabId":"t1"},"activePaneId":"p1","zoomedPaneId":null,"nextId":2}`
 	if err := s.SaveLayout(layoutJSON); err != nil {

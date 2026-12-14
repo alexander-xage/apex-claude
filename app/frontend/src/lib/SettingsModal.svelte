@@ -24,6 +24,7 @@
     stepUIScale,
     UI_SCALE_PRESETS,
     UI_THEME_LABELS,
+    UI_THEME_META,
     UI_THEMES,
   } from './prefs';
   import {
@@ -1049,16 +1050,23 @@
             <section class="section">
               <div class="section-title">BASIC TUI SETTINGS</div>
 
-              <div class="pref-row">
+              <div class="pref-row pref-row-stack">
                 <span class="pref-label">Theme</span>
-                <div class="btn-group">
+                <div class="theme-grid">
                   {#each UI_THEMES as t (t)}
+                    {@const meta = UI_THEME_META[t]}
                     <button
                       type="button"
+                      class="theme-chip"
                       class:selected={prefs.theme === t}
                       onclick={() => setTheme(t)}
                     >
-                      {UI_THEME_LABELS[t]}
+                      <span class="theme-swatches" aria-hidden="true">
+                        <span class="theme-dot" style="background: {meta.swatches[0]}"></span>
+                        <span class="theme-dot" style="background: {meta.swatches[1]}"></span>
+                        <span class="theme-dot" style="background: {meta.swatches[2]}"></span>
+                      </span>
+                      <span>{UI_THEME_LABELS[t]}</span>
                     </button>
                   {/each}
                 </div>
@@ -1933,7 +1941,7 @@
   .tab-nav button.selected {
     color: var(--accent);
     border-color: var(--accent);
-    background: rgba(88, 166, 255, 0.1);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
 
   .close-btn {
@@ -1994,10 +2002,47 @@
     flex-wrap: wrap;
   }
 
+  .pref-row-stack {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .theme-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .theme-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 9px;
+    font-size: 12px;
+  }
+
+  .theme-swatches {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 3px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .theme-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 1px;
+    display: inline-block;
+  }
+
   button.selected {
     border-color: var(--accent);
     color: var(--accent);
-    background: rgba(88, 166, 255, 0.12);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
   }
 
   .health-list {
@@ -2187,7 +2232,7 @@
   .subtab-btn.selected {
     color: var(--accent);
     border-color: var(--accent);
-    background: rgba(88, 166, 255, 0.1);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
 
   .hint {

@@ -61,16 +61,74 @@ export const UI_SCALE_STEPS: readonly number[] = [
 ] as const;
 export const UI_SCALE_PRESETS: readonly number[] = [1, 1.25, 1.5, 1.75, 2] as const;
 
-export const UI_THEMES: readonly UITheme[] = ['dark-tui', 'high-contrast', 'light-tui'] as const;
+export const UI_THEMES: readonly UITheme[] = [
+  'dark-tui',
+  'midnight-black',
+  'high-contrast',
+  'tokyo-night',
+  'gruvbox-dark',
+  'nord',
+  'catppuccin-mocha',
+  'light-tui',
+  'solarized-light',
+] as const;
 
 export const UI_THEME_LABELS: Record<UITheme, string> = {
   'dark-tui': 'Dark TUI',
+  'midnight-black': 'Midnight Black',
   'high-contrast': 'High Contrast',
+  'tokyo-night': 'Tokyo Night',
+  'gruvbox-dark': 'Gruvbox Dark',
+  nord: 'Nord',
+  'catppuccin-mocha': 'Catppuccin',
   'light-tui': 'Light TUI',
+  'solarized-light': 'Solarized Light',
+};
+
+export interface UIThemeMeta {
+  label: string;
+  scheme: 'dark' | 'light';
+  swatches: [string, string, string];
+}
+
+export const UI_THEME_META: Record<UITheme, UIThemeMeta> = {
+  'dark-tui': { label: 'Dark TUI', scheme: 'dark', swatches: ['#0d1117', '#e6edf3', '#58a6ff'] },
+  'midnight-black': {
+    label: 'Midnight Black',
+    scheme: 'dark',
+    swatches: ['#000000', '#ffffff', '#737373'],
+  },
+  'high-contrast': {
+    label: 'High Contrast',
+    scheme: 'dark',
+    swatches: ['#000000', '#ffffff', '#79c0ff'],
+  },
+  'tokyo-night': {
+    label: 'Tokyo Night',
+    scheme: 'dark',
+    swatches: ['#1a1b26', '#c0caf5', '#7aa2f7'],
+  },
+  'gruvbox-dark': {
+    label: 'Gruvbox Dark',
+    scheme: 'dark',
+    swatches: ['#1d2021', '#ebdbb2', '#fabd2f'],
+  },
+  nord: { label: 'Nord', scheme: 'dark', swatches: ['#2e3440', '#eceff4', '#88c0d0'] },
+  'catppuccin-mocha': {
+    label: 'Catppuccin',
+    scheme: 'dark',
+    swatches: ['#1e1e2e', '#cdd6f4', '#cba6f7'],
+  },
+  'light-tui': { label: 'Light TUI', scheme: 'light', swatches: ['#f6f8fa', '#1f2328', '#0969da'] },
+  'solarized-light': {
+    label: 'Solarized Light',
+    scheme: 'light',
+    swatches: ['#fdf6e3', '#073642', '#268bd2'],
+  },
 };
 
 export function isUITheme(value: unknown): value is UITheme {
-  return value === 'dark-tui' || value === 'high-contrast' || value === 'light-tui';
+  return typeof value === 'string' && (UI_THEMES as readonly string[]).includes(value);
 }
 
 export function clampFontSize(value: unknown): number {
@@ -195,6 +253,7 @@ export function applyUIPrefsToDocument(prefs: UIPrefs, root?: HTMLElement | null
   const topbarIconPx = (18 / scale).toFixed(2);
   const topbarRadiusPx = (3 / scale).toFixed(2);
   target.dataset.theme = normalized.theme;
+  target.dataset.colorScheme = UI_THEME_META[normalized.theme].scheme;
   target.style.setProperty('--tui-font-size', `${normalized.fontSize}px`);
   target.style.setProperty('--mac-traffic-inset', `${macInsetPx}px`);
   target.style.setProperty('--topbar-min-height', `${topbarHeightPx}px`);

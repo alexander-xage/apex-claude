@@ -993,8 +993,8 @@
     font-size: 9px;
     font-weight: 600;
     color: var(--ok);
-    border: 1px solid rgba(63, 185, 80, 0.65);
-    background: rgba(63, 185, 80, 0.14);
+    border: 1px solid color-mix(in srgb, var(--ok) 65%, transparent);
+    background: color-mix(in srgb, var(--ok) 14%, transparent);
     padding: 0 3px;
     line-height: 1.25;
     flex-shrink: 0;
@@ -1039,14 +1039,14 @@
 
   .ctx-pill.worker {
     color: var(--warn);
-    border-color: rgba(210, 153, 34, 0.45);
-    background: rgba(210, 153, 34, 0.08);
+    border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+    background: color-mix(in srgb, var(--warn) 8%, transparent);
   }
 
   .ctx-pill.orch {
     color: var(--ok);
-    border-color: rgba(63, 185, 80, 0.45);
-    background: rgba(63, 185, 80, 0.08);
+    border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+    background: color-mix(in srgb, var(--ok) 8%, transparent);
   }
 
   .ctx-btn {
@@ -1096,7 +1096,7 @@
   .drop-overlay {
     position: absolute;
     pointer-events: none;
-    background: rgba(88, 166, 255, 0.16);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
     border: 2px dashed var(--accent);
     display: flex;
     align-items: center;

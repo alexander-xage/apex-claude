@@ -91,7 +91,7 @@
   .perm {
     border-top: 1px solid var(--warn);
     border-bottom: 1px solid var(--border);
-    background: rgba(210, 153, 34, 0.08);
+    background: color-mix(in srgb, var(--warn) 8%, transparent);
     padding: 8px 10px;
     display: flex;
     flex-direction: column;

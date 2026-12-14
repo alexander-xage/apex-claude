@@ -629,7 +629,7 @@
 
   .conv-tag {
     color: var(--warn);
-    border: 1px solid rgba(210, 153, 34, 0.45);
+    border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
     padding: 0 3px;
   }
 
@@ -698,7 +698,7 @@
   }
 
   .worker-row.state-active {
-    border-color: rgba(63, 185, 80, 0.25);
+    border-color: color-mix(in srgb, var(--ok) 25%, transparent);
   }
 
   .worker-top {
@@ -814,7 +814,7 @@
 
   .conflict-box {
     border: 1px solid var(--err);
-    background: rgba(248, 81, 73, 0.12);
+    background: color-mix(in srgb, var(--err) 12%, transparent);
     color: var(--err);
     padding: 4px 6px;
     font-size: 11px;
@@ -841,7 +841,7 @@
     gap: 4px;
     border: 1px solid var(--err);
     color: var(--err);
-    background: rgba(248, 81, 73, 0.08);
+    background: color-mix(in srgb, var(--err) 8%, transparent);
     padding: 2px 5px;
     font-size: 11px;
   }
@@ -853,7 +853,7 @@
     gap: 4px;
     border: 1px solid var(--ok);
     color: var(--ok);
-    background: rgba(63, 185, 80, 0.08);
+    background: color-mix(in srgb, var(--ok) 8%, transparent);
     padding: 2px 5px;
     font-size: 11px;
   }

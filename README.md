@@ -34,7 +34,9 @@ agents side by side over the Agent Client Protocol (ACP):
   (**Settings → TUI → Per-ACP Settings**).
 - **Workspace & pane UX:** Ghostty-style topbar tab strip (`Cmd+1`–`9`), per-tab pane splitting (`Cmd+D` /
   `Cmd+Shift+D`), fluid collapsible sidebars with movable sections, arrow-key-navigable Settings (**General**, **TUI**
-  Basic/Per-ACP, **Sidebars**, **Models**, **Shortcuts & /**), right-click context menus, external & detached windows
+  Basic/Per-ACP, **Sidebars**, **Models**, **Shortcuts & /**), 9 built-in themes (including **Midnight Black** monochrome
+  UI with color reserved for syntax highlighting, plus Dark TUI, High Contrast, Tokyo Night, Gruvbox Dark, Nord,
+  Catppuccin, Light TUI, and Solarized Light), client-side code syntax highlighting, right-click context menus, external & detached windows
   (`Cmd+Shift+T` / `Cmd+Shift+O`), launcher prompt box with separate harness/model/effort selectors, native folder
   picker + git clone workspaces, workspaceless scratch threads, and full thread lifecycle controls (stop,
   archive/restore with preserved history, permanent delete, and idle subprocess reaping).

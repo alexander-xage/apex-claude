@@ -167,7 +167,7 @@
 
   .ctx-item:hover:not(:disabled),
   .ctx-item.active:not(:disabled) {
-    background: rgba(88, 166, 255, 0.16);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
     color: var(--fg);
   }
 
@@ -177,7 +177,7 @@
 
   .ctx-item.danger:hover:not(:disabled),
   .ctx-item.danger.active:not(:disabled) {
-    background: rgba(248, 81, 73, 0.16);
+    background: color-mix(in srgb, var(--err) 16%, transparent);
     color: var(--err);
   }
 

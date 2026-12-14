@@ -79,6 +79,9 @@ describe('buildSettingsCommandCompletions', () => {
     const themes = buildSettingsCommandCompletions('theme dark', baseCtx);
     expect(themes.some((i) => i.command === '/theme dark-tui')).toBe(true);
 
+    const midnight = buildSettingsCommandCompletions('theme mid', baseCtx);
+    expect(midnight.map((i) => i.command)).toEqual(['/theme midnight-black']);
+
     const scales = buildSettingsCommandCompletions('scale res', baseCtx);
     expect(scales.map((i) => i.command)).toEqual(['/scale reset']);
 

@@ -467,7 +467,7 @@
   .tier-pill {
     font-size: 9px;
     color: var(--accent);
-    border: 1px solid rgba(88, 166, 255, 0.45);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
     padding: 0 3px;
   }
 
@@ -613,7 +613,7 @@
   .inline-err {
     border: 1px solid var(--err);
     color: var(--err);
-    background: rgba(248, 81, 73, 0.08);
+    background: color-mix(in srgb, var(--err) 8%, transparent);
     padding: 2px 5px;
     font-size: 10px;
   }

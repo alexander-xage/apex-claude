@@ -556,7 +556,7 @@
   }
 
   .item-row.status-in-progress {
-    border-color: rgba(88, 166, 255, 0.45);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   }
 
   .item-top {
@@ -661,7 +661,7 @@
     gap: 4px;
     border: 1px solid var(--err);
     color: var(--err);
-    background: rgba(248, 81, 73, 0.08);
+    background: color-mix(in srgb, var(--err) 8%, transparent);
     padding: 2px 5px;
     font-size: 11px;
   }

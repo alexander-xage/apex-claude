@@ -22,9 +22,15 @@ const EventUIPrefsChanged = "ui:prefs-changed"
 
 // Supported TUI themes and font-size bounds.
 const (
-	ThemeDarkTUI      = "dark-tui"
-	ThemeHighContrast = "high-contrast"
-	ThemeLightTUI     = "light-tui"
+	ThemeDarkTUI         = "dark-tui"
+	ThemeMidnightBlack   = "midnight-black"
+	ThemeHighContrast    = "high-contrast"
+	ThemeTokyoNight      = "tokyo-night"
+	ThemeGruvboxDark     = "gruvbox-dark"
+	ThemeNord            = "nord"
+	ThemeCatppuccinMocha = "catppuccin-mocha"
+	ThemeLightTUI        = "light-tui"
+	ThemeSolarizedLight  = "solarized-light"
 
 	DefaultFontSize = 13
 	MinFontSize     = 11
@@ -35,9 +41,42 @@ const (
 	MaxUIScale     = 2.5
 )
 
+// ValidThemes returns the ordered list of supported UI themes.
+func ValidThemes() []string {
+	return []string{
+		ThemeDarkTUI,
+		ThemeMidnightBlack,
+		ThemeHighContrast,
+		ThemeTokyoNight,
+		ThemeGruvboxDark,
+		ThemeNord,
+		ThemeCatppuccinMocha,
+		ThemeLightTUI,
+		ThemeSolarizedLight,
+	}
+}
+
+// IsValidTheme reports whether theme is a supported UI theme identifier.
+func IsValidTheme(theme string) bool {
+	switch theme {
+	case ThemeDarkTUI,
+		ThemeMidnightBlack,
+		ThemeHighContrast,
+		ThemeTokyoNight,
+		ThemeGruvboxDark,
+		ThemeNord,
+		ThemeCatppuccinMocha,
+		ThemeLightTUI,
+		ThemeSolarizedLight:
+		return true
+	default:
+		return false
+	}
+}
+
 // UI validation errors; surfaced to the frontend as promise rejections.
 var (
-	ErrInvalidTheme      = errors.New("invalid theme: must be dark-tui, high-contrast, or light-tui")
+	ErrInvalidTheme      = errors.New("invalid theme: must be dark-tui, midnight-black, high-contrast, tokyo-night, gruvbox-dark, nord, catppuccin-mocha, light-tui, or solarized-light")
 	ErrInvalidFontSize   = errors.New("invalid fontSize: must be between 11 and 18")
 	ErrInvalidUIScale    = errors.New("invalid uiScale: must be between 0.75 and 2.5")
 	ErrInvalidLayoutJSON = errors.New("invalid layoutJson: must be empty or a valid JSON object")
@@ -155,9 +194,7 @@ func DefaultUIPrefs() UIPrefs {
 
 // ValidateUIPrefs checks whether p is a valid user preference payload.
 func ValidateUIPrefs(p UIPrefs) error {
-	switch p.Theme {
-	case ThemeDarkTUI, ThemeHighContrast, ThemeLightTUI:
-	default:
+	if !IsValidTheme(p.Theme) {
 		return fmt.Errorf("%w: %q", ErrInvalidTheme, p.Theme)
 	}
 	if p.FontSize < MinFontSize || p.FontSize > MaxFontSize {
@@ -171,8 +208,7 @@ func ValidateUIPrefs(p UIPrefs) error {
 
 func normalizeUIPrefs(p UIPrefs) UIPrefs {
 	out := DefaultUIPrefs()
-	switch p.Theme {
-	case ThemeDarkTUI, ThemeHighContrast, ThemeLightTUI:
+	if IsValidTheme(p.Theme) {
 		out.Theme = p.Theme
 	}
 	if p.FontSize >= MinFontSize && p.FontSize <= MaxFontSize {

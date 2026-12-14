@@ -604,12 +604,12 @@
 
   .diff-add {
     color: var(--ok);
-    background: rgba(63, 185, 80, 0.1);
+    background: color-mix(in srgb, var(--syn-add) 10%, transparent);
   }
 
   .diff-del {
     color: var(--err);
-    background: rgba(248, 81, 73, 0.1);
+    background: color-mix(in srgb, var(--syn-del) 10%, transparent);
   }
 
   .muted {

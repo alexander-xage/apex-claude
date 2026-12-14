@@ -56,9 +56,11 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   variants (e.g. `gemini-4-neon-high`, `Gemini 4 Neon (Medium)`) into one base model entry with its discovered
   `efforts: []string` list, track ACP drift automatically, and emit `models:changed`. Designed so `/apex-init` can
   later consume it for `tiers.md` while accepting ACP drift.
-- **Per-ACP TUI Defaults (`UIPrefs.ACPPrefs`):** Persists per-harness default model, default effort, thought visibility,
-  and tool-call auto-expand toggles in `ui_state.json` (`Settings → TUI → Per-ACP Settings`) and pre-populates Launcher
-  selectors.
+- **Per-ACP TUI Defaults & Themes (`UIPrefs`):** Persists theme (`dark-tui`, `midnight-black`, `high-contrast`,
+  `tokyo-night`, `gruvbox-dark`, `nord`, `catppuccin-mocha`, `light-tui`, `solarized-light`), font size, UI scale, and
+  per-harness default model, default effort, thought visibility, and tool-call auto-expand toggles in `ui_state.json`
+  (`Settings → TUI`) and pre-populates Launcher selectors. `midnight-black` renders strictly monochrome black-and-white
+  UI chrome with color confined to client-side syntax highlighting (`syntax.ts` / `HighlightedCode.svelte`).
 - **Model & Effort Split:** `SplitModelAndEffort` and `NormalizeEffort` separate combined selectors (e.g.
   `claude-sonnet-4-6:high`, `Gemini 4 Neon (Medium)`, `o3-xhigh`) into distinct `model` and `effort` fields on
   `CreateThreadRequest` and `ThreadInfo`. `ApplyModelAndEffort` injects both generic (`APEXCODE_MODEL`, `APEXCODE_EFFORT`)

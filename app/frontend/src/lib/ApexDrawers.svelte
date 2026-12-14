@@ -267,7 +267,7 @@
     margin-left: auto;
     font-size: 10px;
     color: var(--accent);
-    border: 1px solid rgba(88, 166, 255, 0.4);
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
     padding: 0 4px;
     flex-shrink: 0;
   }
@@ -284,7 +284,7 @@
   .inline-err {
     border: 1px solid var(--err);
     color: var(--err);
-    background: rgba(248, 81, 73, 0.08);
+    background: color-mix(in srgb, var(--err) 8%, transparent);
     padding: 3px 6px;
     font-size: 11px;
   }
