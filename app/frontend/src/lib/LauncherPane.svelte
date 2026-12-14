@@ -834,6 +834,17 @@
           File Browser
         </button>
       {/if}
+      {#if onOpenSettings}
+        <button
+          type="button"
+          role="tab"
+          aria-selected="false"
+          class="tab-type-btn"
+          onclick={() => onOpenSettings()}
+        >
+          Settings
+        </button>
+      {/if}
     </div>
 
     <!-- Clean TUI prompt box -->

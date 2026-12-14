@@ -563,20 +563,11 @@
   onmouseenter={handleShellMouseEnter}
   onmouseleave={handleShellMouseLeave}
 >
-  <button
-    type="button"
-    class="sidebar-rail"
-    class:sidebar-rail-right={side === 'right'}
-    title={side === 'left'
-      ? 'Hover to peek or click to pin left sidebar (Cmd/Ctrl+] or Cmd/Ctrl+B)'
-      : 'Hover to peek or click to pin right sidebar (Cmd/Ctrl+[ or Cmd/Ctrl+Shift+B)'}
-    aria-label={side === 'left' ? 'Open left sidebar' : 'Open right sidebar'}
-    aria-hidden={!collapsed || peekOpen}
-    tabindex={collapsed && !peekOpen ? 0 : -1}
-    onclick={handleTogglePin}
-  >
-    <span class="rail-glyph" aria-hidden="true">{side === 'left' ? '›' : '‹'}</span>
-  </button>
+  <div
+    class="sidebar-edge-trigger"
+    class:sidebar-edge-trigger-right={side === 'right'}
+    aria-hidden="true"
+  ></div>
 
 <aside
   class="sidebar"
@@ -1392,61 +1383,31 @@
   }
 
   .sidebar-shell.collapsed {
-    width: 18px;
+    width: 0;
   }
 
   .sidebar-shell.peeking {
     z-index: 35;
   }
 
-  .sidebar-rail {
+  .sidebar-edge-trigger {
     position: absolute;
-    inset: 0;
-    width: 18px;
-    height: 100%;
-    padding: 0;
-    border: none;
-    border-right: 1px solid var(--border);
-    background: var(--bg-elevated);
-    color: var(--fg-dim);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    opacity: 0;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 10px;
+    background: transparent;
     pointer-events: none;
-    transition:
-      opacity 160ms ease,
-      background 140ms ease,
-      color 140ms ease,
-      border-color 140ms ease;
-    z-index: 2;
+    z-index: 25;
   }
 
-  .sidebar-shell.collapsed:not(.peeking) .sidebar-rail {
-    opacity: 1;
+  .sidebar-edge-trigger.sidebar-edge-trigger-right {
+    left: auto;
+    right: 0;
+  }
+
+  .sidebar-shell.collapsed:not(.peeking) .sidebar-edge-trigger {
     pointer-events: auto;
-  }
-
-  .sidebar-rail.sidebar-rail-right {
-    border-right: none;
-    border-left: 1px solid var(--border);
-  }
-
-  .sidebar-rail:hover {
-    background: var(--bg-hover);
-    color: var(--accent);
-    border-color: var(--accent);
-  }
-
-  .rail-glyph {
-    font-size: 13px;
-    line-height: 1;
-    transition: transform 150ms ease;
-  }
-
-  .sidebar-rail:hover .rail-glyph {
-    transform: scale(1.15);
   }
 
   .sidebar-top {
@@ -1550,9 +1511,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     .sidebar-shell,
-    .sidebar-rail,
     .sidebar,
-    .rail-glyph,
     .sidebar-top-btn {
       transition: none !important;
     }
