@@ -181,8 +181,10 @@ type LaunchThreadArgs struct {
 	Title       string   `json:"title,omitempty"`
 	Prompt      string   `json:"prompt,omitempty"`
 	Harness     string   `json:"harness,omitempty"`
+	AccountID   string   `json:"accountId,omitempty"`
 	Model       string   `json:"model,omitempty"`
 	Effort      string   `json:"effort,omitempty"`
+	Ultracode   bool     `json:"ultracode,omitempty"`
 	WorkspaceID string   `json:"workspaceId,omitempty"`
 	Cwd         string   `json:"cwd,omitempty"`
 	Skills      []string `json:"skills,omitempty"`
@@ -194,6 +196,7 @@ type LaunchThreadResult struct {
 	Title       string `json:"title"`
 	WorkspaceID string `json:"workspaceId"`
 	Harness     string `json:"harness"`
+	AccountID   string `json:"accountId,omitempty"`
 	Model       string `json:"model,omitempty"`
 	Effort      string `json:"effort,omitempty"`
 	Cwd         string `json:"cwd"`
@@ -203,14 +206,16 @@ type LaunchThreadResult struct {
 // SpawnSubagentArgs are the arguments to spawn_subagent (cross-ACP child subagent) and spawn_internal_subagent
 // (same-harness child subagent).
 type SpawnSubagentArgs struct {
-	Brief   string   `json:"brief"`
-	Title   string   `json:"title,omitempty"`
-	Role    string   `json:"role,omitempty"`
-	Harness string   `json:"harness,omitempty"`
-	Model   string   `json:"model,omitempty"`
-	Effort  string   `json:"effort,omitempty"`
-	Cwd     string   `json:"cwd,omitempty"`
-	Skills  []string `json:"skills,omitempty"`
+	Brief     string   `json:"brief"`
+	Title     string   `json:"title,omitempty"`
+	Role      string   `json:"role,omitempty"`
+	Harness   string   `json:"harness,omitempty"`
+	AccountID string   `json:"accountId,omitempty"`
+	Model     string   `json:"model,omitempty"`
+	Effort    string   `json:"effort,omitempty"`
+	Ultracode bool     `json:"ultracode,omitempty"`
+	Cwd       string   `json:"cwd,omitempty"`
+	Skills    []string `json:"skills,omitempty"`
 }
 
 // SpawnSubagentResult is the structured output of spawn_subagent and spawn_internal_subagent.
@@ -219,6 +224,7 @@ type SpawnSubagentResult struct {
 	ParentThreadID string `json:"parentThreadId"`
 	Title          string `json:"title"`
 	Harness        string `json:"harness"`
+	AccountID      string `json:"accountId,omitempty"`
 	Model          string `json:"model,omitempty"`
 	Effort         string `json:"effort,omitempty"`
 	Cwd            string `json:"cwd"`
@@ -236,6 +242,7 @@ type AppStateResult struct {
 	Windows           any    `json:"windows,omitempty"`
 	MCPServers        any    `json:"mcpServers,omitempty"`
 	Harnesses         any    `json:"harnesses,omitempty"`
+	Models            any    `json:"models,omitempty"`
 }
 
 // ConfigureSettingsArgs patches ApexCode UI preferences; omitted fields stay unchanged.
@@ -974,13 +981,21 @@ func toolDefinitions() []toolDefinition {
 						"type":        "string",
 						"description": "Optional ACP harness id (agy, claude, codex). Defaults to caller's harness.",
 					},
+					"accountId": map[string]any{
+						"type":        "string",
+						"description": "Optional account id or label (from get_app_state harnesses/models) to launch under. Defaults to the harness's active account.",
+					},
 					"model": map[string]any{
 						"type":        "string",
-						"description": "Optional model id for the new session.",
+						"description": "Optional model id for the new session (see per-account models in get_app_state).",
 					},
 					"effort": map[string]any{
 						"type":        "string",
-						"description": "Optional reasoning effort level (e.g. low, medium, high).",
+						"description": "Optional reasoning effort level (e.g. low, medium, high, xhigh, max).",
+					},
+					"ultracode": map[string]any{
+						"type":        "boolean",
+						"description": "Optional Claude Ultracode toggle (standing dynamic-workflow orchestration alongside any effort level).",
 					},
 					"workspaceId": map[string]any{
 						"type":        "string",
@@ -1021,13 +1036,21 @@ func toolDefinitions() []toolDefinition {
 						"type":        "string",
 						"description": "Target ACP harness id (agy, claude, codex). Defaults to caller's harness.",
 					},
+					"accountId": map[string]any{
+						"type":        "string",
+						"description": "Optional account id or label (from get_app_state harnesses/models) for the target harness.",
+					},
 					"model": map[string]any{
 						"type":        "string",
-						"description": "Optional model id for the subagent session.",
+						"description": "Optional model id for the subagent session (see per-account models in get_app_state).",
 					},
 					"effort": map[string]any{
 						"type":        "string",
 						"description": "Optional reasoning effort level.",
+					},
+					"ultracode": map[string]any{
+						"type":        "boolean",
+						"description": "Optional Claude Ultracode toggle alongside any effort level.",
 					},
 					"cwd": map[string]any{
 						"type":        "string",
@@ -1061,13 +1084,21 @@ func toolDefinitions() []toolDefinition {
 						"type":        "string",
 						"description": "Optional short role label (e.g. \"researcher\", \"verifier\").",
 					},
+					"accountId": map[string]any{
+						"type":        "string",
+						"description": "Optional account id or label on the same harness (from get_app_state harnesses/models).",
+					},
 					"model": map[string]any{
 						"type":        "string",
-						"description": "Optional model id on the same harness.",
+						"description": "Optional model id on the same harness (see per-account models in get_app_state).",
 					},
 					"effort": map[string]any{
 						"type":        "string",
 						"description": "Optional reasoning effort level.",
+					},
+					"ultracode": map[string]any{
+						"type":        "boolean",
+						"description": "Optional Claude Ultracode toggle alongside any effort level.",
 					},
 					"cwd": map[string]any{
 						"type":        "string",

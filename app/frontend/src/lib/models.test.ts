@@ -4,7 +4,9 @@ import {
   defaultModelForHarness,
   effortsForHarness,
   effortsForModel,
+  modelsForAccount,
   modelsForHarness,
+  providerAccountOptions,
   splitModelAndEffort,
 } from './models';
 import type { ModelRepositorySnapshot } from './types';
@@ -74,5 +76,44 @@ describe('splitModelAndEffort', () => {
     ]);
     expect(defaultModelForHarness('agy', undefined, repo)).toBe('gemini-4-neon');
     expect(defaultEffortForHarness('agy', { agy: { defaultEffort: 'xhigh' } }, 'gemini-4-neon', repo)).toBe('xhigh');
+  });
+
+  it('expands multi-account providers and isolates models per account', () => {
+    const repo: ModelRepositorySnapshot = {
+      version: 1,
+      path: '/tmp/models.json',
+      providers: [],
+      accounts: [
+        {
+          harnessId: 'claude',
+          accountId: 'acc-1',
+          accountLabel: 'Personal',
+          name: 'Claude Code',
+          badge: 'CLD',
+          currentModelId: 'claude-opus-5-5',
+          models: [{ id: 'claude-opus-5-5', name: 'Opus 5.5', source: 'acp', enabled: true }],
+        },
+        {
+          harnessId: 'claude',
+          accountId: 'acc-2',
+          accountLabel: 'Work',
+          name: 'Claude Code',
+          badge: 'CLD',
+          currentModelId: 'claude-fable-5-2',
+          models: [{ id: 'claude-fable-5-2', name: 'Fable 5.2', source: 'acp', enabled: true }],
+        },
+      ],
+    };
+
+    const opts = providerAccountOptions(
+      [{ id: 'claude', name: 'Claude Code', badge: 'CLD', available: true }],
+      repo,
+    );
+    expect(opts).toHaveLength(2);
+    expect(opts[0]).toMatchObject({ harnessId: 'claude', accountId: 'acc-1', accountLabel: 'Personal', showLabel: true });
+    expect(opts[1]).toMatchObject({ harnessId: 'claude', accountId: 'acc-2', accountLabel: 'Work', showLabel: true });
+
+    expect(modelsForAccount('claude', 'acc-1', repo)).toEqual([{ value: 'claude-opus-5-5', label: 'Opus 5.5' }]);
+    expect(modelsForAccount('claude', 'acc-2', repo)).toEqual([{ value: 'claude-fable-5-2', label: 'Fable 5.2' }]);
   });
 });

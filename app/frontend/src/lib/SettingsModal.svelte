@@ -1467,120 +1467,120 @@
                                     <button type="button" onclick={() => (editingKeyFor = null)}>Cancel</button>
                                   </form>
                                 {/if}
-                              </li>
-                            {/each}
-                          </ul>
-                        {/if}
-                      </div>
-                    {/if}
 
-                    {#if h.installed && catalogForAccount(h.id, h.activeAccountId ?? '')}
-                      {@const activeAccId = h.activeAccountId ?? ''}
-                      {@const cat = catalogForAccount(h.id, activeAccId)!}
-                      {@const probeKey = `${h.id}:${activeAccId}`}
-                      <div class="models-block">
-                        <div class="accounts-head">
-                          <span class="section-title">
-                            Models{#if cat.accountLabel}{' '}· {cat.accountLabel}{/if} ({cat.models.length})
-                            {#if cat.driftDetected}
-                              <span class="drift-badge" title={cat.driftSummary || 'ACP model catalog changed'}>
-                                drift: {cat.driftSummary || 'updated'}
-                              </span>
-                            {/if}
-                          </span>
-                          <div class="btn-group">
-                            <button
-                              type="button"
-                              disabled={probingHarnessId !== null}
-                              onclick={() => void handleDiscoverModels(h.id, activeAccId)}
-                            >
-                              {probingHarnessId === probeKey ? 'Probing…' : 'Discover'}
-                            </button>
-                            <button
-                              type="button"
-                              onclick={() => {
-                                addingModelFor = addingModelFor === probeKey ? null : probeKey;
-                                newModelId = '';
-                                newModelName = '';
-                              }}
-                            >
-                              + Model
-                            </button>
-                          </div>
-                        </div>
+                                {#if h.installed}
+                                  {@const cat = catalogForAccount(h.id, acc.id)}
+                                  {@const probeKey = `${h.id}:${acc.id}`}
+                                  {@const accModels = cat?.models ?? []}
+                                  <div class="models-block account-models-block">
+                                    <div class="accounts-head">
+                                      <span class="section-title">
+                                        Models · {acc.label} ({accModels.length})
+                                        {#if cat?.driftDetected}
+                                          <span class="drift-badge" title={cat.driftSummary || 'ACP model catalog changed'}>
+                                            drift: {cat.driftSummary || 'updated'}
+                                          </span>
+                                        {/if}
+                                      </span>
+                                      <div class="btn-group">
+                                        <button
+                                          type="button"
+                                          disabled={probingHarnessId !== null}
+                                          onclick={() => void handleDiscoverModels(h.id, acc.id)}
+                                        >
+                                          {probingHarnessId === probeKey ? 'Probing…' : 'Discover'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onclick={() => {
+                                            addingModelFor = addingModelFor === probeKey ? null : probeKey;
+                                            newModelId = '';
+                                            newModelName = '';
+                                          }}
+                                        >
+                                          + Model
+                                        </button>
+                                      </div>
+                                    </div>
 
-                        {#if cat.probeError}
-                          <div class="muted probe-err">[probe] {cat.probeError}</div>
-                        {/if}
+                                    {#if cat?.probeError}
+                                      <div class="muted probe-err">[probe] {cat.probeError}</div>
+                                    {/if}
 
-                        {#if addingModelFor === probeKey}
-                          <form
-                            class="inline-form"
-                            onsubmit={(e) => {
-                              e.preventDefault();
-                              void handleAddCustomModel(h.id, activeAccId);
-                            }}
-                          >
-                            <input
-                              type="text"
-                              bind:value={newModelId}
-                              placeholder="Model ID (e.g. claude-opus-4-6)"
-                              required
-                            />
-                            <input
-                              type="text"
-                              bind:value={newModelName}
-                              placeholder="Display label (optional)"
-                            />
-                            <button type="submit" class="selected">Add</button>
-                            <button type="button" onclick={() => (addingModelFor = null)}>Cancel</button>
-                          </form>
-                        {/if}
+                                    {#if addingModelFor === probeKey}
+                                      <form
+                                        class="inline-form"
+                                        onsubmit={(e) => {
+                                          e.preventDefault();
+                                          void handleAddCustomModel(h.id, acc.id);
+                                        }}
+                                      >
+                                        <input
+                                          type="text"
+                                          bind:value={newModelId}
+                                          placeholder="Model ID (e.g. claude-opus-5-5)"
+                                          required
+                                        />
+                                        <input
+                                          type="text"
+                                          bind:value={newModelName}
+                                          placeholder="Display label (optional)"
+                                        />
+                                        <button type="submit" class="selected">Add</button>
+                                        <button type="button" onclick={() => (addingModelFor = null)}>Cancel</button>
+                                      </form>
+                                    {/if}
 
-                        {#if cat.models.length === 0}
-                          <div class="muted">No models discovered yet for this account</div>
-                        {:else}
-                          <ul class="model-list">
-                            {#each cat.models as rm (rm.id)}
-                              <li
-                                class="model-row"
-                                class:is-current={cat.currentModelId === rm.id}
-                                class:is-disabled={rm.enabled === false}
-                                title={`${rm.id} (${rm.source})${rm.efforts?.length ? ` · efforts: ${rm.efforts.join(', ')}` : ''}${rm.seenAt ? ` · seen ${rm.seenAt}` : ''}`}
-                              >
-                                <label class="model-toggle">
-                                  <input
-                                    type="checkbox"
-                                    checked={rm.enabled !== false}
-                                    onchange={(e) =>
-                                      void handleToggleModelEnabled(
-                                        h.id,
-                                        activeAccId,
-                                        rm.id,
-                                        (e.currentTarget as HTMLInputElement).checked,
-                                      )}
-                                  />
-                                  <span class="model-row-name">{rm.name || rm.id}</span>
-                                  {#if rm.name && rm.name !== rm.id}
-                                    <span class="model-row-id">{rm.id}</span>
-                                  {/if}
-                                </label>
-                                <div class="model-row-meta">
-                                  {#if rm.efforts && rm.efforts.length > 0}
-                                    <span class="model-efforts">{rm.efforts.join(' · ')}</span>
-                                  {/if}
-                                  <span class="model-source source-{rm.source}">{rm.source}</span>
-                                  {#if rm.source === 'custom'}
-                                    <button
-                                      type="button"
-                                      class="chip-remove"
-                                      aria-label={`Remove ${rm.id}`}
-                                      onclick={() => void handleRemoveCustomModel(h.id, activeAccId, rm.id)}
-                                    >
-                                      ×
-                                    </button>
-                                  {/if}
-                                </div>
+                                    {#if accModels.length === 0}
+                                      <div class="muted">No models discovered yet for {acc.label}</div>
+                                    {:else}
+                                      <ul class="model-list">
+                                        {#each accModels as rm (rm.id)}
+                                          <li
+                                            class="model-row"
+                                            class:is-current={cat?.currentModelId === rm.id}
+                                            class:is-disabled={rm.enabled === false}
+                                            title={`${rm.id} (${rm.source})${rm.efforts?.length ? ` · efforts: ${rm.efforts.join(', ')}` : ''}${rm.seenAt ? ` · seen ${rm.seenAt}` : ''}`}
+                                          >
+                                            <label class="model-toggle">
+                                              <input
+                                                type="checkbox"
+                                                checked={rm.enabled !== false}
+                                                onchange={(e) =>
+                                                  void handleToggleModelEnabled(
+                                                    h.id,
+                                                    acc.id,
+                                                    rm.id,
+                                                    (e.currentTarget as HTMLInputElement).checked,
+                                                  )}
+                                              />
+                                              <span class="model-row-name">{rm.name || rm.id}</span>
+                                              {#if rm.name && rm.name !== rm.id}
+                                                <span class="model-row-id">{rm.id}</span>
+                                              {/if}
+                                            </label>
+                                            <div class="model-row-meta">
+                                              {#if rm.efforts && rm.efforts.length > 0}
+                                                <span class="model-efforts">{rm.efforts.join(' · ')}</span>
+                                              {/if}
+                                              <span class="model-source source-{rm.source}">{rm.source}</span>
+                                              {#if rm.source === 'custom'}
+                                                <button
+                                                  type="button"
+                                                  class="chip-remove"
+                                                  aria-label={`Remove ${rm.id}`}
+                                                  onclick={() => void handleRemoveCustomModel(h.id, acc.id, rm.id)}
+                                                >
+                                                  ×
+                                                </button>
+                                              {/if}
+                                            </div>
+                                          </li>
+                                        {/each}
+                                      </ul>
+                                    {/if}
+                                  </div>
+                                {/if}
                               </li>
                             {/each}
                           </ul>

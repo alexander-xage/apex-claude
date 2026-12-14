@@ -115,6 +115,7 @@ export interface CreateThreadRequest {
 
 export interface QuickLaunchOptions {
   harness: string;
+  accountId?: string;
   workspaceId: string;
   scratch?: boolean;
   model?: string;

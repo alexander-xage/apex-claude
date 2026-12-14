@@ -9,9 +9,10 @@
   import { copyText, openContextMenu } from './contextMenu';
   import {
     defaultEffortForHarness,
-    defaultModelForHarness,
-    effortsForModel,
-    modelsForHarness,
+    defaultModelForAccount,
+    effortsForAccountModel,
+    modelsForAccount,
+    providerAccountOptions,
     splitModelAndEffort,
     type EffortLevel,
   } from './models';
@@ -73,6 +74,7 @@
   let launchMode = $state<'workspace' | 'scratch'>('workspace');
   let selectedWorkspaceId = $state('');
   let selectedHarness = $state('agy');
+  let selectedAccountId = $state('');
   let selectedModel = $state('');
   let selectedEffort = $state<EffortLevel>('');
   let ultracodeEnabled = $state(false);
@@ -176,15 +178,32 @@
     return () => window.removeEventListener('pointerdown', onPointerDown, true);
   });
 
+  let providerEntries = $derived(providerAccountOptions(agents, modelRepo));
+
+  $effect(() => {
+    const entries = providerEntries;
+    if (entries.length === 0) return;
+    const exact = entries.find(
+      (e) => e.harnessId === selectedHarness && e.accountId === selectedAccountId,
+    );
+    if (exact) return;
+    const sameHarness = entries.find((e) => e.harnessId === selectedHarness);
+    if (sameHarness) {
+      selectedAccountId = sameHarness.accountId;
+    }
+  });
+
   let modelOptions = $derived.by(() => {
-    const base = [...modelsForHarness(selectedHarness, modelRepo)];
+    const base = [...modelsForAccount(selectedHarness, selectedAccountId, modelRepo)];
     const configured = acpPrefs?.[selectedHarness]?.defaultModel?.trim();
     if (configured && !base.some((m) => m.value === configured)) {
       base.unshift({ value: configured, label: configured });
     }
     return base;
   });
-  let effortOptions = $derived(effortsForModel(selectedHarness, selectedModel, modelRepo));
+  let effortOptions = $derived(
+    effortsForAccountModel(selectedHarness, selectedAccountId, selectedModel, modelRepo),
+  );
 
   let modelSelectOptions = $derived<ApexSelectOption[]>(
     modelOptions.length > 0
@@ -209,10 +228,10 @@
   let lastAppliedPrefSig = $state('');
 
   $effect(() => {
-    const defModel = defaultModelForHarness(selectedHarness, acpPrefs, modelRepo);
+    const defModel = defaultModelForAccount(selectedHarness, selectedAccountId, acpPrefs, modelRepo);
     const defEffort = defaultEffortForHarness(selectedHarness, acpPrefs, defModel, modelRepo);
     const defUltra = selectedHarness === 'claude' && Boolean(acpPrefs?.claude?.ultracode);
-    const sig = `${selectedHarness}:${defModel}:${defEffort}:${defUltra}`;
+    const sig = `${selectedHarness}:${selectedAccountId}:${defModel}:${defEffort}:${defUltra}`;
     if (selectedHarness !== lastAppliedHarness || sig !== lastAppliedPrefSig) {
       lastAppliedHarness = selectedHarness;
       lastAppliedPrefSig = sig;
@@ -744,13 +763,17 @@
   }
 
   function handleHarnessKeydown(event: KeyboardEvent, index: number): void {
-    if (agents.length === 0) return;
+    if (providerEntries.length === 0) return;
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
       event.preventDefault();
-      selectedHarness = agents[(index + 1) % agents.length].id;
+      const next = providerEntries[(index + 1) % providerEntries.length];
+      selectedHarness = next.harnessId;
+      selectedAccountId = next.accountId;
     } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
       event.preventDefault();
-      selectedHarness = agents[(index - 1 + agents.length) % agents.length].id;
+      const prev = providerEntries[(index - 1 + providerEntries.length) % providerEntries.length];
+      selectedHarness = prev.harnessId;
+      selectedAccountId = prev.accountId;
     }
   }
 
@@ -770,6 +793,7 @@
       const combinedPrompt = [skillPrefix, trimmed].filter(Boolean).join('\n').trim();
       await onQuickLaunchInPane(paneId, {
         harness: selectedHarness,
+        accountId: selectedAccountId || undefined,
         workspaceId: isScratch ? '' : selectedWorkspaceId,
         scratch: isScratch,
         model: model || undefined,
@@ -920,27 +944,36 @@
       {/if}
 
       <div class="controls-bar">
-        <!-- Harness icon selector -->
-        <div class="icon-group" role="radiogroup" aria-label="Harness">
-          {#each agents as agent, idx (agent.id)}
+        <!-- Per-account Harness selector -->
+        <div class="icon-group" role="radiogroup" aria-label="Harness and Account">
+          {#each providerEntries as entry, idx (entry.key)}
+            {@const isSel = selectedHarness === entry.harnessId && selectedAccountId === entry.accountId}
+            {@const fullLabel = entry.accountLabel ? `${entry.providerName} · ${entry.accountLabel}` : entry.providerName}
             <button
               type="button"
               role="radio"
-              aria-checked={selectedHarness === agent.id}
+              aria-checked={isSel}
               class="harness-icon-btn"
-              class:selected={selectedHarness === agent.id}
-              class:unavail={!agent.available}
-              aria-label={agent.name}
-              title={agent.available ? agent.name : `${agent.name} (${agent.detail || 'not installed'})`}
-              onclick={() => (selectedHarness = agent.id)}
+              class:has-account-label={entry.showLabel}
+              class:selected={isSel}
+              class:unavail={!entry.available}
+              aria-label={fullLabel}
+              title={entry.available ? fullLabel : `${fullLabel} (${entry.detail || 'not installed'})`}
+              onclick={() => {
+                selectedHarness = entry.harnessId;
+                selectedAccountId = entry.accountId;
+              }}
               onkeydown={(e) => handleHarnessKeydown(e, idx)}
             >
-              {#if agent.id === 'agy'}
+              {#if entry.harnessId === 'agy'}
                 <img src={antigravityIcon} alt="" class="brand-icon" width="16" height="16" draggable="false" />
-              {:else if agent.id === 'claude'}
+              {:else if entry.harnessId === 'claude'}
                 <img src={claudeIcon} alt="" class="brand-icon" width="16" height="16" draggable="false" />
               {:else}
                 <img src={codexIcon} alt="" class="brand-icon codex-icon" width="16" height="16" draggable="false" />
+              {/if}
+              {#if entry.showLabel}
+                <span class="harness-acc-label">{entry.accountLabel}</span>
               {/if}
             </button>
           {/each}
@@ -1529,6 +1562,20 @@
 
   .harness-icon-btn.unavail {
     opacity: 0.5;
+  }
+
+  .harness-icon-btn.has-account-label {
+    width: auto;
+    padding: 0 7px;
+    gap: 5px;
+  }
+
+  .harness-acc-label {
+    font-size: 11px;
+    max-width: 78px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .brand-icon {

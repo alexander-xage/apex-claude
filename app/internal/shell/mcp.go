@@ -266,6 +266,10 @@ func (m *SessionManager) LaunchThread(ctx context.Context, callerThreadID string
 	if harness == "" {
 		harness = reqHarness
 	}
+	accountID, err := m.resolveAccountID(harness, args.AccountID)
+	if err != nil {
+		return mcpbroker.LaunchThreadResult{}, err
+	}
 
 	title := strings.TrimSpace(args.Title)
 	if title == "" {
@@ -292,8 +296,9 @@ func (m *SessionManager) LaunchThread(ctx context.Context, callerThreadID string
 	if strings.TrimSpace(args.Title) != "" {
 		child.titleSource = TitleSourceUser
 	}
-	child.requestedModel = strings.TrimSpace(args.Model)
-	child.effort = NormalizeEffort(args.Effort)
+	child.setAccountID(accountID)
+	child.setModelAndEffort(args.Model, args.Effort)
+	child.setUltracode(args.Ultracode)
 	m.threads[child.id] = child
 	m.order = append(m.order, child)
 	m.starts.Add(1)
@@ -355,6 +360,7 @@ func (m *SessionManager) LaunchThread(ctx context.Context, callerThreadID string
 		Title:       snap.Title,
 		WorkspaceID: workspaceID,
 		Harness:     harness,
+		AccountID:   accountID,
 		Model:       snap.Model,
 		Effort:      snap.Effort,
 		Cwd:         cwd,
@@ -415,6 +421,10 @@ func (m *SessionManager) spawnSubagent(ctx context.Context, callerThreadID strin
 	if harness == "" {
 		harness = reqHarness
 	}
+	accountID, err := m.resolveAccountID(harness, args.AccountID)
+	if err != nil {
+		return mcpbroker.SpawnSubagentResult{}, err
+	}
 
 	if err := m.checkDelegateCapacity(caller.id); err != nil {
 		return mcpbroker.SpawnSubagentResult{}, err
@@ -459,8 +469,9 @@ func (m *SessionManager) spawnSubagent(ctx context.Context, callerThreadID strin
 	child.parentThreadID = caller.id
 	child.role = RoleSubagent
 	child.titleSource = TitleSourceUser
-	child.requestedModel = strings.TrimSpace(args.Model)
-	child.effort = NormalizeEffort(args.Effort)
+	child.setAccountID(accountID)
+	child.setModelAndEffort(args.Model, args.Effort)
+	child.setUltracode(args.Ultracode)
 	m.threads[child.id] = child
 	m.order = append(m.order, child)
 	m.starts.Add(1)
@@ -521,12 +532,41 @@ func (m *SessionManager) spawnSubagent(ctx context.Context, callerThreadID strin
 		ParentThreadID: caller.id,
 		Title:          childTitle,
 		Harness:        harness,
+		AccountID:      accountID,
 		Model:          snap.Model,
 		Effort:         snap.Effort,
 		Cwd:            cwd,
 		Mode:           mode,
 		State:          string(snap.State),
 	}, nil
+}
+
+// resolveAccountID maps an account id or case-insensitive label to a canonical account ID for harnessID.
+func (m *SessionManager) resolveAccountID(harnessID, rawAccount string) (string, error) {
+	q := strings.TrimSpace(rawAccount)
+	if q == "" {
+		return "", nil
+	}
+	m.regMu.RLock()
+	hm := m.harnesses
+	m.regMu.RUnlock()
+	if hm == nil {
+		return q, nil
+	}
+	for _, h := range hm.ListHarnesses() {
+		if !strings.EqualFold(h.ID, harnessID) {
+			continue
+		}
+		var available []string
+		for _, acc := range h.Accounts {
+			available = append(available, fmt.Sprintf("%s (%s)", acc.ID, acc.Label))
+			if acc.ID == q || strings.EqualFold(acc.Label, q) {
+				return acc.ID, nil
+			}
+		}
+		return "", fmt.Errorf("unknown account %q for harness %q (available: %s)", q, harnessID, strings.Join(available, ", "))
+	}
+	return q, nil
 }
 
 func prependSkillsPrompt(skills []string, prompt string) string {

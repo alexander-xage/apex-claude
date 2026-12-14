@@ -639,6 +639,7 @@
         workspaceId: opts.workspaceId,
         scratch: opts.scratch,
         harness: opts.harness,
+        accountId: opts.accountId,
         model: opts.model,
         effort: opts.effort,
         ultracode: opts.ultracode,

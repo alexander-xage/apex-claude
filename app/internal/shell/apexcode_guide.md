@@ -90,9 +90,9 @@ Changes apply to newly started or restarted ACP sessions.
 
 | Tool | Role | Reporting |
 |---|---|---|
-| `launch_thread` | Independent top-level peer thread on any harness/model/effort/workspace/skills | Peer-to-peer via `send_message` (no auto-report). |
-| `spawn_subagent` | Cross-ACP child subagent on **any** harness nested under caller | Auto-reports completion back to caller. |
-| `spawn_internal_subagent` | Same-harness child subagent locked to caller's harness | Auto-reports completion back to caller. |
+| `launch_thread` | Independent top-level peer thread on any harness/account/model/effort/ultracode/workspace/skills | Peer-to-peer via `send_message` (no auto-report). Pass `accountId` (id or label from `get_app_state`) to choose account & its models. |
+| `spawn_subagent` | Cross-ACP child subagent on **any** harness/account nested under caller | Auto-reports completion back to caller. Pass `accountId` (id or label) + `model` from `get_app_state.models.accounts`. |
+| `spawn_internal_subagent` | Same-harness child subagent locked to caller's harness (optional `accountId` / `model`) | Auto-reports completion back to caller. |
 | `list_sessions` / `send_message` | Discover active threads and message peers/children directly | Direct A2A delivery (self-messaging blocked). |
 | `delegate_worker` / `worker_status` | Git-worktree-isolated Apex workers (requires `.apex/workers/`) | Auto-reports with branch/ahead/dirty status. |
 

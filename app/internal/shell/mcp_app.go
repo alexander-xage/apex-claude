@@ -67,6 +67,7 @@ func (m *SessionManager) GetAppState(_ context.Context, callerThreadID string) (
 		winList    []WindowInfo
 		mcpList    []GlobalMCPServer
 		harnessOut []ManagedHarnessStatus
+		modelsOut  *ModelRepositorySnapshot
 	)
 	if store != nil {
 		stateDir = store.Dir()
@@ -98,6 +99,8 @@ func (m *SessionManager) GetAppState(_ context.Context, callerThreadID string) (
 	}
 	if harnesses != nil {
 		harnessOut = harnesses.ListHarnesses()
+		snap := harnesses.ListModels()
+		modelsOut = &snap
 	}
 
 	return mcpbroker.AppStateResult{
@@ -109,6 +112,7 @@ func (m *SessionManager) GetAppState(_ context.Context, callerThreadID string) (
 		Windows:           winList,
 		MCPServers:        mcpList,
 		Harnesses:         harnessOut,
+		Models:            modelsOut,
 	}, nil
 }
 
