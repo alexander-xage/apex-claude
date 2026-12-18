@@ -88,6 +88,10 @@ type SessionManager struct {
 
 	reaperCancel context.CancelFunc
 	reaperDone   chan struct{}
+
+	agySwarmAppDataDirs []string // guarded by regMu; optional override for deterministic tests
+	swarmCancel         context.CancelFunc
+	swarmDone           chan struct{}
 }
 
 // SetObserver registers the observer of closes and renames. Call it before the app runs.
@@ -824,6 +828,10 @@ func (m *SessionManager) Shutdown() {
 	reaperCancel := m.reaperCancel
 	reaperDone := m.reaperDone
 	m.reaperCancel = nil
+	swarmCancel := m.swarmCancel
+	swarmDone := m.swarmDone
+	m.swarmCancel = nil
+	m.swarmDone = nil
 	threads := slices.Clone(m.order)
 	m.regMu.Unlock()
 
@@ -832,6 +840,12 @@ func (m *SessionManager) Shutdown() {
 	}
 	if reaperDone != nil {
 		<-reaperDone
+	}
+	if swarmCancel != nil {
+		swarmCancel()
+	}
+	if swarmDone != nil {
+		<-swarmDone
 	}
 	if broker != nil {
 		_ = broker.Close()

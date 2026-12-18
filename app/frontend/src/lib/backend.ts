@@ -3,6 +3,14 @@ import type {
   AddWorkspaceRequest,
   AgentInfo,
   AgentLedger,
+  AgySwarmLogEntry,
+  AgySwarmMember,
+  AgySwarmMemberState,
+  AgySwarmPlan,
+  AgySwarmPlanThread,
+  AgySwarmPost,
+  AgySwarmScreenshot,
+  AgySwarmSnapshot,
   ApexChangedEvent,
   ApexChangedScope,
   ApexErrorCode,
@@ -134,6 +142,9 @@ export const SESSION_METHODS = {
   setUltracode: `${SESSION_SERVICE_FQN}.SetUltracode`,
   clearEvents: `${SESSION_SERVICE_FQN}.ClearEvents`,
   getThreadSnapshot: `${SESSION_SERVICE_FQN}.GetThreadSnapshot`,
+  getAgySwarm: `${SESSION_SERVICE_FQN}.GetAgySwarm`,
+  listAgySwarms: `${SESSION_SERVICE_FQN}.ListAgySwarms`,
+  getAgySwarmMemberLog: `${SESSION_SERVICE_FQN}.GetAgySwarmMemberLog`,
 } as const;
 
 export const WORKSPACE_METHODS = {
@@ -172,6 +183,8 @@ export const APEX_METHODS = {
   unwatchRepo: `${APEX_SERVICE_FQN}.UnwatchRepo`,
 } as const;
 
+export const EVENT_AGY_SWARM_CHANGED = 'swarm:changed';
+
 export const EVENTS = {
   windowsChanged: 'windows:changed',
   windowRedocked: 'window:redocked',
@@ -184,6 +197,7 @@ export const EVENTS = {
   harnessesChanged: 'harnesses:changed',
   modelsChanged: 'models:changed',
   mcpServersChanged: 'mcp:servers-changed',
+  swarmChanged: EVENT_AGY_SWARM_CHANGED,
 } as const;
 
 export interface WailsAdapter {
@@ -285,6 +299,10 @@ export interface BackendClient {
   setUltracode(threadId: string, enabled: boolean): Promise<void>;
   clearEvents(threadId: string): Promise<void>;
   getThreadSnapshot(threadId: string): Promise<SessionSnapshot>;
+  getAgySwarm(threadId: string): Promise<AgySwarmSnapshot>;
+  listAgySwarms(): Promise<AgySwarmSnapshot[]>;
+  getAgySwarmMemberLog(threadId: string, memberName: string): Promise<AgySwarmLogEntry[]>;
+  onAgySwarmChanged(handler: (snap: AgySwarmSnapshot) => void): () => void;
   onSessionEvent(handler: (event: SessionEvent) => void): () => void;
   onThreadsChanged(handler: (roster: ThreadRoster) => void): () => void;
 
@@ -1294,6 +1312,178 @@ export function normalizeHarnessHealthList(raw: unknown): HarnessHealth[] {
     .filter((item): item is HarnessHealth => item !== null);
 }
 
+function isAgySwarmMemberState(value: unknown): value is AgySwarmMemberState {
+  return value === 'working' || value === 'waiting' || value === 'stopped' || value === 'killed';
+}
+
+function normalizeAgySwarmMember(raw: unknown): AgySwarmMember | null {
+  if (!isRecord(raw)) return null;
+  const name = asString(raw.name);
+  if (!name) return null;
+  const killed = Boolean(raw.killed);
+  const rawState = raw.state;
+  const state: AgySwarmMemberState = isAgySwarmMemberState(rawState)
+    ? rawState
+    : killed
+      ? 'killed'
+      : 'stopped';
+  const member: AgySwarmMember = {
+    name,
+    conversationId: asString(raw.conversationId),
+    role: asString(raw.role),
+    state,
+    killed,
+  };
+  if (typeof raw.desiredState === 'string' && raw.desiredState) member.desiredState = raw.desiredState;
+  if (typeof raw.phase === 'string' && raw.phase) member.phase = raw.phase;
+  if (typeof raw.wakeMode === 'string' && raw.wakeMode) member.wakeMode = raw.wakeMode;
+  if (typeof raw.model === 'string' && raw.model) member.model = raw.model;
+  if (typeof raw.appliedModel === 'string' && raw.appliedModel) member.appliedModel = raw.appliedModel;
+  if (typeof raw.desiredModel === 'string' && raw.desiredModel) member.desiredModel = raw.desiredModel;
+  if (typeof raw.workspaceMode === 'string' && raw.workspaceMode) member.workspaceMode = raw.workspaceMode;
+  if (typeof raw.waitSince === 'number' && Number.isFinite(raw.waitSince)) member.waitSince = raw.waitSince;
+  if (typeof raw.lastReadSeq === 'number' && Number.isFinite(raw.lastReadSeq)) member.lastReadSeq = raw.lastReadSeq;
+  if (typeof raw.lastPostSeq === 'number' && Number.isFinite(raw.lastPostSeq)) member.lastPostSeq = raw.lastPostSeq;
+  if (typeof raw.lastPostTime === 'string' && raw.lastPostTime) member.lastPostTime = raw.lastPostTime;
+  if (typeof raw.lastPostSnippet === 'string' && raw.lastPostSnippet) member.lastPostSnippet = raw.lastPostSnippet;
+  if (typeof raw.task === 'string' && raw.task) member.task = raw.task;
+  return member;
+}
+
+function normalizeAgySwarmPlan(raw: unknown): AgySwarmPlan | undefined {
+  if (!isRecord(raw)) return undefined;
+  const plan: AgySwarmPlan = {};
+  if (isRecord(raw.goal)) {
+    plan.goal = {
+      title: asString(raw.goal.title),
+      line: asString(raw.goal.line),
+    };
+  }
+  if (isRecord(raw.tasks)) {
+    const tasks: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw.tasks)) {
+      if (typeof v === 'string') tasks[k] = v;
+    }
+    plan.tasks = tasks;
+  }
+  if (Array.isArray(raw.threads)) {
+    const threads: AgySwarmPlanThread[] = [];
+    for (const item of raw.threads) {
+      if (!isRecord(item)) continue;
+      threads.push({
+        id: asString(item.id),
+        title: asString(item.title),
+        goal: asString(item.goal),
+        tasks: asStringArray(item.tasks),
+      });
+    }
+    plan.threads = threads;
+  }
+  return plan;
+}
+
+function normalizeAgySwarmPost(raw: unknown): AgySwarmPost | null {
+  if (!isRecord(raw)) return null;
+  const seq = asNumber(raw.seq, -1);
+  if (seq < 0) return null;
+  const post: AgySwarmPost = {
+    seq,
+    agent: asString(raw.agent),
+    text: asString(raw.text),
+  };
+  if (typeof raw.time === 'string' && raw.time) post.time = raw.time;
+  if (typeof raw.kind === 'string' && raw.kind) post.kind = raw.kind;
+  if (typeof raw.channel === 'string' && raw.channel) post.channel = raw.channel;
+  if (typeof raw.requestId === 'string' && raw.requestId) post.requestId = raw.requestId;
+  post.mentions = Array.isArray(raw.mentions)
+    ? raw.mentions.filter((m): m is string => typeof m === 'string')
+    : [];
+  return post;
+}
+
+function normalizeAgySwarmScreenshot(raw: unknown): AgySwarmScreenshot | null {
+  if (!isRecord(raw)) return null;
+  const path = asString(raw.path);
+  const dataUrl = asString(raw.dataUrl);
+  if (!path && !dataUrl) return null;
+  const shot: AgySwarmScreenshot = {
+    seq: asNumber(raw.seq, 0),
+    agent: asString(raw.agent),
+    path,
+    caption: asString(raw.caption),
+  };
+  if (typeof raw.time === 'string' && raw.time) shot.time = raw.time;
+  if (dataUrl) shot.dataUrl = dataUrl;
+  return shot;
+}
+
+export function normalizeAgySwarmSnapshot(raw: unknown): AgySwarmSnapshot {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const members = Array.isArray(rec.members)
+    ? rec.members.map(normalizeAgySwarmMember).filter((m): m is AgySwarmMember => m !== null)
+    : [];
+  const posts = Array.isArray(rec.posts)
+    ? rec.posts.map(normalizeAgySwarmPost).filter((p): p is AgySwarmPost => p !== null)
+    : [];
+  const screenshots = Array.isArray(rec.screenshots)
+    ? rec.screenshots
+        .map(normalizeAgySwarmScreenshot)
+        .filter((s): s is AgySwarmScreenshot => s !== null)
+    : [];
+  const snap: AgySwarmSnapshot = {
+    threadId: asString(rec.threadId),
+    sessionId: asString(rec.sessionId),
+    swarmId: asString(rec.swarmId),
+    exists: Boolean(rec.exists),
+    title: asString(rec.title),
+    live: Boolean(rec.live),
+    workingCount: asNumber(rec.workingCount, 0),
+    waitingCount: asNumber(rec.waitingCount, 0),
+    stoppedCount: asNumber(rec.stoppedCount, 0),
+    killedCount: asNumber(rec.killedCount, 0),
+    postCount: asNumber(rec.postCount, posts.length),
+    members,
+    posts,
+  };
+  if (typeof rec.backend === 'string' && rec.backend) snap.backend = rec.backend;
+  if (typeof rec.createdAt === 'string' && rec.createdAt) snap.createdAt = rec.createdAt;
+  const plan = normalizeAgySwarmPlan(rec.plan);
+  if (plan) snap.plan = plan;
+  if (screenshots.length > 0) snap.screenshots = screenshots;
+  return snap;
+}
+
+export function normalizeAgySwarmSnapshotList(raw: unknown): AgySwarmSnapshot[] {
+  if (!Array.isArray(raw)) return [];
+  const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
+  return candidate.map(normalizeAgySwarmSnapshot).filter((s) => s.threadId.length > 0);
+}
+
+export function normalizeAgySwarmLogEntry(raw: unknown): AgySwarmLogEntry | null {
+  if (!isRecord(raw)) return null;
+  const entry: AgySwarmLogEntry = {
+    stepIndex: asNumber(raw.stepIndex, 0),
+    type: asString(raw.type),
+  };
+  if (typeof raw.status === 'string' && raw.status) entry.status = raw.status;
+  if (typeof raw.createdAt === 'string' && raw.createdAt) entry.createdAt = raw.createdAt;
+  if (typeof raw.model === 'string' && raw.model) entry.model = raw.model;
+  if (typeof raw.content === 'string' && raw.content) entry.content = raw.content;
+  entry.toolNames = Array.isArray(raw.toolNames)
+    ? raw.toolNames.filter((t): t is string => typeof t === 'string')
+    : [];
+  return entry;
+}
+
+export function normalizeAgySwarmLogEntryList(raw: unknown): AgySwarmLogEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
+  return candidate
+    .map(normalizeAgySwarmLogEntry)
+    .filter((entry): entry is AgySwarmLogEntry => entry !== null);
+}
+
 const defaultAdapter: WailsAdapter = {
   callByName: (methodName, ...args) => Call.ByName(methodName, ...args),
   onEvent: (eventName, callback) => Events.On(eventName, (ev) => callback({ data: ev.data })),
@@ -1655,6 +1845,37 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
     async getThreadSnapshot(threadId: string): Promise<SessionSnapshot> {
       const result = await adapter.callByName(SESSION_METHODS.getThreadSnapshot, threadId);
       return normalizeSessionSnapshot(result);
+    },
+
+    async getAgySwarm(threadId: string): Promise<AgySwarmSnapshot> {
+      const result = await adapter.callByName(SESSION_METHODS.getAgySwarm, threadId);
+      return normalizeAgySwarmSnapshot(result);
+    },
+
+    async listAgySwarms(): Promise<AgySwarmSnapshot[]> {
+      const result = await adapter.callByName(SESSION_METHODS.listAgySwarms);
+      return normalizeAgySwarmSnapshotList(result);
+    },
+
+    async getAgySwarmMemberLog(
+      threadId: string,
+      memberName: string,
+    ): Promise<AgySwarmLogEntry[]> {
+      const result = await adapter.callByName(
+        SESSION_METHODS.getAgySwarmMemberLog,
+        threadId,
+        memberName,
+      );
+      return normalizeAgySwarmLogEntryList(result);
+    },
+
+    onAgySwarmChanged(handler: (snap: AgySwarmSnapshot) => void): () => void {
+      return adapter.onEvent(EVENT_AGY_SWARM_CHANGED, (event) => {
+        const snap = normalizeAgySwarmSnapshot(event.data);
+        if (snap.threadId) {
+          handler(snap);
+        }
+      });
     },
 
     onSessionEvent(handler: (event: SessionEvent) => void): () => void {

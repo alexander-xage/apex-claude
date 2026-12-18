@@ -41,6 +41,7 @@ func init() {
 	application.RegisterEvent[shell.ModelRepositorySnapshot](shell.EventModelsChanged)
 	application.RegisterEvent[[]shell.GlobalMCPServer](shell.EventMCPServersChanged)
 	application.RegisterEvent[shell.OpenFileEvent](shell.EventOpenFile)
+	application.RegisterEvent[shell.AgySwarmSnapshot](shell.EventAgySwarmChanged)
 }
 
 func main() {
@@ -92,6 +93,7 @@ func main() {
 	if idleTimeout := initialIdleTimeout(); idleTimeout > 0 {
 		sessions.StartIdleReaper(idleTimeout, time.Minute)
 	}
+	sessions.StartSwarmWatcher(time.Second)
 	if err := sessions.StartMCPBroker(); err != nil {
 		log.Fatal(err)
 	}

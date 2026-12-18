@@ -68,14 +68,17 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   fold effort-level variants (e.g. `gemini-helium-high`, `Gemini 4 Neon (Medium)`) into one base model entry with its
   discovered `efforts: []string` list, track ACP drift automatically, and emit `models:changed`. Designed so
   `/apex-init` can later consume it for `tiers.md` while accepting ACP drift.
-- **Live ACP Config, Slash Commands, Ultracode, Swarm & `@file` Attachments (`session_config.go`, `prompt_files.go`, `SwarmPane.svelte`):**
+- **Live ACP Config, Slash Commands, Ultracode, Antigravity `/swarm` & `@file` Attachments (`session_config.go`, `agy_swarm.go`, `prompt_files.go`, `SwarmPane.svelte`):**
   Applies requested model/effort/ultracode via ACP `session/set_config_option` (with `session/set_model` fallback) on
   session start while keeping auto-approve bypass mode (`session/set_mode`) in sync; exposes live
   `SetMode`/`SetModel`/`SetConfigOption`/`SetUltracode` controls, `/mode`/`/model`/`/effort`/`/ultracode`/`/swarm` and
-  `available_commands_update` forwarding, a dedicated `Swarm` overview tab (`SwarmPane.svelte`) aggregating
-  coordinator→worker trees, native subagent/swarm activity, and live A2A messages, `usage_update` cost tracking,
-  permission-prompt diffs, and workspace-scoped `ListThreadFiles` / `SendPromptWithFiles` (`resource` / `resource_link`
-  blocks with inline text fallback when `embeddedContext` is unsupported).
+  `available_commands_update` forwarding; reads and watches native Google Antigravity `/swarm` state under
+  `<appData>/brain/<sessionId>/.system_generated/swarm/` (`swarm.json`, `members.json`, `plan.json`, `board.jsonl`,
+  worker `transcript.jsonl`, and validated `Screenshot:` files) via `GetAgySwarm`/`ListAgySwarms`/`GetAgySwarmMemberLog`
+  and `swarm:changed` to power the 4-tab Antigravity `SwarmPane` (**Overview**, **Board**, **Members**, **Graph**) and
+  `ChatCanvas` live status row; tracks `usage_update` cost, permission-prompt diffs, and workspace-scoped
+  `ListThreadFiles` / `SendPromptWithFiles` (`resource` / `resource_link` blocks with inline text fallback when
+  `embeddedContext` is unsupported).
 - **Per-ACP TUI Defaults & Themes (`UIPrefs`):** Persists theme (`dark-tui`, `midnight-black`, `high-contrast`,
   `tokyo-night`, `gruvbox-dark`, `nord`, `catppuccin-mocha`, `light-tui`, `solarized-light`), font size, UI scale, and
   per-harness default model, default effort, thought visibility, and tool-call auto-expand toggles in `ui_state.json`

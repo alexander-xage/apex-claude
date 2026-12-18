@@ -6,7 +6,7 @@
   import { isApexAgentSkill } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
   import { shouldSubmitPrompt } from './commands';
-  import { buildSwarmPrompt } from './swarm';
+  import { buildAgySwarmCommand, isSwarmBoardCommand } from './swarm';
   import { copyText, openContextMenu } from './contextMenu';
   import {
     defaultEffortForHarness,
@@ -235,6 +235,9 @@
     const defModel = defaultModelForAccount(selectedHarness, selectedAccountId, acpPrefs, modelRepo);
     const defEffort = defaultEffortForHarness(selectedHarness, acpPrefs, defModel, modelRepo);
     const defUltra = selectedHarness === 'claude' && Boolean(acpPrefs?.claude?.ultracode);
+    if (selectedHarness !== 'agy' && swarmEnabled) {
+      swarmEnabled = false;
+    }
     const sig = `${selectedHarness}:${selectedAccountId}:${defModel}:${defEffort}:${defUltra}`;
     if (selectedHarness !== lastAppliedHarness || sig !== lastAppliedPrefSig) {
       lastAppliedHarness = selectedHarness;
@@ -383,6 +386,50 @@
             },
           }));
       }
+      if (cmd === '/swarm') {
+        const opts: Array<{
+          value: 'board' | 'on' | 'off';
+          detail: string;
+          execute: () => void;
+        }> = [
+          {
+            value: 'board',
+            detail: 'Open Antigravity Swarm Board tab',
+            execute: () => {
+              promptText = '';
+              onOpenSwarm?.(paneId);
+            },
+          },
+          {
+            value: 'on',
+            detail: 'Enable native Antigravity /swarm (switches to agy)',
+            execute: () => {
+              selectedHarness = 'agy';
+              swarmEnabled = true;
+              promptText = '';
+              showNotice('Swarm → ON');
+            },
+          },
+          {
+            value: 'off',
+            detail: 'Disable native Antigravity /swarm',
+            execute: () => {
+              swarmEnabled = false;
+              promptText = '';
+              showNotice('Swarm → OFF');
+            },
+          },
+        ];
+        return opts
+          .filter((o) => !arg || o.value.includes(arg))
+          .map((o) => ({
+            id: `swarm:${o.value}`,
+            label: `/swarm ${o.value}`,
+            detail: o.detail,
+            completion: `/swarm ${o.value}`,
+            execute: o.execute,
+          }));
+      }
       if (cmd === '/skill') {
         return repoSkills
           .filter(
@@ -464,8 +511,8 @@
       },
       {
         id: 'cmd:swarm',
-        label: '/swarm [goal]',
-        detail: 'Launch multi-agent swarm (or open Swarm tab)',
+        label: '/swarm [task]',
+        detail: 'Start Google Antigravity /swarm (switches to agy)',
         completion: '/swarm ',
         execute: () => {
           promptText = '/swarm ';
@@ -590,18 +637,22 @@
       return true;
     }
     if (cmd === '/swarm') {
+      if (arg && isSwarmBoardCommand(arg)) {
+        promptText = '';
+        onOpenSwarm?.(paneId);
+        return true;
+      }
       if (!arg) {
+        if (selectedHarness !== 'agy') {
+          selectedHarness = 'agy';
+        }
         swarmEnabled = !swarmEnabled;
         promptText = '';
         showNotice(`Swarm → ${swarmEnabled ? 'ON' : 'OFF'}`);
         return true;
       }
-      if (argLower === 'open' || argLower === 'ui' || argLower === 'view') {
-        promptText = '';
-        onOpenSwarm?.(paneId);
-        return true;
-      }
       if (argLower === 'on' || argLower === 'true') {
+        selectedHarness = 'agy';
         swarmEnabled = true;
         promptText = '';
         showNotice('Swarm → ON');
@@ -613,6 +664,7 @@
         showNotice('Swarm → OFF');
         return true;
       }
+      selectedHarness = 'agy';
       swarmEnabled = true;
       promptText = arg;
       return false;
@@ -863,9 +915,10 @@
       const { model, effort } = splitModelAndEffort(selectedModel, selectedEffort);
       const skillPrefix = selectedSkills.map((s) => `/${s}`).join(' ');
       const rawCombined = [skillPrefix, promptText.trim()].filter(Boolean).join('\n').trim();
-      const combinedPrompt = swarmEnabled
-        ? buildSwarmPrompt(selectedHarness, rawCombined)
-        : rawCombined;
+      const combinedPrompt =
+        selectedHarness === 'agy' && swarmEnabled
+          ? buildAgySwarmCommand(rawCombined)
+          : rawCombined;
       await onQuickLaunchInPane(paneId, {
         harness: selectedHarness,
         accountId: selectedAccountId || undefined,
@@ -952,6 +1005,7 @@
           role="tab"
           aria-selected="false"
           class="tab-type-btn"
+          title="Open Antigravity Swarm board"
           onclick={() => onOpenSwarm(paneId)}
         >
           Swarm
@@ -1098,17 +1152,19 @@
           </button>
         {/if}
 
-        <button
-          type="button"
-          class="scope-btn"
-          class:selected={swarmEnabled}
-          disabled={launching}
-          aria-pressed={swarmEnabled}
-          title="Launch as a multi-agent Swarm coordinator"
-          onclick={() => (swarmEnabled = !swarmEnabled)}
-        >
-          Swarm
-        </button>
+        {#if selectedHarness === 'agy'}
+          <button
+            type="button"
+            class="scope-btn"
+            class:selected={swarmEnabled}
+            disabled={launching}
+            aria-pressed={swarmEnabled}
+            title="Start native Google Antigravity /swarm"
+            onclick={() => (swarmEnabled = !swarmEnabled)}
+          >
+            Swarm
+          </button>
+        {/if}
 
         <!-- Pre-launch Apex Skill picker (from selected repo's installed skills) -->
         {#if repoSkills.length > 0}

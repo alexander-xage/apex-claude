@@ -3,6 +3,7 @@ import {
   APEX_METHODS,
   APEX_SERVICE_FQN,
   APP_SERVICE_FQN,
+  EVENT_AGY_SWARM_CHANGED,
   EVENTS,
   METHODS,
   SESSION_METHODS,
@@ -12,6 +13,9 @@ import {
   createWailsBackend,
   formatError,
   harnessBadge,
+  normalizeAgySwarmLogEntryList,
+  normalizeAgySwarmSnapshot,
+  normalizeAgySwarmSnapshotList,
   normalizeApexChangedEvent,
   normalizeHarnessHealthList,
   normalizeMergeWorkerResult,
@@ -138,6 +142,18 @@ describe('createWailsBackend', () => {
     expect(SESSION_METHODS.getThreadSnapshot).toBe(
       'apex/app/internal/shell.SessionService.GetThreadSnapshot',
     );
+    expect(SESSION_METHODS.getAgySwarm).toBe(
+      'apex/app/internal/shell.SessionService.GetAgySwarm',
+    );
+    expect(SESSION_METHODS.listAgySwarms).toBe(
+      'apex/app/internal/shell.SessionService.ListAgySwarms',
+    );
+    expect(SESSION_METHODS.getAgySwarmMemberLog).toBe(
+      'apex/app/internal/shell.SessionService.GetAgySwarmMemberLog',
+    );
+
+    expect(EVENT_AGY_SWARM_CHANGED).toBe('swarm:changed');
+    expect(EVENTS.swarmChanged).toBe('swarm:changed');
 
     expect(EVENTS.windowsChanged).toBe('windows:changed');
     expect(EVENTS.windowRedocked).toBe('window:redocked');
@@ -1163,5 +1179,66 @@ describe('normalizers & helpers', () => {
       lastActiveAt: '2026-12-10T01:00:00Z',
     });
     expect(restored.archived).toBeUndefined();
+  });
+
+  it('calls GetAgySwarm, ListAgySwarms, GetAgySwarmMemberLog and subscribes to swarm:changed', async () => {
+    const { adapter, callByName, emit, listenerCount } = makeMockAdapter();
+    const client = createWailsBackend(adapter);
+
+    const rawSnap = {
+      threadId: 't-agy-1',
+      sessionId: 'sess-1',
+      swarmId: 'sw-1',
+      exists: true,
+      title: 'Ledger 104 Swarm',
+      live: true,
+      workingCount: 2,
+      waitingCount: 1,
+      stoppedCount: 0,
+      killedCount: 0,
+      postCount: 1,
+      members: null,
+      posts: [{ seq: 1, agent: 'coordinator', text: 'go', mentions: null }],
+    };
+
+    callByName
+      .mockResolvedValueOnce(rawSnap)
+      .mockResolvedValueOnce([rawSnap])
+      .mockResolvedValueOnce([{ stepIndex: 3, type: 'tool', toolNames: null }]);
+
+    const snap = await client.getAgySwarm('t-agy-1');
+    expect(callByName).toHaveBeenCalledWith(SESSION_METHODS.getAgySwarm, 't-agy-1');
+    expect(snap.members).toEqual([]);
+    expect(snap.posts).toHaveLength(1);
+    expect(snap.posts[0].mentions).toEqual([]);
+
+    const list = await client.listAgySwarms();
+    expect(callByName).toHaveBeenCalledWith(SESSION_METHODS.listAgySwarms);
+    expect(list).toHaveLength(1);
+
+    const log = await client.getAgySwarmMemberLog('t-agy-1', 'worker-1');
+    expect(callByName).toHaveBeenCalledWith(
+      SESSION_METHODS.getAgySwarmMemberLog,
+      't-agy-1',
+      'worker-1',
+    );
+    expect(log).toEqual([{ stepIndex: 3, type: 'tool', toolNames: [] }]);
+
+    expect(normalizeAgySwarmSnapshot(null)).toMatchObject({
+      threadId: '',
+      exists: false,
+      members: [],
+      posts: [],
+    });
+    expect(normalizeAgySwarmSnapshotList(null)).toEqual([]);
+    expect(normalizeAgySwarmLogEntryList(null)).toEqual([]);
+
+    const received: string[] = [];
+    const off = client.onAgySwarmChanged((s) => received.push(s.threadId));
+    emit(EVENT_AGY_SWARM_CHANGED, [rawSnap]);
+    emit(EVENT_AGY_SWARM_CHANGED, { threadId: '', exists: false });
+    expect(received).toEqual(['t-agy-1']);
+    off();
+    expect(listenerCount(EVENT_AGY_SWARM_CHANGED)).toBe(0);
   });
 });

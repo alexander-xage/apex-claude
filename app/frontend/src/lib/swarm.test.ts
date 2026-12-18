@@ -1,212 +1,225 @@
 import { describe, expect, it } from 'vitest';
-import { createInitialSessionState, type StreamBlock } from './stream';
 import {
-  buildSwarmPrompt,
-  countActiveSwarmForThread,
-  extractSwarmActivity,
-  SWARM_FEED_CAP,
+  buildAgySwarmCommand,
+  buildSwarmGraph,
+  filterSwarmPosts,
+  isSwarmBoardCommand,
+  latestPostSnippet,
 } from './swarm';
-import type { ThreadRecord } from './threads';
-import type { RunState } from './types';
+import type { AgySwarmPost, AgySwarmSnapshot } from './types';
 
-function makeThread(opts: {
-  id: string;
-  title?: string;
-  harness?: string;
-  state?: RunState;
-  parentThreadId?: string;
-  archived?: boolean;
-  lastActiveAt?: string;
-  blocks?: StreamBlock[];
-}): ThreadRecord {
+function makeSnapshot(overrides: Partial<AgySwarmSnapshot> = {}): AgySwarmSnapshot {
   return {
-    info: {
-      threadId: opts.id,
-      title: opts.title ?? opts.id,
-      workspaceId: 'w1',
-      harness: opts.harness ?? 'agy',
-      cwd: '/repo',
-      branch: 'main',
-      state: opts.state ?? 'idle',
-      sessionId: `sess-${opts.id}`,
-      model: '',
-      error: '',
-      createdAt: '2026-12-18T10:00:00Z',
-      lastActiveAt: opts.lastActiveAt ?? '2026-12-18T10:00:00Z',
-      parentThreadId: opts.parentThreadId,
-      archived: opts.archived,
-    },
-    session: {
-      ...createInitialSessionState(),
-      runState: opts.state ?? 'idle',
-      harness: opts.harness ?? 'agy',
-      blocks: opts.blocks ?? [],
-    },
-    hydrated: true,
-    seenInRoster: true,
-    bufferedEvents: [],
-    unread: false,
-    unreadA2A: false,
-    unreadA2ACount: 0,
+    threadId: 't-coord',
+    sessionId: 'sess-1',
+    swarmId: 'sw-1',
+    exists: true,
+    title: 'Ledger 104',
+    live: true,
+    workingCount: 1,
+    waitingCount: 1,
+    stoppedCount: 0,
+    killedCount: 0,
+    postCount: 0,
+    members: [
+      {
+        name: 'coordinator',
+        conversationId: 'c-coord',
+        role: 'coordinator',
+        state: 'waiting',
+        model: 'gemini-pro',
+        killed: false,
+      },
+      {
+        name: 'frontend',
+        conversationId: 'c-fe',
+        role: 'worker',
+        state: 'working',
+        model: 'gemini-helium',
+        killed: false,
+      },
+      {
+        name: 'backend',
+        conversationId: 'c-be',
+        role: 'worker',
+        state: 'waiting',
+        model: 'gemini-pro',
+        killed: false,
+      },
+    ],
+    posts: [],
+    ...overrides,
   };
 }
 
-describe('buildSwarmPrompt', () => {
-  it('activates native /swarm for agy', () => {
-    expect(buildSwarmPrompt('agy', '')).toBe('/swarm');
-    expect(buildSwarmPrompt('agy', '   ')).toBe('/swarm');
-    expect(buildSwarmPrompt('agy', 'fix auth')).toBe('/swarm fix auth');
-    expect(buildSwarmPrompt('agy', '/swarm already prefixed')).toBe('/swarm already prefixed');
-  });
-
-  it('builds coordinator prompt for claude', () => {
-    const prompt = buildSwarmPrompt('claude', 'refactor parser');
-    expect(prompt).toContain('Swarm Coordinator');
-    expect(prompt).toContain('Goal: refactor parser');
-    expect(prompt).toContain('Agent Teams');
-    expect(prompt).toContain('spawn_subagent');
-    expect(prompt).toContain('launch_thread');
-    expect(prompt).toContain('send_message');
-  });
-
-  it('builds coordinator prompt for codex and other harnesses', () => {
-    const codex = buildSwarmPrompt('codex', 'add tests');
-    expect(codex).toContain('Swarm Coordinator');
-    expect(codex).toContain('Goal: add tests');
-    expect(codex).toContain('delegate_worker');
-    expect(codex).toContain('spawn_subagent');
-    expect(codex).toContain('send_message');
-
-    const empty = buildSwarmPrompt('other', '');
-    expect(empty).toContain('Swarm Coordinator');
-    expect(empty).toContain('parallel workers');
+describe('buildAgySwarmCommand', () => {
+  it('formats empty, plain, and already-prefixed native /swarm commands', () => {
+    expect(buildAgySwarmCommand('')).toBe('/swarm');
+    expect(buildAgySwarmCommand('   ')).toBe('/swarm');
+    expect(buildAgySwarmCommand('implement board UI')).toBe('/swarm implement board UI');
+    expect(buildAgySwarmCommand('/swarm already prefixed')).toBe('/swarm already prefixed');
+    expect(buildAgySwarmCommand('/SWARM uppercase prefix')).toBe('/SWARM uppercase prefix');
   });
 });
 
-describe('extractSwarmActivity', () => {
-  it('groups child threads, native subagent tool calls, and A2A feed cleanly', () => {
-    const plain = makeThread({ id: 'plain', title: 'Regular chat' });
-    const parent = makeThread({
-      id: 'coord',
-      title: 'Coordinator',
-      harness: 'agy',
-      state: 'running',
-      lastActiveAt: '2026-12-18T11:00:00Z',
-      blocks: [
-        {
-          id: 'tool:tc1',
-          kind: 'tool_call',
-          toolCallId: 'tc1',
-          title: '[subagent] Codebase Researcher',
-          toolKind: 'other',
-          status: 'in_progress',
-          rawInput: { Role: 'Codebase Researcher', Prompt: 'Inspect auth middleware' },
-          content: [],
-          locations: [],
-          collapsed: true,
-          timestamp: '2026-12-18T10:59:00Z',
-        },
-        {
-          id: 'tool:tc2',
-          kind: 'tool_call',
-          toolCallId: 'tc2',
-          title: 'Read README.md',
-          toolKind: 'read',
-          status: 'completed',
-          content: [],
-          locations: [],
-          collapsed: true,
-        },
-        {
-          id: 'a2a:2',
-          kind: 'a2a_message',
-          from: 'child-1',
-          fromThreadId: 'child-1',
-          to: 'coord',
-          toThreadId: 'coord',
-          direction: 'incoming',
-          summary: 'Found race condition',
-          body: 'Detailed trace',
-          collapsed: true,
-          timestamp: '2026-12-18T11:01:00Z',
-        },
-      ],
-    });
-    const childRunning = makeThread({
-      id: 'child-1',
-      title: 'Auth Worker',
-      parentThreadId: 'coord',
-      state: 'running',
-      blocks: [
-        {
-          id: 'a2a:1',
-          kind: 'a2a_message',
-          from: 'coord',
-          to: 'child-1',
-          direction: 'outgoing',
-          summary: 'Check mutex ordering',
-          body: 'Please audit lock order',
-          collapsed: true,
-          timestamp: '2026-12-18T10:55:00Z',
-        },
-      ],
-    });
-    const childIdle = makeThread({
-      id: 'child-2',
-      title: 'Docs Worker',
-      parentThreadId: 'coord',
-      state: 'idle',
-    });
-    const archivedChild = makeThread({
-      id: 'child-arch',
-      title: 'Archived Worker',
-      parentThreadId: 'coord',
-      state: 'running',
-      archived: true,
-    });
+describe('isSwarmBoardCommand', () => {
+  it('recognizes board-opening arguments and rejects task goals', () => {
+    expect(isSwarmBoardCommand('')).toBe(true);
+    expect(isSwarmBoardCommand('  ')).toBe(true);
+    expect(isSwarmBoardCommand('board')).toBe(true);
+    expect(isSwarmBoardCommand('OPEN')).toBe(true);
+    expect(isSwarmBoardCommand('ui')).toBe(true);
+    expect(isSwarmBoardCommand('view')).toBe(true);
+    expect(isSwarmBoardCommand('fix auth bug')).toBe(false);
+    expect(isSwarmBoardCommand('board overview feature')).toBe(false);
+  });
+});
 
-    const activity = extractSwarmActivity([plain, parent, childRunning, childIdle, archivedChild]);
+describe('buildSwarmGraph', () => {
+  const posts: AgySwarmPost[] = [
+    {
+      seq: 1,
+      agent: 'coordinator',
+      text: 'Briefing everyone',
+      kind: 'brief',
+      mentions: ['@all', 'coordinator'],
+    },
+    {
+      seq: 2,
+      agent: 'frontend',
+      text: 'Need schema confirmation',
+      mentions: ['backend'],
+    },
+    {
+      seq: 3,
+      agent: 'backend',
+      text: 'Schema locked',
+      mentions: ['frontend', 'coordinator'],
+    },
+    {
+      seq: 4,
+      agent: 'ghost-auditor',
+      text: 'LGTM',
+      mentions: ['coordinator', 'ghost-auditor'],
+    },
+  ];
 
-    expect(activity.coordinators).toHaveLength(1);
-    const group = activity.coordinators[0];
-    expect(group.thread.info.threadId).toBe('coord');
-    expect(group.children.map((c) => c.info.threadId)).toEqual(['child-1', 'child-2']);
-    expect(group.subagents).toHaveLength(1);
-    expect(group.subagents[0]).toMatchObject({
-      id: 'tool:tc1',
-      title: '[subagent] Codebase Researcher',
-      status: 'in_progress',
-      summary: 'Codebase Researcher',
-    });
-    expect(group.a2aCount).toBe(1);
-    expect(group.activeCount).toBe(2);
-    expect(activity.activeCount).toBe(2);
-
-    // Feed newest first
-    expect(activity.feed.map((f) => f.summary)).toEqual([
-      'Found race condition',
-      'Check mutex ordering',
+  it('aggregates nodes, directed edges, expands @all, and ignores self-mentions', () => {
+    const graph = buildSwarmGraph(makeSnapshot({ posts, postCount: posts.length }));
+    expect(graph.maxSeq).toBe(4);
+    expect(graph.nodes.map((n) => n.name)).toEqual([
+      'coordinator',
+      'frontend',
+      'backend',
+      'ghost-auditor',
     ]);
-    expect(countActiveSwarmForThread(parent, [plain, parent, childRunning, childIdle])).toBe(2);
+
+    const byName = Object.fromEntries(graph.nodes.map((n) => [n.name, n]));
+    expect(byName.coordinator).toMatchObject({ postCount: 1, mentionCount: 2 });
+    expect(byName.frontend).toMatchObject({ postCount: 1, mentionCount: 2 });
+    expect(byName.backend).toMatchObject({ postCount: 1, mentionCount: 2 });
+    expect(byName['ghost-auditor']).toMatchObject({ postCount: 1, mentionCount: 0 });
+
+    const edgeKey = (e: { from: string; to: string }) => `${e.from}->${e.to}`;
+    const edgeMap = Object.fromEntries(graph.edges.map((e) => [edgeKey(e), e]));
+    expect(edgeMap['coordinator->frontend']).toEqual({
+      from: 'coordinator',
+      to: 'frontend',
+      count: 1,
+      lastSeq: 1,
+    });
+    expect(edgeMap['coordinator->backend']).toEqual({
+      from: 'coordinator',
+      to: 'backend',
+      count: 1,
+      lastSeq: 1,
+    });
+    expect(edgeMap['coordinator->coordinator']).toBeUndefined();
+    expect(edgeMap['ghost-auditor->ghost-auditor']).toBeUndefined();
+    expect(edgeMap['frontend->backend']).toEqual({
+      from: 'frontend',
+      to: 'backend',
+      count: 1,
+      lastSeq: 2,
+    });
+    expect(edgeMap['backend->frontend']).toEqual({
+      from: 'backend',
+      to: 'frontend',
+      count: 1,
+      lastSeq: 3,
+    });
   });
 
-  it('caps the A2A feed cleanly at SWARM_FEED_CAP newest items', () => {
-    const blocks: StreamBlock[] = [];
-    for (let i = 1; i <= SWARM_FEED_CAP + 25; i++) {
-      blocks.push({
-        id: `a2a:${i}`,
-        kind: 'a2a_message',
-        from: 'a',
-        to: 'b',
-        summary: `msg-${i}`,
-        body: `body-${i}`,
-        collapsed: true,
-      });
-    }
-    const coord = makeThread({ id: 'c1', blocks });
-    const activity = extractSwarmActivity([coord]);
-    expect(activity.feed).toHaveLength(SWARM_FEED_CAP);
-    expect(activity.feed[0].summary).toBe(`msg-${SWARM_FEED_CAP + 25}`);
-    expect(activity.feed[SWARM_FEED_CAP - 1].summary).toBe('msg-26');
+  it('filters graph aggregation cleanly by maxSeq for replay', () => {
+    const graph = buildSwarmGraph(makeSnapshot({ posts, postCount: posts.length }), 2);
+    expect(graph.maxSeq).toBe(4);
+    const byName = Object.fromEntries(graph.nodes.map((n) => [n.name, n]));
+    expect(byName.coordinator.postCount).toBe(1);
+    expect(byName.frontend.postCount).toBe(1);
+    expect(byName.backend.postCount).toBe(0);
+    expect(byName['ghost-auditor']).toBeUndefined();
+    expect(graph.edges).toHaveLength(3);
+  });
+});
+
+describe('filterSwarmPosts', () => {
+  const posts: AgySwarmPost[] = [
+    {
+      seq: 1,
+      agent: 'coordinator',
+      text: 'Kickoff plan',
+      kind: 'brief',
+      channel: 'general',
+      mentions: ['frontend'],
+    },
+    {
+      seq: 2,
+      agent: 'frontend',
+      text: 'CSS vars verified',
+      channel: 'ui',
+      mentions: ['coordinator'],
+    },
+    {
+      seq: 3,
+      agent: 'backend',
+      text: 'Watcher wired',
+      channel: 'general',
+      mentions: [],
+    },
+  ];
+
+  it('filters by query (text, agent, #seq, kind), member (author or mention), and channel', () => {
+    expect(filterSwarmPosts(posts, { query: 'brief' }).map((p) => p.seq)).toEqual([1]);
+    expect(filterSwarmPosts(posts, { query: '#2' }).map((p) => p.seq)).toEqual([2]);
+    expect(filterSwarmPosts(posts, { query: 'backend' }).map((p) => p.seq)).toEqual([3]);
+    expect(filterSwarmPosts(posts, { query: 'CSS' }).map((p) => p.seq)).toEqual([2]);
+    expect(filterSwarmPosts(posts, { member: 'frontend' }).map((p) => p.seq)).toEqual([1, 2]);
+    expect(filterSwarmPosts(posts, { channel: 'general' }).map((p) => p.seq)).toEqual([1, 3]);
+    expect(
+      filterSwarmPosts(posts, { channel: 'general', member: 'frontend' }).map((p) => p.seq),
+    ).toEqual([1]);
+  });
+});
+
+describe('latestPostSnippet', () => {
+  it('returns null when empty and trims/caps latest post to <= 96 chars', () => {
+    expect(latestPostSnippet(makeSnapshot({ posts: [] }))).toBeNull();
+
+    const longText = 'line one\n   line two   ' + 'x'.repeat(120);
+    const res = latestPostSnippet(
+      makeSnapshot({
+        posts: [
+          { seq: 5, agent: 'backend', text: 'older' },
+          { seq: 9, agent: 'frontend', text: longText },
+          { seq: 7, agent: 'coordinator', text: 'middle' },
+        ],
+      }),
+    );
+    expect(res).not.toBeNull();
+    expect(res!.seq).toBe(9);
+    expect(res!.agent).toBe('frontend');
+    expect(res!.snippet.includes('\n')).toBe(false);
+    expect(res!.snippet.length).toBe(96);
+    expect(res!.snippet.endsWith('…')).toBe(true);
   });
 });

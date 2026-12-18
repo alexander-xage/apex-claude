@@ -22,7 +22,6 @@
   import LedgerPane from './LedgerPane.svelte';
   import SettingsModal from './SettingsModal.svelte';
   import SwarmPane from './SwarmPane.svelte';
-  import { extractSwarmActivity } from './swarm';
   import type { SessionState } from './stream';
   import {
     countChildWorkers,
@@ -32,6 +31,7 @@
   import type {
     AddWorkspaceRequest,
     AgentInfo,
+    AgySwarmSnapshot,
     ApexChangedEvent,
     QuickLaunchOptions,
     UIPrefs,
@@ -48,6 +48,8 @@
     canSwap: boolean;
     canZoom: boolean;
     threads: ThreadsState;
+    agySwarms?: Record<string, AgySwarmSnapshot>;
+    onSwarmSnapshot?: (snap: AgySwarmSnapshot) => void;
     workspaces: Workspace[];
     activeWorkspaceId: string;
     agents: AgentInfo[];
@@ -102,6 +104,8 @@
     canSwap,
     canZoom,
     threads,
+    agySwarms = {},
+    onSwarmSnapshot,
     workspaces,
     activeWorkspaceId,
     agents,
@@ -172,12 +176,13 @@
     activeThread ? countChildWorkers(threads, activeThread.info.threadId) : 0,
   );
   let swarmActiveCount = $derived.by(() => {
-    const hasSwarmTab = pane.tabs.some((id) => tabForId(id).kind === 'swarm');
-    if (!hasSwarmTab) return 0;
-    const list = threads.order
-      .map((id) => threads.byId[id])
-      .filter((r): r is NonNullable<typeof r> => Boolean(r));
-    return extractSwarmActivity(list).activeCount;
+    let total = 0;
+    for (const snap of Object.values(agySwarms)) {
+      if (snap.exists && snap.live) {
+        total += snap.workingCount;
+      }
+    }
+    return total;
   });
 
   function computeDropZone(event: DragEvent): DropZone {
@@ -707,7 +712,7 @@
         {client}
         threadId={activeTab.threadId}
         thread={activeThread}
-        allThreads={threads}
+        agySwarm={agySwarms[activeTab.threadId] ?? null}
         {agents}
         focused={isActive && hotkeysEnabled}
         {showSystemLogs}
@@ -766,10 +771,11 @@
         paneId={pane.id}
         {client}
         {threads}
+        {agySwarms}
+        {onSwarmSnapshot}
         {workspaces}
         {activeWorkspaceId}
         {agents}
-        {defaultHarness}
         {acpPrefs}
         {modelRepo}
         rootThreadId={activeTab.rootThreadId ?? ''}

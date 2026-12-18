@@ -26,9 +26,15 @@
     type SessionState,
     type StreamBlock,
   } from './stream';
-  import type { ThreadRecord, ThreadsState } from './threads';
-  import { buildSwarmPrompt, countActiveSwarmForThread } from './swarm';
-  import type { AgentInfo, FileMatch, PermissionResponse, SkillSummary } from './types';
+  import type { ThreadRecord } from './threads';
+  import { buildAgySwarmCommand, isSwarmBoardCommand, latestPostSnippet } from './swarm';
+  import type {
+    AgentInfo,
+    AgySwarmSnapshot,
+    FileMatch,
+    PermissionResponse,
+    SkillSummary,
+  } from './types';
   import {
     blockMeasureKey,
     buildLayoutMetrics,
@@ -44,7 +50,7 @@
     client: BackendClient;
     threadId: string;
     thread: ThreadRecord;
-    allThreads?: ThreadsState;
+    agySwarm?: AgySwarmSnapshot | null;
     agents: AgentInfo[];
     focused: boolean;
     showSystemLogs?: boolean;
@@ -66,7 +72,7 @@
     client,
     threadId,
     thread,
-    allThreads,
+    agySwarm = null,
     agents,
     focused,
     showSystemLogs = false,
@@ -105,7 +111,7 @@
     { cmd: '/model', usage: '/model <id>', description: 'Switch active ACP model', source: 'builtin' },
     { cmd: '/effort', usage: '/effort <level>', description: 'Switch reasoning/thinking effort level', source: 'builtin' },
     { cmd: '/ultracode', usage: '/ultracode [on|off]', description: 'Toggle Claude Ultracode mode', source: 'builtin' },
-    { cmd: '/swarm', usage: '/swarm [goal]', description: 'Start a swarm or open Swarm overview', source: 'builtin' },
+    { cmd: '/swarm', usage: '/swarm [task | board]', description: 'Antigravity /swarm (start swarm or open board)', source: 'builtin' },
     { cmd: '/rename', usage: '/rename <title>', description: 'Rename thread & window title', source: 'builtin' },
     { cmd: '/resume', description: 'Resume ACP session preserving scrollback', source: 'builtin', submitImmediately: true },
     { cmd: '/restart', description: 'Start a fresh ACP session', source: 'builtin', submitImmediately: true },
@@ -335,13 +341,30 @@
   let displayStateClass = $derived(session.recovering ? 'recovering' : session.runState);
   let threadHarness = $derived(session.harness || thread.info.harness || 'agy');
   let badge = $derived(harnessBadge(threadHarness, agents));
-  let swarmActiveCount = $derived.by(() => {
-    const list = allThreads
-      ? allThreads.order
-          .map((id) => allThreads.byId[id])
-          .filter((r): r is ThreadRecord => Boolean(r))
-      : [thread];
-    return countActiveSwarmForThread(thread, list);
+  let swarmActiveCount = $derived(
+    threadHarness === 'agy' && agySwarm?.exists ? agySwarm.workingCount : 0,
+  );
+  let swarmLatest = $derived(
+    threadHarness === 'agy' && agySwarm?.exists ? latestPostSnippet(agySwarm) : null,
+  );
+  let dismissedSwarmPostCount = $state<number | null>(null);
+  let dismissedSwarmThreadId = $state('');
+  let showSwarmStatusRow = $derived(
+    threadHarness === 'agy' &&
+      Boolean(agySwarm?.exists) &&
+      (dismissedSwarmThreadId !== threadId ||
+        dismissedSwarmPostCount === null ||
+        (agySwarm?.postCount ?? 0) > dismissedSwarmPostCount),
+  );
+  $effect(() => {
+    if (
+      dismissedSwarmThreadId === threadId &&
+      dismissedSwarmPostCount !== null &&
+      agySwarm?.exists &&
+      agySwarm.postCount > dismissedSwarmPostCount
+    ) {
+      dismissedSwarmPostCount = null;
+    }
   });
 
   let displayBlocks = $derived(
@@ -402,7 +425,7 @@
       (selectConfigOptions.length > 0 ||
         (session.availableModes?.length ?? 0) > 0 ||
         threadHarness === 'claude' ||
-        Boolean(onOpenSwarm)),
+        (threadHarness === 'agy' && Boolean(onOpenSwarm))),
   );
 
   async function handleToggleUltracode(nextValue?: boolean): Promise<void> {
@@ -979,7 +1002,11 @@
           return;
         }
         case 'swarm': {
-          if (!cmd.goal) {
+          if (threadHarness !== 'agy') {
+            localNotice = 'Antigravity /swarm is only supported on Antigravity (agy) sessions.';
+            return;
+          }
+          if (isSwarmBoardCommand(cmd.goal)) {
             onOpenSwarm?.(threadId);
             return;
           }
@@ -997,7 +1024,7 @@
             localError = `Thread is ${session.runState}. Press Esc or Ctrl+C to cancel.`;
             return;
           }
-          const swarmPrompt = buildSwarmPrompt(threadHarness, cmd.goal);
+          const swarmPrompt = buildAgySwarmCommand(cmd.goal);
           const filesToSend = [...attachedFiles];
           attachedFiles = [];
           fileMenuItems = [];
@@ -1010,7 +1037,7 @@
             } else {
               await client.sendPrompt(threadId, swarmPrompt);
             }
-            localNotice = 'Swarm started';
+            localNotice = 'Antigravity /swarm started';
           } catch (err) {
             promptText = raw;
             attachedFiles = filesToSend;
@@ -1282,16 +1309,16 @@
         {/if}
         <span class="state-label state-text-{displayStateClass}">{displayStateLabel}</span>
       </div>
-      {#if onOpenSwarm}
+      {#if onOpenSwarm && threadHarness === 'agy'}
         <div class="head-actions">
           <button
             type="button"
             class="mini swarm-head-btn"
-            class:has-active={swarmActiveCount > 0}
-            title="Open Swarm overview"
+            class:has-active={swarmActiveCount > 0 || Boolean(agySwarm?.exists)}
+            title="Open Antigravity Swarm Board"
             onclick={() => onOpenSwarm(threadId)}
           >
-            Swarm{#if swarmActiveCount > 0}{' '}<span class="swarm-badge">{swarmActiveCount}</span>{/if}
+            Swarm{#if swarmActiveCount > 0}{' '}<span class="swarm-badge">{swarmActiveCount}</span>{:else if agySwarm?.exists && agySwarm.postCount > 0}{' '}<span class="swarm-badge muted">#{agySwarm.postCount}</span>{/if}
           </button>
         </div>
       {/if}
@@ -1714,17 +1741,17 @@
           </button>
         {/if}
       </div>
-      {#if miniCtx || miniCost || (minimalChrome && onOpenSwarm)}
+      {#if miniCtx || miniCost || (minimalChrome && onOpenSwarm && threadHarness === 'agy')}
         <div class="acp-config-right">
-          {#if minimalChrome && onOpenSwarm}
+          {#if minimalChrome && onOpenSwarm && threadHarness === 'agy'}
             <button
               type="button"
               class="acp-toggle-btn"
-              class:selected={swarmActiveCount > 0}
-              title="Open Swarm overview"
+              class:selected={swarmActiveCount > 0 || Boolean(agySwarm?.exists)}
+              title="Open Antigravity Swarm Board"
               onclick={() => onOpenSwarm(threadId)}
             >
-              Swarm{#if swarmActiveCount > 0}{' '}{swarmActiveCount}{/if}
+              Swarm{#if swarmActiveCount > 0}{' '}{swarmActiveCount}{:else if agySwarm?.exists && agySwarm.postCount > 0}{' '}#{agySwarm.postCount}{/if}
             </button>
           {/if}
           {#if miniCtx}
@@ -1735,6 +1762,54 @@
           {/if}
         </div>
       {/if}
+    </div>
+  {/if}
+
+  {#if showSwarmStatusRow && agySwarm}
+    <div class="swarm-status-row" role="status" aria-label="Antigravity swarm status">
+      <div class="swarm-status-main">
+        <span class="swarm-status-tag">[SWARM]</span>
+        {#if agySwarm.live}
+          <span class="swarm-live-dot" title="Swarm live" aria-hidden="true"></span>
+        {/if}
+        <span class="swarm-status-title truncate" title={agySwarm.title || agySwarm.swarmId}>
+          {agySwarm.title || 'Antigravity Swarm'}
+        </span>
+        <span class="swarm-status-meta">
+          {agySwarm.workingCount > 0 ? `${agySwarm.workingCount} working` : 'idle'}
+        </span>
+        <span class="swarm-status-sep">·</span>
+        <span class="swarm-status-meta">#{agySwarm.postCount} posts</span>
+        {#if swarmLatest}
+          <span class="swarm-status-sep">·</span>
+          <span class="swarm-status-snippet truncate" title={`#${swarmLatest.seq} @${swarmLatest.agent}: ${swarmLatest.snippet}`}>
+            <span class="swarm-status-agent">@{swarmLatest.agent}:</span> {swarmLatest.snippet}
+          </span>
+        {/if}
+      </div>
+      <div class="swarm-status-actions">
+        {#if onOpenSwarm}
+          <button
+            type="button"
+            class="swarm-status-btn"
+            onclick={() => onOpenSwarm(threadId)}
+          >
+            Board
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="swarm-status-dismiss"
+          title="Dismiss until next post"
+          aria-label="Dismiss swarm status row"
+          onclick={() => {
+            dismissedSwarmThreadId = threadId;
+            dismissedSwarmPostCount = agySwarm.postCount;
+          }}
+        >
+          ×
+        </button>
+      </div>
     </div>
   {/if}
 
@@ -2417,6 +2492,114 @@
     background: color-mix(in srgb, var(--ok) 14%, transparent);
     padding: 0 3px;
     line-height: 1.2;
+  }
+
+  .swarm-badge.muted {
+    color: var(--fg-muted);
+    border-color: var(--border);
+    background: var(--bg-elevated);
+  }
+
+  .swarm-status-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 10px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-elevated);
+    font-size: 11px;
+    color: var(--fg);
+    flex-shrink: 0;
+    min-width: 0;
+  }
+
+  .swarm-status-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
+
+  .swarm-status-tag {
+    color: var(--accent);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    flex-shrink: 0;
+  }
+
+  .swarm-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ok);
+    flex-shrink: 0;
+  }
+
+  .swarm-status-title {
+    font-weight: 600;
+    color: var(--fg);
+    max-width: 180px;
+    flex-shrink: 0;
+  }
+
+  .swarm-status-meta {
+    color: var(--fg-muted);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  .swarm-status-sep {
+    color: var(--fg-dim);
+    flex-shrink: 0;
+  }
+
+  .swarm-status-snippet {
+    color: var(--fg-muted);
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .swarm-status-agent {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .swarm-status-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .swarm-status-btn {
+    padding: 1px 7px;
+    font-size: 11px;
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    border: 1px solid var(--accent);
+    cursor: pointer;
+  }
+
+  .swarm-status-btn:hover {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+
+  .swarm-status-dismiss {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-dim);
+    padding: 0 4px;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+  }
+
+  .swarm-status-dismiss:hover {
+    color: var(--fg);
+    border-color: var(--border);
   }
 
   .mini-ctx {

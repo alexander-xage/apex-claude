@@ -87,6 +87,7 @@
   import type {
     AddWorkspaceRequest,
     AgentInfo,
+    AgySwarmSnapshot,
     ApexChangedEvent,
     CreateThreadRequest,
     ModelRepositorySnapshot,
@@ -116,6 +117,7 @@
   let agents = $state<AgentInfo[]>([]);
   let modelRepo = $state<ModelRepositorySnapshot | null>(null);
   let windows = $state<WindowInfo[]>([]);
+  let agySwarmsByThread = $state<Record<string, AgySwarmSnapshot>>({});
   let threads = $state<ThreadsState>(createInitialThreadsState());
   let tabStrip = $state<TabStripState>(createInitialTabStrip());
   let activeWorkspaceTab = $derived(getActiveWorkspaceTab(tabStrip));
@@ -319,7 +321,7 @@
     globalError = null;
     try {
       const isInitialHydration = !layoutHydrated;
-      const [wsList, agentList, roster, winList, uiState, modelsSnap] = await Promise.all([
+      const [wsList, agentList, roster, winList, uiState, modelsSnap, swarmList] = await Promise.all([
         client.listWorkspaces(),
         client.listAgents().catch(() => [] as AgentInfo[]),
         client.listThreads(),
@@ -334,9 +336,19 @@
             )
           : Promise.resolve(null),
         client.listModels().catch(() => null),
+        client.listAgySwarms().catch(() => [] as AgySwarmSnapshot[]),
       ]);
       if (modelsSnap) {
         modelRepo = modelsSnap;
+      }
+      if (swarmList.length > 0) {
+        const nextSwarms: Record<string, AgySwarmSnapshot> = { ...agySwarmsByThread };
+        for (const snap of swarmList) {
+          if (snap.threadId) {
+            nextSwarms[snap.threadId] = snap;
+          }
+        }
+        agySwarmsByThread = nextSwarms;
       }
       workspaces = wsList;
       if (uiState) {
@@ -481,6 +493,10 @@
     const offModels = client.onModelsChanged((repo) => {
       modelRepo = repo;
     });
+    const offSwarm = client.onAgySwarmChanged((snap) => {
+      if (!snap.threadId) return;
+      agySwarmsByThread = { ...agySwarmsByThread, [snap.threadId]: snap };
+    });
 
     const onWindowFocus = (): void => {
       focusRefreshTick += 1;
@@ -510,6 +526,7 @@
       offOpenFile();
       offHarnesses();
       offModels();
+      offSwarm();
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('beforeunload', onPageHide);
       window.removeEventListener('pagehide', onPageHide);
@@ -1430,6 +1447,11 @@
           hotkeysEnabled={true}
           zoomedPaneId={layout.zoomedPaneId}
           {threads}
+          agySwarms={agySwarmsByThread}
+          onSwarmSnapshot={(snap) => {
+            if (!snap.threadId) return;
+            agySwarmsByThread = { ...agySwarmsByThread, [snap.threadId]: snap };
+          }}
           {workspaces}
           {activeWorkspaceId}
           {agents}

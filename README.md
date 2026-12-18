@@ -39,9 +39,10 @@ agents side by side over the Agent Client Protocol (ACP):
   monochrome UI with color reserved for syntax highlighting, plus Dark TUI, High Contrast, Tokyo Night, Gruvbox Dark,
   Nord, Catppuccin, Light TUI, and Solarized Light), client-side code syntax highlighting, built-in **File Browser** tab
   (selectable from New Tab or `/files`, or opened programmatically by running agents via the built-in `open_file` MCP
-  tool, with directory navigation and text/code, image, and PDF previews), built-in **Swarm** overview tab (`SwarmPane`
-  for coordinator→child trees, native subagent/swarm activity, live A2A message board, and quick swarm launcher),
-  `/swarm [goal]` across Launcher and active chat, live Claude `/ultracode [on|off]` + toggle pill mid-session, `@file`
+  tool, with directory navigation and text/code, image, and PDF previews), native Google Antigravity **`/swarm` Board**
+  tab (`SwarmPane` with **Overview**, **Board**, **Members** + worker transcript viewer, and **Graph** + replay backed
+  by Antigravity's `.system_generated/swarm/` files and live `swarm:changed` watcher), `agy`-scoped `/swarm [task|board]`
+  commands + live Swarm status row in `ChatCanvas`, live Claude `/ultracode [on|off]` + toggle pill mid-session, `@file`
   prompt autocomplete with ACP embedded resource blocks, live mode/model/effort controls and `/mode`/`/model`/`/effort`
   plus agent-advertised slash commands, diff-rendering permission prompts, session cost/context telemetry, right-click
   context menus, external & detached windows (`Cmd+Shift+T` / `Cmd+Shift+O`), launcher prompt box with per-account

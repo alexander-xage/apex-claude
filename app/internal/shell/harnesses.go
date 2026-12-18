@@ -360,6 +360,26 @@ func (m *HarnessManager) accountDir(harnessID, accountID string) string {
 	return filepath.Join(m.root, "accounts", harnessID, accountID)
 }
 
+func (m *HarnessManager) resolveAccountDir(harnessID, accountID string) string {
+	if m == nil {
+		return ""
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if accountID == "" {
+		accountID = m.activeAccounts[harnessID]
+	}
+	if accountID == "" {
+		return ""
+	}
+	for _, a := range m.accounts {
+		if a.Harness == harnessID && a.ID == accountID {
+			return m.accountDir(harnessID, a.ID)
+		}
+	}
+	return ""
+}
+
 func (m *HarnessManager) load() {
 	p := m.registryPath()
 	if p == "" {

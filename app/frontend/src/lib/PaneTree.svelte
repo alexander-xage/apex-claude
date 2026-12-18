@@ -16,6 +16,7 @@
   import type {
     AddWorkspaceRequest,
     AgentInfo,
+    AgySwarmSnapshot,
     ApexChangedEvent,
     QuickLaunchOptions,
     UIPrefs,
@@ -30,6 +31,8 @@
     zoomedPaneId: string | null;
     totalLeafCount?: number;
     threads: ThreadsState;
+    agySwarms?: Record<string, AgySwarmSnapshot>;
+    onSwarmSnapshot?: (snap: AgySwarmSnapshot) => void;
     workspaces: Workspace[];
     activeWorkspaceId: string;
     agents: AgentInfo[];
@@ -83,6 +86,8 @@
     zoomedPaneId,
     totalLeafCount,
     threads,
+    agySwarms = {},
+    onSwarmSnapshot,
     workspaces,
     activeWorkspaceId,
     agents,
@@ -204,6 +209,8 @@
     canSwap={leafCount > 1}
     canZoom={true}
     {threads}
+    {agySwarms}
+    {onSwarmSnapshot}
     {workspaces}
     {activeWorkspaceId}
     {agents}
@@ -253,6 +260,8 @@
     canSwap={leafCount > 1}
     canZoom={leafCount > 1}
     {threads}
+    {agySwarms}
+    {onSwarmSnapshot}
     {workspaces}
     {activeWorkspaceId}
     {agents}
@@ -307,6 +316,8 @@
         zoomedPaneId={null}
         totalLeafCount={leafCount}
         {threads}
+        {agySwarms}
+        {onSwarmSnapshot}
         {workspaces}
         {activeWorkspaceId}
         {agents}
@@ -374,6 +385,8 @@
         zoomedPaneId={null}
         totalLeafCount={leafCount}
         {threads}
+        {agySwarms}
+        {onSwarmSnapshot}
         {workspaces}
         {activeWorkspaceId}
         {agents}
