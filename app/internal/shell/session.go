@@ -623,6 +623,24 @@ func (m *SessionManager) SendPrompt(id, text string) error {
 	return t.SendPrompt(text)
 }
 
+// SendPromptWithFiles starts a turn on a thread with attached workspace file paths.
+func (m *SessionManager) SendPromptWithFiles(id, text string, files []string) error {
+	t, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	return t.SendPromptWithFiles(text, files)
+}
+
+// ListThreadFiles searches workspace files rooted at the thread's cwd for @file autocomplete.
+func (m *SessionManager) ListThreadFiles(id, query string) ([]FileMatch, error) {
+	t, err := m.get(id)
+	if err != nil {
+		return nil, err
+	}
+	return t.ListFiles(query)
+}
+
 // CancelTurn cancels a thread's running turn.
 func (m *SessionManager) CancelTurn(id string) error {
 	t, err := m.get(id)
@@ -639,6 +657,33 @@ func (m *SessionManager) RespondPermission(id string, resp PermissionResponse) e
 		return err
 	}
 	return t.RespondPermission(resp)
+}
+
+// SetMode switches an active thread's ACP permission/operation mode.
+func (m *SessionManager) SetMode(id, modeID string) error {
+	t, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	return t.SetMode(context.Background(), modeID)
+}
+
+// SetModel switches an active thread's ACP model.
+func (m *SessionManager) SetModel(id, modelID string) error {
+	t, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	return t.SetModel(context.Background(), modelID)
+}
+
+// SetConfigOption updates one ACP session config option (e.g. model, thought_level, mode) on an active thread.
+func (m *SessionManager) SetConfigOption(id, configID, value string) error {
+	t, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	return t.SetConfigOption(context.Background(), configID, value)
 }
 
 // ClearEvents empties a thread's history.

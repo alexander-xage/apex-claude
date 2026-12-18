@@ -65,12 +65,37 @@ func (s *SessionService) SendPrompt(threadID, text string) error {
 	return s.m.SendPrompt(threadID, text)
 }
 
+// SendPromptWithFiles starts a turn with attached workspace file paths embedded as ACP resource blocks.
+func (s *SessionService) SendPromptWithFiles(threadID, text string, files []string) error {
+	return s.m.SendPromptWithFiles(threadID, text, files)
+}
+
+// ListThreadFiles searches files inside the thread's cwd for @file autocomplete.
+func (s *SessionService) ListThreadFiles(threadID, query string) ([]FileMatch, error) {
+	return s.m.ListThreadFiles(threadID, query)
+}
+
 // CancelTurn cancels the thread's running turn; with none running it does nothing.
 func (s *SessionService) CancelTurn(threadID string) error { return s.m.CancelTurn(threadID) }
 
 // RespondPermission answers one of the thread's pending permission requests.
 func (s *SessionService) RespondPermission(threadID string, resp PermissionResponse) error {
 	return s.m.RespondPermission(threadID, resp)
+}
+
+// SetMode switches the active thread's ACP permission/operation mode.
+func (s *SessionService) SetMode(threadID, modeID string) error {
+	return s.m.SetMode(threadID, modeID)
+}
+
+// SetModel switches the active thread's ACP model.
+func (s *SessionService) SetModel(threadID, modelID string) error {
+	return s.m.SetModel(threadID, modelID)
+}
+
+// SetConfigOption updates one ACP session config option (e.g. model, thought_level, mode).
+func (s *SessionService) SetConfigOption(threadID, configID, value string) error {
+	return s.m.SetConfigOption(threadID, configID, value)
 }
 
 // GetThreadSnapshot returns the thread's status, pending permissions and compacted history.

@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"os"
@@ -15,6 +17,10 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("APEX_TEST_CUSTOM_AGENT") == "1" {
+		runCustomTestAgent()
+		os.Exit(0)
+	}
 	acptest.Intercept()
 	os.Exit(m.Run())
 }
@@ -136,7 +142,7 @@ func TestSessionLifecycleAndStreaming(t *testing.T) {
 	if end.StopReason != "end_turn" {
 		t.Fatalf("stopReason = %q", end.StopReason)
 	}
-	want := "user_message state:running thought_chunk thought_chunk agent_chunk agent_chunk agent_chunk agent_chunk " +
+	want := "user_message state:running thought_chunk thought_chunk agent_chunk agent_chunk state:running agent_chunk agent_chunk " +
 		"state:running turn_complete state:idle"
 	if got := strings.Join(log.kinds(mark), " "); got != want {
 		t.Fatalf("turn events:\n got %s\nwant %s", got, want)
@@ -144,6 +150,9 @@ func TestSessionLifecycleAndStreaming(t *testing.T) {
 	snap = m.Snapshot()
 	if snap.PermissionMode != "plan" {
 		t.Fatalf("current_mode_update not applied: %+v", snap)
+	}
+	if len(snap.AvailableModes) != 2 {
+		t.Fatalf("availableModes not captured in snapshot: %+v", snap.AvailableModes)
 	}
 	var texts []string
 	for _, ev := range snap.Events {
@@ -754,5 +763,260 @@ func TestAutoApprovePermissionsAndBypassMode(t *testing.T) {
 	snap := m.Snapshot()
 	if !historyHasText(snap, "allow-always") {
 		t.Fatalf("expected agent to receive allow-always outcome, events=%+v", snap.Events)
+	}
+}
+
+// runCustomTestAgent implements a minimal ACP v1 stdio agent for verifying configOptions + autoApprovePermissions
+// ordering and exact prompt ContentBlock payloads (including commsPreamble injection).
+func runCustomTestAgent() {
+	type rpcMsg struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id,omitempty"`
+		Method  string          `json:"method,omitempty"`
+		Params  json.RawMessage `json:"params,omitempty"`
+	}
+	reply := func(id json.RawMessage, result any) {
+		b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "result": result})
+		_, _ = os.Stdout.Write(append(b, '\n'))
+	}
+	sendChunk := func(sid, text string) {
+		b, _ := json.Marshal(map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "session/update",
+			"params": map[string]any{
+				"sessionId": sid,
+				"update": map[string]any{
+					"sessionUpdate": "agent_message_chunk",
+					"content":       map[string]any{"type": "text", "text": text},
+				},
+			},
+		})
+		_, _ = os.Stdout.Write(append(b, '\n'))
+	}
+	var rpcSeq []string
+	curModel := "m1"
+	curMode := "default"
+	configOpts := func(modelVal, modeVal string) []map[string]any {
+		return []map[string]any{
+			{
+				"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": modelVal,
+				"options": []map[string]any{
+					{"value": "m1", "name": "Model 1"},
+					{"value": "m2", "name": "Model 2"},
+				},
+			},
+			{
+				"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": modeVal,
+				"options": []map[string]any{
+					{"value": "default", "name": "Default"},
+					{"value": "bypassPermissions", "name": "Bypass Permissions"},
+				},
+			},
+		}
+	}
+
+	r := bufio.NewReader(os.Stdin)
+	for {
+		line, err := r.ReadBytes('\n')
+		if line = bytes.TrimSpace(line); len(line) > 0 {
+			var m rpcMsg
+			if json.Unmarshal(line, &m) == nil {
+				switch m.Method {
+				case "initialize":
+					reply(m.ID, map[string]any{
+						"protocolVersion":   1,
+						"agentCapabilities": map[string]any{"promptCapabilities": map[string]any{"embeddedContext": true}},
+						"agentInfo":         map[string]any{"name": "Custom Test Agent", "version": "1"},
+					})
+				case "session/new":
+					reply(m.ID, map[string]any{
+						"sessionId": "custom-s1",
+						"modes": map[string]any{
+							"currentModeId": curMode,
+							"availableModes": []map[string]any{
+								{"id": "default", "name": "Default"},
+								{"id": "bypassPermissions", "name": "Bypass Permissions"},
+							},
+						},
+						"configOptions": configOpts(curModel, curMode),
+					})
+				case "session/set_config_option":
+					var p struct {
+						ConfigID string `json:"configId"`
+						Value    string `json:"value"`
+					}
+					_ = json.Unmarshal(m.Params, &p)
+					rpcSeq = append(rpcSeq, "set_config_option:"+p.ConfigID+"="+p.Value)
+					if p.ConfigID == "model" {
+						curModel = p.Value
+					}
+					// Deliberately return mode="default" to verify autoApprovePermissions runs after and isn't clobbered.
+					reply(m.ID, map[string]any{"configOptions": configOpts(curModel, "default")})
+				case "session/set_mode":
+					var p struct {
+						ModeID string `json:"modeId"`
+					}
+					_ = json.Unmarshal(m.Params, &p)
+					rpcSeq = append(rpcSeq, "set_mode:"+p.ModeID)
+					curMode = p.ModeID
+					reply(m.ID, map[string]any{})
+				case "session/prompt":
+					var p struct {
+						SessionID string          `json:"sessionId"`
+						Prompt    json.RawMessage `json:"prompt"`
+					}
+					_ = json.Unmarshal(m.Params, &p)
+					payload, _ := json.Marshal(map[string]any{
+						"rpcSeq": rpcSeq,
+						"prompt": json.RawMessage(p.Prompt),
+					})
+					sendChunk(p.SessionID, string(payload))
+					reply(m.ID, map[string]any{"stopReason": "end_turn"})
+				}
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func newCustomTestThread(t *testing.T) (*thread, *eventLog) {
+	t.Helper()
+	log := &eventLog{}
+	th := newThread(log, t.TempDir())
+	th.lookup = func(string) (acp.AgentConfig, error) {
+		return acp.AgentConfig{
+			ID:      "custom",
+			Name:    "Custom",
+			Command: acptest.Command(),
+			Args:    acptest.Args(),
+			Env:     []string{"APEX_TEST_CUSTOM_AGENT=1", "GORACE=atexit_sleep_ms=0"},
+		}, nil
+	}
+	th.branch = func(string) string { return "feat/test" }
+	t.Cleanup(th.Stop)
+	return th, log
+}
+
+func lastTurnPayload(t *testing.T, snap SessionSnapshot) (rpcSeq []string, prompt []acp.ContentBlock) {
+	t.Helper()
+	for i := len(snap.Events) - 1; i >= 0; i-- {
+		if snap.Events[i].Kind == EvAgentChunk {
+			var got struct {
+				RPCSeq []string           `json:"rpcSeq"`
+				Prompt []acp.ContentBlock `json:"prompt"`
+			}
+			if err := json.Unmarshal([]byte(snap.Events[i].Text), &got); err != nil {
+				t.Fatalf("unmarshal agent chunk %q: %v", snap.Events[i].Text, err)
+			}
+			return got.RPCSeq, got.Prompt
+		}
+	}
+	t.Fatalf("no agent chunk found in snapshot: %+v", snap.Events)
+	return nil, nil
+}
+
+func TestAutoApprovePermissionsWithConfigOptions(t *testing.T) {
+	th, _ := newCustomTestThread(t)
+	th.autoApprovePermissions = true
+	th.setModelAndEffort("m2", "")
+
+	snap := startTest(t, th)
+	if snap.Model != "m2" {
+		t.Fatalf("Model = %q, want m2", snap.Model)
+	}
+	if snap.PermissionMode != "bypassPermissions" {
+		t.Fatalf("PermissionMode = %q, want bypassPermissions", snap.PermissionMode)
+	}
+	var modeOptVal string
+	for _, o := range snap.ConfigOptions {
+		if o.ID == "mode" {
+			modeOptVal = o.CurrentValue
+		}
+	}
+	if modeOptVal != "bypassPermissions" {
+		t.Fatalf("mode configOption CurrentValue = %q, want bypassPermissions (all=%+v)", modeOptVal, snap.ConfigOptions)
+	}
+
+	if err := th.SendPrompt("check order"); err != nil {
+		t.Fatal(err)
+	}
+	snap = waitState(t, th, StateIdle)
+	rpcSeq, _ := lastTurnPayload(t, snap)
+	want := []string{"set_config_option:model=m2", "set_mode:bypassPermissions"}
+	if len(rpcSeq) != len(want) || rpcSeq[0] != want[0] || rpcSeq[1] != want[1] {
+		t.Fatalf("rpcSeq = %v, want %v", rpcSeq, want)
+	}
+}
+
+func TestCommsPreambleWithContentBlocks(t *testing.T) {
+	// 1. Text first block + resource block: preamble prepends to blocks[0].Text, current.blocks unmutated, injected once.
+	th, _ := newCustomTestThread(t)
+	th.commsPreamble = "PREAMBLE"
+	startTest(t, th)
+
+	origText := []acp.ContentBlock{
+		acp.TextBlock("hello"),
+		acp.ResourceBlock("file:///a.txt", "text/plain", "content"),
+	}
+	snap := th.Snapshot()
+	var (
+		gen    uint64
+		client *acp.Client
+	)
+	th.update(func() []SessionEvent {
+		th.state = StateRunning
+		gen, client = th.gen, th.client
+		return []SessionEvent{th.stateEventLocked()}
+	})
+	go th.runTurn(gen, client, snap.SessionID, queuedTurn{prompt: "hello", blocks: origText})
+	snap = waitState(t, th, StateIdle)
+
+	if origText[0].Text != "hello" {
+		t.Fatalf("current.blocks[0].Text was mutated to %q", origText[0].Text)
+	}
+	_, got := lastTurnPayload(t, snap)
+	if len(got) != 2 || got[0].Type != "text" || got[0].Text != "PREAMBLE\n\nhello" || got[1].Type != "resource" {
+		t.Fatalf("first turn blocks = %+v", got)
+	}
+
+	// Second turn must not re-inject preamble.
+	if err := th.SendPrompt("second"); err != nil {
+		t.Fatal(err)
+	}
+	snap = waitState(t, th, StateIdle)
+	_, got2 := lastTurnPayload(t, snap)
+	if len(got2) != 1 || got2[0].Type != "text" || got2[0].Text != "second" {
+		t.Fatalf("second turn blocks = %+v, want single text 'second'", got2)
+	}
+
+	// 2. Non-text first block: preamble is prepended as a leading text block without mutating orig.
+	th2, _ := newCustomTestThread(t)
+	th2.commsPreamble = "PREAMBLE"
+	startTest(t, th2)
+
+	origRes := []acp.ContentBlock{
+		acp.ResourceBlock("file:///b.txt", "text/plain", "body"),
+	}
+	snap2 := th2.Snapshot()
+	var (
+		gen2    uint64
+		client2 *acp.Client
+	)
+	th2.update(func() []SessionEvent {
+		th2.state = StateRunning
+		gen2, client2 = th2.gen, th2.client
+		return []SessionEvent{th2.stateEventLocked()}
+	})
+	go th2.runTurn(gen2, client2, snap2.SessionID, queuedTurn{prompt: "body", blocks: origRes})
+	snap2 = waitState(t, th2, StateIdle)
+
+	if len(origRes) != 1 || origRes[0].Type != "resource" {
+		t.Fatalf("origRes was mutated: %+v", origRes)
+	}
+	_, got3 := lastTurnPayload(t, snap2)
+	if len(got3) != 2 || got3[0].Type != "text" || got3[0].Text != "PREAMBLE" || got3[1].Type != "resource" {
+		t.Fatalf("non-text first block result = %+v", got3)
 	}
 }

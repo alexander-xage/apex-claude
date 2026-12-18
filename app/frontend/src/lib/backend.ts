@@ -13,6 +13,7 @@ import type {
   DirEntry,
   DirListing,
   FileEntryKind,
+  FileMatch,
   FilePreview,
   GitPolicy,
   GitPolicyRow,
@@ -123,8 +124,13 @@ export const SESSION_METHODS = {
   closeThread: `${SESSION_SERVICE_FQN}.CloseThread`,
   renameThread: `${SESSION_SERVICE_FQN}.RenameThread`,
   sendPrompt: `${SESSION_SERVICE_FQN}.SendPrompt`,
+  sendPromptWithFiles: `${SESSION_SERVICE_FQN}.SendPromptWithFiles`,
+  listThreadFiles: `${SESSION_SERVICE_FQN}.ListThreadFiles`,
   cancelTurn: `${SESSION_SERVICE_FQN}.CancelTurn`,
   respondPermission: `${SESSION_SERVICE_FQN}.RespondPermission`,
+  setMode: `${SESSION_SERVICE_FQN}.SetMode`,
+  setModel: `${SESSION_SERVICE_FQN}.SetModel`,
+  setConfigOption: `${SESSION_SERVICE_FQN}.SetConfigOption`,
   clearEvents: `${SESSION_SERVICE_FQN}.ClearEvents`,
   getThreadSnapshot: `${SESSION_SERVICE_FQN}.GetThreadSnapshot`,
 } as const;
@@ -268,8 +274,13 @@ export interface BackendClient {
   closeThread(threadId: string): Promise<void>;
   renameThread(threadId: string, title: string): Promise<void>;
   sendPrompt(threadId: string, text: string): Promise<void>;
+  sendPromptWithFiles(threadId: string, text: string, files: string[]): Promise<void>;
+  listThreadFiles(threadId: string, query: string): Promise<FileMatch[]>;
   cancelTurn(threadId: string): Promise<void>;
   respondPermission(threadId: string, req: PermissionResponse): Promise<void>;
+  setMode(threadId: string, modeId: string): Promise<void>;
+  setModel(threadId: string, modelId: string): Promise<void>;
+  setConfigOption(threadId: string, configId: string, value: string): Promise<void>;
   clearEvents(threadId: string): Promise<void>;
   getThreadSnapshot(threadId: string): Promise<SessionSnapshot>;
   onSessionEvent(handler: (event: SessionEvent) => void): () => void;
@@ -680,6 +691,21 @@ export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
   }
   if (typeof src.contextSize === 'number' && Number.isFinite(src.contextSize) && src.contextSize > 0) {
     snap.contextSize = Math.floor(src.contextSize);
+  }
+  if (typeof src.costAmount === 'number' && Number.isFinite(src.costAmount) && src.costAmount > 0) {
+    snap.costAmount = src.costAmount;
+  }
+  if (typeof src.costCurrency === 'string' && src.costCurrency.length > 0) {
+    snap.costCurrency = src.costCurrency;
+  }
+  if (Array.isArray(src.availableModes)) {
+    snap.availableModes = src.availableModes as SessionSnapshot['availableModes'];
+  }
+  if (Array.isArray(src.configOptions)) {
+    snap.configOptions = src.configOptions as SessionSnapshot['configOptions'];
+  }
+  if (Array.isArray(src.availableCommands)) {
+    snap.availableCommands = src.availableCommands as SessionSnapshot['availableCommands'];
   }
   if (typeof src.lastActiveAt === 'string' && src.lastActiveAt.length > 0) {
     snap.lastActiveAt = src.lastActiveAt;
@@ -1577,12 +1603,33 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
       await adapter.callByName(SESSION_METHODS.sendPrompt, threadId, text);
     },
 
+    async sendPromptWithFiles(threadId: string, text: string, files: string[]): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.sendPromptWithFiles, threadId, text, files);
+    },
+
+    async listThreadFiles(threadId: string, query: string): Promise<FileMatch[]> {
+      const result = await adapter.callByName(SESSION_METHODS.listThreadFiles, threadId, query);
+      return Array.isArray(result) ? (result as FileMatch[]) : [];
+    },
+
     async cancelTurn(threadId: string): Promise<void> {
       await adapter.callByName(SESSION_METHODS.cancelTurn, threadId);
     },
 
     async respondPermission(threadId: string, req: PermissionResponse): Promise<void> {
       await adapter.callByName(SESSION_METHODS.respondPermission, threadId, req);
+    },
+
+    async setMode(threadId: string, modeId: string): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.setMode, threadId, modeId);
+    },
+
+    async setModel(threadId: string, modelId: string): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.setModel, threadId, modelId);
+    },
+
+    async setConfigOption(threadId: string, configId: string, value: string): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.setConfigOption, threadId, configId, value);
     },
 
     async clearEvents(threadId: string): Promise<void> {

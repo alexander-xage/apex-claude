@@ -66,7 +66,7 @@
     stepUIScale,
   } from './prefs';
   import Sidebar from './Sidebar.svelte';
-  import { formatContextUsage, type SessionState } from './stream';
+  import { formatContextUsage, formatSessionCost, type SessionState } from './stream';
   import {
     applyThreadRoster,
     applyThreadSnapshot,
@@ -1512,7 +1512,7 @@
     <div class="status-left">
       {#if activeThread}
         <span class="status-harness">
-          [{harnessBadge(activeThread.session.harness || activeThread.info.harness, agents)}{#if activeThread.session.model}{' '}· {activeThread.session.model}{/if}]
+          [{harnessBadge(activeThread.session.harness || activeThread.info.harness, agents)}{#if activeThread.session.model}{' '}· {activeThread.session.model}{#if activeThread.session.effort}{' '}({activeThread.session.effort}){/if}{/if}]
         </span>
         {#if activeThread.session.branch}
           <span>·</span>
@@ -1540,11 +1540,19 @@
           activeThread.session.contextUsed,
           activeThread.session.contextSize,
         )}
+        {@const costLabel = formatSessionCost(
+          activeThread.session.costAmount,
+          activeThread.session.costCurrency,
+        )}
         {#if ctxInfo}
           <span>·</span>
           <span class="status-ctx ctx-{ctxInfo.level}" title={ctxInfo.tooltip}>
             {ctxInfo.label}
           </span>
+        {/if}
+        {#if costLabel}
+          <span>·</span>
+          <span class="status-cost" title="Session cost">{costLabel}</span>
         {/if}
       {:else if activeTab?.kind === 'ledger'}
         <span class="status-harness">[LEDGER · {activeTab.agent} · #{formatLedgerId(activeTab.itemId)}]</span>

@@ -16,12 +16,13 @@ on:
   push:
     tags:
       - 'v*'
+      - 'apexcode-v*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version string for dry-run packaging (e.g. 0.4.0)'
+        description: 'Version string for dry-run packaging (e.g. 0.1.0)'
         required: false
-        default: '0.4.0'
+        default: '0.1.0'
 
 permissions:
   contents: read
@@ -82,10 +83,13 @@ jobs:
       - name: Resolve release version
         id: meta
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          if [[ "${GITHUB_REF}" == refs/tags/apexcode-v* ]]; then
+            RAW="${GITHUB_REF#refs/tags/apexcode-v}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             RAW="${GITHUB_REF#refs/tags/v}"
           else
-            RAW="${{ inputs.version || '0.4.0' }}"
+            RAW="${{ inputs.version || '0.1.0' }}"
+            RAW="${RAW#apexcode-v}"
             RAW="${RAW#v}"
           fi
           BASE="${RAW%%-*}"
@@ -237,10 +241,13 @@ jobs:
       - name: Resolve release version & stamp nfpm config
         id: meta
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          if [[ "${GITHUB_REF}" == refs/tags/apexcode-v* ]]; then
+            VER="${GITHUB_REF#refs/tags/apexcode-v}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="${{ inputs.version || '0.4.0' }}"
+            VER="${{ inputs.version || '0.1.0' }}"
+            VER="${VER#apexcode-v}"
             VER="${VER#v}"
           fi
           sed -i -E "s/^version: .*/version: \"${VER}\"/" app/build/linux/nfpm/nfpm.yaml
@@ -304,15 +311,18 @@ jobs:
         id: meta
         shell: bash
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+          if [[ "${GITHUB_REF}" == refs/tags/apexcode-v* ]]; then
+            RAW="${GITHUB_REF#refs/tags/apexcode-v}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             RAW="${GITHUB_REF#refs/tags/v}"
           else
-            RAW="${{ inputs.version || '0.4.0' }}"
+            RAW="${{ inputs.version || '0.1.0' }}"
+            RAW="${RAW#apexcode-v}"
             RAW="${RAW#v}"
           fi
           # NSIS VIProductVersion requires strict X.Y.Z numeric SemVer before appending .0.
           NUM="${RAW%%-*}"
-          sed -i -E "s/\"0\\.4\\.0\"/\"${NUM}\"/g" app/build/windows/info.json
+          sed -i -E "s/\"[0-9]+\\.[0-9]+\\.[0-9]+\"/\"${NUM}\"/g" app/build/windows/info.json
           sed -i -E "s/INFO_PRODUCTVERSION \"[^\"]+\"/INFO_PRODUCTVERSION \"${NUM}\"/" app/build/windows/nsis/wails_tools.nsh
           echo "version=${RAW}" >> "$GITHUB_OUTPUT"
 
@@ -327,6 +337,7 @@ jobs:
           mkdir -p ../dist
           INST_SRC="$(ls bin/*installer*.exe | head -n 1)"
           cp "$INST_SRC" "../dist/ApexCode-${VER}-windows-amd64-installer.exe"
+          CGO_ENABLED=0 GOWORK= go build -tags production -trimpath -ldflags="-w -s -H windowsgui" -o "../dist/ApexCode-${VER}-windows-amd64.exe" .
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -368,7 +379,7 @@ jobs:
           if-no-files-found: error
 
       - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/apexcode-v')
         uses: softprops/action-gh-release@v2
         with:
           files: release-assets/*

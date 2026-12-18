@@ -199,15 +199,73 @@ func (c *Client) Cancel(sessionID string) error {
 	return c.conn.Notify(MethodSessionCancel, CancelNotification{SessionID: sessionID})
 }
 
-// SetSessionMode requests a mode change (e.g. bypassPermissions, turbo) on an open ACP session.
-func (c *Client) SetSessionMode(ctx context.Context, sessionID, modeID string) error {
-	if strings.TrimSpace(sessionID) == "" || strings.TrimSpace(modeID) == "" {
+// Authenticate invokes ACP authenticate with the chosen methodId.
+func (c *Client) Authenticate(ctx context.Context, methodID string) error {
+	if strings.TrimSpace(methodID) == "" {
+		return errors.New("authenticate: empty methodId")
+	}
+	if err := c.conn.Call(ctx, MethodAuthenticate, AuthenticateRequest{MethodID: methodID}, nil); err != nil {
+		return fmt.Errorf("authenticate: %w", c.explain(err))
+	}
+	return nil
+}
+
+// SetMode switches the active session's permission/operation mode via session/set_mode.
+func (c *Client) SetMode(ctx context.Context, sessionID, modeID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return errors.New("session/set_mode: empty sessionId")
+	}
+	if strings.TrimSpace(modeID) == "" {
+		return errors.New("session/set_mode: empty modeId")
+	}
+	if err := c.conn.Call(ctx, MethodSessionSetMode, SetModeRequest{SessionID: sessionID, ModeID: modeID}, nil); err != nil {
+		return fmt.Errorf("session/set_mode: %w", c.explain(err))
+	}
+	return nil
+}
+
+// SetModel switches the active session's model via session/set_model (legacy fallback when configOptions are absent).
+func (c *Client) SetModel(ctx context.Context, sessionID, modelID string) error {
+	if strings.TrimSpace(sessionID) == "" {
+		return errors.New("session/set_model: empty sessionId")
+	}
+	if strings.TrimSpace(modelID) == "" {
+		return errors.New("session/set_model: empty modelId")
+	}
+	if err := c.conn.Call(ctx, MethodSessionSetModel, SetModelRequest{SessionID: sessionID, ModelID: modelID}, nil); err != nil {
+		return fmt.Errorf("session/set_model: %w", c.explain(err))
+	}
+	return nil
+}
+
+// SetConfigOption updates one ACP session config option (e.g. model, thought_level, mode) and returns the full updated list.
+func (c *Client) SetConfigOption(ctx context.Context, sessionID, configID, value string) ([]ConfigOption, error) {
+	if strings.TrimSpace(sessionID) == "" {
+		return nil, errors.New("session/set_config_option: empty sessionId")
+	}
+	if strings.TrimSpace(configID) == "" {
+		return nil, errors.New("session/set_config_option: empty configId")
+	}
+	var resp SetConfigOptionResponse
+	if err := c.conn.Call(ctx, MethodSessionSetConfigOption, SetConfigOptionRequest{
+		SessionID: sessionID,
+		ConfigID:  configID,
+		Value:     value,
+	}, &resp); err != nil {
+		return nil, fmt.Errorf("session/set_config_option: %w", c.explain(err))
+	}
+	return resp.ConfigOptions, nil
+}
+
+// CloseSession politely closes an ACP session when the agent advertises sessionCapabilities.close.
+func (c *Client) CloseSession(ctx context.Context, sessionID string) error {
+	if strings.TrimSpace(sessionID) == "" {
 		return nil
 	}
-	return c.conn.Call(ctx, MethodSessionSetMode, SetSessionModeRequest{
-		SessionID: sessionID,
-		ModeID:    modeID,
-	}, nil)
+	if err := c.conn.Call(ctx, MethodSessionClose, CloseSessionRequest{SessionID: sessionID}, nil); err != nil {
+		return fmt.Errorf("session/close: %w", c.explain(err))
+	}
+	return nil
 }
 
 // Done is closed once the agent process has exited.

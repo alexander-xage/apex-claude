@@ -9,6 +9,9 @@ export type SlashCommand =
   | { kind: 'cancel' }
   | { kind: 'clear' }
   | { kind: 'rename'; title: string }
+  | { kind: 'mode'; modeId: string }
+  | { kind: 'model'; modelId: string }
+  | { kind: 'effort'; effort: string }
   | { kind: 'detach' }
   | { kind: 'redock' }
   | { kind: 'settings' }
@@ -71,6 +74,12 @@ export function parseSlashCommand(input: string): SlashCommand | null {
       return { kind: 'clear' };
     case '/rename':
       return { kind: 'rename', title: trimmed.slice(parts[0].length).trim() };
+    case '/mode':
+      return { kind: 'mode', modeId: trimmed.slice(parts[0].length).trim() };
+    case '/model':
+      return { kind: 'model', modelId: trimmed.slice(parts[0].length).trim() };
+    case '/effort':
+      return { kind: 'effort', effort: trimmed.slice(parts[0].length).trim() };
     case '/detach':
     case '/popout':
       return { kind: 'detach' };
@@ -334,7 +343,7 @@ export function resolveDetachedShortcut(
 }
 
 export const HELP_TEXT = [
-  'commands: /rename <title> · /resume · /restart · /stop · /cancel · /clear · /detach · /redock · /settings · /help',
+  'commands: /mode <id> · /model <id> · /effort <level> · /rename <title> · /resume · /restart · /stop · /cancel · /clear · /detach · /redock · /settings · /help',
   'prompt: Enter send · Shift+Enter newline · / command & skill menu · Esc/Ctrl+C cancel turn',
   'tabs & windows: Cmd/Ctrl+T new tab · Cmd/Ctrl+Shift+T new window · Cmd/Ctrl+W close tab · Cmd/Ctrl+Shift+O pop out / re-dock',
   'sidebars & settings: Cmd/Ctrl+] or B left sidebar · Cmd/Ctrl+[ or Shift+B right sidebar · Cmd/Ctrl+, settings · Cmd/Ctrl+K palette · Cmd/Ctrl+=/-/0 zoom',

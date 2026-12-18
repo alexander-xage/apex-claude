@@ -403,15 +403,6 @@
     gap: 6px;
   }
 
-  .close-form select {
-    background: var(--bg);
-    color: var(--fg);
-    border: 1px solid var(--border);
-    padding: 3px 6px;
-    font-family: inherit;
-    font-size: 12px;
-  }
-
   .close-form input,
   .retitle-form input {
     flex: 1;

@@ -235,17 +235,6 @@
     letter-spacing: 0.06em;
   }
 
-  .repo-label select {
-    flex: 1;
-    min-width: 0;
-    background: var(--bg);
-    color: var(--fg);
-    border: 1px solid var(--border);
-    padding: 2px 5px;
-    font-family: inherit;
-    font-size: 11px;
-  }
-
   .repo-banner {
     display: flex;
     align-items: center;

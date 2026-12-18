@@ -10,14 +10,18 @@ const ProtocolVersion = 1
 
 // ACP method names.
 const (
-	MethodInitialize        = "initialize"
-	MethodSessionNew        = "session/new"
-	MethodSessionLoad       = "session/load"
-	MethodSessionSetMode    = "session/set_mode"
-	MethodSessionPrompt     = "session/prompt"
-	MethodSessionCancel     = "session/cancel"
-	MethodSessionUpdate     = "session/update"
-	MethodRequestPermission = "session/request_permission"
+	MethodInitialize             = "initialize"
+	MethodAuthenticate           = "authenticate"
+	MethodSessionNew             = "session/new"
+	MethodSessionLoad            = "session/load"
+	MethodSessionClose           = "session/close"
+	MethodSessionPrompt          = "session/prompt"
+	MethodSessionCancel          = "session/cancel"
+	MethodSessionSetMode         = "session/set_mode"
+	MethodSessionSetModel        = "session/set_model"
+	MethodSessionSetConfigOption = "session/set_config_option"
+	MethodSessionUpdate          = "session/update"
+	MethodRequestPermission      = "session/request_permission"
 )
 
 // CodeAuthRequired is the JSON-RPC error code an ACP agent returns when it needs the user to authenticate first.
@@ -115,6 +119,72 @@ func (r InitializeResponse) SupportsLoadSession() bool {
 	return caps.LoadSession || caps.LoadSessionSnake
 }
 
+// SupportsSessionClose reports whether AgentCapabilities advertises session/close support.
+func (r InitializeResponse) SupportsSessionClose() bool {
+	if len(r.AgentCapabilities) == 0 {
+		return false
+	}
+	var caps struct {
+		Session *struct {
+			Close json.RawMessage `json:"close"`
+		} `json:"sessionCapabilities"`
+		SessionSnake *struct {
+			Close json.RawMessage `json:"close"`
+		} `json:"session_capabilities"`
+	}
+	if err := json.Unmarshal(r.AgentCapabilities, &caps); err != nil {
+		return false
+	}
+	hasClose := func(raw json.RawMessage) bool {
+		return len(raw) > 0 && string(raw) != "null" && string(raw) != "false"
+	}
+	return (caps.Session != nil && hasClose(caps.Session.Close)) ||
+		(caps.SessionSnake != nil && hasClose(caps.SessionSnake.Close))
+}
+
+// SupportsImagePrompt reports whether AgentCapabilities advertises promptCapabilities.image.
+func (r InitializeResponse) SupportsImagePrompt() bool {
+	if len(r.AgentCapabilities) == 0 {
+		return false
+	}
+	var caps struct {
+		Prompt *struct {
+			Image bool `json:"image"`
+		} `json:"promptCapabilities"`
+		PromptSnake *struct {
+			Image bool `json:"image"`
+		} `json:"prompt_capabilities"`
+	}
+	if err := json.Unmarshal(r.AgentCapabilities, &caps); err != nil {
+		return false
+	}
+	return (caps.Prompt != nil && caps.Prompt.Image) || (caps.PromptSnake != nil && caps.PromptSnake.Image)
+}
+
+// SupportsEmbeddedContext reports whether AgentCapabilities advertises promptCapabilities.embeddedContext.
+func (r InitializeResponse) SupportsEmbeddedContext() bool {
+	if len(r.AgentCapabilities) == 0 {
+		return false
+	}
+	var caps struct {
+		Prompt *struct {
+			EmbeddedContext bool `json:"embeddedContext"`
+		} `json:"promptCapabilities"`
+		PromptSnake *struct {
+			EmbeddedContext bool `json:"embedded_context"`
+		} `json:"prompt_capabilities"`
+	}
+	if err := json.Unmarshal(r.AgentCapabilities, &caps); err != nil {
+		return false
+	}
+	return (caps.Prompt != nil && caps.Prompt.EmbeddedContext) ||
+		(caps.PromptSnake != nil && caps.PromptSnake.EmbeddedContext)
+}
+
+type AuthenticateRequest struct {
+	MethodID string `json:"methodId"`
+}
+
 // HTTPHeader is one HTTP header attached to an HTTP or SSE MCP server in session/new.
 type HTTPHeader struct {
 	Name  string `json:"name"`
@@ -204,10 +274,93 @@ type SessionModelState struct {
 	AvailableModels []ModelInfo `json:"availableModels,omitempty"`
 }
 
+// ConfigOptionValue is one selectable value for an ACP SessionConfigOption.
+type ConfigOptionValue struct {
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Group       string `json:"group,omitempty"`
+}
+
+// ConfigOption is one ACP session configuration option (e.g. model, thought_level, mode).
+type ConfigOption struct {
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	Description  string              `json:"description,omitempty"`
+	Category     string              `json:"category,omitempty"`
+	Type         string              `json:"type"`
+	CurrentValue string              `json:"currentValue"`
+	Options      []ConfigOptionValue `json:"options,omitempty"`
+}
+
+// UnmarshalJSON decodes an ACP config option, normalizing both flat and grouped select options and string/bool currentValue.
+func (o *ConfigOption) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		ID           string            `json:"id"`
+		Name         string            `json:"name"`
+		Description  string            `json:"description,omitempty"`
+		Category     string            `json:"category,omitempty"`
+		Type         string            `json:"type"`
+		CurrentValue json.RawMessage   `json:"currentValue"`
+		Options      []json.RawMessage `json:"options,omitempty"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	o.ID = raw.ID
+	o.Name = raw.Name
+	o.Description = raw.Description
+	o.Category = raw.Category
+	o.Type = raw.Type
+	o.CurrentValue = ""
+	if len(raw.CurrentValue) > 0 && string(raw.CurrentValue) != "null" {
+		var s string
+		if err := json.Unmarshal(raw.CurrentValue, &s); err == nil {
+			o.CurrentValue = s
+		} else {
+			var bv bool
+			if err := json.Unmarshal(raw.CurrentValue, &bv); err == nil {
+				if bv {
+					o.CurrentValue = "true"
+				} else {
+					o.CurrentValue = "false"
+				}
+			}
+		}
+	}
+	o.Options = nil
+	for _, item := range raw.Options {
+		var grouped struct {
+			Group   string              `json:"group"`
+			Name    string              `json:"name"`
+			Options []ConfigOptionValue `json:"options"`
+		}
+		if err := json.Unmarshal(item, &grouped); err == nil && len(grouped.Options) > 0 {
+			groupLabel := grouped.Name
+			if groupLabel == "" {
+				groupLabel = grouped.Group
+			}
+			for _, v := range grouped.Options {
+				if v.Group == "" {
+					v.Group = groupLabel
+				}
+				o.Options = append(o.Options, v)
+			}
+			continue
+		}
+		var flat ConfigOptionValue
+		if err := json.Unmarshal(item, &flat); err == nil && (flat.Value != "" || flat.Name != "") {
+			o.Options = append(o.Options, flat)
+		}
+	}
+	return nil
+}
+
 type NewSessionResponse struct {
-	SessionID string             `json:"sessionId"`
-	Modes     *SessionModeState  `json:"modes,omitempty"`
-	Models    *SessionModelState `json:"models,omitempty"`
+	SessionID     string             `json:"sessionId"`
+	Modes         *SessionModeState  `json:"modes,omitempty"`
+	Models        *SessionModelState `json:"models,omitempty"`
+	ConfigOptions []ConfigOption     `json:"configOptions,omitempty"`
 }
 
 type LoadSessionRequest struct {
@@ -217,15 +370,34 @@ type LoadSessionRequest struct {
 }
 
 type LoadSessionResponse struct {
-	SessionID string             `json:"sessionId,omitempty"`
-	Modes     *SessionModeState  `json:"modes,omitempty"`
-	Models    *SessionModelState `json:"models,omitempty"`
+	SessionID     string             `json:"sessionId,omitempty"`
+	Modes         *SessionModeState  `json:"modes,omitempty"`
+	Models        *SessionModelState `json:"models,omitempty"`
+	ConfigOptions []ConfigOption     `json:"configOptions,omitempty"`
 }
 
-// SetSessionModeRequest switches an active ACP session's permission/operating mode (e.g. bypassPermissions, turbo).
-type SetSessionModeRequest struct {
+type SetModeRequest struct {
 	SessionID string `json:"sessionId"`
 	ModeID    string `json:"modeId"`
+}
+
+type SetModelRequest struct {
+	SessionID string `json:"sessionId"`
+	ModelID   string `json:"modelId"`
+}
+
+type SetConfigOptionRequest struct {
+	SessionID string `json:"sessionId"`
+	ConfigID  string `json:"configId"`
+	Value     string `json:"value"`
+}
+
+type SetConfigOptionResponse struct {
+	ConfigOptions []ConfigOption `json:"configOptions,omitempty"`
+}
+
+type CloseSessionRequest struct {
+	SessionID string `json:"sessionId"`
 }
 
 // EmbeddedResource is the resource of a "resource" content block.
@@ -248,6 +420,28 @@ type ContentBlock struct {
 
 // TextBlock is a text content block.
 func TextBlock(text string) ContentBlock { return ContentBlock{Type: "text", Text: text} }
+
+// ResourceBlock is an embedded text resource content block (type: "resource").
+func ResourceBlock(uri, mimeType, text string) ContentBlock {
+	return ContentBlock{
+		Type: "resource",
+		Resource: &EmbeddedResource{
+			URI:      uri,
+			Text:     text,
+			MimeType: mimeType,
+		},
+	}
+}
+
+// ResourceLinkBlock is a lightweight resource reference block (type: "resource_link").
+func ResourceLinkBlock(uri, name, mimeType string) ContentBlock {
+	return ContentBlock{
+		Type:     "resource_link",
+		URI:      uri,
+		Name:     name,
+		MimeType: mimeType,
+	}
+}
 
 // Display renders a block as text; non-text blocks become a bracketed placeholder.
 func (b ContentBlock) Display() string {
@@ -328,10 +522,16 @@ type PlanEntry struct {
 	Status   string `json:"status"`
 }
 
+// AvailableCommandInput describes optional argument hint for an ACP slash command.
+type AvailableCommandInput struct {
+	Hint string `json:"hint,omitempty"`
+}
+
 // AvailableCommand is one slash command advertised by an ACP agent via available_commands_update.
 type AvailableCommand struct {
-	Name        string `json:"name"`
-	Description string `json:"description,omitempty"`
+	Name        string                 `json:"name"`
+	Description string                 `json:"description,omitempty"`
+	Input       *AvailableCommandInput `json:"input,omitempty"`
 }
 
 // Session update kinds.
@@ -345,13 +545,21 @@ const (
 	UpdateCurrentMode       = "current_mode_update"
 	UpdateSessionInfo       = "session_info_update"
 	UpdateAvailableCommands = "available_commands_update"
+	UpdateConfigOption      = "config_option_update"
 	UpdateUsage             = "usage_update"
 )
 
+// UsageCost reports optional cumulative session cost from an ACP usage_update notification.
+type UsageCost struct {
+	Amount   float64 `json:"amount"`
+	Currency string  `json:"currency"`
+}
+
 // UsageUpdate reports current context window usage from an ACP usage_update notification.
 type UsageUpdate struct {
-	Used int64 `json:"used"`
-	Size int64 `json:"size"`
+	Used int64      `json:"used"`
+	Size int64      `json:"size"`
+	Cost *UsageCost `json:"cost,omitempty"`
 }
 
 // SessionUpdate is the decoded "update" of a session/update notification. Kind is the wire's sessionUpdate; exactly
@@ -364,6 +572,7 @@ type SessionUpdate struct {
 	CurrentModeID     string             // current_mode_update
 	SessionTitle      string             // session_info_update
 	AvailableCommands []AvailableCommand // available_commands_update
+	ConfigOptions     []ConfigOption     // config_option_update
 	Usage             *UsageUpdate       // usage_update
 	Raw               json.RawMessage
 }
@@ -426,14 +635,23 @@ func (u *SessionUpdate) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("%s: %w", u.Kind, err)
 		}
 		u.AvailableCommands = v.AvailableCommands
+	case UpdateConfigOption:
+		var v struct {
+			ConfigOptions []ConfigOption `json:"configOptions"`
+		}
+		if err := json.Unmarshal(b, &v); err != nil {
+			return fmt.Errorf("%s: %w", u.Kind, err)
+		}
+		u.ConfigOptions = v.ConfigOptions
 	case UpdateUsage:
 		var v struct {
-			Used          int64 `json:"used"`
-			Size          int64 `json:"size"`
-			ContextUsed   int64 `json:"contextUsed"`
-			ContextSize   int64 `json:"contextSize"`
-			InputTokens   int64 `json:"inputTokens"`
-			ContextWindow int64 `json:"contextWindow"`
+			Used          int64      `json:"used"`
+			Size          int64      `json:"size"`
+			ContextUsed   int64      `json:"contextUsed"`
+			ContextSize   int64      `json:"contextSize"`
+			InputTokens   int64      `json:"inputTokens"`
+			ContextWindow int64      `json:"contextWindow"`
+			Cost          *UsageCost `json:"cost,omitempty"`
 		}
 		if err := json.Unmarshal(b, &v); err != nil {
 			return fmt.Errorf("%s: %w", u.Kind, err)
@@ -454,7 +672,7 @@ func (u *SessionUpdate) UnmarshalJSON(b []byte) error {
 				size = v.ContextWindow
 			}
 		}
-		u.Usage = &UsageUpdate{Used: used, Size: size}
+		u.Usage = &UsageUpdate{Used: used, Size: size, Cost: v.Cost}
 	}
 	return nil
 }

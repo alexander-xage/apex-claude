@@ -107,6 +107,35 @@ type PermissionOption struct {
 	Kind     string `json:"kind"` // allow_once | allow_always | reject_once | reject_always
 }
 
+type SessionMode struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+type ConfigOptionValue struct {
+	Value       string `json:"value"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Group       string `json:"group,omitempty"`
+}
+
+type ConfigOption struct {
+	ID           string              `json:"id"`
+	Name         string              `json:"name"`
+	Description  string              `json:"description,omitempty"`
+	Category     string              `json:"category,omitempty"`
+	Type         string              `json:"type"`
+	CurrentValue string              `json:"currentValue"`
+	Options      []ConfigOptionValue `json:"options,omitempty"`
+}
+
+type AvailableCommand struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Hint        string `json:"hint,omitempty"`
+}
+
 // SessionEvent is the payload of EventSession: a flat record whose Kind says which fields are set. Every event has
 // ThreadID, Seq (monotonic for the life of the thread), Timestamp and Kind; SessionID is set once the agent has
 // assigned one.
@@ -121,17 +150,23 @@ type SessionEvent struct {
 	Kind      EventKind `json:"kind"`
 
 	// state: the full status; an omitted field is empty.
-	State          RunState `json:"state,omitempty"`
-	Harness        string   `json:"harness,omitempty"`
-	Model          string   `json:"model,omitempty"`
-	Branch         string   `json:"branch,omitempty"`
-	Cwd            string   `json:"cwd,omitempty"`
-	PermissionMode string   `json:"permissionMode,omitempty"`
-	ContextUsed    int64    `json:"contextUsed,omitempty"`
-	ContextSize    int64    `json:"contextSize,omitempty"`
-	Error          string   `json:"error,omitempty"`
-	Recovering     bool     `json:"recovering,omitempty"`
-	CrashCount     int      `json:"crashCount,omitempty"`
+	State             RunState           `json:"state,omitempty"`
+	Harness           string             `json:"harness,omitempty"`
+	Model             string             `json:"model,omitempty"`
+	Effort            string             `json:"effort,omitempty"`
+	Branch            string             `json:"branch,omitempty"`
+	Cwd               string             `json:"cwd,omitempty"`
+	PermissionMode    string             `json:"permissionMode,omitempty"`
+	AvailableModes    []SessionMode      `json:"availableModes,omitempty"`
+	ConfigOptions     []ConfigOption     `json:"configOptions,omitempty"`
+	AvailableCommands []AvailableCommand `json:"availableCommands,omitempty"`
+	ContextUsed       int64              `json:"contextUsed,omitempty"`
+	ContextSize       int64              `json:"contextSize,omitempty"`
+	CostAmount        float64            `json:"costAmount,omitempty"`
+	CostCurrency      string             `json:"costCurrency,omitempty"`
+	Error             string             `json:"error,omitempty"`
+	Recovering        bool               `json:"recovering,omitempty"`
+	CrashCount        int                `json:"crashCount,omitempty"`
 
 	// user_message, agent_chunk, thought_chunk
 	Text string `json:"text,omitempty"`
@@ -201,8 +236,13 @@ type SessionSnapshot struct {
 	Branch             string              `json:"branch"`
 	Cwd                string              `json:"cwd"`
 	PermissionMode     string              `json:"permissionMode"`
+	AvailableModes     []SessionMode       `json:"availableModes,omitempty"`
+	ConfigOptions      []ConfigOption      `json:"configOptions,omitempty"`
+	AvailableCommands  []AvailableCommand  `json:"availableCommands,omitempty"`
 	ContextUsed        int64               `json:"contextUsed,omitempty"`
 	ContextSize        int64               `json:"contextSize,omitempty"`
+	CostAmount         float64             `json:"costAmount,omitempty"`
+	CostCurrency       string              `json:"costCurrency,omitempty"`
 	Error              string              `json:"error"`
 	Recovering         bool                `json:"recovering,omitempty"`
 	CrashCount         int                 `json:"crashCount,omitempty"`

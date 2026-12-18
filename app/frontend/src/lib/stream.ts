@@ -1,9 +1,12 @@
 import type {
   A2ADirection,
+  AvailableCommand,
+  ConfigOption,
   PermissionRequest,
   PlanEntry,
   RunState,
   SessionEvent,
+  SessionMode,
   SessionSnapshot,
   ToolCallStatus,
   ToolContent,
@@ -101,11 +104,17 @@ export interface SessionState {
   runState: RunState;
   harness: string;
   model: string;
+  effort: string;
   branch: string;
   cwd: string;
   permissionMode: string;
+  availableModes: SessionMode[];
+  configOptions: ConfigOption[];
+  availableCommands: AvailableCommand[];
   contextUsed: number;
   contextSize: number;
+  costAmount: number;
+  costCurrency: string;
   error: string;
   recovering: boolean;
   crashCount: number;
@@ -206,17 +215,30 @@ export function formatContextUsage(used: number, size: number): ContextUsageDisp
   };
 }
 
+export function formatSessionCost(amount: number, currency: string): string | null {
+  if (typeof amount !== 'number' || !Number.isFinite(amount) || amount <= 0) return null;
+  const cur = (currency || 'USD').trim().toUpperCase();
+  const formatted = amount < 0.01 ? amount.toFixed(4) : amount.toFixed(2);
+  return cur === 'USD' ? `$${formatted}` : `${formatted} ${cur}`;
+}
+
 export function createInitialSessionState(): SessionState {
   return {
     sessionId: '',
     runState: 'stopped',
     harness: 'agy',
     model: '',
+    effort: '',
     branch: '',
     cwd: '',
     permissionMode: '',
+    availableModes: [],
+    configOptions: [],
+    availableCommands: [],
     contextUsed: 0,
     contextSize: 0,
+    costAmount: 0,
+    costCurrency: '',
     error: '',
     recovering: false,
     crashCount: 0,
@@ -694,13 +716,37 @@ export function applySessionEvent(
         runState: nextRunState,
         harness: ev.harness ?? '',
         model: ev.model ?? '',
+        effort: ev.effort ?? (nextRunState === 'stopped' ? '' : next.effort),
         branch: ev.branch ?? '',
         cwd: ev.cwd ?? '',
         permissionMode: ev.permissionMode ?? '',
+        availableModes:
+          ev.availableModes !== undefined
+            ? ev.availableModes
+            : nextRunState === 'stopped'
+              ? []
+              : next.availableModes,
+        configOptions:
+          ev.configOptions !== undefined
+            ? ev.configOptions
+            : nextRunState === 'stopped'
+              ? []
+              : next.configOptions,
+        availableCommands:
+          ev.availableCommands !== undefined
+            ? ev.availableCommands
+            : nextRunState === 'stopped'
+              ? []
+              : next.availableCommands,
         contextUsed:
           typeof ev.contextUsed === 'number' ? normalizeTokenCount(ev.contextUsed) : next.contextUsed,
         contextSize:
           typeof ev.contextSize === 'number' ? normalizeTokenCount(ev.contextSize) : next.contextSize,
+        costAmount:
+          typeof ev.costAmount === 'number' && Number.isFinite(ev.costAmount)
+            ? ev.costAmount
+            : next.costAmount,
+        costCurrency: ev.costCurrency ?? next.costCurrency,
         error: ev.error ?? '',
         recovering: Boolean(ev.recovering),
         crashCount: normalizeCrashCount(ev.crashCount),
@@ -949,11 +995,20 @@ export function hydrateSnapshot(
     runState: snapshot.state,
     harness: snapshot.harness,
     model: snapshot.model,
+    effort: snapshot.effort ?? '',
     branch: snapshot.branch,
     cwd: snapshot.cwd,
     permissionMode: snapshot.permissionMode,
+    availableModes: snapshot.availableModes ?? [],
+    configOptions: snapshot.configOptions ?? [],
+    availableCommands: snapshot.availableCommands ?? [],
     contextUsed: normalizeTokenCount(snapshot.contextUsed),
     contextSize: normalizeTokenCount(snapshot.contextSize),
+    costAmount:
+      typeof snapshot.costAmount === 'number' && Number.isFinite(snapshot.costAmount)
+        ? snapshot.costAmount
+        : 0,
+    costCurrency: snapshot.costCurrency ?? '',
     error: snapshot.error,
     recovering: Boolean(snapshot.recovering),
     crashCount: normalizeCrashCount(snapshot.crashCount),

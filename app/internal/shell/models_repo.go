@@ -386,7 +386,8 @@ func (noopACPHandler) RequestPermission(context.Context, acp.RequestPermissionRe
 	return acp.RequestPermissionResponse{Outcome: acp.PermissionOutcome{Outcome: acp.OutcomeCancelled}}, nil
 }
 
-// defaultProbeProviderModels launches the ACP harness briefly (initialize + session/new) to read its reported availableModels.
+// defaultProbeProviderModels launches the ACP harness briefly (initialize + session/new) to read its reported
+// availableModels and configOptions (model / thought_level).
 func defaultProbeProviderModels(ctx context.Context, cfg acp.AgentConfig) (*acp.SessionModelState, error) {
 	tmpDir, err := os.MkdirTemp("", "apexcode-model-probe-*")
 	if err != nil {
@@ -400,14 +401,80 @@ func defaultProbeProviderModels(ctx context.Context, cfg acp.AgentConfig) (*acp.
 	}
 	defer client.Close()
 
-	if _, err := client.Initialize(ctx, ClientInfo); err != nil {
+	initResp, err := client.Initialize(ctx, ClientInfo)
+	if err != nil {
 		return nil, err
 	}
 	sess, err := client.NewSession(ctx, tmpDir)
 	if err != nil {
 		return nil, err
 	}
-	return sess.Models, nil
+	if initResp.SupportsSessionClose() && sess.SessionID != "" {
+		closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = client.CloseSession(closeCtx, sess.SessionID)
+		cancel()
+	}
+	return mergeConfigOptionModels(sess.Models, sess.ConfigOptions), nil
+}
+
+// mergeConfigOptionModels extracts model and effort choices from ACP configOptions when legacy sess.Models is absent
+// or incomplete.
+func mergeConfigOptionModels(models *acp.SessionModelState, opts []acp.ConfigOption) *acp.SessionModelState {
+	var modelOpt *acp.ConfigOption
+	var effortOpt *acp.ConfigOption
+	for i := range opts {
+		cat := strings.ToLower(strings.TrimSpace(opts[i].Category))
+		id := strings.ToLower(strings.TrimSpace(opts[i].ID))
+		if modelOpt == nil && (cat == "model" || id == "model") {
+			modelOpt = &opts[i]
+		}
+		if effortOpt == nil && (cat == "thought_level" || id == "thought_level" || id == "effort") {
+			effortOpt = &opts[i]
+		}
+	}
+	if modelOpt == nil {
+		return models
+	}
+	out := &acp.SessionModelState{}
+	if models != nil {
+		out.CurrentModelID = models.CurrentModelID
+		out.AvailableModels = append([]acp.ModelInfo(nil), models.AvailableModels...)
+	}
+	if out.CurrentModelID == "" && modelOpt.CurrentValue != "" {
+		out.CurrentModelID = modelOpt.CurrentValue
+	}
+	seen := make(map[string]bool, len(out.AvailableModels))
+	for _, m := range out.AvailableModels {
+		seen[strings.ToLower(strings.TrimSpace(m.ModelID))] = true
+	}
+	var efforts []string
+	if effortOpt != nil {
+		for _, v := range effortOpt.Options {
+			if e := NormalizeEffort(v.Value); e != "" {
+				efforts = append(efforts, e)
+			}
+		}
+	}
+	for _, v := range modelOpt.Options {
+		val := strings.TrimSpace(v.Value)
+		if val == "" || seen[strings.ToLower(val)] {
+			continue
+		}
+		name := strings.TrimSpace(v.Name)
+		if name == "" {
+			name = val
+		}
+		out.AvailableModels = append(out.AvailableModels, acp.ModelInfo{ModelID: val, Name: name})
+		seen[strings.ToLower(val)] = true
+		for _, e := range efforts {
+			variantID := val + ":" + e
+			if !seen[strings.ToLower(variantID)] {
+				out.AvailableModels = append(out.AvailableModels, acp.ModelInfo{ModelID: variantID, Name: name})
+				seen[strings.ToLower(variantID)] = true
+			}
+		}
+	}
+	return out
 }
 
 // StartModelDiscovery starts a background goroutine that automatically probes signed-in accounts of installed ACP

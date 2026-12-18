@@ -670,6 +670,8 @@
 
   <div class="pane-body">
     {#if activeTab?.kind === 'thread' && activeThread}
+      {@const threadHarness = activeThread.session.harness || activeThread.info.harness || 'agy'}
+      {@const harnessPref = acpPrefs?.[threadHarness]}
       <ChatCanvas
         {client}
         threadId={activeTab.threadId}
@@ -677,6 +679,8 @@
         {agents}
         focused={isActive && hotkeysEnabled}
         {showSystemLogs}
+        showThoughts={harnessPref?.showThoughts ?? true}
+        autoExpandTools={Boolean(harnessPref?.autoExpandTools)}
         {onUpdateSession}
         {onResumeThread}
         {onRestartThread}

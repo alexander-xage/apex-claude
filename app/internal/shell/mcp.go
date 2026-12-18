@@ -644,6 +644,8 @@ func (m *SessionManager) DelegateWorker(ctx context.Context, callerThreadID stri
 	callerRole := caller.role
 	callerParent := caller.parentThreadID
 	callerClosed := caller.closed
+	callerHarness := caller.harness
+	callerAccount := caller.accountID
 	caller.mu.Unlock()
 
 	if callerClosed {
@@ -678,7 +680,11 @@ func (m *SessionManager) DelegateWorker(ctx context.Context, callerThreadID stri
 		skillList = append(skillList, parsed[0])
 	}
 
-	cfg, err := m.lookup(args.Harness)
+	accountID := ""
+	if args.Harness == "" || args.Harness == callerHarness {
+		accountID = callerAccount
+	}
+	cfg, err := m.resolveAgent(args.Harness, accountID)
 	if err != nil {
 		return mcpbroker.DelegateWorkerResult{}, err
 	}

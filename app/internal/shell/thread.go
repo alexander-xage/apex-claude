@@ -45,6 +45,7 @@ const (
 
 type queuedTurn struct {
 	prompt     string
+	blocks     []acp.ContentBlock
 	autoReport bool // true only for the initial brief turn dispatched by delegate_worker
 }
 
@@ -64,7 +65,7 @@ type Emitter interface {
 }
 
 // ClientInfo is what ApexCode tells agents in initialize.
-var ClientInfo = acp.Implementation{Name: "apexcode", Title: "ApexCode", Version: "0.4.0"}
+var ClientInfo = acp.Implementation{Name: "apexcode", Title: "ApexCode", Version: "0.1.0"}
 
 // handshakeTimeout bounds initialize plus session/new.
 var handshakeTimeout = 2 * time.Minute
@@ -129,11 +130,18 @@ type thread struct {
 	sessionID      string
 	lastSessionID  string // retained across Stop/crash/restart so ResumeThread can call session/load
 	suppressReplay bool   // true while resuming a session with existing scrollback so replayed frames do not duplicate
-	model          string
-	mode         string
-	contextUsed  int64
-	contextSize  int64
-	errMsg       string
+	model                   string
+	mode                    string
+	supportsSessionClose    bool
+	supportsEmbeddedContext bool
+	availableModes          []SessionMode
+	configOptions        []ConfigOption
+	availableCommands    []AvailableCommand
+	contextUsed          int64
+	contextSize          int64
+	costAmount           float64
+	costCurrency         string
+	errMsg               string
 	client       *acp.Client
 	startCancel  context.CancelFunc
 	pending      []*pendingPermission // FIFO
@@ -233,8 +241,13 @@ func (t *thread) update(fn func() []SessionEvent) {
 
 func (t *thread) stateEventLocked() SessionEvent {
 	return SessionEvent{
-		Kind: EvState, State: t.state, Harness: t.harness, Model: t.model, Branch: t.branchName, Cwd: t.cwd,
-		PermissionMode: t.mode, ContextUsed: t.contextUsed, ContextSize: t.contextSize,
+		Kind: EvState, State: t.state, Harness: t.harness, Model: t.model, Effort: t.effort,
+		Branch: t.branchName, Cwd: t.cwd,
+		PermissionMode: t.mode,
+		AvailableModes: cloneSessionModes(t.availableModes), ConfigOptions: cloneConfigOptions(t.configOptions),
+		AvailableCommands: cloneAvailableCommands(t.availableCommands),
+		ContextUsed: t.contextUsed, ContextSize: t.contextSize,
+		CostAmount: t.costAmount, CostCurrency: t.costCurrency,
 		Error: t.errMsg, Recovering: t.recovering, CrashCount: t.crashCount,
 	}
 }
@@ -255,7 +268,11 @@ func (t *thread) Snapshot() SessionSnapshot {
 		ThreadID: t.id, WorkspaceID: t.workspaceID, Scratch: t.scratch, Title: t.title, TitleSource: t.titleSource,
 		SessionID: t.sessionID, State: t.state, Archived: t.archived, Harness: t.harness, AccountID: t.accountID,
 		Model: t.model, Effort: t.effort, Branch: t.branchName, Cwd: t.cwd,
-		PermissionMode: t.mode, ContextUsed: t.contextUsed, ContextSize: t.contextSize,
+		PermissionMode: t.mode,
+		AvailableModes: cloneSessionModes(t.availableModes), ConfigOptions: cloneConfigOptions(t.configOptions),
+		AvailableCommands: cloneAvailableCommands(t.availableCommands),
+		ContextUsed: t.contextUsed, ContextSize: t.contextSize,
+		CostAmount: t.costAmount, CostCurrency: t.costCurrency,
 		Error: t.errMsg, Recovering: t.recovering, CrashCount: t.crashCount,
 		LastActiveAt: lastActive,
 		ParentThreadID: t.parentThreadID, WorkerID: t.workerID, WorkerRepoPath: t.workerRepoPath, Role: t.role,
@@ -678,16 +695,17 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 	}
 
 	var (
-		sessID     string
-		sessModes  *acp.SessionModeState
-		sessModels *acp.SessionModelState
-		startMsg   string
+		sessID        string
+		sessModes     *acp.SessionModeState
+		sessModels    *acp.SessionModelState
+		sessConfig    []acp.ConfigOption
+		startMsg      string
 	)
 	if p.resume {
 		if p.priorSessionID != "" && init.SupportsLoadSession() {
 			loaded, loadErr := client.LoadSession(ctx, p.priorSessionID, cwd, mcpServers...)
 			if loadErr == nil {
-				sessID, sessModes, sessModels = loaded.SessionID, loaded.Modes, loaded.Models
+				sessID, sessModes, sessModels, sessConfig = loaded.SessionID, loaded.Modes, loaded.Models, loaded.ConfigOptions
 				if p.autoRecover {
 					startMsg = fmt.Sprintf("session recovered via session/load: %s in %s", agent, cwd)
 				} else {
@@ -706,7 +724,7 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 				if newErr != nil {
 					return SessionSnapshot{}, t.failStart(p, client, newErr)
 				}
-				sessID, sessModes, sessModels = sess.SessionID, sess.Modes, sess.Models
+				sessID, sessModes, sessModels, sessConfig = sess.SessionID, sess.Modes, sess.Models, sess.ConfigOptions
 				startMsg = fmt.Sprintf("prior session %s could not be loaded (%v); started new session in %s with scrollback preserved",
 					p.priorSessionID, loadErr, cwd)
 			}
@@ -715,7 +733,7 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 			if newErr != nil {
 				return SessionSnapshot{}, t.failStart(p, client, newErr)
 			}
-			sessID, sessModes, sessModels = sess.SessionID, sess.Modes, sess.Models
+			sessID, sessModes, sessModels, sessConfig = sess.SessionID, sess.Modes, sess.Models, sess.ConfigOptions
 			if p.priorSessionID == "" {
 				startMsg = fmt.Sprintf("session resumed as new session (no prior sessionId): %s in %s", agent, cwd)
 			} else {
@@ -727,14 +745,28 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		if newErr != nil {
 			return SessionSnapshot{}, t.failStart(p, client, newErr)
 		}
-		sessID, sessModes, sessModels = sess.SessionID, sess.Modes, sess.Models
+		sessID, sessModes, sessModels, sessConfig = sess.SessionID, sess.Modes, sess.Models, sess.ConfigOptions
 		startMsg = fmt.Sprintf("session started: %s in %s", agent, cwd)
 	}
 
+	reqModel, reqEffort := t.getModelAndEffort()
+	appliedModel, appliedEffort, updatedConfig := applyInitialSessionConfig(ctx, client, sessID, sessModels, sessConfig, reqModel, reqEffort)
+	if len(updatedConfig) > 0 {
+		sessConfig = updatedConfig
+	}
+
+	var appliedMode string
 	if t.autoApprovePermissions && sessModes != nil {
 		if targetMode := selectBypassMode(sessModes); targetMode != "" && targetMode != sessModes.CurrentModeID {
-			if modeErr := client.SetSessionMode(ctx, sessID, targetMode); modeErr == nil {
+			if modeErr := client.SetMode(ctx, sessID, targetMode); modeErr == nil {
 				sessModes.CurrentModeID = targetMode
+				appliedMode = targetMode
+				for i := range sessConfig {
+					if strings.EqualFold(strings.TrimSpace(sessConfig[i].Category), "mode") ||
+						strings.EqualFold(strings.TrimSpace(sessConfig[i].ID), "mode") {
+						sessConfig[i].CurrentValue = targetMode
+					}
+				}
 			}
 		}
 	}
@@ -754,15 +786,29 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		t.recoverCancel = nil
 		t.sessionID = sessID
 		t.lastSessionID = sessID
+		t.supportsSessionClose = init.SupportsSessionClose()
+		t.supportsEmbeddedContext = init.SupportsEmbeddedContext()
 		sid = sessID
-		if sessModels != nil && sessModels.CurrentModelID != "" {
+		t.availableModes = convertSessionModes(sessModes)
+		if len(sessConfig) > 0 {
+			t.configOptions = convertConfigOptions(sessConfig)
+		}
+		if appliedModel != "" {
+			t.model = appliedModel
+		} else if sessModels != nil && sessModels.CurrentModelID != "" {
 			t.model = sessModels.CurrentModelID
 		} else if t.requestedModel != "" {
 			t.model = t.requestedModel
 		}
-		if sessModes != nil && t.mode == "" {
+		if appliedEffort != "" {
+			t.effort = appliedEffort
+		}
+		if appliedMode != "" {
+			t.mode = appliedMode
+		} else if sessModes != nil && t.mode == "" {
 			t.mode = sessModes.CurrentModeID
 		}
+		t.syncFromConfigOptionsLocked()
 		evs := []SessionEvent{
 			{Kind: EvSystem, Message: startMsg},
 		}
@@ -1062,6 +1108,8 @@ func (t *thread) close() { t.stop(true, "session stopped") }
 func (t *thread) stop(closing bool, notice string) {
 	var (
 		client        *acp.Client
+		closeSession  bool
+		closeSID      string
 		cancelStart   context.CancelFunc
 		cancelRecover context.CancelFunc
 		waitDones     []chan struct{}
@@ -1084,12 +1132,16 @@ func (t *thread) stop(closing bool, notice string) {
 		}
 		t.gen++
 		client, cancelStart = t.client, t.startCancel
+		closeSession, closeSID = t.supportsSessionClose, t.sessionID
 		t.client, t.startCancel = nil, nil
+		t.supportsSessionClose = false
+		t.supportsEmbeddedContext = false
 		t.suppressReplay = false
 		evs := t.dropPendingLocked(&resolved)
 		evs = append(evs, t.dropInboxLocked("session stopped")...)
 		t.state = StateStopped
 		t.sessionID, t.model, t.mode, t.errMsg, t.cancelling = "", "", "", "", false
+		t.availableModes, t.configOptions, t.availableCommands = nil, nil, nil
 		return append(evs, SessionEvent{Kind: EvSystem, Message: notice}, t.stateEventLocked())
 	})
 	if cancelRecover != nil {
@@ -1103,6 +1155,11 @@ func (t *thread) stop(closing bool, notice string) {
 	}
 	replyCancelled(resolved)
 	if client != nil {
+		if closeSession && closeSID != "" {
+			closeCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+			_ = client.CloseSession(closeCtx, closeSID)
+			cancel()
+		}
 		client.Close()
 	}
 	for _, done := range waitDones {
@@ -1115,11 +1172,42 @@ func (t *thread) resetTurnTrackingLocked() {
 	t.sentToParent = false
 }
 
-// SendPrompt starts a turn with text and returns once it is accepted; the turn streams as events.
+// ListFiles searches workspace files rooted at this thread's cwd for @file autocomplete.
+func (t *thread) ListFiles(query string) ([]FileMatch, error) {
+	t.mu.Lock()
+	cwd := t.cwd
+	if cwd == "" {
+		cwd = t.dir
+	}
+	t.mu.Unlock()
+	return listWorkspaceFiles(cwd, query, defaultFileLimit)
+}
+
+// SendPrompt starts a turn with text and returns once it is accepted; inline @file mentions in text are automatically
+// resolved against the thread's cwd and attached as ACP resource blocks.
 func (t *thread) SendPrompt(text string) error {
+	return t.SendPromptWithFiles(text, nil)
+}
+
+// SendPromptWithFiles starts a turn with text plus explicit workspace file paths attached as ACP resource blocks (or
+// inline text fallback when the agent does not advertise promptCapabilities.embeddedContext).
+func (t *thread) SendPromptWithFiles(text string, files []string) error {
 	if strings.TrimSpace(text) == "" {
 		return ErrEmptyPrompt
 	}
+	t.mu.Lock()
+	cwd := t.cwd
+	if cwd == "" {
+		cwd = t.dir
+	}
+	embedded := t.supportsEmbeddedContext
+	t.mu.Unlock()
+
+	blocks, buildErr := buildPromptBlocks(cwd, text, files, embedded)
+	if buildErr != nil {
+		return buildErr
+	}
+
 	var (
 		err    error
 		client *acp.Client
@@ -1148,7 +1236,7 @@ func (t *thread) SendPrompt(text string) error {
 	if err != nil {
 		return err
 	}
-	go t.runTurn(gen, client, sid, queuedTurn{prompt: text})
+	go t.runTurn(gen, client, sid, queuedTurn{prompt: text, blocks: blocks})
 	return nil
 }
 
@@ -1236,14 +1324,24 @@ func (t *thread) recordOutgoing(ev SessionEvent, targetThreadID string) {
 
 func (t *thread) runTurn(gen uint64, client *acp.Client, sid string, current queuedTurn) {
 	for {
-		wirePrompt := current.prompt
+		var blocks []acp.ContentBlock
+		if len(current.blocks) > 0 {
+			blocks = make([]acp.ContentBlock, len(current.blocks))
+			copy(blocks, current.blocks)
+		} else {
+			blocks = []acp.ContentBlock{acp.TextBlock(current.prompt)}
+		}
 		t.mu.Lock()
 		if !t.commsInjected && t.commsPreamble != "" {
 			t.commsInjected = true
-			wirePrompt = t.commsPreamble + "\n\n" + wirePrompt
+			if blocks[0].Type == "text" {
+				blocks[0].Text = t.commsPreamble + "\n\n" + blocks[0].Text
+			} else {
+				blocks = append([]acp.ContentBlock{acp.TextBlock(t.commsPreamble)}, blocks...)
+			}
 		}
 		t.mu.Unlock()
-		reason, err := client.Prompt(context.Background(), sid, []acp.ContentBlock{acp.TextBlock(wirePrompt)})
+		reason, err := client.Prompt(context.Background(), sid, blocks)
 		dead := err != nil && errors.Is(err, acp.ErrClosed)
 		if dead {
 			// The agent is going away; give the exit watcher the chance to report why.
@@ -1470,14 +1568,17 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 			return nil
 		}
 		if t.suppressReplay {
-			if u.Kind == acp.UpdateCurrentMode {
+			switch u.Kind {
+			case acp.UpdateCurrentMode:
 				t.mode = u.CurrentModeID
-			} else if u.Kind == acp.UpdateUsage && u.Usage != nil {
-				if u.Usage.Used >= 0 {
-					t.contextUsed = u.Usage.Used
-				}
-				if u.Usage.Size > 0 {
-					t.contextSize = u.Usage.Size
+			case acp.UpdateAvailableCommands:
+				t.availableCommands = convertAvailableCommands(u.AvailableCommands)
+			case acp.UpdateConfigOption:
+				t.configOptions = convertConfigOptions(u.ConfigOptions)
+				t.syncFromConfigOptionsLocked()
+			case acp.UpdateUsage:
+				if u.Usage != nil {
+					t.applyUsageLocked(u.Usage)
 				}
 			}
 			return nil
@@ -1517,19 +1618,21 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 		case acp.UpdateCurrentMode:
 			t.mode = u.CurrentModeID
 			return []SessionEvent{t.stateEventLocked()}
+		case acp.UpdateAvailableCommands:
+			t.availableCommands = convertAvailableCommands(u.AvailableCommands)
+			return []SessionEvent{t.stateEventLocked()}
+		case acp.UpdateConfigOption:
+			t.configOptions = convertConfigOptions(u.ConfigOptions)
+			t.syncFromConfigOptionsLocked()
+			return []SessionEvent{t.stateEventLocked()}
 		case acp.UpdateUsage:
 			if u.Usage == nil {
 				return nil
 			}
-			if u.Usage.Used >= 0 {
-				t.contextUsed = u.Usage.Used
-			}
-			if u.Usage.Size > 0 {
-				t.contextSize = u.Usage.Size
-			}
+			t.applyUsageLocked(u.Usage)
 			return []SessionEvent{t.stateEventLocked()}
 		default:
-			return nil // user_message_chunk, available_commands_update and kinds from later ACP versions
+			return nil // user_message_chunk and kinds from later ACP versions
 		}
 	})
 	if agentTitle != "" && t.onTitle != nil {

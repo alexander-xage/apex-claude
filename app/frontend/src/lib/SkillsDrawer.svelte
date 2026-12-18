@@ -403,16 +403,6 @@
     font-size: 11px;
   }
 
-  .search-row select {
-    background: var(--bg);
-    color: var(--fg);
-    border: 1px solid var(--border);
-    padding: 2px 3px;
-    font-family: inherit;
-    font-size: 10px;
-    max-width: 72px;
-  }
-
   .skill-list {
     list-style: none;
     margin: 0;

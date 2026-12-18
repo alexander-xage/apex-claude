@@ -501,9 +501,7 @@
   }
 
   .mini-form input,
-  .mini-form select,
-  .quick-close input,
-  .quick-close select {
+  .quick-close input {
     background: var(--bg);
     color: var(--fg);
     border: 1px solid var(--border);
@@ -515,10 +513,6 @@
   .form-row {
     display: flex;
     gap: 4px;
-  }
-
-  .form-row select {
-    flex: 1;
   }
 
   .mini {

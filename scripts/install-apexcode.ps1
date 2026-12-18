@@ -210,7 +210,7 @@ if ($DesktopShortcut.IsPresent -and $DesktopDir) {
 }
 
 if (-not $NoUninstallEntry.IsPresent) {
-  $version = '0.4.0'
+  $version = '0.1.0'
   $infoPath = Join-Path (Join-Path (Join-Path (Join-Path $repo 'app') 'build') 'windows') 'info.json'
   if (Test-Path -LiteralPath $infoPath -PathType Leaf) {
     try {

@@ -151,7 +151,7 @@ var managedHarnessSpecs = []harnessSpec{
 		name:        "Codex",
 		badge:       "CDX",
 		installKind: "npm",
-		npmPackage:  "@zed-industries/codex-acp",
+		npmPackage:  "@agentclientprotocol/codex-acp",
 		binRelPath:  filepath.Join("node_modules", ".bin", "codex-acp"),
 		authEnvKey:  "OPENAI_API_KEY",
 		signInCmd:   "codex login",
@@ -844,7 +844,11 @@ func (m *HarnessManager) SetAccountAPIKey(harnessID, accountID, value string) er
 	if value == "" {
 		_ = os.Remove(envPath)
 	} else {
-		payload, err := json.Marshal(map[string]string{spec.authEnvKey: value})
+		envMap := map[string]string{spec.authEnvKey: value}
+		if spec.id == "agy" {
+			envMap["GEMINI_API_KEY"] = value
+		}
+		payload, err := json.Marshal(envMap)
 		if err != nil {
 			return err
 		}
@@ -977,6 +981,11 @@ func (m *HarnessManager) ResolveLaunch(harnessID, accountID string) (acp.AgentCo
 		env = append(env, "APEXCODE_EXPLICIT_API_KEY=1")
 		for k, v := range accEnv {
 			env = append(env, k+"="+v)
+		}
+	}
+	if spec.id == "agy" {
+		if v := strings.TrimSpace(accEnv["ANTIGRAVITY_API_KEY"]); v != "" && strings.TrimSpace(accEnv["GEMINI_API_KEY"]) == "" {
+			env = append(env, "GEMINI_API_KEY="+v)
 		}
 	}
 	args := append([]string(nil), spec.defaultArgs...)

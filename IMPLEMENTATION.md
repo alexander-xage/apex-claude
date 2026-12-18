@@ -38,12 +38,14 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
 
 - **Antigravity (`agy`):** Binary adoption; signs in with official
   `agy acp --gemini-dir <accDir> --app-data-dir antigravity-cli --login` (using relative `--app-data-dir` under
-  `--gemini-dir`), passes the same flags to `agy acp --stdio`, and probes
-  `<accDir>/antigravity-cli/cache/acp-auth-state.json` (`methodId`).
-- **Claude Code (`claude`):** Managed `@zed-industries/claude-agent-acp` npm install; isolates via `CLAUDE_CONFIG_DIR`,
-  signs in with `claude auth login` (or `npx -y @anthropic-ai/claude-code auth login`), and probes `claude auth status`
-  JSON (detecting macOS Keychain-backed OAuth logins) with `.credentials.json` fallback.
-- **Codex (`codex`):** Managed `@zed-industries/codex-acp` npm install; isolates via `CODEX_HOME`, signs in with
+  `--gemini-dir`), passes the same flags to `agy acp --stdio` (injecting `GEMINI_API_KEY` alongside
+  `ANTIGRAVITY_API_KEY` for BYOK accounts), and probes `<accDir>/antigravity-cli/cache/acp-auth-state.json` (`methodId`).
+- **Claude Code (`claude`):** Managed `@anthropic-ai/claude-agent-sdk` install paired with the embedded
+  `claude_sdk_acp.mjs` ACP bridge (`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`, `APEXCODE_CLAUDE_ULTRACODE`, live SDK
+  model discovery, and SDK subagent streaming); isolates via `CLAUDE_CONFIG_DIR`, signs in with `claude auth login`
+  (or `npx -y @anthropic-ai/claude-code auth login`), and probes `claude auth status` JSON (detecting macOS
+  Keychain-backed OAuth logins) with `.credentials.json` fallback.
+- **Codex (`codex`):** Managed `@agentclientprotocol/codex-acp` npm install; isolates via `CODEX_HOME`, signs in with
   `codex login` (or `npx -y @openai/codex login`), and probes `$CODEX_HOME/auth.json` plus `codex login status`.
 - **Ambient API key & session env isolation (`acp/env.go`, `main.go`, `acp/client.go`, `acp/health.go`, `harnesses.go`, `claude_sdk_acp.mjs`):**
   ApexCode scrubs ambient provider API key environment variables (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
@@ -54,16 +56,23 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   `CLAUDE_CODE_ENTRYPOINT=apexcode` for Claude launches, runs `claude auth logout` before deleting removed Claude
   accounts, and preserves explicit in-app BYOK keys (`APEXCODE_EXPLICIT_API_KEY=1`) when configured.
 
-### 2. Model Repository, Discovery & Effort Separation (`models_repo.go`, `model_effort.go`)
-- **Model Repository (`<stateDir>/models.json`):** Self-describing versioned catalog storing per-provider
-  (`agy`, `claude`, `codex`) **strictly** live-reported ACP models (`source: "acp"`) and explicit user-registered
-  custom models (`"custom"`) — no curated or seeded models. `HarnessManager.StartModelDiscovery` runs automatic timed
-  background discovery on startup and every `$APEXCODE_MODEL_DISCOVERY_INTERVAL` (default `15m`, `0` disables), probing
-  live ACP `initialize` + `session/new` `availableModels` using the provider's active account. Custom scanning rules
-  (`scanACPModels`, `isEffortOnly`, `stripEffortLabel`) filter out standalone effort levels and fold effort-level
-  variants (e.g. `gemini-4-neon-high`, `Gemini 4 Neon (Medium)`) into one base model entry with its discovered
-  `efforts: []string` list, track ACP drift automatically, and emit `models:changed`. Designed so `/apex-init` can
-  later consume it for `tiers.md` while accepting ACP drift.
+### 2. Model Repository, Discovery, ACP Config & Prompt Files (`models_repo.go`, `model_effort.go`, `session_config.go`, `prompt_files.go`)
+- **Model Repository (`<stateDir>/models.json`):** Self-describing versioned catalog storing per-account
+  (`harnessId:accountId` across `agy`, `claude`, `codex`) **strictly** live-reported ACP models (`source: "acp"`) and
+  explicit user-registered custom models (`"custom"`) — no curated or seeded models. `HarnessManager.StartModelDiscovery`
+  runs automatic timed background discovery on startup and every `$APEXCODE_MODEL_DISCOVERY_INTERVAL` (default `15m`,
+  `0` disables), probing live ACP `initialize` + `session/new` (`availableModels` merged with `configOptions`
+  model/thought_level values, closing the probe session via `session/close` when supported) for each signed-in account.
+  Custom scanning rules (`scanACPModels`, `isEffortOnly`, `stripEffortLabel`) filter out standalone effort levels and
+  fold effort-level variants (e.g. `gemini-helium-high`, `Gemini 4 Neon (Medium)`) into one base model entry with its
+  discovered `efforts: []string` list, track ACP drift automatically, and emit `models:changed`. Designed so
+  `/apex-init` can later consume it for `tiers.md` while accepting ACP drift.
+- **Live ACP Config, Slash Commands & `@file` Attachments (`session_config.go`, `prompt_files.go`):** Applies requested
+  model/effort via ACP `session/set_config_option` (with `session/set_model` fallback) on session start while keeping
+  auto-approve bypass mode (`session/set_mode`) in sync; exposes live `SetMode`/`SetModel`/`SetConfigOption` controls,
+  `/mode`/`/model`/`/effort` and `available_commands_update` forwarding, `usage_update` cost tracking, permission-prompt
+  diffs, and workspace-scoped `ListThreadFiles` / `SendPromptWithFiles` (`resource` / `resource_link` blocks with inline
+  text fallback when `embeddedContext` is unsupported).
 - **Per-ACP TUI Defaults & Themes (`UIPrefs`):** Persists theme (`dark-tui`, `midnight-black`, `high-contrast`,
   `tokyo-night`, `gruvbox-dark`, `nord`, `catppuccin-mocha`, `light-tui`, `solarized-light`), font size, UI scale, and
   per-harness default model, default effort, thought visibility, and tool-call auto-expand toggles in `ui_state.json`

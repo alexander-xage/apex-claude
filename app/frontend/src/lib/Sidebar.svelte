@@ -1646,8 +1646,7 @@
     gap: 5px;
   }
 
-  .mini-form input,
-  .mini-form select {
+  .mini-form input {
     width: 100%;
     font-family: inherit;
     font-size: 12px;

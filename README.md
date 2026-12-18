@@ -28,19 +28,22 @@ The contracts are [docs/design/orchestration.md](docs/design/orchestration.md) (
 ApexCode (`app/`) is a native desktop shell (Wails v3 + Go backend + Svelte 5 TUI frontend) for running multiple coding
 agents side by side over the Agent Client Protocol (ACP):
 
-- **Supported ACP harnesses & Model Repository:** Antigravity (`agy`), Claude Code (`@zed-industries/claude-agent-acp`),
-  and Codex (`@zed-industries/codex-acp`), managed under **Settings → Models** with user-approved installs, isolated
-  multi-account profiles, live ACP model discovery (`models.json` with drift tracking), and per-ACP TUI defaults
-  (**Settings → TUI → Per-ACP Settings**).
+- **Supported ACP harnesses & Model Repository:** Antigravity (`agy`), Claude Code (`@anthropic-ai/claude-agent-sdk`
+  with embedded Claude ACP bridge, Ultracode toggle, and Agent Teams support), and Codex (`@agentclientprotocol/codex-acp`),
+  managed under **Settings → Models** with user-approved installs, isolated multi-account profiles, per-account live ACP
+  model discovery (`models.json` from `availableModels` and `configOptions` with drift tracking), and per-ACP TUI
+  defaults (**Settings → TUI → Per-ACP Settings**).
 - **Workspace & pane UX:** Ghostty-style topbar tab strip (`Cmd+1`–`9`), per-tab pane splitting (`Cmd+D` /
   `Cmd+Shift+D`), fluid collapsible sidebars with movable sections, arrow-key-navigable Settings (**General**, **TUI**
-  Basic/Per-ACP, **Sidebars**, **Models**, **Shortcuts & /**), 9 built-in themes (including **Midnight Black** monochrome
-  UI with color reserved for syntax highlighting, plus Dark TUI, High Contrast, Tokyo Night, Gruvbox Dark, Nord,
-  Catppuccin, Light TUI, and Solarized Light), client-side code syntax highlighting, built-in **File Browser** tab
+  Basic/Per-ACP, **Sidebars**, **Models**, **MCP**, **Shortcuts & /**), 9 built-in themes (including **Midnight Black**
+  monochrome UI with color reserved for syntax highlighting, plus Dark TUI, High Contrast, Tokyo Night, Gruvbox Dark,
+  Nord, Catppuccin, Light TUI, and Solarized Light), client-side code syntax highlighting, built-in **File Browser** tab
   (selectable from New Tab or `/files`, or opened programmatically by running agents via the built-in `open_file` MCP
-  tool, with directory navigation and text/code, image, and PDF previews), right-click context menus, external & detached windows
-  (`Cmd+Shift+T` / `Cmd+Shift+O`), launcher prompt box with separate harness/model/effort selectors, native folder
-  picker + git clone workspaces, workspaceless scratch threads, and full thread lifecycle controls (stop,
+  tool, with directory navigation and text/code, image, and PDF previews), `@file` prompt autocomplete with ACP embedded
+  resource blocks, live mode/model/effort controls and `/mode`/`/model`/`/effort` plus agent-advertised slash commands,
+  diff-rendering permission prompts, session cost/context telemetry, right-click context menus, external & detached
+  windows (`Cmd+Shift+T` / `Cmd+Shift+O`), launcher prompt box with per-account provider/model/effort selectors, native
+  folder picker + git clone workspaces, workspaceless scratch threads, and full thread lifecycle controls (stop,
   archive/restore with preserved history, permanent delete, and idle subprocess reaping).
 - **macOS (Apple Silicon `darwin/arm64` only):**
   ```sh

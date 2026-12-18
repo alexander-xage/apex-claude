@@ -1,5 +1,6 @@
 <script lang="ts">
   import { findRejectOption, permissionOptionHotkey } from './commands';
+  import { computeLineDiff } from './stream';
   import type { PermissionOption, PermissionRequest, PermissionResponse } from './types';
 
   interface Props {
@@ -60,6 +61,29 @@
 
   {#if request.rawInput !== undefined && request.rawInput !== null}
     <div class="perm-detail code">{formatInputPreview(request.rawInput)}</div>
+  {/if}
+
+  {#if request.content && request.content.length > 0}
+    <div class="perm-content">
+      {#each request.content as item, idx (idx)}
+        {#if item.type === 'diff'}
+          {@const diff = computeLineDiff(item.oldText ?? '', item.newText ?? '')}
+          <div class="perm-diff">
+            <div class="perm-diff-head">
+              <span class="perm-diff-path">{item.path || 'diff'}</span>
+              <span class="perm-diff-stats">
+                <span class="add">+{diff.added}</span>
+                <span class="del">-{diff.removed}</span>
+              </span>
+            </div>
+            <pre class="perm-diff-body">{#each diff.lines.slice(0, 80) as line, li (li)}<span class="dline dline-{line.kind}">{line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ' '}{line.text}
+</span>{/each}{#if diff.lines.length > 80}<span class="dline dline-context">… ({diff.lines.length - 80} more lines)</span>{/if}</pre>
+          </div>
+        {:else if item.type === 'text' && item.text}
+          <div class="perm-detail code">{item.text.length > 400 ? `${item.text.slice(0, 399)}…` : item.text}</div>
+        {/if}
+      {/each}
+    </div>
   {/if}
 
   <div class="perm-actions">
@@ -161,6 +185,77 @@
     padding: 4px 6px;
     white-space: pre-wrap;
     word-break: break-word;
+  }
+
+  .perm-content {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 220px;
+    overflow: auto;
+  }
+
+  .perm-diff {
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .perm-diff-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 6px;
+    border-bottom: 1px solid var(--border);
+    font-size: 11px;
+    color: var(--fg-muted);
+  }
+
+  .perm-diff-path {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .perm-diff-stats {
+    display: inline-flex;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .perm-diff-stats .add {
+    color: var(--ok);
+  }
+
+  .perm-diff-stats .del {
+    color: var(--err);
+  }
+
+  .perm-diff-body {
+    margin: 0;
+    padding: 4px 6px;
+    font-size: 11px;
+    line-height: 1.35;
+    overflow-x: auto;
+  }
+
+  .dline {
+    display: block;
+    white-space: pre;
+  }
+
+  .dline-add {
+    color: var(--ok);
+    background: rgba(63, 185, 80, 0.1);
+  }
+
+  .dline-del {
+    color: var(--err);
+    background: rgba(248, 81, 73, 0.1);
+  }
+
+  .dline-context {
+    color: var(--fg-muted);
   }
 
   .perm-actions {

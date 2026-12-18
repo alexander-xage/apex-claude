@@ -228,8 +228,9 @@ func TestCP5ExitGateDelegateWorkerOverRealHTTPMCPAndAutoWakeup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := lastAgentChunk(snap1); got != "mcp-tools:list_sessions,send_message,delegate_worker,worker_status" {
-		t.Fatalf("handshake tools = %q", got)
+	wantTools := "mcp-tools:list_sessions,send_message,launch_thread,spawn_subagent,spawn_internal_subagent,delegate_worker,worker_status,get_app_state,configure_settings,manage_app_window,manage_mcp_servers,read_apexcode_guide,open_file"
+	if got := lastAgentChunk(snap1); got != wantTools {
+		t.Fatalf("handshake tools = %q, want %q", got, wantTools)
 	}
 
 	// Turn 2: Orchestrator calls delegate_worker over real HTTP MCP. The worker blocks on gateFile so Orchestrator
