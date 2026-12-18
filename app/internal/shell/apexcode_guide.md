@@ -106,8 +106,8 @@ Changes apply to newly started or restarted ACP sessions.
 - `Cmd/Ctrl + D` / `Shift+D` — Split pane right / down
 - `Shift + Tab` — Cycle split panes in order
 - `Ctrl + Tab` / `Ctrl + Shift + Tab` — Next / previous tab
-- `Cmd/Ctrl + [` — Pin/unpin right sidebar (`Cmd/Ctrl + Shift + B` also works)
-- `Cmd/Ctrl + ]` — Pin/unpin left sidebar (`Cmd/Ctrl + B` also works)
+- `Cmd/Ctrl + [` — Pin/unpin left sidebar (`Cmd/Ctrl + B` also works)
+- `Cmd/Ctrl + ]` — Pin/unpin right sidebar (`Cmd/Ctrl + Shift + B` also works)
 - `Cmd/Ctrl + K` or `Cmd/Ctrl + ,` — Open Settings
 - `Cmd/Ctrl + Shift + O` — Pop out / re-dock active thread
 - `Cmd/Ctrl + =` / `-` / `0` — UI scale in / out / reset

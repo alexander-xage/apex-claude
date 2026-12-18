@@ -591,8 +591,8 @@
         class="sidebar-top-btn pin-btn"
         class:pinned={!collapsed}
         title={collapsed
-          ? 'Pin left sidebar open (Cmd/Ctrl+] or Cmd/Ctrl+B)'
-          : 'Unpin left sidebar to auto-collapse (Cmd/Ctrl+] or Cmd/Ctrl+B)'}
+          ? 'Pin left sidebar open (Cmd/Ctrl+[ or Cmd/Ctrl+B)'
+          : 'Unpin left sidebar to auto-collapse (Cmd/Ctrl+[ or Cmd/Ctrl+B)'}
         aria-label={collapsed ? 'Pin left sidebar open' : 'Unpin left sidebar'}
         aria-pressed={!collapsed}
         onclick={handleTogglePin}
@@ -610,8 +610,8 @@
         class="sidebar-top-btn pin-btn"
         class:pinned={!collapsed}
         title={collapsed
-          ? 'Pin right sidebar open (Cmd/Ctrl+[ or Cmd/Ctrl+Shift+B)'
-          : 'Unpin right sidebar to auto-collapse (Cmd/Ctrl+[ or Cmd/Ctrl+Shift+B)'}
+          ? 'Pin right sidebar open (Cmd/Ctrl+] or Cmd/Ctrl+Shift+B)'
+          : 'Unpin right sidebar to auto-collapse (Cmd/Ctrl+] or Cmd/Ctrl+Shift+B)'}
         aria-label={collapsed ? 'Pin right sidebar open' : 'Unpin right sidebar'}
         aria-pressed={!collapsed}
         onclick={handleTogglePin}

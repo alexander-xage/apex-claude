@@ -1762,7 +1762,7 @@
               <span>⌘/Ctrl + D / ⇧D</span><span>Split pane right / down inside current tab</span>
               <span>Shift + Tab</span><span>Cycle split panes in order (1 → 2 → 3)</span>
               <span>Ctrl + Tab / ⇧Tab</span><span>Next / previous tab</span>
-              <span>⌘/Ctrl + [ / ]</span><span>Pin/unpin right / left sidebar</span>
+              <span>⌘/Ctrl + [ / ]</span><span>Pin/unpin left / right sidebar</span>
               <span>⌘/Ctrl + B / ⇧B</span><span>Pin/unpin left / right sidebar</span>
               <span>⌘/Ctrl + K or ,</span><span>Open Settings</span>
               <span>⌘/Ctrl + Shift + O</span><span>Pop out / re-dock thread window</span>
