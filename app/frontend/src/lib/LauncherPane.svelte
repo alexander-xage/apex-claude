@@ -44,6 +44,7 @@
     onOpenSettings?: () => void;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onOpenSwarm?: (paneId: string, rootThreadId?: string) => void;
+    onOpenVault?: (paneId: string) => void;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onQuickLaunchInPane: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
     onArchiveThread?: (threadId: string) => Promise<void>;
@@ -66,6 +67,7 @@
     onOpenSettings,
     onOpenFilesInPane,
     onOpenSwarm,
+    onOpenVault,
     onOpenThreadInPane,
     onQuickLaunchInPane,
     onArchiveThread,
@@ -561,6 +563,16 @@
         },
       },
       {
+        id: 'cmd:vault',
+        label: '/vault',
+        detail: 'Open Credential Vault tab (secrets, passwords, 2FA)',
+        completion: '/vault',
+        execute: () => {
+          promptText = '';
+          onOpenVault?.(paneId);
+        },
+      },
+      {
         id: 'files',
         label: '/files',
         detail: 'Open File Browser tab (text, images, PDFs)',
@@ -613,6 +625,11 @@
     if (cmd === '/settings') {
       promptText = '';
       onOpenSettings?.();
+      return true;
+    }
+    if (cmd === '/vault') {
+      promptText = '';
+      onOpenVault?.(paneId);
       return true;
     }
     if (cmd === '/files') {
@@ -1011,6 +1028,18 @@
           Swarm
         </button>
       {/if}
+      {#if onOpenVault}
+        <button
+          type="button"
+          role="tab"
+          aria-selected="false"
+          class="tab-type-btn"
+          title="Open Credential Vault (secrets, passwords, 2FA)"
+          onclick={() => onOpenVault(paneId)}
+        >
+          Vault
+        </button>
+      {/if}
       {#if onOpenSettings}
         <button
           type="button"
@@ -1032,7 +1061,7 @@
           bind:this={promptEl}
           bind:value={promptText}
           rows="2"
-          placeholder="Message… (or /acp, /model, /effort, /ultracode, /swarm, /skill, /files, /settings)"
+          placeholder="Message… (or /acp, /model, /effort, /ultracode, /swarm, /skill, /files, /vault, /settings)"
           aria-label="Prompt"
           disabled={launching}
           oninput={() => {

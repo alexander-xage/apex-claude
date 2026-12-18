@@ -1,0 +1,580 @@
+package vaultmcp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+
+	"apex/app/internal/vault"
+)
+
+type fakeBackend struct {
+	mu sync.Mutex
+
+	lastFilter       vault.ListFilter
+	lastRunReq       vault.RunRequest
+	lastHTTPReq      vault.HTTPRequest
+	lastAuthCall     [4]any // idOrNameOrDomain, rawURL, caller, minRemainingSec
+	lastPasswordCall [3]string
+	lastDomainURL    string
+
+	listItems   []vault.CredentialSummary
+	runRes      vault.RunResult
+	runErr      error
+	httpRes     vault.HTTPResult
+	httpErr     error
+	authRes     vault.AuthCodeResult
+	authErr     error
+	passwordRes vault.PasswordResult
+	passwordErr error
+	domainRes   vault.DomainMatchResult
+}
+
+func (f *fakeBackend) List(filter vault.ListFilter) []vault.CredentialSummary {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastFilter = filter
+	return f.listItems
+}
+
+func (f *fakeBackend) RunWithSecrets(_ context.Context, req vault.RunRequest) (vault.RunResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastRunReq = req
+	return f.runRes, f.runErr
+}
+
+func (f *fakeBackend) HTTPWithSecrets(_ context.Context, req vault.HTTPRequest) (vault.HTTPResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastHTTPReq = req
+	return f.httpRes, f.httpErr
+}
+
+func (f *fakeBackend) GetAuthCode(_ context.Context, idOrNameOrDomain, rawURL, caller string, minRemainingSec int) (vault.AuthCodeResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastAuthCall = [4]any{idOrNameOrDomain, rawURL, caller, minRemainingSec}
+	return f.authRes, f.authErr
+}
+
+func (f *fakeBackend) GetPasswordForAgent(idOrName, rawURL, caller string) (vault.PasswordResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastPasswordCall = [3]string{idOrName, rawURL, caller}
+	return f.passwordRes, f.passwordErr
+}
+
+func (f *fakeBackend) ResolveForDomain(rawURL string) vault.DomainMatchResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.lastDomainURL = rawURL
+	return f.domainRes
+}
+
+func postRPC(t *testing.T, endpoint, token string, body any) (*http.Response, []byte) {
+	t.Helper()
+	var payload []byte
+	switch v := body.(type) {
+	case []byte:
+		payload = v
+	case string:
+		payload = []byte(v)
+	default:
+		var err error
+		payload, err = json.Marshal(v)
+		if err != nil {
+			t.Fatalf("marshal rpc: %v", err)
+		}
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do request: %v", err)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	return resp, data
+}
+
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen free port: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+func decodeCallResult(t *testing.T, raw []byte) (callToolResult, *rpcError) {
+	t.Helper()
+	var env struct {
+		Result callToolResult `json:"result"`
+		Error  *rpcError      `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		t.Fatalf("unmarshal response %s: %v", string(raw), err)
+	}
+	return env.Result, env.Error
+}
+
+func TestServerProtocolAndGuards(t *testing.T) {
+	fb := &fakeBackend{}
+	srv, err := Start(fb, Options{InternalEnabled: true})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	if !strings.HasPrefix(srv.InternalURL(), "http://127.0.0.1:") || !strings.HasSuffix(srv.InternalURL(), "/mcp") {
+		t.Fatalf("unexpected InternalURL: %q", srv.InternalURL())
+	}
+
+	url, tok, err := srv.IssueThreadToken("thread-1")
+	if err != nil {
+		t.Fatalf("IssueThreadToken: %v", err)
+	}
+
+	// Reserved caller name cannot be issued to internal thread.
+	if _, _, err := srv.IssueThreadToken(CallerExternalMCP); err == nil {
+		t.Fatal("expected error issuing token for reserved external-mcp threadId")
+	}
+
+	// Missing auth -> 401.
+	resp, _ := postRPC(t, url, "", map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("missing auth status = %d, want 401", resp.StatusCode)
+	}
+	if resp.Header.Get("WWW-Authenticate") != "Bearer" {
+		t.Fatalf("missing WWW-Authenticate Bearer header")
+	}
+
+	// Wrong token -> 401.
+	badTok, _ := GenerateToken()
+	resp, _ = postRPC(t, url, badTok, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong token status = %d, want 401", resp.StatusCode)
+	}
+
+	// DNS-rebinding Host guard -> 403.
+	req, _ := http.NewRequest(http.MethodPost, url, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Host = "evil.example.com:9999"
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("host guard request: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad host status = %d, want 403", resp.StatusCode)
+	}
+
+	// CSRF Origin guard -> 403.
+	req, _ = http.NewRequest(http.MethodPost, url, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "https://evil.example.com")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("origin guard request: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("bad origin status = %d, want 403", resp.StatusCode)
+	}
+
+	// Localhost Origin allowed -> 200.
+	req, _ = http.NewRequest(http.MethodPost, url, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://127.0.0.1:3000")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("localhost origin request: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("localhost origin status = %d, want 200", resp.StatusCode)
+	}
+
+	// GET -> 405, DELETE -> 204, unknown path -> 404.
+	req, _ = http.NewRequest(http.MethodGet, url, nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, _ = http.DefaultClient.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("GET status = %d, want 405", resp.StatusCode)
+	}
+	req, _ = http.NewRequest(http.MethodDelete, url, nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, _ = http.DefaultClient.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("DELETE status = %d, want 204", resp.StatusCode)
+	}
+	req, _ = http.NewRequest(http.MethodPost, strings.TrimSuffix(url, "/mcp")+"/other", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, _ = http.DefaultClient.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown path status = %d, want 404", resp.StatusCode)
+	}
+
+	// Unsupported media type -> 415.
+	req, _ = http.NewRequest(http.MethodPost, url, strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "text/plain")
+	resp, _ = http.DefaultClient.Do(req)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Fatalf("text/plain status = %d, want 415", resp.StatusCode)
+	}
+
+	// Oversized body (> 1 MiB) -> 413.
+	big := make([]byte, maxRequestBytes+10)
+	for i := range big {
+		big[i] = 'a'
+	}
+	resp, _ = postRPC(t, url, tok, big)
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized body status = %d, want 413", resp.StatusCode)
+	}
+
+	// Notification -> 202.
+	resp, _ = postRPC(t, url, tok, map[string]any{"jsonrpc": "2.0", "method": "notifications/initialized"})
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("notification status = %d, want 202", resp.StatusCode)
+	}
+
+	// Initialize version negotiation & instructions.
+	for _, tc := range []struct {
+		ask  string
+		want string
+	}{
+		{"2025-06-18", "2025-06-18"},
+		{"2025-03-26", "2025-03-26"},
+		{"2024-11-05", "2024-11-05"},
+		{"1999-01-01", DefaultProtocolVersion},
+	} {
+		resp, data := postRPC(t, url, tok, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "initialize",
+			"params":  map[string]any{"protocolVersion": tc.ask},
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("initialize status = %d", resp.StatusCode)
+		}
+		var out struct {
+			Result struct {
+				ProtocolVersion string `json:"protocolVersion"`
+				Instructions    string `json:"instructions"`
+				ServerInfo      struct {
+					Name string `json:"name"`
+				} `json:"serverInfo"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(data, &out); err != nil {
+			t.Fatalf("unmarshal initialize: %v", err)
+		}
+		if out.Result.ProtocolVersion != tc.want {
+			t.Fatalf("negotiated version = %q, want %q", out.Result.ProtocolVersion, tc.want)
+		}
+		if out.Result.ServerInfo.Name != ServerName {
+			t.Fatalf("serverInfo.name = %q, want %q", out.Result.ServerInfo.Name, ServerName)
+		}
+		for _, word := range []string{"secret", "password", "auth_code", "vault_run", "vault_http", "vault_get_auth_code"} {
+			if !strings.Contains(out.Result.Instructions, word) {
+				t.Fatalf("instructions missing %q", word)
+			}
+		}
+	}
+
+	// tools/list contains exact 6 tools.
+	_, data := postRPC(t, url, tok, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+	var listResp struct {
+		Result struct {
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(data, &listResp); err != nil {
+		t.Fatalf("unmarshal tools/list: %v", err)
+	}
+	gotNames := make([]string, 0, len(listResp.Result.Tools))
+	for _, tool := range listResp.Result.Tools {
+		gotNames = append(gotNames, tool.Name)
+	}
+	wantNames := []string{
+		ToolVaultList,
+		ToolVaultRun,
+		ToolVaultHTTP,
+		ToolVaultGetAuthCode,
+		ToolVaultGetPassword,
+		ToolVaultDescribeForDomain,
+	}
+	if !slices.Equal(gotNames, wantNames) {
+		t.Fatalf("tools/list = %v, want %v", gotNames, wantNames)
+	}
+
+	// Revoke token -> 401.
+	srv.RevokeThreadToken("thread-1")
+	resp, _ = postRPC(t, url, tok, map[string]any{"jsonrpc": "2.0", "id": 3, "method": "ping"})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("revoked token status = %d, want 401", resp.StatusCode)
+	}
+}
+
+func TestServerToolDispatchAndCallerIsolation(t *testing.T) {
+	fb := &fakeBackend{
+		listItems: []vault.CredentialSummary{{ID: "c1", Name: "Stripe", Kind: vault.KindSecret, HasSecret: true}},
+		runRes:    vault.RunResult{ExitCode: 0, Stdout: "[REDACTED]", ScrubbedCount: 1},
+		httpRes:   vault.HTTPResult{StatusCode: 200, Body: "ok", ScrubbedCount: 1},
+		authRes:   vault.AuthCodeResult{CredentialID: "a1", Name: "GH", Code: "123456", ExpiresInSeconds: 20, Period: 30},
+		domainRes: vault.DomainMatchResult{Host: "github.com", Valid: true},
+	}
+	srv, err := Start(fb, Options{
+		InternalEnabled: true,
+		WorkspaceResolver: func(caller string) string {
+			if caller == "thread-ws" {
+				return "ws-42"
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	inURL, inTok, err := srv.IssueThreadToken("thread-ws")
+	if err != nil {
+		t.Fatalf("IssueThreadToken: %v", err)
+	}
+	extPort := freePort(t)
+	extTok, err := GenerateToken()
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	extURL, err := srv.StartExternal(extPort, extTok)
+	if err != nil {
+		t.Fatalf("StartExternal: %v", err)
+	}
+
+	// Cross-listener token isolation.
+	resp, _ := postRPC(t, extURL, inTok, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("internal token accepted on external listener: %d", resp.StatusCode)
+	}
+	resp, _ = postRPC(t, inURL, extTok, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("external token accepted on internal listener: %d", resp.StatusCode)
+	}
+
+	// 1. vault_list
+	_, data := postRPC(t, inURL, inTok, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": ToolVaultList, "arguments": map[string]any{"kind": "secret", "domain": "api.stripe.com", "query": "str"}},
+	})
+	res, rpcErr := decodeCallResult(t, data)
+	if rpcErr != nil || res.IsError {
+		t.Fatalf("vault_list failed: rpcErr=%v res=%+v", rpcErr, res)
+	}
+	if fb.lastFilter.Kind != vault.KindSecret || fb.lastFilter.Domain != "api.stripe.com" || fb.lastFilter.Query != "str" {
+		t.Fatalf("unexpected list filter: %+v", fb.lastFilter)
+	}
+
+	// 2. vault_run (internal caller gets threadId + workspaceId)
+	_, data = postRPC(t, inURL, inTok, map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": ToolVaultRun, "arguments": map[string]any{"command": "env", "secrets": []string{"Stripe"}, "timeoutSeconds": 999}},
+	})
+	res, rpcErr = decodeCallResult(t, data)
+	if rpcErr != nil || res.IsError {
+		t.Fatalf("vault_run failed: rpcErr=%v res=%+v", rpcErr, res)
+	}
+	if fb.lastRunReq.Caller != "thread-ws" || fb.lastRunReq.WorkspaceID != "ws-42" || fb.lastRunReq.Timeout != maxRunTimeout {
+		t.Fatalf("unexpected internal run req: %+v", fb.lastRunReq)
+	}
+
+	// 3. vault_http (external caller gets "external-mcp" + empty workspaceId)
+	_, data = postRPC(t, extURL, extTok, map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{"name": ToolVaultHTTP, "arguments": map[string]any{"method": "GET", "url": "https://api.example.com", "secrets": []string{"Stripe"}}},
+	})
+	res, rpcErr = decodeCallResult(t, data)
+	if rpcErr != nil || res.IsError {
+		t.Fatalf("vault_http failed: rpcErr=%v res=%+v", rpcErr, res)
+	}
+	if fb.lastHTTPReq.Caller != CallerExternalMCP || fb.lastHTTPReq.WorkspaceID != "" || fb.lastHTTPReq.Timeout != defaultHTTPTimeout {
+		t.Fatalf("unexpected external http req: %+v", fb.lastHTTPReq)
+	}
+
+	// 4. vault_get_auth_code
+	_, data = postRPC(t, inURL, inTok, map[string]any{
+		"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+		"params": map[string]any{"name": ToolVaultGetAuthCode, "arguments": map[string]any{"credential": "GH", "url": "https://github.com", "minRemainingSeconds": 5}},
+	})
+	res, rpcErr = decodeCallResult(t, data)
+	if rpcErr != nil || res.IsError {
+		t.Fatalf("vault_get_auth_code failed: rpcErr=%v res=%+v", rpcErr, res)
+	}
+	if fb.lastAuthCall[2] != "thread-ws" || fb.lastAuthCall[3] != 5 {
+		t.Fatalf("unexpected auth code call: %+v", fb.lastAuthCall)
+	}
+
+	// 5. vault_get_password fails cleanly when backend denies
+	fb.passwordErr = vault.ErrAgentReadDenied
+	_, data = postRPC(t, inURL, inTok, map[string]any{
+		"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+		"params": map[string]any{"name": ToolVaultGetPassword, "arguments": map[string]any{"credential": "GHPass", "url": "https://github.com"}},
+	})
+	res, rpcErr = decodeCallResult(t, data)
+	if rpcErr != nil || !res.IsError || !strings.Contains(res.Content[0].Text, vault.ErrAgentReadDenied.Error()) {
+		t.Fatalf("expected isError with ErrAgentReadDenied, got rpcErr=%v res=%+v", rpcErr, res)
+	}
+
+	// 6. vault_describe_for_domain
+	_, data = postRPC(t, inURL, inTok, map[string]any{
+		"jsonrpc": "2.0", "id": 6, "method": "tools/call",
+		"params": map[string]any{"name": ToolVaultDescribeForDomain, "arguments": map[string]any{"url": "https://github.com/login"}},
+	})
+	res, rpcErr = decodeCallResult(t, data)
+	if rpcErr != nil || res.IsError || fb.lastDomainURL != "https://github.com/login" {
+		t.Fatalf("vault_describe_for_domain failed: rpcErr=%v res=%+v url=%q", rpcErr, res, fb.lastDomainURL)
+	}
+
+	// Strict validation failures.
+	invalidCalls := []map[string]any{
+		{"name": ToolVaultList, "arguments": map[string]any{"kind": "bogus"}},
+		{"name": ToolVaultList, "arguments": map[string]any{"unknown": true}},
+		{"name": ToolVaultRun, "arguments": map[string]any{"command": "ls", "secrets": []string{}, "timeoutSeconds": -1}},
+		{"name": ToolVaultGetAuthCode, "arguments": map[string]any{}},
+		{"name": ToolVaultGetPassword, "arguments": map[string]any{"credential": "x"}},
+		{"name": ToolVaultDescribeForDomain, "arguments": map[string]any{}},
+		{"name": "unknown_tool", "arguments": map[string]any{}},
+	}
+	for i, params := range invalidCalls {
+		_, data = postRPC(t, inURL, inTok, map[string]any{"jsonrpc": "2.0", "id": 100 + i, "method": "tools/call", "params": params})
+		_, rpcErr = decodeCallResult(t, data)
+		if rpcErr == nil || rpcErr.Code != codeInvalidParams {
+			t.Fatalf("case %d (%v): want codeInvalidParams, got %+v", i, params["name"], rpcErr)
+		}
+	}
+}
+
+func TestServerLifecycleAndExternalRotation(t *testing.T) {
+	fb := &fakeBackend{}
+	srv, err := Start(fb, Options{InternalEnabled: false})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	if srv.InternalEnabled() || srv.InternalURL() != "" {
+		t.Fatal("expected internal disabled initially")
+	}
+	if _, _, err := srv.IssueThreadToken("t1"); !errors.Is(err, ErrInternalDisabled) {
+		t.Fatalf("IssueThreadToken when disabled = %v, want ErrInternalDisabled", err)
+	}
+
+	// Enable internal, issue token, then disable -> old listener stops & tokens revoked.
+	if err := srv.SetInternalEnabled(true); err != nil {
+		t.Fatalf("SetInternalEnabled(true): %v", err)
+	}
+	if _, _, err := srv.IssueThreadToken("t1"); err != nil {
+		t.Fatalf("IssueThreadToken after enable: %v", err)
+	}
+	if err := srv.SetInternalEnabled(false); err != nil {
+		t.Fatalf("SetInternalEnabled(false): %v", err)
+	}
+	if srv.InternalEnabled() || srv.InternalURL() != "" {
+		t.Fatal("expected internal stopped after disable")
+	}
+
+	// Invalid port / token rejected.
+	tok1, _ := GenerateToken()
+	if _, err := srv.StartExternal(80, tok1); err == nil {
+		t.Fatal("expected error for port 80")
+	}
+	if _, err := srv.StartExternal(freePort(t), "short"); err == nil {
+		t.Fatal("expected error for invalid token")
+	}
+
+	// Start external, rotate token in place.
+	port := freePort(t)
+	extURL, err := srv.StartExternal(port, tok1)
+	if err != nil {
+		t.Fatalf("StartExternal: %v", err)
+	}
+	resp, _ := postRPC(t, extURL, tok1, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "ping"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("tok1 ping status = %d, want 200", resp.StatusCode)
+	}
+
+	tok2, _ := GenerateToken()
+	if err := srv.SetExternalToken(tok2); err != nil {
+		t.Fatalf("SetExternalToken: %v", err)
+	}
+	resp, _ = postRPC(t, extURL, tok1, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "ping"})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("rotated old tok1 status = %d, want 401", resp.StatusCode)
+	}
+	resp, _ = postRPC(t, extURL, tok2, map[string]any{"jsonrpc": "2.0", "id": 3, "method": "ping"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("new tok2 ping status = %d, want 200", resp.StatusCode)
+	}
+
+	// Failing to bind an occupied port leaves previous external listener running.
+	blocker, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen blocker: %v", err)
+	}
+	defer blocker.Close()
+	blockedPort := blocker.Addr().(*net.TCPAddr).Port
+	if _, err := srv.StartExternal(blockedPort, tok2); err == nil {
+		t.Fatal("expected error binding occupied port")
+	}
+	if !srv.ExternalRunning() || srv.ExternalPort() != port {
+		t.Fatalf("expected previous listener on port %d to remain running", port)
+	}
+
+	// Stop external and verify closed idempotency.
+	if err := srv.StopExternal(); err != nil {
+		t.Fatalf("StopExternal: %v", err)
+	}
+	if srv.ExternalRunning() || srv.ExternalURL() != "" {
+		t.Fatal("expected external stopped")
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+	if _, _, err := srv.IssueThreadToken("t2"); !errors.Is(err, ErrServerClosed) {
+		t.Fatalf("IssueThreadToken after Close = %v, want ErrServerClosed", err)
+	}
+}

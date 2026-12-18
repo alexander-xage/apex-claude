@@ -1,6 +1,12 @@
 <script lang="ts">
   import ApexSelect from './ApexSelect.svelte';
   import { formatError, type BackendClient } from './backend';
+  import { copyTextToClipboard } from './clipboard';
+  import {
+    buildExternalMCPConfigSnippet,
+    maskBearerToken,
+    resolveExternalMCPUrl,
+  } from './vault';
   import {
     defaultEffortForHarness,
     defaultModelForHarness,
@@ -45,6 +51,8 @@
     SidebarSide,
     UIPrefs,
     UITheme,
+    VaultMCPConfig,
+    VaultMCPStatus,
   } from './types';
 
   interface Props {
@@ -55,6 +63,7 @@
     prefs: UIPrefs;
     agents: AgentInfo[];
     onUpdatePrefs: (next: UIPrefs) => void;
+    onOpenVault?: () => void;
     onClose: () => void;
   }
 
@@ -66,6 +75,7 @@
     prefs,
     agents,
     onUpdatePrefs,
+    onOpenVault,
     onClose,
   }: Props = $props();
 
@@ -137,6 +147,22 @@
   let mcpBusy = $state(false);
   let mcpError = $state<string | null>(null);
 
+  // Built-in MCP servers (apexcode-vault + Phase 2 apexcode-browser)
+  let vaultMCP = $state<VaultMCPStatus>({
+    internalEnabled: true,
+    externalEnabled: false,
+    externalPort: 18790,
+    externalRunning: false,
+    browserInternalEnabled: false,
+    browserExternalEnabled: false,
+  });
+  let vaultPortDraft = $state('18790');
+  let vaultMCPBusy = $state(false);
+  let vaultMCPError = $state<string | null>(null);
+  let vaultShowToken = $state(false);
+  let vaultCopiedKey = $state<string | null>(null);
+  let vaultCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
   let placement = $derived(
     normalizeSidebarPlacement(prefs.sidebarPlacement ?? defaultSidebarPlacement()),
   );
@@ -169,20 +195,125 @@
     loading = true;
     error = null;
     try {
-      const [hList, mRepo, mcpList] = await Promise.all([
+      const [hList, mRepo, mcpList, vStatus] = await Promise.all([
         client.listHarnesses(),
         client.listModels(),
         client.listMCPServers().catch(() => [] as GlobalMCPServer[]),
+        client.getVaultMCPStatus().catch(() => null),
       ]);
       harnesses = hList;
       modelRepo = mRepo;
       mcpServers = mcpList;
+      if (vStatus) {
+        vaultMCP = vStatus;
+        vaultPortDraft = String(vStatus.externalPort || 18790);
+      }
       hasLoaded = true;
     } catch (err) {
       error = formatError(err);
     } finally {
       loading = false;
     }
+  }
+
+  function flashVaultCopy(key: string, label: string): void {
+    vaultCopiedKey = key;
+    cmdFeedback = label;
+    if (vaultCopyTimer) clearTimeout(vaultCopyTimer);
+    vaultCopyTimer = setTimeout(() => {
+      if (vaultCopiedKey === key) vaultCopiedKey = null;
+      vaultCopyTimer = null;
+    }, 1500);
+  }
+
+  async function copyVaultValue(key: string, value: string, label: string): Promise<void> {
+    if (!value) return;
+    const ok = await copyTextToClipboard(value);
+    if (ok) {
+      flashVaultCopy(key, label);
+    } else {
+      vaultMCPError = 'Clipboard copy failed.';
+    }
+  }
+
+  async function applyVaultMCPConfig(patch: Partial<VaultMCPConfig>): Promise<void> {
+    if (vaultMCPBusy) return;
+    vaultMCPBusy = true;
+    vaultMCPError = null;
+    try {
+      const parsedPort = Number.parseInt(vaultPortDraft.trim(), 10);
+      const nextCfg: VaultMCPConfig = {
+        internalEnabled: patch.internalEnabled ?? vaultMCP.internalEnabled,
+        externalEnabled: patch.externalEnabled ?? vaultMCP.externalEnabled,
+        externalPort:
+          patch.externalPort ??
+          (Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : vaultMCP.externalPort || 18790),
+        browserInternalEnabled: patch.browserInternalEnabled ?? vaultMCP.browserInternalEnabled,
+        browserExternalEnabled: patch.browserExternalEnabled ?? vaultMCP.browserExternalEnabled,
+      };
+      const updated = await client.updateVaultMCPConfig(nextCfg);
+      vaultMCP = updated;
+      vaultPortDraft = String(updated.externalPort || 18790);
+    } catch (err) {
+      vaultMCPError = formatError(err);
+      void client
+        .getVaultMCPStatus()
+        .then((st) => {
+          vaultMCP = st;
+          vaultPortDraft = String(st.externalPort || 18790);
+        })
+        .catch(() => {});
+    } finally {
+      vaultMCPBusy = false;
+    }
+  }
+
+  async function handleRotateExternalToken(): Promise<void> {
+    if (vaultMCPBusy) return;
+    vaultMCPBusy = true;
+    vaultMCPError = null;
+    try {
+      vaultMCP = await client.rotateExternalToken();
+      cmdFeedback = 'Rotated external MCP bearer token';
+    } catch (err) {
+      vaultMCPError = formatError(err);
+    } finally {
+      vaultMCPBusy = false;
+    }
+  }
+
+  async function handleCopyExternalToken(): Promise<void> {
+    let st: VaultMCPStatus;
+    try {
+      st = await client.getVaultMCPStatus();
+      vaultMCP = st;
+      vaultPortDraft = String(st.externalPort || 18790);
+    } catch (err) {
+      vaultMCPError = formatError(err);
+      return;
+    }
+    if (!st.externalToken) {
+      vaultMCPError = 'Enable External MCP to generate a bearer token.';
+      return;
+    }
+    await copyVaultValue('token', st.externalToken, 'Copied external MCP bearer token');
+  }
+
+  async function handleCopyExternalSnippet(): Promise<void> {
+    let st: VaultMCPStatus;
+    try {
+      st = await client.getVaultMCPStatus();
+      vaultMCP = st;
+      vaultPortDraft = String(st.externalPort || 18790);
+    } catch (err) {
+      vaultMCPError = formatError(err);
+      return;
+    }
+    await copyVaultValue(
+      'snippet',
+      buildExternalMCPConfigSnippet(st),
+      'Copied Streamable HTTP MCP JSON snippet',
+    );
   }
 
   function parseKeyValueLines(raw: string, sep: '=' | ':'): Record<string, string> {
@@ -350,7 +481,7 @@
   }
 
   $effect(() => {
-    if (open && (activeTab === 'models' || activeTab === 'tui') && !hasLoaded && !loading) {
+    if (open && (activeTab === 'models' || activeTab === 'tui' || activeTab === 'mcp') && !hasLoaded && !loading) {
       void refreshHarnesses();
     }
   });
@@ -364,9 +495,36 @@
     const offM = client.onModelsChanged((repo) => {
       modelRepo = repo;
     });
+    const offMCP = client.onMCPServersChanged((servers) => {
+      mcpServers = servers;
+    });
+    let vaultCfgFetchSeq = 0;
+    const offVaultCfg = client.onVaultConfigChanged((incoming) => {
+      // EventVaultConfigChanged redacts externalToken; never retain a potentially rotated/revoked token.
+      vaultMCP = incoming;
+      vaultPortDraft = String(incoming.externalPort || 18790);
+      if (incoming.externalEnabled || incoming.externalRunning) {
+        const seq = ++vaultCfgFetchSeq;
+        void client
+          .getVaultMCPStatus()
+          .then((full) => {
+            if (seq === vaultCfgFetchSeq) {
+              vaultMCP = full;
+              vaultPortDraft = String(full.externalPort || 18790);
+            }
+          })
+          .catch(() => {});
+      }
+    });
     return () => {
       offH();
       offM();
+      offMCP();
+      offVaultCfg();
+      if (vaultCopyTimer) {
+        clearTimeout(vaultCopyTimer);
+        vaultCopyTimer = null;
+      }
     };
   });
 
@@ -1595,6 +1753,216 @@
         {:else if activeTab === 'mcp'}
           <section class="section">
             <div class="section-head">
+              <div class="section-title">BUILT-IN MCP SERVERS</div>
+              {#if onOpenVault}
+                <button type="button" class="action-btn" onclick={onOpenVault}>
+                  Open Vault Tab
+                </button>
+              {/if}
+            </div>
+            <p class="section-hint">
+              Toggle ApexCode's built-in loopback MCP servers independently for internal ACP sessions and external MCP clients (<code>agy</code> CLI, Claude Desktop, etc.).
+            </p>
+
+            {#if vaultMCPError}
+              <div class="err">[err] {vaultMCPError}</div>
+            {/if}
+
+            <div class="builtin-mcp-list">
+              <!-- apexcode-vault -->
+              <div class="builtin-mcp-card">
+                <div class="builtin-mcp-head">
+                  <div class="mcp-card-head">
+                    <span class="mcp-name">apexcode-vault</span>
+                    <span class="mcp-badge">Credential Vault</span>
+                  </div>
+                  {#if onOpenVault}
+                    <button type="button" onclick={onOpenVault}>
+                      Manage Credentials →
+                    </button>
+                  {/if}
+                </div>
+
+                <div class="pref-row">
+                  <div class="builtin-row-label">
+                    <span class="pref-label">Internal MCP</span>
+                    <span class="builtin-row-sub">Inject into ApexCode ACP sessions (per-thread bearer token)</span>
+                  </div>
+                  <div class="builtin-row-controls">
+                    <span
+                      class="mcp-status-pill"
+                      class:status-on={vaultMCP.internalEnabled}
+                    >
+                      {vaultMCP.internalEnabled ? 'Running' : 'Off'}
+                    </span>
+                    <button
+                      type="button"
+                      class:selected={vaultMCP.internalEnabled}
+                      disabled={vaultMCPBusy}
+                      onclick={() => void applyVaultMCPConfig({ internalEnabled: !vaultMCP.internalEnabled })}
+                    >
+                      {vaultMCP.internalEnabled ? 'Enabled' : 'Disabled'}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="pref-row">
+                  <div class="builtin-row-label">
+                    <span class="pref-label">External MCP</span>
+                    <span class="builtin-row-sub">Expose on localhost for external MCP clients (agy CLI / Claude Desktop)</span>
+                  </div>
+                  <div class="builtin-row-controls">
+                    <span
+                      class="mcp-status-pill"
+                      class:status-on={vaultMCP.externalRunning}
+                      class:status-err={vaultMCP.externalEnabled && Boolean(vaultMCP.externalError)}
+                    >
+                      {vaultMCP.externalRunning
+                        ? 'Listening'
+                        : vaultMCP.externalEnabled && vaultMCP.externalError
+                          ? 'Error'
+                          : 'Off'}
+                    </span>
+                    <label class="port-field">
+                      <span>Port</span>
+                      <input
+                        type="number"
+                        class="port-input"
+                        min="1024"
+                        max="65535"
+                        bind:value={vaultPortDraft}
+                        disabled={vaultMCPBusy}
+                        aria-label="External Vault MCP port"
+                        onkeydown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void applyVaultMCPConfig({});
+                          }
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={vaultMCPBusy || Number.parseInt(vaultPortDraft, 10) === vaultMCP.externalPort}
+                      onclick={() => void applyVaultMCPConfig({})}
+                    >
+                      Apply Port
+                    </button>
+                    <button
+                      type="button"
+                      class:selected={vaultMCP.externalEnabled}
+                      disabled={vaultMCPBusy}
+                      onclick={() => void applyVaultMCPConfig({ externalEnabled: !vaultMCP.externalEnabled })}
+                    >
+                      {vaultMCP.externalEnabled ? 'Enabled' : 'Disabled'}
+                    </button>
+                  </div>
+                </div>
+
+                {#if vaultMCP.externalError}
+                  <div class="err">[err] {vaultMCP.externalError}</div>
+                {/if}
+
+                {#if vaultMCP.externalEnabled || vaultMCP.externalRunning || vaultMCP.externalToken}
+                  {@const extUrl = resolveExternalMCPUrl(vaultMCP)}
+                  <div class="ext-config-box">
+                    <div class="ext-config-row">
+                      <span class="ext-label">URL</span>
+                      <code class="ext-val">{extUrl}</code>
+                      <button
+                        type="button"
+                        onclick={() => void copyVaultValue('url', extUrl, 'Copied external MCP URL')}
+                      >
+                        {vaultCopiedKey === 'url' ? 'Copied ✓' : 'Copy URL'}
+                      </button>
+                    </div>
+                    <div class="ext-config-row">
+                      <span class="ext-label">Bearer Token</span>
+                      <code class="ext-val">
+                        {vaultShowToken && vaultMCP.externalToken
+                          ? vaultMCP.externalToken
+                          : maskBearerToken(vaultMCP.externalToken)}
+                      </code>
+                      <div class="btn-group">
+                        <button
+                          type="button"
+                          disabled={!vaultMCP.externalToken}
+                          onclick={() => (vaultShowToken = !vaultShowToken)}
+                        >
+                          {vaultShowToken ? 'Hide' : 'Show'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={vaultMCPBusy}
+                          onclick={() => void handleCopyExternalToken()}
+                        >
+                          {vaultCopiedKey === 'token' ? 'Copied ✓' : 'Copy Token'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={vaultMCPBusy}
+                          onclick={() => void handleCopyExternalSnippet()}
+                        >
+                          {vaultCopiedKey === 'snippet' ? 'Copied ✓' : 'Copy JSON Snippet'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={vaultMCPBusy}
+                          onclick={() => void handleRotateExternalToken()}
+                        >
+                          Rotate Token
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+
+              <!-- apexcode-browser (Phase 2) -->
+              <div class="builtin-mcp-card phase2-card">
+                <div class="builtin-mcp-head">
+                  <div class="mcp-card-head">
+                    <span class="mcp-name">apexcode-browser</span>
+                    <span class="mcp-badge muted">Phase 2 · Coming Soon</span>
+                  </div>
+                </div>
+                <p class="builtin-row-sub">
+                  Hackable Mozilla Browser MCP for domain-checked blind credential autofill and visual agent browsing. Preferences are saved ahead of Phase 2.
+                </p>
+                <div class="pref-row">
+                  <span class="pref-label">Internal MCP (ACP sessions)</span>
+                  <button
+                    type="button"
+                    class:selected={vaultMCP.browserInternalEnabled}
+                    disabled={vaultMCPBusy}
+                    onclick={() =>
+                      void applyVaultMCPConfig({
+                        browserInternalEnabled: !vaultMCP.browserInternalEnabled,
+                      })}
+                  >
+                    {vaultMCP.browserInternalEnabled ? 'Enabled (Phase 2)' : 'Disabled'}
+                  </button>
+                </div>
+                <div class="pref-row">
+                  <span class="pref-label">External MCP (localhost)</span>
+                  <button
+                    type="button"
+                    class:selected={vaultMCP.browserExternalEnabled}
+                    disabled={vaultMCPBusy}
+                    onclick={() =>
+                      void applyVaultMCPConfig({
+                        browserExternalEnabled: !vaultMCP.browserExternalEnabled,
+                      })}
+                  >
+                    {vaultMCP.browserExternalEnabled ? 'Enabled (Phase 2)' : 'Disabled'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="section">
+            <div class="section-head">
               <div class="section-title">GLOBAL MCP SERVERS</div>
               <button type="button" class="action-btn" onclick={openNewMCPForm}>
                 + Add MCP Server
@@ -1780,6 +2148,7 @@
               <span>/resume · /restart</span><span>Resume or start fresh ACP session</span>
               <span>/stop · /cancel</span><span>Stop session or cancel active turn</span>
               <span>/clear</span><span>Clear local chat scrollback</span>
+              <span>/vault</span><span>Open Credential Vault tab</span>
               <span>/settings</span><span>Open Settings</span>
             </div>
           </section>
@@ -2624,6 +2993,121 @@
     align-items: center;
     gap: 6px;
     flex-shrink: 0;
+  }
+
+  .builtin-mcp-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .builtin-mcp-card {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+  }
+
+  .builtin-mcp-card.phase2-card {
+    border-color: var(--border);
+    opacity: 0.85;
+  }
+
+  .builtin-mcp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .builtin-row-label {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .builtin-row-sub {
+    font-size: 0.82em;
+    color: var(--fg-muted);
+    margin: 0;
+  }
+
+  .builtin-row-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .mcp-status-pill {
+    font-size: 0.78em;
+    padding: 1px 6px;
+    border: 1px solid var(--border);
+    color: var(--fg-dim);
+    text-transform: uppercase;
+  }
+
+  .mcp-status-pill.status-on {
+    border-color: var(--ok);
+    color: var(--ok);
+  }
+
+  .mcp-status-pill.status-err {
+    border-color: var(--err);
+    color: var(--err);
+  }
+
+  .port-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.84em;
+    color: var(--fg-muted);
+  }
+
+  .port-input {
+    width: 78px;
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ext-config-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-code);
+  }
+
+  .ext-config-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 0.85em;
+  }
+
+  .ext-label {
+    min-width: 92px;
+    color: var(--fg-dim);
+    font-size: 0.9em;
+  }
+
+  .ext-val {
+    flex: 1 1 160px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg);
   }
 
   @media (prefers-reduced-motion: reduce) {

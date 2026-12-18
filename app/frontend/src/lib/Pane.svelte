@@ -22,6 +22,7 @@
   import LedgerPane from './LedgerPane.svelte';
   import SettingsModal from './SettingsModal.svelte';
   import SwarmPane from './SwarmPane.svelte';
+  import VaultPane from './VaultPane.svelte';
   import type { SessionState } from './stream';
   import {
     countChildWorkers,
@@ -82,6 +83,7 @@
     onOpenSettings: () => void;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onOpenSwarm?: (paneId?: string, rootThreadId?: string) => void;
+    onOpenVault?: (paneId?: string) => void;
     onDetachThread: (threadId: string) => void;
     onFocusThread: (threadId: string) => void;
     onOpenLedgerItem: (repoPath: string, agent: string, itemId: number) => void;
@@ -138,6 +140,7 @@
     onOpenSettings,
     onOpenFilesInPane,
     onOpenSwarm,
+    onOpenVault,
     onDetachThread,
     onFocusThread,
     onOpenLedgerItem,
@@ -579,6 +582,20 @@
                 </span>
               {/if}
             </div>
+          {:else if tab.kind === 'vault'}
+            <div
+              class="tab tab-inspector"
+              class:selected={isSelected}
+              role="tab"
+              aria-selected={isSelected}
+              tabindex={isSelected ? 0 : -1}
+              onclick={() => onActivateTab(pane.id, tabId)}
+              oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
+              onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
+            >
+              <span class="tab-badge badge-vault">VAULT</span>
+              <span class="tab-title" title={tab.label ?? 'Vault'}>{tab.label ?? 'Vault'}</span>
+            </div>
           {:else}
             {@const title = tab.label ?? `w${tab.workerId}`}
             <div
@@ -725,6 +742,7 @@
         onDetachThread={() => onDetachThread(activeTab.threadId)}
         {onOpenSettings}
         onOpenSwarm={onOpenSwarm ? (rootId) => onOpenSwarm(pane.id, rootId) : undefined}
+        onOpenVault={onOpenVault ? () => onOpenVault(pane.id) : undefined}
         onFocusPane={() => onFocus(pane.id)}
       />
     {:else if activeTab?.kind === 'ledger'}
@@ -756,6 +774,7 @@
         prefs={uiPrefs}
         {agents}
         {onUpdatePrefs}
+        onOpenVault={onOpenVault ? () => onOpenVault(pane.id) : undefined}
         onClose={() => onCloseTab(pane.id, activeTab.id)}
       />
     {:else if activeTab?.kind === 'files'}
@@ -783,6 +802,13 @@
         onLaunchSwarm={onQuickLaunchInPane}
         {onSelectWorkspace}
       />
+    {:else if activeTab?.kind === 'vault'}
+      <VaultPane
+        {client}
+        {workspaces}
+        {activeWorkspaceId}
+        {onOpenSettings}
+      />
     {:else}
       <LauncherPane
         paneId={pane.id}
@@ -800,6 +826,7 @@
         {onOpenSettings}
         {onOpenFilesInPane}
         onOpenSwarm={onOpenSwarm ? (pId, rootId) => onOpenSwarm(pId, rootId) : undefined}
+        onOpenVault={onOpenVault ? (pId) => onOpenVault(pId) : undefined}
         {onOpenThreadInPane}
         {onQuickLaunchInPane}
         {onArchiveThread}
@@ -932,6 +959,10 @@
 
   .tab-badge.badge-swarm {
     color: var(--accent);
+  }
+
+  .tab-badge.badge-vault {
+    color: var(--ok);
   }
 
   .tab-swarm-count {

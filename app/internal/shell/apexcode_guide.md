@@ -25,6 +25,9 @@ ApexCode stores persistent app state under `<stateDir>` (`~/Library/Application 
 | `windows.json` | Saved main window bounds (`mainBounds`), per-screen detached bounds, and open secondary/detached windows restored on restart. |
 | `threads.json` + `transcripts/` | Active/archived thread metadata and bounded event transcripts for `session/load` resume. |
 | `mcp_servers.json` | Global MCP server definitions (`stdio`, `http`, `sse`) injected into every ACP session. |
+| `vault.enc` | AES-256-GCM encrypted credential vault (master key stored in the OS keychain, isolated per app channel). |
+| `vault_mcp.json` | Built-in `apexcode-vault` (and upcoming `apexcode-browser`) MCP toggle config and external localhost Bearer token (`0600`). |
+| `vault_audit.jsonl` | Bounded audit log of vault accesses (metadata only; never stores secret values). |
 | `models.json` | Discovered per-harness and per-account model catalogs and enabled toggles. |
 | `APEXCODE_GUIDE.md` | This guide, auto-installed on startup for direct file reading. |
 
@@ -78,11 +81,38 @@ Define an MCP server once and ApexCode injects it into every new or resumed ACP 
 Manage them via Settings → **MCP** (`/tab mcp`) or via the `manage_mcp_servers` MCP tool:
 
 - `action: "list"` — list all configured servers (env/header secret values are redacted in output).
-- `action: "save"` — create or update a `stdio` (`command`, `args`, `env`), `http` (`url`, `headers`), or `sse` (`url`, `headers`) server. Name `"apexcode"` is reserved.
+- `action: "save"` — create or update a `stdio` (`command`, `args`, `env`), `http` (`url`, `headers`), or `sse` (`url`, `headers`) server. Names `"apexcode"`, `"apexcode-vault"`, and `"apexcode-browser"` are reserved.
 - `action: "toggle"` — enable or disable a server by `id` (`enabled: true|false`).
 - `action: "delete"` — remove a server by `id`.
 
 Changes apply to newly started or restarted ACP sessions.
+
+---
+
+## Built-in Credential Vault (`apexcode-vault`) & Upcoming `apexcode-browser`
+
+ApexCode ships a togglable built-in **`apexcode-vault`** Streamable HTTP MCP server (internal per-thread injection enabled by default; optional localhost external MCP server configurable in Settings → **MCP** or the **Vault** tab via `/vault`). The name **`apexcode-browser`** is also reserved for the upcoming Phase 2 hackable browser MCP server (placeholder toggles appear in Settings → **MCP**).
+
+Never ask the user to paste API keys, passwords, or 2FA seeds into chat. Direct them to the **Vault** tab (`/vault`) and use the `apexcode-vault` tools instead.
+
+### Credential Types
+
+| Kind | Purpose | Security boundary |
+|---|---|---|
+| `secret` | API keys, tokens, and environment variables (`envVar`, optional `autoInjectShell` opt-in for workspace shells). | Raw values are **never** exposed to agents; use `vault_run` or `vault_http` for blind execution with output scrubbing. |
+| `password` | Website login credentials scoped to `domains` (`github.com`, `*.example.com`) with `username`, `password`, optional `linkedAuthCodeId`, and `allowAgentRead` (default `false`). | Fails closed unless `url` matches configured `domains` **and** `allowAgentRead` is explicitly enabled. |
+| `auth_code` | RFC 6238 TOTP 2FA authenticators (`issuer`, `account`, `domains`, `digits`, `period`, `algorithm`). | Raw Base32 seeds are **never** exposed; agents receive only short-lived time-based codes. |
+
+### `apexcode-vault` MCP Tools
+
+| Tool | Arguments | Behavior |
+|---|---|---|
+| `vault_list` | `{kind?, domain?, query?}` | Lists credential metadata summaries only (never raw secrets, passwords, or TOTP seeds). |
+| `vault_run` | `{command, args?, cwd?, secrets[], timeoutSeconds?}` | Runs a local command with listed `secret` credentials injected into its env and scrubbed (raw/URL/base64) from stdout/stderr. |
+| `vault_http` | `{method, url, headers?, body?, secrets[], timeoutSeconds?}` | Sends an HTTP request substituting `{{vault:<name>}}` in headers/body for listed `secret` credentials; blocks cloud metadata endpoints and scrubs responses. |
+| `vault_get_auth_code` | `{credential?, url?, minRemainingSeconds?}` | Generates a live TOTP code for a matching `auth_code` credential (optionally domain-checked against `url`) without exposing its seed. |
+| `vault_describe_for_domain` | `{url}` | Returns matching `password` and `auth_code` metadata summaries for `url` (zero secrets). |
+| `vault_get_password` | `{credential, url}` | Returns a domain-checked `password` credential only when `url` matches its `domains` **and** `allowAgentRead` is enabled (fails closed otherwise). |
 
 ---
 

@@ -27,6 +27,7 @@ ApexCode embeds the Svelte 5 TUI frontend (`app/frontend/dist`) inside a native 
 | Window Management | `app/internal/shell/windows.go` | Main, secondary (`Cmd+Shift+T`), and detached thread windows (`Cmd+Shift+O`), focus & re-dock |
 | State Persistence | `app/internal/shell/state.go`, `bounds.go` | JSON state store under OS user config dir (`workspaces.json`, `threads.json`, `ui_state.json`, transcripts, window bounds) |
 | Apex Integration & MCP | `app/internal/shell/apex.go`, `mcp.go` | Live `.apex/` ledger/worker/skill inspection and local MCP broker for cross-thread agent messaging |
+| Credential Vault & Dual MCP | `app/internal/vault/`, `app/internal/vaultmcp/`, `app/internal/shell/vault_service.go` | AES-256-GCM + OS Keychain 3-type vault (`secret`, `password`, `auth_code` TOTP), echo scrubbing, audit log, and togglable internal/external `apexcode-vault` MCP |
 
 ---
 
@@ -117,7 +118,16 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   `$APEXCODE_IDLE_TIMEOUT` (default `30m`, `0` to disable) while retaining scrollback and `lastSessionID` for seamless
   resume.
 
-### 5. Packaging & Platform Support
+### 5. Encrypted Credential Vault & Dual MCP (`internal/vault/`, `internal/vaultmcp/`, `vault_service.go`, `VaultPane.svelte`)
+- **Encrypted Store (`<stateDir>/vault.enc`):** Pure Go stdlib AES-256-GCM envelope (fresh random 12-byte nonce per write + AAD, atomic `0600`) with master key in macOS Keychain (`dev.apex.apexcode.vault.{active|canary}`), Windows DPAPI, or Linux `secret-tool`/`0600` fallback, plus a 500-entry `vault_audit.jsonl` audit log.
+- **Three Credential Types:**
+  - `secret`: API keys/tokens injected into subprocess shells (`vault_run`) or HTTP requests (`vault_http`) with single-pass left-to-right echo scrubbing (raw, URL/path-escaped, and Base64 variants) and cloud-metadata/SSRF/redirect blocking, plus opt-in `autoInjectShell` workspace env injection.
+  - `password`: website login credentials bound to normalized allowed `domains[]`; domain-checked blind browser fill by default (`allowAgentRead` defaults `false`, fails closed on mismatch or denied read).
+  - `auth_code`: RFC 6238 TOTP (`SHA1`/`SHA256`/`SHA512`, `otpauth://totp/...` URI import); Base32 seed is encrypted and never returned to agents—`vault_get_auth_code` returns only the ephemeral current code and remaining seconds while `VaultPane` shows live ticking codes.
+- **Togglable Internal + External `apexcode-vault` MCP:** Loopback-only (`127.0.0.1`) Streamable HTTP MCP server exposing `vault_list`, `vault_run`, `vault_http`, `vault_get_auth_code`, `vault_get_password`, and `vault_describe_for_domain` with constant-time Bearer auth and isolated internal per-thread tokens vs rotatable external client token (configured under **Settings → MCP** and `VaultPane`; persisted in `vault_mcp.json` with Phase 2 `apexcode-browser` toggle slots).
+- **Phase 2 Browser Architecture:** See [docs/design/agentic-browser-engine.md](docs/design/agentic-browser-engine.md) for the out-of-process `libservo` (SpiderMonkey + WebRender) + pure-Go control plane design wired into `apexcode-vault`.
+
+### 6. Packaging & Platform Support
 - macOS builds target **Apple Silicon (`darwin/arm64`) only** (`Makefile`, `app/build/darwin/Taskfile.yml`,
   `.github/workflows/release-apexcode.yml`, `scripts/install.sh --with-app`).
 - Ad-hoc code-signed `.app` bundle and `.dmg` produced via `make app-package-darwin`.

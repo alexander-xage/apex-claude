@@ -93,11 +93,13 @@ type thread struct {
 	crashWindow     time.Duration
 	onState         func()                                        // called after any update that emitted a state event; nil for none
 	onTitle         func(title string)                            // called when the agent self-names the session via session_info_update
-	onPersist   func(transcriptChanged bool)                  // called after any update that changed state or history; nil for none
-	mcpServer   func(threadID string) (*acp.McpServer, error) // issues per-thread HTTP MCP server descriptor; nil for none
-	globalMCP   func(supportsHTTP, supportsSSE bool) []acp.McpServer
-	revokeMCP   func(threadID string)                         // revokes thread's MCP bearer token; nil for none
-	onTurnDone  func(t *thread, outcome turnOutcome)          // called after an active turn completes; nil for none
+	onPersist      func(transcriptChanged bool)                  // called after any update that changed state or history; nil for none
+	mcpServer      func(threadID string) (*acp.McpServer, error) // issues per-thread HTTP MCP server descriptor; nil for none
+	vaultMCP       func(threadID string) (acp.McpServer, bool)   // issues per-thread apexcode-vault HTTP MCP server descriptor; nil for none
+	globalMCP      func(supportsHTTP, supportsSSE bool) []acp.McpServer
+	revokeMCP      func(threadID string)                         // revokes thread's MCP bearer token; nil for none
+	revokeVaultMCP func(threadID string)                         // revokes thread's vault MCP bearer token; nil for none
+	onTurnDone     func(t *thread, outcome turnOutcome)          // called after an active turn completes; nil for none
 
 	emitMu sync.Mutex
 	mu     sync.Mutex
@@ -486,9 +488,7 @@ func (t *thread) begin(req StartSessionRequest) (*startPlan, error) {
 	if oldClient != nil {
 		oldClient.Close()
 	}
-	if t.revokeMCP != nil {
-		t.revokeMCP(t.id)
-	}
+	t.revokeAllMCP()
 	return p, nil
 }
 
@@ -560,9 +560,7 @@ func (t *thread) beginResume() (*startPlan, error) {
 	if oldClient != nil {
 		oldClient.Close()
 	}
-	if t.revokeMCP != nil {
-		t.revokeMCP(t.id)
-	}
+	t.revokeAllMCP()
 	return p, nil
 }
 
@@ -624,10 +622,17 @@ func (t *thread) beginAutoResume(expectedGen uint64, attempt int) (*startPlan, e
 		cancel()
 		return nil, ErrStartAborted
 	}
+	t.revokeAllMCP()
+	return p, nil
+}
+
+func (t *thread) revokeAllMCP() {
 	if t.revokeMCP != nil {
 		t.revokeMCP(t.id)
 	}
-	return p, nil
+	if t.revokeVaultMCP != nil {
+		t.revokeVaultMCP(t.id)
+	}
 }
 
 // finish runs the start or resume that begin/beginResume/beginAutoResume committed to.
@@ -680,9 +685,18 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 			mcpNotice = "mcp broker not injected: agent did not advertise mcpCapabilities.http"
 		}
 	}
+	if t.vaultMCP != nil {
+		if init.SupportsHTTPMCP() {
+			if srv, ok := t.vaultMCP(t.id); ok {
+				mcpServers = append(mcpServers, srv)
+			}
+		} else if t.revokeVaultMCP != nil {
+			t.revokeVaultMCP(t.id)
+		}
+	}
 	if t.globalMCP != nil {
 		for _, gs := range t.globalMCP(init.SupportsHTTPMCP(), init.SupportsSSEMCP()) {
-			if strings.EqualFold(gs.Name, "apexcode") {
+			if isReservedMCPServerName(gs.Name) {
 				continue
 			}
 			mcpServers = append(mcpServers, gs)
@@ -838,9 +852,7 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		return append(evs, t.stateEventLocked())
 	})
 	if err != nil {
-		if t.revokeMCP != nil {
-			t.revokeMCP(t.id)
-		}
+		t.revokeAllMCP()
 		client.Close()
 		return SessionSnapshot{}, err
 	}
@@ -907,8 +919,8 @@ func (t *thread) failStart(p *startPlan, client *acp.Client, cause error) error 
 		evs = append(evs, t.dropInboxLocked("session start failed")...)
 		return append(evs, t.stateEventLocked())
 	})
-	if revoked && t.revokeMCP != nil {
-		t.revokeMCP(t.id)
+	if revoked {
+		t.revokeAllMCP()
 	}
 	if client != nil {
 		client.Close()
@@ -1096,8 +1108,8 @@ func (t *thread) watch(gen uint64, c *acp.Client) {
 		evs, recPlan = t.onUnexpectedExitLocked(c, "agent exited ("+c.ExitReason()+")", &resolved)
 		return evs
 	})
-	if revoked && t.revokeMCP != nil {
-		t.revokeMCP(t.id)
+	if revoked {
+		t.revokeAllMCP()
 	}
 	replyCancelled(resolved)
 	if recPlan != nil {
@@ -1158,9 +1170,7 @@ func (t *thread) stop(closing bool, notice string) {
 	if cancelRecover != nil {
 		cancelRecover()
 	}
-	if t.revokeMCP != nil {
-		t.revokeMCP(t.id)
-	}
+	t.revokeAllMCP()
 	if cancelStart != nil {
 		cancelStart()
 	}
@@ -1422,9 +1432,7 @@ func (t *thread) runTurn(gen uint64, client *acp.Client, sid string, current que
 		})
 		replyCancelled(resolved)
 		if abandon {
-			if t.revokeMCP != nil {
-				t.revokeMCP(t.id)
-			}
+			t.revokeAllMCP()
 			client.Close()
 		}
 		if recPlan != nil {

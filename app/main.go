@@ -18,6 +18,7 @@ import (
 
 	"apex/app/internal/acp"
 	"apex/app/internal/shell"
+	"apex/app/internal/vault"
 )
 
 // The frontend build output. frontend/dist/.gitkeep is tracked so this compiles before the first npm build.
@@ -42,6 +43,8 @@ func init() {
 	application.RegisterEvent[[]shell.GlobalMCPServer](shell.EventMCPServersChanged)
 	application.RegisterEvent[shell.OpenFileEvent](shell.EventOpenFile)
 	application.RegisterEvent[shell.AgySwarmSnapshot](shell.EventAgySwarmChanged)
+	application.RegisterEvent[vault.VaultStatus](shell.EventVaultChanged)
+	application.RegisterEvent[shell.VaultMCPStatus](shell.EventVaultConfigChanged)
 }
 
 func main() {
@@ -81,11 +84,18 @@ func main() {
 	if discInterval := initialModelDiscoveryInterval(); discInterval > 0 {
 		harnesses.StartModelDiscovery(discInterval)
 	}
+	vaultManager, vaultErr := shell.NewVaultManager(shell.DefaultStateDir(), host)
+	if vaultErr != nil {
+		log.Printf("apexcode: vault unavailable (continuing without vault): %v", vaultErr)
+	} else {
+		defer vaultManager.Shutdown()
+	}
 	sessions := shell.NewSessionManager(host, workspaces)
 	sessions.AttachStore(stateStore)
 	sessions.SetApex(apex)
 	sessions.SetHarnessManager(harnesses)
 	sessions.SetMCPStore(mcpStore)
+	sessions.SetVaultManager(vaultManager)
 	shell.InstallCommsSkill()
 	shell.InstallAppGuide(shell.DefaultStateDir())
 	sessions.SetCommsInstructions(shell.CommsSessionPreamble())
@@ -116,6 +126,7 @@ func main() {
 		Description: "Native desktop shell for Apex",
 		Services: []application.Service{
 			application.NewService(appService),
+			application.NewService(shell.NewVaultService(vaultManager)),
 			application.NewService(shell.NewSessionService(sessions)),
 			application.NewService(wsService),
 			application.NewService(apex),

@@ -116,8 +116,8 @@ func normalizeGlobalMCPServer(in GlobalMCPServer) (GlobalMCPServer, error) {
 	if out.Name == "" {
 		return GlobalMCPServer{}, errors.New("MCP server name is required")
 	}
-	if strings.EqualFold(out.Name, "apexcode") {
-		return GlobalMCPServer{}, errors.New(`MCP server name "apexcode" is reserved for the built-in broker`)
+	if isReservedMCPServerName(out.Name) {
+		return GlobalMCPServer{}, fmt.Errorf("MCP server name %q is reserved for a built-in ApexCode MCP server", out.Name)
 	}
 	if out.Transport == "" {
 		if strings.TrimSpace(in.URL) != "" && strings.TrimSpace(in.Command) == "" {
@@ -178,6 +178,12 @@ func normalizeGlobalMCPServer(in GlobalMCPServer) (GlobalMCPServer, error) {
 		return GlobalMCPServer{}, fmt.Errorf("unsupported MCP transport %q (must be stdio, http, or sse)", out.Transport)
 	}
 	return out, nil
+}
+
+func isReservedMCPServerName(name string) bool {
+	return strings.EqualFold(name, "apexcode") ||
+		strings.EqualFold(name, "apexcode-vault") ||
+		strings.EqualFold(name, "apexcode-browser")
 }
 
 func cloneGlobalMCPServer(s GlobalMCPServer) GlobalMCPServer {
@@ -334,7 +340,7 @@ func (s *MCPStore) ForSession(supportsHTTP, supportsSSE bool) []acp.McpServer {
 	}
 	out := make([]acp.McpServer, 0, len(servers))
 	for _, srv := range servers {
-		if !srv.Enabled || strings.EqualFold(srv.Name, "apexcode") {
+		if !srv.Enabled || isReservedMCPServerName(srv.Name) {
 			continue
 		}
 		switch srv.Transport {

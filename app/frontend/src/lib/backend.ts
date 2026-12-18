@@ -59,6 +59,16 @@ import type {
   TiersTable,
   UIPrefs,
   UIState,
+  VaultAuditEntry,
+  VaultAuthCodeResult,
+  VaultCredentialDetail,
+  VaultCredentialInput,
+  VaultCredentialKind,
+  VaultCredentialSummary,
+  VaultMCPConfig,
+  VaultMCPStatus,
+  VaultOTPAuthParams,
+  VaultStatus,
   WindowInfo,
   WindowKind,
   WorkerCounts,
@@ -80,6 +90,21 @@ export const SESSION_SERVICE_FQN = 'apex/app/internal/shell.SessionService';
 export const WORKSPACE_SERVICE_FQN = 'apex/app/internal/shell.WorkspaceService';
 export const APEX_SERVICE_FQN = 'apex/app/internal/shell.ApexService';
 export const HARNESS_SERVICE_FQN = 'apex/app/internal/shell.HarnessService';
+export const VAULT_SERVICE_FQN = 'apex/app/internal/shell.VaultService';
+
+export const VAULT_METHODS = {
+  listCredentials: `${VAULT_SERVICE_FQN}.ListCredentials`,
+  revealCredential: `${VAULT_SERVICE_FQN}.RevealCredential`,
+  saveCredential: `${VAULT_SERVICE_FQN}.SaveCredential`,
+  deleteCredential: `${VAULT_SERVICE_FQN}.DeleteCredential`,
+  parseOTPAuthURI: `${VAULT_SERVICE_FQN}.ParseOTPAuthURI`,
+  getLiveAuthCode: `${VAULT_SERVICE_FQN}.GetLiveAuthCode`,
+  listAudit: `${VAULT_SERVICE_FQN}.ListAudit`,
+  getVaultStatus: `${VAULT_SERVICE_FQN}.GetVaultStatus`,
+  getVaultMCPStatus: `${VAULT_SERVICE_FQN}.GetVaultMCPStatus`,
+  updateVaultMCPConfig: `${VAULT_SERVICE_FQN}.UpdateVaultMCPConfig`,
+  rotateExternalToken: `${VAULT_SERVICE_FQN}.RotateExternalToken`,
+} as const;
 
 export const HARNESS_METHODS = {
   listHarnesses: `${HARNESS_SERVICE_FQN}.ListHarnesses`,
@@ -184,6 +209,8 @@ export const APEX_METHODS = {
 } as const;
 
 export const EVENT_AGY_SWARM_CHANGED = 'swarm:changed';
+export const EVENT_VAULT_CHANGED = 'vault:changed';
+export const EVENT_VAULT_CONFIG_CHANGED = 'vault:config-changed';
 
 export const EVENTS = {
   windowsChanged: 'windows:changed',
@@ -198,6 +225,8 @@ export const EVENTS = {
   modelsChanged: 'models:changed',
   mcpServersChanged: 'mcp:servers-changed',
   swarmChanged: EVENT_AGY_SWARM_CHANGED,
+  vaultChanged: EVENT_VAULT_CHANGED,
+  vaultConfigChanged: EVENT_VAULT_CONFIG_CHANGED,
 } as const;
 
 export interface WailsAdapter {
@@ -342,6 +371,21 @@ export interface BackendClient {
   watchRepo(repoPath: string): Promise<void>;
   unwatchRepo(repoPath: string): Promise<void>;
   onApexChanged(handler: (event: ApexChangedEvent) => void): () => void;
+
+  // VaultService (Encrypted Credential Vault & Built-in MCP)
+  listCredentials(kind?: string): Promise<VaultCredentialSummary[]>;
+  revealCredential(id: string): Promise<VaultCredentialDetail>;
+  saveCredential(input: VaultCredentialInput): Promise<VaultCredentialSummary>;
+  deleteCredential(id: string): Promise<void>;
+  parseOTPAuthURI(uri: string): Promise<VaultOTPAuthParams>;
+  getLiveAuthCode(id: string): Promise<VaultAuthCodeResult>;
+  listAudit(limit?: number): Promise<VaultAuditEntry[]>;
+  getVaultStatus(): Promise<VaultStatus>;
+  getVaultMCPStatus(): Promise<VaultMCPStatus>;
+  updateVaultMCPConfig(cfg: VaultMCPConfig): Promise<VaultMCPStatus>;
+  rotateExternalToken(): Promise<VaultMCPStatus>;
+  onVaultChanged(handler: (status: VaultStatus) => void): () => void;
+  onVaultConfigChanged(handler: (status: VaultMCPStatus) => void): () => void;
 }
 
 const DEFAULT_BADGES: Record<string, string> = {
@@ -1484,6 +1528,168 @@ export function normalizeAgySwarmLogEntryList(raw: unknown): AgySwarmLogEntry[] 
     .filter((entry): entry is AgySwarmLogEntry => entry !== null);
 }
 
+// --- VaultService normalizers ---
+
+function isVaultCredentialKind(value: unknown): value is VaultCredentialKind {
+  return value === 'secret' || value === 'password' || value === 'auth_code';
+}
+
+export function normalizeVaultCredentialSummary(raw: unknown): VaultCredentialSummary | null {
+  const src = unwrapEventData(raw);
+  if (!isRecord(src) || typeof src.id !== 'string' || !src.id) {
+    return null;
+  }
+  const summary: VaultCredentialSummary = {
+    id: src.id,
+    name: asString(src.name),
+    kind: isVaultCredentialKind(src.kind) ? src.kind : 'secret',
+    scope: asString(src.scope) || 'global',
+    hasSecret: Boolean(src.hasSecret),
+    createdAt: asString(src.createdAt),
+    updatedAt: asString(src.updatedAt),
+  };
+  if (typeof src.envTag === 'string' && src.envTag) summary.envTag = src.envTag;
+  if (typeof src.notes === 'string' && src.notes) summary.notes = src.notes;
+  if (typeof src.envVar === 'string' && src.envVar) summary.envVar = src.envVar;
+  if (src.autoInjectShell === true) summary.autoInjectShell = true;
+  if (Array.isArray(src.domains)) {
+    summary.domains = src.domains.filter((d): d is string => typeof d === 'string' && d.length > 0);
+  }
+  if (typeof src.username === 'string' && src.username) summary.username = src.username;
+  if (typeof src.linkedAuthCodeId === 'string' && src.linkedAuthCodeId) {
+    summary.linkedAuthCodeId = src.linkedAuthCodeId;
+  }
+  if (src.allowAgentRead === true) summary.allowAgentRead = true;
+  if (typeof src.issuer === 'string' && src.issuer) summary.issuer = src.issuer;
+  if (typeof src.account === 'string' && src.account) summary.account = src.account;
+  if (typeof src.digits === 'number' && Number.isFinite(src.digits) && src.digits > 0) {
+    summary.digits = Math.floor(src.digits);
+  }
+  if (typeof src.period === 'number' && Number.isFinite(src.period) && src.period > 0) {
+    summary.period = Math.floor(src.period);
+  }
+  if (typeof src.algorithm === 'string' && src.algorithm) summary.algorithm = src.algorithm;
+  return summary;
+}
+
+export function normalizeVaultCredentialSummaryList(raw: unknown): VaultCredentialSummary[] {
+  if (!Array.isArray(raw)) return [];
+  const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
+  return candidate
+    .map(normalizeVaultCredentialSummary)
+    .filter((item): item is VaultCredentialSummary => item !== null);
+}
+
+export function normalizeVaultCredentialDetail(raw: unknown): VaultCredentialDetail | null {
+  const src = unwrapEventData(raw);
+  const summary = normalizeVaultCredentialSummary(src);
+  if (!summary || !isRecord(src)) return null;
+  const detail: VaultCredentialDetail = { ...summary };
+  if (typeof src.value === 'string' && src.value.length > 0) detail.value = src.value;
+  if (typeof src.password === 'string' && src.password.length > 0) detail.password = src.password;
+  if (typeof src.seed === 'string' && src.seed.length > 0) detail.seed = src.seed;
+  return detail;
+}
+
+export function normalizeVaultOTPAuthParams(raw: unknown): VaultOTPAuthParams {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  return {
+    issuer: asString(rec.issuer),
+    account: asString(rec.account),
+    seed: asString(rec.seed),
+    digits: asNumber(rec.digits, 6),
+    period: asNumber(rec.period, 30),
+    algorithm: asString(rec.algorithm) || 'SHA1',
+  };
+}
+
+export function normalizeVaultAuthCodeResult(raw: unknown): VaultAuthCodeResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const result: VaultAuthCodeResult = {
+    credentialId: asString(rec.credentialId),
+    name: asString(rec.name),
+    code: asString(rec.code),
+    expiresInSeconds: asNumber(rec.expiresInSeconds, 0),
+    period: asNumber(rec.period, 30),
+  };
+  if (typeof rec.issuer === 'string' && rec.issuer) result.issuer = rec.issuer;
+  if (typeof rec.account === 'string' && rec.account) result.account = rec.account;
+  return result;
+}
+
+export function normalizeVaultAuditEntry(raw: unknown): VaultAuditEntry | null {
+  if (!isRecord(raw)) return null;
+  const entry: VaultAuditEntry = {
+    id: asString(raw.id),
+    timestamp: asString(raw.timestamp),
+    action: asString(raw.action),
+    outcome: asString(raw.outcome),
+  };
+  if (typeof raw.caller === 'string' && raw.caller) entry.caller = raw.caller;
+  if (typeof raw.credentialId === 'string' && raw.credentialId) entry.credentialId = raw.credentialId;
+  if (typeof raw.credentialName === 'string' && raw.credentialName) {
+    entry.credentialName = raw.credentialName;
+  }
+  if (typeof raw.credentialKind === 'string' && raw.credentialKind) {
+    entry.credentialKind = raw.credentialKind;
+  }
+  if (Array.isArray(raw.credentialIds)) {
+    entry.credentialIds = raw.credentialIds.filter((s): s is string => typeof s === 'string');
+  }
+  if (typeof raw.target === 'string' && raw.target) entry.target = raw.target;
+  if (typeof raw.workspaceId === 'string' && raw.workspaceId) entry.workspaceId = raw.workspaceId;
+  if (typeof raw.scrubbedCount === 'number' && Number.isFinite(raw.scrubbedCount)) {
+    entry.scrubbedCount = Math.floor(raw.scrubbedCount);
+  }
+  if (typeof raw.detail === 'string' && raw.detail) entry.detail = raw.detail;
+  return entry;
+}
+
+export function normalizeVaultAuditList(raw: unknown): VaultAuditEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
+  return candidate
+    .map(normalizeVaultAuditEntry)
+    .filter((entry): entry is VaultAuditEntry => entry !== null);
+}
+
+export function normalizeVaultStatus(raw: unknown): VaultStatus {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  return {
+    initialized: Boolean(rec.initialized),
+    storageBackend: asString(rec.storageBackend),
+    credentialCount: asNumber(rec.credentialCount, 0),
+    secretCount: asNumber(rec.secretCount, 0),
+    passwordCount: asNumber(rec.passwordCount, 0),
+    authCodeCount: asNumber(rec.authCodeCount, 0),
+  };
+}
+
+export function normalizeVaultMCPStatus(raw: unknown): VaultMCPStatus {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const status: VaultMCPStatus = {
+    internalEnabled: Boolean(rec.internalEnabled),
+    externalEnabled: Boolean(rec.externalEnabled),
+    externalPort: asNumber(rec.externalPort, 18790),
+    externalRunning: Boolean(rec.externalRunning),
+    browserInternalEnabled: Boolean(rec.browserInternalEnabled),
+    browserExternalEnabled: Boolean(rec.browserExternalEnabled),
+  };
+  if (typeof rec.internalUrl === 'string' && rec.internalUrl) status.internalUrl = rec.internalUrl;
+  if (typeof rec.externalUrl === 'string' && rec.externalUrl) status.externalUrl = rec.externalUrl;
+  if (typeof rec.externalToken === 'string' && rec.externalToken) {
+    status.externalToken = rec.externalToken;
+  }
+  if (typeof rec.externalError === 'string' && rec.externalError) {
+    status.externalError = rec.externalError;
+  }
+  return status;
+}
+
 const defaultAdapter: WailsAdapter = {
   callByName: (methodName, ...args) => Call.ByName(methodName, ...args),
   onEvent: (eventName, callback) => Events.On(eventName, (ev) => callback({ data: ev.data })),
@@ -2198,6 +2404,82 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
         if (data && typeof data === 'object') {
           handler(data as ModelRepositorySnapshot);
         }
+      });
+    },
+
+    // --- VaultService ---
+
+    async listCredentials(kind = ''): Promise<VaultCredentialSummary[]> {
+      const result = await adapter.callByName(VAULT_METHODS.listCredentials, kind);
+      return normalizeVaultCredentialSummaryList(result);
+    },
+
+    async revealCredential(id: string): Promise<VaultCredentialDetail> {
+      const result = await adapter.callByName(VAULT_METHODS.revealCredential, id);
+      const detail = normalizeVaultCredentialDetail(result);
+      if (!detail) {
+        throw new Error('Invalid credential response from backend');
+      }
+      return detail;
+    },
+
+    async saveCredential(input: VaultCredentialInput): Promise<VaultCredentialSummary> {
+      const result = await adapter.callByName(VAULT_METHODS.saveCredential, input);
+      const summary = normalizeVaultCredentialSummary(result);
+      if (!summary) {
+        throw new Error('Invalid credential response from backend');
+      }
+      return summary;
+    },
+
+    async deleteCredential(id: string): Promise<void> {
+      await adapter.callByName(VAULT_METHODS.deleteCredential, id);
+    },
+
+    async parseOTPAuthURI(uri: string): Promise<VaultOTPAuthParams> {
+      const result = await adapter.callByName(VAULT_METHODS.parseOTPAuthURI, uri);
+      return normalizeVaultOTPAuthParams(result);
+    },
+
+    async getLiveAuthCode(id: string): Promise<VaultAuthCodeResult> {
+      const result = await adapter.callByName(VAULT_METHODS.getLiveAuthCode, id);
+      return normalizeVaultAuthCodeResult(result);
+    },
+
+    async listAudit(limit = 100): Promise<VaultAuditEntry[]> {
+      const result = await adapter.callByName(VAULT_METHODS.listAudit, limit);
+      return normalizeVaultAuditList(result);
+    },
+
+    async getVaultStatus(): Promise<VaultStatus> {
+      const result = await adapter.callByName(VAULT_METHODS.getVaultStatus);
+      return normalizeVaultStatus(result);
+    },
+
+    async getVaultMCPStatus(): Promise<VaultMCPStatus> {
+      const result = await adapter.callByName(VAULT_METHODS.getVaultMCPStatus);
+      return normalizeVaultMCPStatus(result);
+    },
+
+    async updateVaultMCPConfig(cfg: VaultMCPConfig): Promise<VaultMCPStatus> {
+      const result = await adapter.callByName(VAULT_METHODS.updateVaultMCPConfig, cfg);
+      return normalizeVaultMCPStatus(result);
+    },
+
+    async rotateExternalToken(): Promise<VaultMCPStatus> {
+      const result = await adapter.callByName(VAULT_METHODS.rotateExternalToken);
+      return normalizeVaultMCPStatus(result);
+    },
+
+    onVaultChanged(handler: (status: VaultStatus) => void): () => void {
+      return adapter.onEvent(EVENT_VAULT_CHANGED, (event) => {
+        handler(normalizeVaultStatus(event.data));
+      });
+    },
+
+    onVaultConfigChanged(handler: (status: VaultMCPStatus) => void): () => void {
+      return adapter.onEvent(EVENT_VAULT_CONFIG_CHANGED, (event) => {
+        handler(normalizeVaultMCPStatus(event.data));
       });
     },
   };

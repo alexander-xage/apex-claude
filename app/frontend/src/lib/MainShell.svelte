@@ -51,6 +51,7 @@
     swapActiveWithNext,
     swapPanes,
     toggleZoom,
+    vaultTab,
     workerDiffTab,
     type DropZone,
     type LayoutState,
@@ -163,6 +164,17 @@
     });
   }
 
+  function handleOpenVault(paneId?: string): void {
+    const tab = vaultTab();
+    updateLayout((l) => {
+      const existing = findPaneContainingTab(l.root, tab.id);
+      if (existing) {
+        return openTabInPane(l, existing.id, tab);
+      }
+      return openTabInPane(l, paneId ?? l.activePaneId, tab);
+    });
+  }
+
   function otherWindows(list: WindowInfo[]): WindowInfo[] {
     if (!popout) return list;
     return list.filter((w) => w.id !== popout.windowId);
@@ -195,6 +207,9 @@
     }
     if (meta.kind === 'swarm') {
       return meta.label ?? 'Swarm';
+    }
+    if (meta.kind === 'vault') {
+      return meta.label ?? 'Vault';
     }
     return meta.label ?? `diff:${meta.workerId}`;
   }
@@ -1485,6 +1500,7 @@
           onOpenSettings={handleOpenSettings}
           onOpenFilesInPane={handleOpenFilesInPane}
           onOpenSwarm={handleOpenSwarm}
+          onOpenVault={handleOpenVault}
           onDetachThread={(tid) => {
             if (popout?.initialThreadId && tid === popout.initialThreadId) {
               void handleRedockThread(tid);
@@ -1605,6 +1621,8 @@
         <span class="status-harness">[SETTINGS]</span>
       {:else if activeTab?.kind === 'swarm'}
         <span class="status-harness">[SWARM]</span>
+      {:else if activeTab?.kind === 'vault'}
+        <span class="status-harness">[VAULT]</span>
       {:else if activeWorkspace}
         <span class="status-harness">[{activeWorkspace.name}]</span>
         <span>·</span>

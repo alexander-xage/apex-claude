@@ -894,3 +894,138 @@ export interface AgySwarmLogEntry {
   content?: string;
   toolNames?: string[];
 }
+
+// --- Credential Vault & Built-in MCP ---
+
+export type VaultCredentialKind = 'secret' | 'password' | 'auth_code';
+
+export type VaultEnvTag = '' | 'dev' | 'staging' | 'prod';
+
+export interface VaultCredentialSummary {
+  id: string;
+  name: string;
+  kind: VaultCredentialKind;
+  scope: string;
+  envTag?: string;
+  notes?: string;
+  hasSecret: boolean;
+  createdAt: string;
+  updatedAt: string;
+
+  // Secret metadata
+  envVar?: string;
+  autoInjectShell?: boolean;
+
+  // Password metadata
+  domains?: string[];
+  username?: string;
+  linkedAuthCodeId?: string;
+  allowAgentRead?: boolean;
+
+  // Auth code metadata
+  issuer?: string;
+  account?: string;
+  digits?: number;
+  period?: number;
+  algorithm?: string;
+}
+
+export interface VaultCredentialDetail extends VaultCredentialSummary {
+  value?: string;
+  password?: string;
+  seed?: string;
+}
+
+export interface VaultCredentialInput {
+  id?: string;
+  name: string;
+  kind: VaultCredentialKind;
+  scope?: string;
+  envTag?: string;
+  notes?: string;
+
+  // Secret fields
+  envVar?: string;
+  value?: string;
+  autoInjectShell?: boolean;
+
+  // Password fields
+  domains?: string[];
+  username?: string;
+  password?: string;
+  linkedAuthCodeId?: string;
+  allowAgentRead?: boolean;
+
+  // Auth code fields
+  issuer?: string;
+  account?: string;
+  seed?: string;
+  digits?: number;
+  period?: number;
+  algorithm?: string;
+}
+
+export interface VaultOTPAuthParams {
+  issuer: string;
+  account: string;
+  seed: string;
+  digits: number;
+  period: number;
+  algorithm: string;
+}
+
+export interface VaultAuthCodeResult {
+  credentialId: string;
+  name: string;
+  issuer?: string;
+  account?: string;
+  code: string;
+  expiresInSeconds: number;
+  period: number;
+}
+
+export interface VaultAuditEntry {
+  id: string;
+  timestamp: string;
+  action: string;
+  outcome: string;
+  caller?: string;
+  credentialId?: string;
+  credentialName?: string;
+  credentialKind?: VaultCredentialKind | string;
+  credentialIds?: string[];
+  target?: string;
+  workspaceId?: string;
+  scrubbedCount?: number;
+  detail?: string;
+}
+
+export interface VaultStatus {
+  initialized: boolean;
+  storageBackend: string;
+  credentialCount: number;
+  secretCount: number;
+  passwordCount: number;
+  authCodeCount: number;
+}
+
+export interface VaultMCPConfig {
+  internalEnabled: boolean;
+  externalEnabled: boolean;
+  externalPort: number;
+  browserInternalEnabled: boolean;
+  browserExternalEnabled: boolean;
+}
+
+export interface VaultMCPStatus {
+  internalEnabled: boolean;
+  internalUrl?: string;
+  externalEnabled: boolean;
+  externalPort: number;
+  externalUrl?: string;
+  externalToken?: string;
+  externalRunning: boolean;
+  externalError?: string;
+  browserInternalEnabled: boolean;
+  browserExternalEnabled: boolean;
+}

@@ -2,7 +2,7 @@ export type SplitDirection = 'horizontal' | 'vertical';
 export type FocusDirection = 'left' | 'right' | 'up' | 'down';
 export type DropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
 
-export type PaneTabKind = 'thread' | 'ledger' | 'worker-diff' | 'settings' | 'files' | 'swarm';
+export type PaneTabKind = 'thread' | 'ledger' | 'worker-diff' | 'settings' | 'files' | 'swarm' | 'vault';
 
 export interface ThreadPaneTab {
   kind: 'thread';
@@ -48,13 +48,20 @@ export interface SwarmPaneTab {
   rootThreadId?: string;
 }
 
+export interface VaultPaneTab {
+  kind: 'vault';
+  id: string;
+  label?: string;
+}
+
 export type PaneTab =
   | ThreadPaneTab
   | LedgerPaneTab
   | WorkerDiffPaneTab
   | SettingsPaneTab
   | FilesPaneTab
-  | SwarmPaneTab;
+  | SwarmPaneTab
+  | VaultPaneTab;
 
 export interface LeafNode {
   kind: 'leaf';
@@ -178,6 +185,16 @@ export function swarmTab(rootThreadId = '', label = 'Swarm'): SwarmPaneTab {
     tab.rootThreadId = rootThreadId;
   }
   return tab;
+}
+
+export const VAULT_TAB_ID = 'vault';
+
+export function vaultTab(label = 'Vault'): VaultPaneTab {
+  return {
+    kind: 'vault',
+    id: VAULT_TAB_ID,
+    label,
+  };
 }
 
 let filesTabSeq = 0;
@@ -1014,6 +1031,13 @@ function sanitizeTabsById(raw: unknown): Record<string, PaneTab> {
         tab.rootThreadId = value.rootThreadId;
       }
       out[key] = tab;
+    } else if (value.kind === 'vault') {
+      const tab: VaultPaneTab = {
+        kind: 'vault',
+        id: key,
+        label: typeof value.label === 'string' && value.label.length > 0 ? value.label : 'Vault',
+      };
+      out[key] = tab;
     }
   }
   return out;
@@ -1035,7 +1059,12 @@ function isValidPersistedTab(
   if (!tabId) return false;
   const meta = ctx.tabsById[tabId];
   if (meta) {
-    if (meta.kind === 'settings' || meta.kind === 'files' || meta.kind === 'swarm') {
+    if (
+      meta.kind === 'settings' ||
+      meta.kind === 'files' ||
+      meta.kind === 'swarm' ||
+      meta.kind === 'vault'
+    ) {
       return true;
     }
     if (meta.kind === 'ledger' || meta.kind === 'worker-diff') {

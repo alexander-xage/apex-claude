@@ -15,6 +15,8 @@ import {
   focusDirection,
   filesTab,
   swarmTab,
+  vaultTab,
+  VAULT_TAB_ID,
   focusOrOpenTab,
   focusOrOpenThread,
   getActivePane,
@@ -526,6 +528,24 @@ describe('layout binary split-pane tree', () => {
       id: 'swarm',
       label: 'Swarm',
       rootThreadId: 't-root',
+    });
+  });
+
+  it('persists and restores singleton vault tab in layout', () => {
+    let state = createInitialLayout();
+    const tab = vaultTab();
+    expect(tab.id).toBe(VAULT_TAB_ID);
+    expect(isDetachableTab(tab)).toBe(false);
+    state = focusOrOpenTab(state, tab);
+    const serialized = serializeLayout(state);
+    const restored = sanitizeLayout(serialized, new Set(), new Set());
+    expect(restored).not.toBeNull();
+    const leaves = listLeaves(restored!.root);
+    expect(leaves[0].tabs).toEqual(['vault']);
+    expect(restored!.tabsById?.vault).toEqual({
+      kind: 'vault',
+      id: 'vault',
+      label: 'Vault',
     });
   });
 });

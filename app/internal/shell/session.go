@@ -75,6 +75,7 @@ type SessionManager struct {
 
 	observer          ThreadObserver  // guarded by regMu; nil for none
 	harnesses         *HarnessManager // guarded by regMu; nil in unit tests using lookup directly
+	vault             *VaultManager   // guarded by regMu; nil when vault unavailable
 	store             *StateStore     // guarded by regMu; nil for memory-only
 	mcpStore          *MCPStore       // guarded by regMu; global MCP servers injected into all ACP sessions
 	broker            *mcpbroker.Broker
@@ -315,6 +316,54 @@ func (m *SessionManager) SetHarnessManager(h *HarnessManager) {
 	m.regMu.Lock()
 	m.harnesses = h
 	m.regMu.Unlock()
+}
+
+// SetVaultManager attaches the encrypted Vault manager for per-thread apexcode-vault MCP injection,
+// workspace scoping, and opt-in shell environment secret injection.
+func (m *SessionManager) SetVaultManager(v *VaultManager) {
+	m.regMu.Lock()
+	m.vault = v
+	m.regMu.Unlock()
+	if v != nil {
+		v.SetWorkspaceResolver(m.threadWorkspaceID)
+	}
+}
+
+func (m *SessionManager) threadWorkspaceID(threadID string) string {
+	t, err := m.get(threadID)
+	if err != nil {
+		return ""
+	}
+	return t.workspaceID
+}
+
+func (m *SessionManager) issueVaultMCPServer(threadID string) (acp.McpServer, bool) {
+	m.regMu.RLock()
+	v := m.vault
+	m.regMu.RUnlock()
+	if v == nil {
+		return acp.McpServer{}, false
+	}
+	return v.MCPServerForThread(threadID)
+}
+
+func (m *SessionManager) revokeVaultMCPToken(threadID string) {
+	m.regMu.RLock()
+	v := m.vault
+	m.regMu.RUnlock()
+	if v != nil {
+		v.RevokeThread(threadID)
+	}
+}
+
+func (m *SessionManager) vaultShellEnv(workspaceID string) []string {
+	m.regMu.RLock()
+	v := m.vault
+	m.regMu.RUnlock()
+	if v == nil {
+		return nil
+	}
+	return v.ShellEnvForWorkspace(workspaceID)
 }
 
 func (m *SessionManager) resolveAgent(harnessID, accountID string) (acp.AgentConfig, error) {
@@ -886,7 +935,10 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 		reqModel, reqEffort := t.getModelAndEffort()
 		cfg, _, _ = ApplyModelAndEffort(cfg, reqModel, reqEffort)
 		if t.getUltracode() && cfg.ID == "claude" {
-			cfg.Env = append(cfg.Env, "APEXCODE_CLAUDE_ULTRACODE=1")
+			cfg.Env = append(slices.Clone(cfg.Env), "APEXCODE_CLAUDE_ULTRACODE=1")
+		}
+		if vaultEnv := m.vaultShellEnv(t.workspaceID); len(vaultEnv) > 0 {
+			cfg.Env = append(slices.Clone(cfg.Env), vaultEnv...)
 		}
 		return cfg, nil
 	}
@@ -921,8 +973,10 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 		}
 	}
 	t.mcpServer = m.issueMCPServer
+	t.vaultMCP = m.issueVaultMCPServer
 	t.globalMCP = m.globalMCPServers
 	t.revokeMCP = m.revokeMCPToken
+	t.revokeVaultMCP = m.revokeVaultMCPToken
 	t.onTurnDone = m.onThreadTurnDone
 	t.commsPreamble = m.commsInstructions
 	t.autoApprovePermissions = m.autoApprovePermissions

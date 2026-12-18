@@ -4,10 +4,14 @@ import {
   APEX_SERVICE_FQN,
   APP_SERVICE_FQN,
   EVENT_AGY_SWARM_CHANGED,
+  EVENT_VAULT_CHANGED,
+  EVENT_VAULT_CONFIG_CHANGED,
   EVENTS,
   METHODS,
   SESSION_METHODS,
   SESSION_SERVICE_FQN,
+  VAULT_METHODS,
+  VAULT_SERVICE_FQN,
   WORKSPACE_METHODS,
   WORKSPACE_SERVICE_FQN,
   createWailsBackend,
@@ -1240,5 +1244,177 @@ describe('normalizers & helpers', () => {
     expect(received).toEqual(['t-agy-1']);
     off();
     expect(listenerCount(EVENT_AGY_SWARM_CHANGED)).toBe(0);
+  });
+
+  it('uses exact VaultService FQNs/events, preserves 1-element lists, and subscribes to vault events', async () => {
+    expect(VAULT_SERVICE_FQN).toBe('apex/app/internal/shell.VaultService');
+    expect(VAULT_METHODS.listCredentials).toBe('apex/app/internal/shell.VaultService.ListCredentials');
+    expect(VAULT_METHODS.revealCredential).toBe(
+      'apex/app/internal/shell.VaultService.RevealCredential',
+    );
+    expect(VAULT_METHODS.saveCredential).toBe('apex/app/internal/shell.VaultService.SaveCredential');
+    expect(VAULT_METHODS.deleteCredential).toBe(
+      'apex/app/internal/shell.VaultService.DeleteCredential',
+    );
+    expect(VAULT_METHODS.parseOTPAuthURI).toBe(
+      'apex/app/internal/shell.VaultService.ParseOTPAuthURI',
+    );
+    expect(VAULT_METHODS.getLiveAuthCode).toBe(
+      'apex/app/internal/shell.VaultService.GetLiveAuthCode',
+    );
+    expect(VAULT_METHODS.listAudit).toBe('apex/app/internal/shell.VaultService.ListAudit');
+    expect(VAULT_METHODS.getVaultStatus).toBe('apex/app/internal/shell.VaultService.GetVaultStatus');
+    expect(VAULT_METHODS.getVaultMCPStatus).toBe(
+      'apex/app/internal/shell.VaultService.GetVaultMCPStatus',
+    );
+    expect(VAULT_METHODS.updateVaultMCPConfig).toBe(
+      'apex/app/internal/shell.VaultService.UpdateVaultMCPConfig',
+    );
+    expect(VAULT_METHODS.rotateExternalToken).toBe(
+      'apex/app/internal/shell.VaultService.RotateExternalToken',
+    );
+    expect(EVENT_VAULT_CHANGED).toBe('vault:changed');
+    expect(EVENT_VAULT_CONFIG_CHANGED).toBe('vault:config-changed');
+    expect(EVENTS.vaultChanged).toBe('vault:changed');
+    expect(EVENTS.vaultConfigChanged).toBe('vault:config-changed');
+
+    const { adapter, callByName, emit, listenerCount } = makeMockAdapter();
+    const client = createWailsBackend(adapter);
+
+    const oneSecret = {
+      id: 'cred-1',
+      name: 'Stripe Key',
+      kind: 'secret',
+      scope: 'global',
+      envTag: 'prod',
+      envVar: 'STRIPE_API_KEY',
+      autoInjectShell: true,
+      hasSecret: true,
+      createdAt: '2026-12-18T00:00:00Z',
+      updatedAt: '2026-12-18T00:00:00Z',
+    };
+    const revealedSecret = { ...oneSecret, value: 'sk_live_test_1234' };
+    const otpParams = {
+      issuer: 'GitHub',
+      account: 'dev@example.com',
+      seed: 'JBSWY3DPEHPK3PXP',
+      digits: 6,
+      period: 30,
+      algorithm: 'SHA1',
+    };
+    const liveCode = {
+      credentialId: 'cred-2fa',
+      name: 'GitHub 2FA',
+      issuer: 'GitHub',
+      account: 'dev@example.com',
+      code: '123456',
+      expiresInSeconds: 19,
+      period: 30,
+    };
+    const oneAudit = {
+      id: 'aud-1',
+      timestamp: '2026-12-18T01:00:00Z',
+      action: 'vault_run',
+      outcome: 'ok',
+      caller: 't1',
+      credentialName: 'Stripe Key',
+      scrubbedCount: 1,
+    };
+    const vaultStatus = {
+      initialized: true,
+      storageBackend: 'macOS Keychain',
+      credentialCount: 1,
+      secretCount: 1,
+      passwordCount: 0,
+      authCodeCount: 0,
+    };
+    const mcpStatus = {
+      internalEnabled: true,
+      internalUrl: 'http://127.0.0.1:54321/mcp',
+      externalEnabled: true,
+      externalPort: 18790,
+      externalUrl: 'http://127.0.0.1:18790/mcp',
+      externalToken: 'tok_abc123',
+      externalRunning: true,
+      browserInternalEnabled: false,
+      browserExternalEnabled: false,
+    };
+
+    callByName
+      .mockResolvedValueOnce([oneSecret]) // 1-element list must NOT be unwrapped
+      .mockResolvedValueOnce(revealedSecret)
+      .mockResolvedValueOnce(oneSecret)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(otpParams)
+      .mockResolvedValueOnce(liveCode)
+      .mockResolvedValueOnce([oneAudit]) // 1-element audit list must NOT be unwrapped
+      .mockResolvedValueOnce(vaultStatus)
+      .mockResolvedValueOnce(mcpStatus)
+      .mockResolvedValueOnce(mcpStatus)
+      .mockResolvedValueOnce({ ...mcpStatus, externalToken: 'tok_rotated' });
+
+    const list = await client.listCredentials('secret');
+    expect(callByName).toHaveBeenCalledWith(VAULT_METHODS.listCredentials, 'secret');
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ id: 'cred-1', envVar: 'STRIPE_API_KEY', autoInjectShell: true });
+
+    const revealed = await client.revealCredential('cred-1');
+    expect(callByName).toHaveBeenCalledWith(VAULT_METHODS.revealCredential, 'cred-1');
+    expect(revealed.value).toBe('sk_live_test_1234');
+
+    const saved = await client.saveCredential({
+      name: 'Stripe Key',
+      kind: 'secret',
+      envVar: 'STRIPE_API_KEY',
+      value: 'sk_live_test_1234',
+    });
+    expect(callByName).toHaveBeenCalledWith(
+      VAULT_METHODS.saveCredential,
+      expect.objectContaining({ name: 'Stripe Key', kind: 'secret' }),
+    );
+    expect(saved.id).toBe('cred-1');
+
+    await expect(client.deleteCredential('cred-1')).resolves.toBeUndefined();
+    expect(callByName).toHaveBeenCalledWith(VAULT_METHODS.deleteCredential, 'cred-1');
+
+    await expect(client.parseOTPAuthURI('otpauth://totp/GitHub:dev@example.com?secret=JBSWY3DPEHPK3PXP')).resolves.toEqual(
+      otpParams,
+    );
+    await expect(client.getLiveAuthCode('cred-2fa')).resolves.toEqual(liveCode);
+
+    const audit = await client.listAudit(50);
+    expect(callByName).toHaveBeenCalledWith(VAULT_METHODS.listAudit, 50);
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ id: 'aud-1', action: 'vault_run', scrubbedCount: 1 });
+
+    await expect(client.getVaultStatus()).resolves.toEqual(vaultStatus);
+    await expect(client.getVaultMCPStatus()).resolves.toEqual(mcpStatus);
+    await expect(
+      client.updateVaultMCPConfig({
+        internalEnabled: true,
+        externalEnabled: true,
+        externalPort: 18790,
+        browserInternalEnabled: false,
+        browserExternalEnabled: false,
+      }),
+    ).resolves.toEqual(mcpStatus);
+    await expect(client.rotateExternalToken()).resolves.toMatchObject({
+      externalToken: 'tok_rotated',
+    });
+
+    const vaultEvents: number[] = [];
+    const cfgEvents: boolean[] = [];
+    const offVault = client.onVaultChanged((st) => vaultEvents.push(st.credentialCount));
+    const offCfg = client.onVaultConfigChanged((st) => cfgEvents.push(st.externalRunning));
+
+    emit(EVENT_VAULT_CHANGED, [vaultStatus]);
+    emit(EVENT_VAULT_CONFIG_CHANGED, [{ ...mcpStatus, externalToken: '' }]);
+    expect(vaultEvents).toEqual([1]);
+    expect(cfgEvents).toEqual([true]);
+
+    offVault();
+    offCfg();
+    expect(listenerCount(EVENT_VAULT_CHANGED)).toBe(0);
+    expect(listenerCount(EVENT_VAULT_CONFIG_CHANGED)).toBe(0);
   });
 });

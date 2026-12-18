@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  HELP_TEXT,
   parseSlashCommand,
   permissionOptionHotkey,
   resolveDetachedShortcut,
@@ -36,7 +37,10 @@ describe('parseSlashCommand', () => {
     expect(parseSlashCommand('/ultracode off')).toEqual({ kind: 'ultracode', value: 'off' });
     expect(parseSlashCommand('/swarm')).toEqual({ kind: 'swarm', goal: '' });
     expect(parseSlashCommand('/swarm fix auth')).toEqual({ kind: 'swarm', goal: 'fix auth' });
+    expect(parseSlashCommand('/vault')).toEqual({ kind: 'vault' });
+    expect(parseSlashCommand('  /VAULT  ')).toEqual({ kind: 'vault' });
     expect(parseSlashCommand('/help')).toEqual({ kind: 'help' });
+    expect(HELP_TEXT).toContain('/vault');
   });
 
   it('marks unknown slash commands and returns null for normal prompts', () => {
