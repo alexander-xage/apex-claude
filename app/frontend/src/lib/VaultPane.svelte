@@ -34,10 +34,19 @@
     client: BackendClient;
     workspaces: Workspace[];
     activeWorkspaceId?: string;
+    embedded?: boolean;
     onOpenSettings?: () => void;
+    onFormOpenChange?: (open: boolean) => void;
   }
 
-  let { client, workspaces, activeWorkspaceId = '', onOpenSettings }: Props = $props();
+  let {
+    client,
+    workspaces,
+    activeWorkspaceId = '',
+    embedded = false,
+    onOpenSettings,
+    onFormOpenChange,
+  }: Props = $props();
 
   let credentials = $state<VaultCredentialSummary[]>([]);
   let vaultStatus = $state<VaultStatus>({
@@ -83,6 +92,17 @@
 
   // Add / Edit form state
   let formOpen = $state(false);
+
+  $effect(() => {
+    onFormOpenChange?.(formOpen);
+  });
+
+  export function closeForm(): boolean {
+    if (!formOpen) return false;
+    formOpen = false;
+    formError = null;
+    return true;
+  }
   let editingId = $state('');
   let formKind = $state<VaultCredentialKind>('secret');
   let formName = $state('');
@@ -669,7 +689,7 @@
   }
 </script>
 
-<div class="vault-pane">
+<div class="vault-pane" class:embedded>
   <!-- Header -->
   <header class="vault-header">
     <div class="vault-head-left">
@@ -1473,6 +1493,23 @@
     background: var(--bg);
     color: var(--fg);
     overflow: hidden;
+  }
+
+  .vault-pane.embedded {
+    border: none;
+  }
+
+  .vault-pane.embedded .vault-header {
+    padding: 8px 14px;
+    background: var(--bg-elevated);
+    border-top: none;
+  }
+
+  .vault-pane.embedded .mcp-strip,
+  .vault-pane.embedded .filter-bar,
+  .vault-pane.embedded .vault-body {
+    padding-left: 14px;
+    padding-right: 14px;
   }
 
   .vault-header {

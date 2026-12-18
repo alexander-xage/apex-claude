@@ -73,6 +73,27 @@ describe('buildSettingsCommandCompletions', () => {
 
     const allTabs = buildSettingsCommandCompletions('/tab ', baseCtx);
     expect(allTabs.find((i) => i.id === 'tab:general')?.detail).toBe('current tab');
+    expect(allTabs.map((i) => i.command)).toEqual([
+      '/tab general',
+      '/tab tui',
+      '/tab sidebars',
+      '/tab models',
+      '/tab vault',
+      '/tab mcp',
+      '/tab shortcuts',
+    ]);
+
+    const vaultTab = buildSettingsCommandCompletions('/tab va', baseCtx);
+    expect(vaultTab).toEqual([
+      {
+        id: 'tab:vault',
+        label: '/tab vault',
+        detail: 'Switch to vault',
+        completion: 'tab vault',
+        kind: 'execute',
+        command: '/tab vault',
+      },
+    ]);
   });
 
   it('completes /theme, /scale, /font, /harness, and /install arguments', () => {

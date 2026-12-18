@@ -44,6 +44,7 @@
     openTabInPaneBackground,
     openThreadInPane,
     pruneThread,
+    SETTINGS_TAB_ID,
     setActivePane,
     setSplitRatio,
     settingsTab,
@@ -52,7 +53,6 @@
     swapActiveWithNext,
     swapPanes,
     toggleZoom,
-    vaultTab,
     workerDiffTab,
     type DropZone,
     type LayoutState,
@@ -60,6 +60,7 @@
     type SplitDirection,
   } from './layout';
   import PaneTree from './PaneTree.svelte';
+  import type { SettingsTab } from './settingsCommands';
   import {
     applyUIPrefsToDocument,
     DEFAULT_UI_SCALE,
@@ -140,13 +141,17 @@
   // Persistence state
   let uiPrefs = $state<UIPrefs>(defaultUIPrefs());
   let layoutHydrated = $state(false);
+  let settingsTabSeq = 0;
+  let settingsTabRequest = $state<{ tab: SettingsTab; seq: number } | null>(null);
 
   function handleOpenSettings(): void {
     const active = getActiveTab(layout);
     if (active?.kind === 'settings') {
+      settingsTabRequest = null;
       updateLayout((l) => closeTab(l, l.activePaneId, active.id));
       return;
     }
+    settingsTabRequest = null;
     updateLayout((l) => focusOrOpenTab(l, settingsTab()));
   }
 
@@ -229,13 +234,13 @@
   }
 
   function handleOpenVault(paneId?: string): void {
-    const tab = vaultTab();
+    settingsTabRequest = { tab: 'vault', seq: ++settingsTabSeq };
     updateLayout((l) => {
-      const existing = findPaneContainingTab(l.root, tab.id);
+      const existing = findPaneContainingTab(l.root, SETTINGS_TAB_ID);
       if (existing) {
-        return openTabInPane(l, existing.id, tab);
+        return openTabInPane(l, existing.id, settingsTab());
       }
-      return openTabInPane(l, paneId ?? l.activePaneId, tab);
+      return openTabInPane(l, paneId ?? l.activePaneId, settingsTab());
     });
   }
 
@@ -271,9 +276,6 @@
     }
     if (meta.kind === 'swarm') {
       return meta.label ?? 'Swarm';
-    }
-    if (meta.kind === 'vault') {
-      return meta.label ?? 'Vault';
     }
     return meta.label ?? `diff:${meta.workerId}`;
   }
@@ -1573,6 +1575,7 @@
           onOpenThreadInPane={handleOpenThreadInPane}
           onSelectWorkspace={handleSelectWorkspace}
           onOpenSettings={handleOpenSettings}
+          {settingsTabRequest}
           onOpenFilesInPane={handleOpenFilesInPane}
           onOpenSwarm={handleOpenSwarm}
           onOpenVault={handleOpenVault}
@@ -1696,8 +1699,6 @@
         <span class="status-harness">[SETTINGS]</span>
       {:else if activeTab?.kind === 'swarm'}
         <span class="status-harness">[SWARM]</span>
-      {:else if activeTab?.kind === 'vault'}
-        <span class="status-harness">[VAULT]</span>
       {:else if activeWorkspace}
         <span class="status-harness">[{activeWorkspace.name}]</span>
         <span>·</span>

@@ -21,8 +21,8 @@
   } from './layout';
   import LedgerPane from './LedgerPane.svelte';
   import SettingsModal from './SettingsModal.svelte';
+  import type { SettingsTab } from './settingsCommands';
   import SwarmPane from './SwarmPane.svelte';
-  import VaultPane from './VaultPane.svelte';
   import type { SessionState } from './stream';
   import {
     countChildWorkers,
@@ -81,6 +81,7 @@
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onSelectWorkspace: (id: string) => void;
     onOpenSettings: () => void;
+    settingsTabRequest?: { tab: SettingsTab; seq: number } | null;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onOpenSwarm?: (paneId?: string, rootThreadId?: string) => void;
     onOpenVault?: (paneId?: string) => void;
@@ -138,6 +139,7 @@
     onOpenThreadInPane,
     onSelectWorkspace,
     onOpenSettings,
+    settingsTabRequest = null,
     onOpenFilesInPane,
     onOpenSwarm,
     onOpenVault,
@@ -586,20 +588,6 @@
                 </span>
               {/if}
             </div>
-          {:else if tab.kind === 'vault'}
-            <div
-              class="tab tab-inspector"
-              class:selected={isSelected}
-              role="tab"
-              aria-selected={isSelected}
-              tabindex={isSelected ? 0 : -1}
-              onclick={() => onActivateTab(pane.id, tabId)}
-              oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
-              onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
-            >
-              <span class="tab-badge badge-vault">VAULT</span>
-              <span class="tab-title" title={tab.label ?? 'Vault'}>{tab.label ?? 'Vault'}</span>
-            </div>
           {:else}
             {@const title = tab.label ?? `w${tab.workerId}`}
             <div
@@ -777,8 +765,10 @@
         {client}
         prefs={uiPrefs}
         {agents}
+        {workspaces}
+        {activeWorkspaceId}
+        tabRequest={settingsTabRequest}
         {onUpdatePrefs}
-        onOpenVault={onOpenVault ? () => onOpenVault(pane.id) : undefined}
         onClose={() => onCloseTab(pane.id, activeTab.id)}
       />
     {:else if activeTab?.kind === 'files'}
@@ -798,13 +788,6 @@
         {onSwarmSnapshot}
         rootThreadId={activeTab.rootThreadId ?? ''}
         {onOpenThreadInPane}
-      />
-    {:else if activeTab?.kind === 'vault'}
-      <VaultPane
-        {client}
-        {workspaces}
-        {activeWorkspaceId}
-        {onOpenSettings}
       />
     {:else}
       <LauncherPane
@@ -955,10 +938,6 @@
 
   .tab-badge.badge-swarm {
     color: var(--accent);
-  }
-
-  .tab-badge.badge-vault {
-    color: var(--ok);
   }
 
   .tab-swarm-count {

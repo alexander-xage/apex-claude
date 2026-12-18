@@ -35,7 +35,7 @@ agents side by side over the Agent Client Protocol (ACP):
   defaults (**Settings → TUI → Per-ACP Settings**).
 - **Workspace & pane UX:** Ghostty-style topbar tab strip (`Cmd+1`–`9`), per-tab pane splitting (`Cmd+D` /
   `Cmd+Shift+D`), fluid collapsible sidebars with movable sections, arrow-key-navigable Settings (**General**, **TUI**
-  Basic/Per-ACP, **Sidebars**, **Models**, **MCP**, **Shortcuts & /**), 9 built-in themes (including **Midnight Black**
+  Basic/Per-ACP, **Sidebars**, **Models**, **Vault**, **MCP**, **Shortcuts & /**), 9 built-in themes (including **Midnight Black**
   monochrome UI with color reserved for syntax highlighting, plus Dark TUI, High Contrast, Tokyo Night, Gruvbox Dark,
   Nord, Catppuccin, Light TUI, and Solarized Light), client-side code syntax highlighting, built-in **File Browser** tab
   (selectable from New Tab or `/files`, or opened programmatically by running agents via the built-in `open_file` MCP
@@ -43,7 +43,8 @@ agents side by side over the Agent Client Protocol (ACP):
   in-TUI tab (`SwarmPane` auto-opens alongside the thread tab whenever the `agy` ACP session detects a swarm, with
   **Overview**, **Board**, **Members** + worker transcript viewer, and **Graph** + replay backed by Antigravity's
   `.system_generated/swarm/` files and instant ACP tool-call nudge + `swarm:changed` watcher), `agy`-scoped
-  `/swarm [task|board]` commands + live Swarm status row in `ChatCanvas`, encrypted **Credential Vault** tab (`VaultPane`, `/vault`) with 3
+  `/swarm [task|board]` commands + live Swarm status row in `ChatCanvas`, encrypted **Credential Vault** under
+  **Settings → Vault** (`VaultPane`, `/vault`) with 3
   credential types (`secret` env-var injection with echo scrubbing, domain-checked `password` logins, and RFC 6238
   `auth_code` TOTP codes that never expose seeds) exposed over a togglable internal + optional external `apexcode-vault`
   Streamable HTTP MCP server (**Settings → MCP**), live Claude `/ultracode [on|off]` + toggle pill mid-session, `@file`

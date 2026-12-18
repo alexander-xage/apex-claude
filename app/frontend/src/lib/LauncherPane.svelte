@@ -555,7 +555,7 @@
       {
         id: 'cmd:vault',
         label: '/vault',
-        detail: 'Open Credential Vault tab (secrets, passwords, 2FA)',
+        detail: 'Open Credential Vault in Settings (secrets, passwords, 2FA)',
         completion: '/vault',
         execute: () => {
           promptText = '';
@@ -1004,18 +1004,6 @@
           }}
         >
           File Browser
-        </button>
-      {/if}
-      {#if onOpenVault}
-        <button
-          type="button"
-          role="tab"
-          aria-selected="false"
-          class="tab-type-btn"
-          title="Open Credential Vault (secrets, passwords, 2FA)"
-          onclick={() => onOpenVault(paneId)}
-        >
-          Vault
         </button>
       {/if}
       {#if onOpenSettings}

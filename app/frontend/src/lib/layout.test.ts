@@ -17,8 +17,6 @@ import {
   SWARM_TAB_ID,
   swarmTab,
   swarmTabId,
-  vaultTab,
-  VAULT_TAB_ID,
   focusOrOpenTab,
   focusOrOpenThread,
   getActivePane,
@@ -613,21 +611,55 @@ describe('layout binary split-pane tree', () => {
     expect(restored!.tabsById?.['swarm:t-missing']).toBeUndefined();
   });
 
-  it('persists and restores singleton vault tab in layout', () => {
-    let state = createInitialLayout();
-    const tab = vaultTab();
-    expect(tab.id).toBe(VAULT_TAB_ID);
-    expect(isDetachableTab(tab)).toBe(false);
-    state = focusOrOpenTab(state, tab);
-    const serialized = serializeLayout(state);
-    const restored = sanitizeLayout(serialized, new Set(), new Set());
-    expect(restored).not.toBeNull();
-    const leaves = listLeaves(restored!.root);
-    expect(leaves[0].tabs).toEqual(['vault']);
-    expect(restored!.tabsById?.vault).toEqual({
-      kind: 'vault',
-      id: 'vault',
-      label: 'Vault',
+  it('strips legacy persisted vault tabs on sanitizeLayout', () => {
+    const legacyWithThread = JSON.stringify({
+      root: {
+        kind: 'leaf',
+        id: 'p1',
+        tabs: ['t1', 'vault'],
+        activeTabId: 'vault',
+      },
+      activePaneId: 'p1',
+      zoomedPaneId: null,
+      nextId: 2,
+      tabsById: {
+        vault: {
+          kind: 'vault',
+          id: 'vault',
+          label: 'Vault',
+        },
+      },
     });
+    const restoredWithThread = sanitizeLayout(legacyWithThread, new Set(['t1']), new Set());
+    expect(restoredWithThread).not.toBeNull();
+    assertTreeInvariants(restoredWithThread!);
+    expect(listLeaves(restoredWithThread!.root)[0].tabs).toEqual(['t1']);
+    expect(listLeaves(restoredWithThread!.root)[0].activeTabId).toBe('t1');
+    expect(restoredWithThread!.tabsById?.vault).toBeUndefined();
+
+    const legacyVaultOnly = JSON.stringify({
+      root: {
+        kind: 'leaf',
+        id: 'p1',
+        tabs: ['vault'],
+        activeTabId: 'vault',
+      },
+      activePaneId: 'p1',
+      zoomedPaneId: null,
+      nextId: 2,
+      tabsById: {
+        vault: {
+          kind: 'vault',
+          id: 'vault',
+          label: 'Vault',
+        },
+      },
+    });
+    const restoredEmpty = sanitizeLayout(legacyVaultOnly, new Set(), new Set());
+    expect(restoredEmpty).not.toBeNull();
+    assertTreeInvariants(restoredEmpty!);
+    expect(listLeaves(restoredEmpty!.root)[0].tabs).toEqual([]);
+    expect(listLeaves(restoredEmpty!.root)[0].activeTabId).toBeNull();
+    expect(restoredEmpty!.tabsById?.vault).toBeUndefined();
   });
 });

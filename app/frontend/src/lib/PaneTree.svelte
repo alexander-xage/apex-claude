@@ -11,6 +11,7 @@
   } from './layout';
   import Pane from './Pane.svelte';
   import PaneTree from './PaneTree.svelte';
+  import type { SettingsTab } from './settingsCommands';
   import type { SessionState } from './stream';
   import type { ThreadsState } from './threads';
   import type {
@@ -64,6 +65,7 @@
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onSelectWorkspace: (id: string) => void;
     onOpenSettings: () => void;
+    settingsTabRequest?: { tab: SettingsTab; seq: number } | null;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onOpenSwarm?: (paneId?: string, rootThreadId?: string) => void;
     onOpenVault?: (paneId?: string) => void;
@@ -120,6 +122,7 @@
     onOpenThreadInPane,
     onSelectWorkspace,
     onOpenSettings,
+    settingsTabRequest = null,
     onOpenFilesInPane,
     onOpenSwarm,
     onOpenVault,
@@ -243,6 +246,7 @@
     {onOpenThreadInPane}
     {onSelectWorkspace}
     {onOpenSettings}
+    {settingsTabRequest}
     {onOpenFilesInPane}
     {onOpenSwarm}
     {onOpenVault}
@@ -295,6 +299,7 @@
     {onOpenThreadInPane}
     {onSelectWorkspace}
     {onOpenSettings}
+    {settingsTabRequest}
     {onOpenFilesInPane}
     {onOpenSwarm}
     {onOpenVault}
@@ -353,6 +358,7 @@
         {onOpenThreadInPane}
         {onSelectWorkspace}
         {onOpenSettings}
+        {settingsTabRequest}
         {onOpenFilesInPane}
         {onOpenSwarm}
         {onOpenVault}
@@ -423,6 +429,7 @@
         {onOpenThreadInPane}
         {onSelectWorkspace}
         {onOpenSettings}
+        {settingsTabRequest}
         {onOpenFilesInPane}
         {onOpenSwarm}
         {onOpenVault}

@@ -1,5 +1,6 @@
 <script lang="ts">
   import ApexSelect from './ApexSelect.svelte';
+  import VaultPane from './VaultPane.svelte';
   import { formatError, type BackendClient } from './backend';
   import { copyTextToClipboard } from './clipboard';
   import {
@@ -53,6 +54,7 @@
     UITheme,
     VaultMCPConfig,
     VaultMCPStatus,
+    Workspace,
   } from './types';
 
   interface Props {
@@ -62,8 +64,10 @@
     client: BackendClient;
     prefs: UIPrefs;
     agents: AgentInfo[];
+    workspaces?: Workspace[];
+    activeWorkspaceId?: string;
+    tabRequest?: { tab: SettingsTab; seq: number } | null;
     onUpdatePrefs: (next: UIPrefs) => void;
-    onOpenVault?: () => void;
     onClose: () => void;
   }
 
@@ -74,8 +78,10 @@
     client,
     prefs,
     agents,
+    workspaces = [],
+    activeWorkspaceId = '',
+    tabRequest = null,
     onUpdatePrefs,
-    onOpenVault,
     onClose,
   }: Props = $props();
 
@@ -83,6 +89,15 @@
 
   let activeTab = $state<SettingsTab>('general');
   let activeTuiSubTab = $state<TuiSubTab>('basic');
+  let lastAppliedTabSeq = $state(0);
+  let vaultPaneRef = $state<{ closeForm: () => boolean } | null>(null);
+
+  $effect(() => {
+    if (tabRequest && tabRequest.seq !== lastAppliedTabSeq) {
+      lastAppliedTabSeq = tabRequest.seq;
+      activeTab = tabRequest.tab;
+    }
+  });
   let modalEl = $state<HTMLDivElement | null>(null);
   let harnesses = $state<ManagedHarnessStatus[]>([]);
   let modelRepo = $state<ModelRepositorySnapshot | null>(null);
@@ -669,6 +684,9 @@
         addingModelFor = null;
         return;
       }
+      if (activeTab === 'vault' && vaultPaneRef?.closeForm()) {
+        return;
+      }
       onClose();
       return;
     }
@@ -686,7 +704,7 @@
       return;
     }
 
-    if (!isTextOrNative && !event.ctrlKey && !event.metaKey && !event.altKey && event.key >= '1' && event.key <= '6') {
+    if (!isTextOrNative && !event.ctrlKey && !event.metaKey && !event.altKey && event.key >= '1' && event.key <= String(SETTINGS_TABS.length)) {
       const idx = Number(event.key) - 1;
       const target = SETTINGS_TABS[idx];
       if (target) {
@@ -704,6 +722,9 @@
       if (active?.closest('.subtab-bar') && activeTab === 'tui') {
         event.preventDefault();
         activeTuiSubTab = activeTuiSubTab === 'basic' ? 'per-acp' : 'basic';
+        return;
+      }
+      if (active?.closest('.filter-bar') && activeTab === 'vault') {
         return;
       }
       event.preventDefault();
@@ -1041,6 +1062,16 @@
             <button
               type="button"
               role="tab"
+              data-tab="vault"
+              aria-selected={activeTab === 'vault'}
+              class:selected={activeTab === 'vault'}
+              onclick={() => (activeTab = 'vault')}
+            >
+              Vault
+            </button>
+            <button
+              type="button"
+              role="tab"
               data-tab="mcp"
               aria-selected={activeTab === 'mcp'}
               class:selected={activeTab === 'mcp'}
@@ -1073,7 +1104,7 @@
             type="text"
             class="cmd-input"
             bind:value={cmdText}
-            placeholder="Command… (/tab models, /theme, /scale 110, /font 14, /harness claude, /discover, /install agy)"
+            placeholder="Command… (/tab models, /tab vault, /theme, /scale 110, /font 14, /harness claude, /discover)"
             aria-label="Settings command"
             role="combobox"
             aria-autocomplete="list"
@@ -1121,7 +1152,7 @@
         {/if}
       </div>
 
-      <div class="modal-body">
+      <div class="modal-body" class:modal-body-flush={activeTab === 'vault'}>
         {#if activeTab === 'general'}
           <section class="section">
             <div class="section-title">DISPLAY & SCALE</div>
@@ -1750,15 +1781,22 @@
               </ul>
             {/if}
           </section>
+        {:else if activeTab === 'vault'}
+          <VaultPane
+            bind:this={vaultPaneRef}
+            {client}
+            {workspaces}
+            {activeWorkspaceId}
+            embedded={true}
+            onOpenSettings={() => (activeTab = 'mcp')}
+          />
         {:else if activeTab === 'mcp'}
           <section class="section">
             <div class="section-head">
               <div class="section-title">BUILT-IN MCP SERVERS</div>
-              {#if onOpenVault}
-                <button type="button" class="action-btn" onclick={onOpenVault}>
-                  Open Vault Tab
-                </button>
-              {/if}
+              <button type="button" class="action-btn" onclick={() => (activeTab = 'vault')}>
+                Manage Vault
+              </button>
             </div>
             <p class="section-hint">
               Toggle ApexCode's built-in loopback MCP servers independently for internal ACP sessions and external MCP clients (<code>agy</code> CLI, Claude Desktop, etc.).
@@ -1776,11 +1814,9 @@
                     <span class="mcp-name">apexcode-vault</span>
                     <span class="mcp-badge">Credential Vault</span>
                   </div>
-                  {#if onOpenVault}
-                    <button type="button" onclick={onOpenVault}>
-                      Manage Credentials →
-                    </button>
-                  {/if}
+                  <button type="button" onclick={() => (activeTab = 'vault')}>
+                    Manage Credentials →
+                  </button>
                 </div>
 
                 <div class="pref-row">
@@ -2148,7 +2184,7 @@
               <span>/resume · /restart</span><span>Resume or start fresh ACP session</span>
               <span>/stop · /cancel</span><span>Stop session or cancel active turn</span>
               <span>/clear</span><span>Clear local chat scrollback</span>
-              <span>/vault</span><span>Open Credential Vault tab</span>
+              <span>/vault</span><span>Open Credential Vault (Settings → Vault)</span>
               <span>/settings</span><span>Open Settings</span>
             </div>
           </section>
@@ -2344,6 +2380,12 @@
     display: flex;
     flex-direction: column;
     gap: 16px;
+  }
+
+  .modal-body.modal-body-flush {
+    padding: 0;
+    gap: 0;
+    overflow: hidden;
   }
 
   .section {
