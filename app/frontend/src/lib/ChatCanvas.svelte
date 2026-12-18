@@ -26,7 +26,8 @@
     type SessionState,
     type StreamBlock,
   } from './stream';
-  import type { ThreadRecord } from './threads';
+  import type { ThreadRecord, ThreadsState } from './threads';
+  import { buildSwarmPrompt, countActiveSwarmForThread } from './swarm';
   import type { AgentInfo, FileMatch, PermissionResponse, SkillSummary } from './types';
   import {
     blockMeasureKey,
@@ -43,6 +44,7 @@
     client: BackendClient;
     threadId: string;
     thread: ThreadRecord;
+    allThreads?: ThreadsState;
     agents: AgentInfo[];
     focused: boolean;
     showSystemLogs?: boolean;
@@ -56,6 +58,7 @@
     onDetachThread?: () => void;
     onRedockThread?: () => void;
     onOpenSettings?: () => void;
+    onOpenSwarm?: (rootThreadId?: string) => void;
     onFocusPane?: () => void;
   }
 
@@ -63,6 +66,7 @@
     client,
     threadId,
     thread,
+    allThreads,
     agents,
     focused,
     showSystemLogs = false,
@@ -76,6 +80,7 @@
     onDetachThread,
     onRedockThread,
     onOpenSettings,
+    onOpenSwarm,
     onFocusPane,
   }: Props = $props();
 
@@ -99,6 +104,8 @@
     { cmd: '/mode', usage: '/mode <id>', description: 'Switch ACP permission/operation mode', source: 'builtin' },
     { cmd: '/model', usage: '/model <id>', description: 'Switch active ACP model', source: 'builtin' },
     { cmd: '/effort', usage: '/effort <level>', description: 'Switch reasoning/thinking effort level', source: 'builtin' },
+    { cmd: '/ultracode', usage: '/ultracode [on|off]', description: 'Toggle Claude Ultracode mode', source: 'builtin' },
+    { cmd: '/swarm', usage: '/swarm [goal]', description: 'Start a swarm or open Swarm overview', source: 'builtin' },
     { cmd: '/rename', usage: '/rename <title>', description: 'Rename thread & window title', source: 'builtin' },
     { cmd: '/resume', description: 'Resume ACP session preserving scrollback', source: 'builtin', submitImmediately: true },
     { cmd: '/restart', description: 'Start a fresh ACP session', source: 'builtin', submitImmediately: true },
@@ -326,7 +333,16 @@
       : session.runState,
   );
   let displayStateClass = $derived(session.recovering ? 'recovering' : session.runState);
-  let badge = $derived(harnessBadge(session.harness || thread.info.harness || 'agy', agents));
+  let threadHarness = $derived(session.harness || thread.info.harness || 'agy');
+  let badge = $derived(harnessBadge(threadHarness, agents));
+  let swarmActiveCount = $derived.by(() => {
+    const list = allThreads
+      ? allThreads.order
+          .map((id) => allThreads.byId[id])
+          .filter((r): r is ThreadRecord => Boolean(r))
+      : [thread];
+    return countActiveSwarmForThread(thread, list);
+  });
 
   let displayBlocks = $derived(
     session.blocks.filter((b) => {
@@ -368,7 +384,12 @@
       session.runState === 'waiting-permission',
   );
   let selectConfigOptions = $derived(
-    (session.configOptions ?? []).filter((o) => (o.options?.length ?? 0) > 0),
+    (session.configOptions ?? []).filter(
+      (o) =>
+        (o.options?.length ?? 0) > 0 &&
+        o.id.toLowerCase() !== 'ultracode' &&
+        o.category?.toLowerCase() !== 'ultracode',
+    ),
   );
   let hasModeConfigOption = $derived(
     selectConfigOptions.some(
@@ -378,8 +399,30 @@
   );
   let showLiveConfigBar = $derived(
     isLiveSession &&
-      (selectConfigOptions.length > 0 || (session.availableModes?.length ?? 0) > 0),
+      (selectConfigOptions.length > 0 ||
+        (session.availableModes?.length ?? 0) > 0 ||
+        threadHarness === 'claude' ||
+        Boolean(onOpenSwarm)),
   );
+
+  async function handleToggleUltracode(nextValue?: boolean): Promise<void> {
+    if (configBusy) return;
+    if (threadHarness !== 'claude') {
+      localNotice = 'Ultracode is only supported on Claude Code sessions.';
+      return;
+    }
+    const next = nextValue ?? !Boolean(session.ultracode);
+    configBusy = true;
+    localError = null;
+    try {
+      await client.setUltracode(threadId, next);
+      localNotice = next ? 'Ultracode → ON' : 'Ultracode → OFF';
+    } catch (err) {
+      localError = formatError(err);
+    } finally {
+      configBusy = false;
+    }
+  }
 
   async function handleSelectConfigOption(configId: string, value: string): Promise<void> {
     if (!value || configBusy) return;
@@ -920,6 +963,62 @@
           await handleSelectConfigOption(effortOpt.id, cmd.effort);
           return;
         }
+        case 'ultracode': {
+          if (threadHarness !== 'claude') {
+            localNotice = 'Ultracode is only supported on Claude Code sessions.';
+            return;
+          }
+          const val = cmd.value.trim().toLowerCase();
+          const next =
+            val === 'off' || val === 'false'
+              ? false
+              : val === 'on' || val === 'true'
+                ? true
+                : !Boolean(session.ultracode);
+          await handleToggleUltracode(next);
+          return;
+        }
+        case 'swarm': {
+          if (!cmd.goal) {
+            onOpenSwarm?.(threadId);
+            return;
+          }
+          if (isRecovering) {
+            localError =
+              'Agent is recovering automatically. Click Resume now (/resume) to reconnect immediately or Stop (/stop) to cancel.';
+            return;
+          }
+          if (session.runState === 'stopped' || session.runState === 'error') {
+            localError =
+              'Thread is stopped. Click Resume (/resume) to continue or Restart (/restart) for fresh session.';
+            return;
+          }
+          if (session.runState !== 'idle') {
+            localError = `Thread is ${session.runState}. Press Esc or Ctrl+C to cancel.`;
+            return;
+          }
+          const swarmPrompt = buildSwarmPrompt(threadHarness, cmd.goal);
+          const filesToSend = [...attachedFiles];
+          attachedFiles = [];
+          fileMenuItems = [];
+          fileMenuDismissed = false;
+          localError = null;
+          pinnedToBottom = true;
+          try {
+            if (filesToSend.length > 0) {
+              await client.sendPromptWithFiles(threadId, swarmPrompt, filesToSend);
+            } else {
+              await client.sendPrompt(threadId, swarmPrompt);
+            }
+            localNotice = 'Swarm started';
+          } catch (err) {
+            promptText = raw;
+            attachedFiles = filesToSend;
+            void tick().then(resizePrompt);
+            localError = formatError(err);
+          }
+          return;
+        }
         case 'detach':
           onDetachThread?.();
           return;
@@ -1183,6 +1282,19 @@
         {/if}
         <span class="state-label state-text-{displayStateClass}">{displayStateLabel}</span>
       </div>
+      {#if onOpenSwarm}
+        <div class="head-actions">
+          <button
+            type="button"
+            class="mini swarm-head-btn"
+            class:has-active={swarmActiveCount > 0}
+            title="Open Swarm overview"
+            onclick={() => onOpenSwarm(threadId)}
+          >
+            Swarm{#if swarmActiveCount > 0}{' '}<span class="swarm-badge">{swarmActiveCount}</span>{/if}
+          </button>
+        </div>
+      {/if}
     </header>
   {/if}
 
@@ -1588,9 +1700,33 @@
             />
           </div>
         {/if}
+        {#if threadHarness === 'claude'}
+          <button
+            type="button"
+            class="acp-toggle-btn"
+            class:selected={Boolean(session.ultracode)}
+            disabled={configBusy}
+            aria-pressed={Boolean(session.ultracode)}
+            title="Toggle Claude Ultracode mode"
+            onclick={() => void handleToggleUltracode()}
+          >
+            Ultracode
+          </button>
+        {/if}
       </div>
-      {#if miniCtx || miniCost}
+      {#if miniCtx || miniCost || (minimalChrome && onOpenSwarm)}
         <div class="acp-config-right">
+          {#if minimalChrome && onOpenSwarm}
+            <button
+              type="button"
+              class="acp-toggle-btn"
+              class:selected={swarmActiveCount > 0}
+              title="Open Swarm overview"
+              onclick={() => onOpenSwarm(threadId)}
+            >
+              Swarm{#if swarmActiveCount > 0}{' '}{swarmActiveCount}{/if}
+            </button>
+          {/if}
           {#if miniCtx}
             <span class="mini-ctx ctx-{miniCtx.level}" title={miniCtx.tooltip}>{miniCtx.label}</span>
           {/if}
@@ -2230,6 +2366,57 @@
   .acp-config-label {
     color: var(--fg-dim);
     font-size: 11px;
+  }
+
+  .acp-toggle-btn {
+    padding: 1px 7px;
+    font-size: 11px;
+    background: var(--bg);
+    color: var(--fg-muted);
+    border: 1px solid var(--border);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .acp-toggle-btn:hover:not(:disabled) {
+    color: var(--fg);
+    border-color: var(--accent);
+  }
+
+  .acp-toggle-btn.selected {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+
+  .swarm-head-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    background: var(--bg);
+    color: var(--fg-muted);
+    border: 1px solid var(--border);
+    cursor: pointer;
+  }
+
+  .swarm-head-btn:hover {
+    color: var(--fg);
+    border-color: var(--accent);
+  }
+
+  .swarm-head-btn.has-active {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .swarm-badge {
+    font-size: 9px;
+    font-weight: 700;
+    color: var(--ok);
+    border: 1px solid color-mix(in srgb, var(--ok) 65%, transparent);
+    background: color-mix(in srgb, var(--ok) 14%, transparent);
+    padding: 0 3px;
+    line-height: 1.2;
   }
 
   .mini-ctx {

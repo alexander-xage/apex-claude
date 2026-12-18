@@ -42,8 +42,9 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   `ANTIGRAVITY_API_KEY` for BYOK accounts), and probes `<accDir>/antigravity-cli/cache/acp-auth-state.json` (`methodId`).
 - **Claude Code (`claude`):** Managed `@anthropic-ai/claude-agent-sdk` install paired with the embedded
   `claude_sdk_acp.mjs` ACP bridge (`CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1`, `APEXCODE_CLAUDE_ULTRACODE`, live SDK
-  model discovery, and SDK subagent streaming); isolates via `CLAUDE_CONFIG_DIR`, signs in with `claude auth login`
-  (or `npx -y @anthropic-ai/claude-code auth login`), and probes `claude auth status` JSON (detecting macOS
+  model discovery, live `configOptions` for `model`/`thought_level`/`mode`/`ultracode` via `session/set_config_option`
+  and `session/set_model`, and SDK subagent streaming); isolates via `CLAUDE_CONFIG_DIR`, signs in with `claude auth
+  login` (or `npx -y @anthropic-ai/claude-code auth login`), and probes `claude auth status` JSON (detecting macOS
   Keychain-backed OAuth logins) with `.credentials.json` fallback.
 - **Codex (`codex`):** Managed `@agentclientprotocol/codex-acp` npm install; isolates via `CODEX_HOME`, signs in with
   `codex login` (or `npx -y @openai/codex login`), and probes `$CODEX_HOME/auth.json` plus `codex login status`.
@@ -67,12 +68,14 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   fold effort-level variants (e.g. `gemini-helium-high`, `Gemini 4 Neon (Medium)`) into one base model entry with its
   discovered `efforts: []string` list, track ACP drift automatically, and emit `models:changed`. Designed so
   `/apex-init` can later consume it for `tiers.md` while accepting ACP drift.
-- **Live ACP Config, Slash Commands & `@file` Attachments (`session_config.go`, `prompt_files.go`):** Applies requested
-  model/effort via ACP `session/set_config_option` (with `session/set_model` fallback) on session start while keeping
-  auto-approve bypass mode (`session/set_mode`) in sync; exposes live `SetMode`/`SetModel`/`SetConfigOption` controls,
-  `/mode`/`/model`/`/effort` and `available_commands_update` forwarding, `usage_update` cost tracking, permission-prompt
-  diffs, and workspace-scoped `ListThreadFiles` / `SendPromptWithFiles` (`resource` / `resource_link` blocks with inline
-  text fallback when `embeddedContext` is unsupported).
+- **Live ACP Config, Slash Commands, Ultracode, Swarm & `@file` Attachments (`session_config.go`, `prompt_files.go`, `SwarmPane.svelte`):**
+  Applies requested model/effort/ultracode via ACP `session/set_config_option` (with `session/set_model` fallback) on
+  session start while keeping auto-approve bypass mode (`session/set_mode`) in sync; exposes live
+  `SetMode`/`SetModel`/`SetConfigOption`/`SetUltracode` controls, `/mode`/`/model`/`/effort`/`/ultracode`/`/swarm` and
+  `available_commands_update` forwarding, a dedicated `Swarm` overview tab (`SwarmPane.svelte`) aggregating
+  coordinator→worker trees, native subagent/swarm activity, and live A2A messages, `usage_update` cost tracking,
+  permission-prompt diffs, and workspace-scoped `ListThreadFiles` / `SendPromptWithFiles` (`resource` / `resource_link`
+  blocks with inline text fallback when `embeddedContext` is unsupported).
 - **Per-ACP TUI Defaults & Themes (`UIPrefs`):** Persists theme (`dark-tui`, `midnight-black`, `high-contrast`,
   `tokyo-night`, `gruvbox-dark`, `nord`, `catppuccin-mocha`, `light-tui`, `solarized-light`), font size, UI scale, and
   per-harness default model, default effort, thought visibility, and tool-call auto-expand toggles in `ui_state.json`

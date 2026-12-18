@@ -241,7 +241,7 @@ func (t *thread) update(fn func() []SessionEvent) {
 
 func (t *thread) stateEventLocked() SessionEvent {
 	return SessionEvent{
-		Kind: EvState, State: t.state, Harness: t.harness, Model: t.model, Effort: t.effort,
+		Kind: EvState, State: t.state, Harness: t.harness, Model: t.model, Effort: t.effort, Ultracode: t.ultracode,
 		Branch: t.branchName, Cwd: t.cwd,
 		PermissionMode: t.mode,
 		AvailableModes: cloneSessionModes(t.availableModes), ConfigOptions: cloneConfigOptions(t.configOptions),
@@ -267,7 +267,7 @@ func (t *thread) Snapshot() SessionSnapshot {
 	return SessionSnapshot{
 		ThreadID: t.id, WorkspaceID: t.workspaceID, Scratch: t.scratch, Title: t.title, TitleSource: t.titleSource,
 		SessionID: t.sessionID, State: t.state, Archived: t.archived, Harness: t.harness, AccountID: t.accountID,
-		Model: t.model, Effort: t.effort, Branch: t.branchName, Cwd: t.cwd,
+		Model: t.model, Effort: t.effort, Ultracode: t.ultracode, Branch: t.branchName, Cwd: t.cwd,
 		PermissionMode: t.mode,
 		AvailableModes: cloneSessionModes(t.availableModes), ConfigOptions: cloneConfigOptions(t.configOptions),
 		AvailableCommands: cloneAvailableCommands(t.availableCommands),
@@ -292,7 +292,7 @@ func (t *thread) info() ThreadInfo {
 		ThreadID: t.id, Title: t.title, TitleSource: t.titleSource, WorkspaceID: t.workspaceID, Scratch: t.scratch,
 		Harness: t.harness, AccountID: t.accountID, Cwd: t.cwd,
 		Branch: t.branchName, State: t.state, Archived: t.archived, ArchivedAt: t.archivedAt,
-		SessionID: t.sessionID, Model: t.model, Effort: t.effort, Error: t.errMsg,
+		SessionID: t.sessionID, Model: t.model, Effort: t.effort, Ultracode: t.ultracode, Error: t.errMsg,
 		Recovering: t.recovering, CrashCount: t.crashCount,
 		CreatedAt: t.createdAt, LastActiveAt: lastActive, ParentThreadID: t.parentThreadID, WorkerID: t.workerID,
 		WorkerRepoPath: t.workerRepoPath, Role: t.role,
@@ -753,6 +753,17 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 	appliedModel, appliedEffort, updatedConfig := applyInitialSessionConfig(ctx, client, sessID, sessModels, sessConfig, reqModel, reqEffort)
 	if len(updatedConfig) > 0 {
 		sessConfig = updatedConfig
+	}
+	if t.getUltracode() {
+		if opt := findConfigOption(sessConfig, "ultracode"); opt != nil && strings.EqualFold(strings.TrimSpace(opt.CurrentValue), "off") {
+			if next, ucErr := client.SetConfigOption(ctx, sessID, opt.ID, "on"); ucErr == nil {
+				if len(next) > 0 {
+					sessConfig = next
+				} else {
+					opt.CurrentValue = "on"
+				}
+			}
+		}
 	}
 
 	var appliedMode string
@@ -1858,6 +1869,7 @@ func (t *thread) persistedMeta() persistedThread {
 		Model:          t.model,
 		RequestedModel: t.requestedModel,
 		Effort:         t.effort,
+		Ultracode:      t.ultracode,
 		Archived:       t.archived,
 		ArchivedAt:     t.archivedAt,
 		ParentThreadID: t.parentThreadID,

@@ -154,6 +154,7 @@ type SessionEvent struct {
 	Harness           string             `json:"harness,omitempty"`
 	Model             string             `json:"model,omitempty"`
 	Effort            string             `json:"effort,omitempty"`
+	Ultracode         bool               `json:"ultracode,omitempty"`
 	Branch            string             `json:"branch,omitempty"`
 	Cwd               string             `json:"cwd,omitempty"`
 	PermissionMode    string             `json:"permissionMode,omitempty"`
@@ -233,6 +234,7 @@ type SessionSnapshot struct {
 	AccountID          string              `json:"accountId,omitempty"`
 	Model              string              `json:"model"`
 	Effort             string              `json:"effort,omitempty"`
+	Ultracode          bool                `json:"ultracode,omitempty"`
 	Branch             string              `json:"branch"`
 	Cwd                string              `json:"cwd"`
 	PermissionMode     string              `json:"permissionMode"`
@@ -296,6 +298,7 @@ type ThreadInfo struct {
 	SessionID      string      `json:"sessionId"`
 	Model          string      `json:"model"`
 	Effort         string      `json:"effort,omitempty"`
+	Ultracode      bool        `json:"ultracode,omitempty"`
 	Error          string      `json:"error"`
 	Recovering     bool        `json:"recovering,omitempty"`
 	CrashCount     int         `json:"crashCount,omitempty"`

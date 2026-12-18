@@ -131,6 +131,7 @@ export const SESSION_METHODS = {
   setMode: `${SESSION_SERVICE_FQN}.SetMode`,
   setModel: `${SESSION_SERVICE_FQN}.SetModel`,
   setConfigOption: `${SESSION_SERVICE_FQN}.SetConfigOption`,
+  setUltracode: `${SESSION_SERVICE_FQN}.SetUltracode`,
   clearEvents: `${SESSION_SERVICE_FQN}.ClearEvents`,
   getThreadSnapshot: `${SESSION_SERVICE_FQN}.GetThreadSnapshot`,
 } as const;
@@ -281,6 +282,7 @@ export interface BackendClient {
   setMode(threadId: string, modeId: string): Promise<void>;
   setModel(threadId: string, modelId: string): Promise<void>;
   setConfigOption(threadId: string, configId: string, value: string): Promise<void>;
+  setUltracode(threadId: string, enabled: boolean): Promise<void>;
   clearEvents(threadId: string): Promise<void>;
   getThreadSnapshot(threadId: string): Promise<SessionSnapshot>;
   onSessionEvent(handler: (event: SessionEvent) => void): () => void;
@@ -632,6 +634,13 @@ export function normalizeSessionEvent(raw: unknown): SessionEvent | null {
     } else {
       delete ev.recovering;
     }
+    if (candidate.ultracode === true) {
+      ev.ultracode = true;
+    } else if (candidate.ultracode === false) {
+      ev.ultracode = false;
+    } else {
+      delete ev.ultracode;
+    }
     if (
       typeof candidate.crashCount === 'number' &&
       Number.isFinite(candidate.crashCount) &&
@@ -724,6 +733,9 @@ export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
   }
   if (src.recovering === true) {
     snap.recovering = true;
+  }
+  if (src.ultracode === true) {
+    snap.ultracode = true;
   }
   if (typeof src.crashCount === 'number' && Number.isFinite(src.crashCount) && src.crashCount > 0) {
     snap.crashCount = Math.floor(src.crashCount);
@@ -1630,6 +1642,10 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
 
     async setConfigOption(threadId: string, configId: string, value: string): Promise<void> {
       await adapter.callByName(SESSION_METHODS.setConfigOption, threadId, configId, value);
+    },
+
+    async setUltracode(threadId: string, enabled: boolean): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.setUltracode, threadId, enabled);
     },
 
     async clearEvents(threadId: string): Promise<void> {

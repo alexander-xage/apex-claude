@@ -62,6 +62,7 @@
     onSelectWorkspace: (id: string) => void;
     onOpenSettings: () => void;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
+    onOpenSwarm?: (paneId?: string, rootThreadId?: string) => void;
     onDetachThread: (threadId: string) => void;
     onFocusThread: (threadId: string) => void;
     onOpenLedgerItem: (repoPath: string, agent: string, itemId: number) => void;
@@ -114,6 +115,7 @@
     onSelectWorkspace,
     onOpenSettings,
     onOpenFilesInPane,
+    onOpenSwarm,
     onDetachThread,
     onFocusThread,
     onOpenLedgerItem,
@@ -233,6 +235,7 @@
     {onSelectWorkspace}
     {onOpenSettings}
     {onOpenFilesInPane}
+    {onOpenSwarm}
     {onDetachThread}
     {onFocusThread}
     {onOpenLedgerItem}
@@ -281,6 +284,7 @@
     {onSelectWorkspace}
     {onOpenSettings}
     {onOpenFilesInPane}
+    {onOpenSwarm}
     {onDetachThread}
     {onFocusThread}
     {onOpenLedgerItem}
@@ -334,6 +338,8 @@
         {onOpenThreadInPane}
         {onSelectWorkspace}
         {onOpenSettings}
+        {onOpenFilesInPane}
+        {onOpenSwarm}
         {onDetachThread}
         {onFocusThread}
         {onOpenLedgerItem}
@@ -399,6 +405,8 @@
         {onOpenThreadInPane}
         {onSelectWorkspace}
         {onOpenSettings}
+        {onOpenFilesInPane}
+        {onOpenSwarm}
         {onDetachThread}
         {onFocusThread}
         {onOpenLedgerItem}

@@ -116,6 +116,7 @@ export interface SessionState {
   costAmount: number;
   costCurrency: string;
   error: string;
+  ultracode: boolean;
   recovering: boolean;
   crashCount: number;
   lastSeq: number;
@@ -240,6 +241,7 @@ export function createInitialSessionState(): SessionState {
     costAmount: 0,
     costCurrency: '',
     error: '',
+    ultracode: false,
     recovering: false,
     crashCount: 0,
     lastSeq: 0,
@@ -748,6 +750,7 @@ export function applySessionEvent(
             : next.costAmount,
         costCurrency: ev.costCurrency ?? next.costCurrency,
         error: ev.error ?? '',
+        ultracode: Boolean(ev.ultracode),
         recovering: Boolean(ev.recovering),
         crashCount: normalizeCrashCount(ev.crashCount),
         pendingPermissions: nextPending,
@@ -1010,6 +1013,7 @@ export function hydrateSnapshot(
         : 0,
     costCurrency: snapshot.costCurrency ?? '',
     error: snapshot.error,
+    ultracode: Boolean(snapshot.ultracode),
     recovering: Boolean(snapshot.recovering),
     crashCount: normalizeCrashCount(snapshot.crashCount),
     lastSeq: 0,

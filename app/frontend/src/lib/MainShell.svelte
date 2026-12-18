@@ -31,6 +31,7 @@
     closeTab,
     dropThreadOnPane,
     filesTab,
+    findPaneContainingTab,
     focusDirection,
     focusOrOpenTab,
     focusOrOpenThread,
@@ -46,6 +47,7 @@
     setSplitRatio,
     settingsTab,
     splitPane,
+    swarmTab,
     swapActiveWithNext,
     swapPanes,
     toggleZoom,
@@ -148,6 +150,17 @@
     updateLayout((l) => openTabInPane(l, paneId, filesTab(rootPath)));
   }
 
+  function handleOpenSwarm(paneId?: string, rootThreadId?: string): void {
+    const tab = swarmTab(rootThreadId ?? '');
+    updateLayout((l) => {
+      const existing = findPaneContainingTab(l.root, tab.id);
+      if (existing) {
+        return openTabInPane(l, existing.id, tab);
+      }
+      return openTabInPane(l, paneId ?? l.activePaneId, tab);
+    });
+  }
+
   function otherWindows(list: WindowInfo[]): WindowInfo[] {
     if (!popout) return list;
     return list.filter((w) => w.id !== popout.windowId);
@@ -177,6 +190,9 @@
     }
     if (meta.kind === 'files') {
       return meta.label ?? 'Files';
+    }
+    if (meta.kind === 'swarm') {
+      return meta.label ?? 'Swarm';
     }
     return meta.label ?? `diff:${meta.workerId}`;
   }
@@ -1446,6 +1462,7 @@
           onSelectWorkspace={handleSelectWorkspace}
           onOpenSettings={handleOpenSettings}
           onOpenFilesInPane={handleOpenFilesInPane}
+          onOpenSwarm={handleOpenSwarm}
           onDetachThread={(tid) => {
             if (popout?.initialThreadId && tid === popout.initialThreadId) {
               void handleRedockThread(tid);
@@ -1512,7 +1529,7 @@
     <div class="status-left">
       {#if activeThread}
         <span class="status-harness">
-          [{harnessBadge(activeThread.session.harness || activeThread.info.harness, agents)}{#if activeThread.session.model}{' '}· {activeThread.session.model}{#if activeThread.session.effort}{' '}({activeThread.session.effort}){/if}{/if}]
+          [{harnessBadge(activeThread.session.harness || activeThread.info.harness, agents)}{#if activeThread.session.model}{' '}· {activeThread.session.model}{#if activeThread.session.effort}{' '}({activeThread.session.effort}){/if}{/if}{#if activeThread.session.ultracode && (activeThread.session.harness || activeThread.info.harness) === 'claude'}{' '}· ultracode{/if}]
         </span>
         {#if activeThread.session.branch}
           <span>·</span>
@@ -1564,6 +1581,8 @@
         <span class="truncate" title={activeTab.repoPath}>{activeTab.repoPath}</span>
       {:else if activeTab?.kind === 'settings'}
         <span class="status-harness">[SETTINGS]</span>
+      {:else if activeTab?.kind === 'swarm'}
+        <span class="status-harness">[SWARM]</span>
       {:else if activeWorkspace}
         <span class="status-harness">[{activeWorkspace.name}]</span>
         <span>·</span>

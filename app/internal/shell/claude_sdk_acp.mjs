@@ -35,6 +35,71 @@ const AVAILABLE_MODES = [
   { id: 'dontAsk', name: 'Dont Ask', description: 'Deny unapproved tools without prompting' },
 ];
 
+const EFFORT_OPTIONS = [
+  { value: 'low', name: 'Low' },
+  { value: 'medium', name: 'Medium' },
+  { value: 'high', name: 'High' },
+  { value: 'xhigh', name: 'XHigh' },
+  { value: 'max', name: 'Max' },
+];
+
+function buildConfigOptions(sess, discovered) {
+  const availableModels = Array.isArray(discovered?.availableModels) ? discovered.availableModels : [];
+  const seenModels = new Set();
+  const modelOptions = [];
+  for (const m of availableModels) {
+    const value = String(m?.modelId ?? '').trim();
+    if (!value || seenModels.has(value)) continue;
+    seenModels.add(value);
+    modelOptions.push({
+      value,
+      name: String(m?.name || value),
+      ...(m?.description ? { description: String(m.description) } : {}),
+    });
+  }
+  return [
+    {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      currentValue: sess.model || discovered?.currentModelId || '',
+      options: modelOptions,
+    },
+    {
+      id: 'thought_level',
+      name: 'Thinking Level',
+      category: 'thought_level',
+      type: 'select',
+      currentValue: sess.effort || 'medium',
+      options: EFFORT_OPTIONS,
+    },
+    {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      currentValue: sess.permissionMode || 'bypassPermissions',
+      options: AVAILABLE_MODES.map((m) => ({
+        value: m.id,
+        name: m.name,
+        description: m.description,
+      })),
+    },
+    {
+      id: 'ultracode',
+      name: 'Ultracode',
+      category: 'ultracode',
+      type: 'select',
+      currentValue: sess.ultracode ? 'on' : 'off',
+      options: [
+        { value: 'off', name: 'Off' },
+        { value: 'on', name: 'On' },
+      ],
+    },
+  ];
+}
+
 /** @type {{ currentModelId: string, availableModels: { modelId: string, name: string, description?: string }[] } | null} */
 let cachedModels = null;
 
@@ -118,7 +183,7 @@ async function discoverSupportedModels(cwd) {
   }
 }
 
-/** @type {Map<string, { id: string, sdkSessionId: string | null, cwd: string, mcpServers: Record<string, any>, permissionMode: string, model: string, effort: string, ultracode: boolean, abort: AbortController | null }>} */
+/** @type {Map<string, { id: string, sdkSessionId: string | null, cwd: string, mcpServers: Record<string, any>, permissionMode: string, model: string, effort: string, ultracode: boolean, ultracodeExplicit: boolean, discovered: { currentModelId: string, availableModels: { modelId: string, name: string, description?: string }[] } | null, abort: AbortController | null }>} */
 const sessions = new Map();
 
 function writeMsg(msg) {
@@ -237,7 +302,9 @@ async function handlePrompt(id, params) {
     options.effort = sess.effort;
   }
   if (sess.ultracode) {
-    options.settings = { ultracode: true };
+    options.settings = { ...(options.settings ?? {}), ultracode: true };
+  } else if (sess.ultracodeExplicit) {
+    options.settings = { ...(options.settings ?? {}), ultracode: false };
   }
   if (Object.keys(sess.mcpServers).length > 0) {
     options.mcpServers = sess.mcpServers;
@@ -469,7 +536,7 @@ async function handleMessage(line) {
       const model = String(process.env.ANTHROPIC_MODEL ?? '');
       const effort = String(process.env.CLAUDE_CODE_EFFORT_LEVEL ?? '');
       const ultracode = process.env.APEXCODE_CLAUDE_ULTRACODE === '1';
-      sessions.set(sessionId, {
+      const sess = {
         id: sessionId,
         sdkSessionId: null,
         cwd,
@@ -478,9 +545,13 @@ async function handleMessage(line) {
         model,
         effort,
         ultracode,
+        ultracodeExplicit: false,
+        discovered: null,
         abort: null,
-      });
+      };
+      sessions.set(sessionId, sess);
       const discovered = await discoverSupportedModels(cwd);
+      sess.discovered = discovered;
       sendResult(id, {
         sessionId,
         modes: {
@@ -491,6 +562,7 @@ async function handleMessage(line) {
           currentModelId: model || discovered.currentModelId,
           availableModels: discovered.availableModels,
         },
+        configOptions: buildConfigOptions(sess, discovered),
       });
       return;
     }
@@ -506,7 +578,7 @@ async function handleMessage(line) {
       const model = String(process.env.ANTHROPIC_MODEL ?? '');
       const effort = String(process.env.CLAUDE_CODE_EFFORT_LEVEL ?? '');
       const ultracode = process.env.APEXCODE_CLAUDE_ULTRACODE === '1';
-      sessions.set(sessionId, {
+      const sess = {
         id: sessionId,
         sdkSessionId: sessionId,
         cwd,
@@ -515,9 +587,13 @@ async function handleMessage(line) {
         model,
         effort,
         ultracode,
+        ultracodeExplicit: false,
+        discovered: null,
         abort: null,
-      });
+      };
+      sessions.set(sessionId, sess);
       const discovered = await discoverSupportedModels(cwd);
+      sess.discovered = discovered;
       sendResult(id, {
         sessionId,
         modes: {
@@ -528,6 +604,7 @@ async function handleMessage(line) {
           currentModelId: model || discovered.currentModelId,
           availableModels: discovered.availableModels,
         },
+        configOptions: buildConfigOptions(sess, discovered),
       });
       return;
     }
@@ -543,6 +620,47 @@ async function handleMessage(line) {
         sess.permissionMode = modeId;
       }
       sendResult(id, {});
+      return;
+    }
+
+    case 'session/set_model': {
+      const sess = sessions.get(String(params?.sessionId ?? ''));
+      if (!sess) {
+        sendError(id, CODE_INVALID_PARAMS, 'unknown sessionId');
+        return;
+      }
+      const modelId = String(params?.modelId ?? '').trim();
+      if (modelId) {
+        sess.model = modelId;
+      }
+      sendResult(id, {});
+      return;
+    }
+
+    case 'session/set_config_option': {
+      const sess = sessions.get(String(params?.sessionId ?? ''));
+      if (!sess) {
+        sendError(id, CODE_INVALID_PARAMS, 'unknown sessionId');
+        return;
+      }
+      const configId = String(params?.configId ?? '').trim().toLowerCase();
+      const value = String(params?.value ?? '').trim();
+      if (!configId) {
+        sendError(id, CODE_INVALID_PARAMS, 'session/set_config_option requires configId');
+        return;
+      }
+      if (configId === 'model') {
+        if (value) sess.model = value;
+      } else if (configId === 'thought_level' || configId === 'effort') {
+        if (value) sess.effort = value;
+      } else if (configId === 'mode') {
+        if (value) sess.permissionMode = value;
+      } else if (configId === 'ultracode') {
+        sess.ultracode = ['on', 'true', '1', 'yes'].includes(value.toLowerCase());
+        sess.ultracodeExplicit = true;
+      }
+      const discovered = cachedModels || sess.discovered || { currentModelId: '', availableModels: [] };
+      sendResult(id, { configOptions: buildConfigOptions(sess, discovered) });
       return;
     }
 

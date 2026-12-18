@@ -43,6 +43,8 @@ func (t *thread) syncFromConfigOptionsLocked() {
 			}
 		case cat == "mode" || id == "mode":
 			t.mode = val
+		case cat == "ultracode" || id == "ultracode":
+			t.ultracode = strings.EqualFold(val, "on") || strings.EqualFold(val, "true") || val == "1"
 		}
 	}
 }
@@ -389,6 +391,68 @@ func (t *thread) SetModel(ctx context.Context, modelID string) error {
 		}
 		t.model = modelID
 		t.requestedModel = modelID
+		return []SessionEvent{t.stateEventLocked()}
+	})
+	return nil
+}
+
+// SetUltracode toggles Claude Ultracode mode on a thread. On a live Claude session with an "ultracode" configOption it
+// calls session/set_config_option immediately; on stopped/error threads it updates the persisted flag for the next
+// resume or restart.
+func (t *thread) SetUltracode(ctx context.Context, enabled bool) error {
+	t.mu.Lock()
+	harness := strings.TrimSpace(t.harness)
+	client, sid, gen := t.client, t.sessionID, t.gen
+	state := t.state
+	var optID string
+	for _, o := range t.configOptions {
+		if strings.EqualFold(strings.TrimSpace(o.Category), "ultracode") || strings.EqualFold(strings.TrimSpace(o.ID), "ultracode") {
+			optID = o.ID
+			break
+		}
+	}
+	t.mu.Unlock()
+
+	if harness != "" && !strings.EqualFold(harness, "claude") {
+		return errors.New("ultracode is only supported on Claude Code sessions")
+	}
+
+	val := "off"
+	if enabled {
+		val = "on"
+	}
+
+	live := client != nil && sid != "" && state != StateStopped && state != StateError
+	var nextOpts []acp.ConfigOption
+	if live && optID != "" {
+		var err error
+		nextOpts, err = client.SetConfigOption(ctx, sid, optID, val)
+		if err != nil {
+			return err
+		}
+	}
+
+	t.update(func() []SessionEvent {
+		if live && t.gen != gen {
+			return nil
+		}
+		t.ultracode = enabled
+		if live && optID != "" {
+			if len(nextOpts) > 0 {
+				t.configOptions = convertConfigOptions(nextOpts)
+			} else {
+				for i := range t.configOptions {
+					if t.configOptions[i].ID == optID {
+						t.configOptions[i].CurrentValue = val
+					}
+				}
+			}
+			t.syncFromConfigOptionsLocked()
+			return []SessionEvent{
+				{Kind: EvSystem, Message: "ultracode: " + val},
+				t.stateEventLocked(),
+			}
+		}
 		return []SessionEvent{t.stateEventLocked()}
 	})
 	return nil

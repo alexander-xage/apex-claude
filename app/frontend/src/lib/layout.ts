@@ -2,7 +2,7 @@ export type SplitDirection = 'horizontal' | 'vertical';
 export type FocusDirection = 'left' | 'right' | 'up' | 'down';
 export type DropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
 
-export type PaneTabKind = 'thread' | 'ledger' | 'worker-diff' | 'settings' | 'files';
+export type PaneTabKind = 'thread' | 'ledger' | 'worker-diff' | 'settings' | 'files' | 'swarm';
 
 export interface ThreadPaneTab {
   kind: 'thread';
@@ -41,12 +41,20 @@ export interface FilesPaneTab {
   label?: string;
 }
 
+export interface SwarmPaneTab {
+  kind: 'swarm';
+  id: string;
+  label?: string;
+  rootThreadId?: string;
+}
+
 export type PaneTab =
   | ThreadPaneTab
   | LedgerPaneTab
   | WorkerDiffPaneTab
   | SettingsPaneTab
-  | FilesPaneTab;
+  | FilesPaneTab
+  | SwarmPaneTab;
 
 export interface LeafNode {
   kind: 'leaf';
@@ -156,6 +164,20 @@ export function settingsTab(label = 'Settings'): SettingsPaneTab {
     id: SETTINGS_TAB_ID,
     label,
   };
+}
+
+export const SWARM_TAB_ID = 'swarm';
+
+export function swarmTab(rootThreadId = '', label = 'Swarm'): SwarmPaneTab {
+  const tab: SwarmPaneTab = {
+    kind: 'swarm',
+    id: SWARM_TAB_ID,
+    label,
+  };
+  if (rootThreadId) {
+    tab.rootThreadId = rootThreadId;
+  }
+  return tab;
 }
 
 let filesTabSeq = 0;
@@ -982,6 +1004,16 @@ function sanitizeTabsById(raw: unknown): Record<string, PaneTab> {
         tab.filePath = value.filePath;
       }
       out[key] = tab;
+    } else if (value.kind === 'swarm') {
+      const tab: SwarmPaneTab = {
+        kind: 'swarm',
+        id: key,
+        label: typeof value.label === 'string' && value.label.length > 0 ? value.label : 'Swarm',
+      };
+      if (typeof value.rootThreadId === 'string' && value.rootThreadId.length > 0) {
+        tab.rootThreadId = value.rootThreadId;
+      }
+      out[key] = tab;
     }
   }
   return out;
@@ -1003,7 +1035,7 @@ function isValidPersistedTab(
   if (!tabId) return false;
   const meta = ctx.tabsById[tabId];
   if (meta) {
-    if (meta.kind === 'settings' || meta.kind === 'files') {
+    if (meta.kind === 'settings' || meta.kind === 'files' || meta.kind === 'swarm') {
       return true;
     }
     if (meta.kind === 'ledger' || meta.kind === 'worker-diff') {

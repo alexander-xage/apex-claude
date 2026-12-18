@@ -134,6 +134,7 @@ describe('createWailsBackend', () => {
       'apex/app/internal/shell.SessionService.RespondPermission',
     );
     expect(SESSION_METHODS.clearEvents).toBe('apex/app/internal/shell.SessionService.ClearEvents');
+    expect(SESSION_METHODS.setUltracode).toBe('apex/app/internal/shell.SessionService.SetUltracode');
     expect(SESSION_METHODS.getThreadSnapshot).toBe(
       'apex/app/internal/shell.SessionService.GetThreadSnapshot',
     );

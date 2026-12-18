@@ -6,6 +6,7 @@
   import { isApexAgentSkill } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
   import { shouldSubmitPrompt } from './commands';
+  import { buildSwarmPrompt } from './swarm';
   import { copyText, openContextMenu } from './contextMenu';
   import {
     defaultEffortForHarness,
@@ -42,6 +43,7 @@
     onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
     onOpenSettings?: () => void;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
+    onOpenSwarm?: (paneId: string, rootThreadId?: string) => void;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onQuickLaunchInPane: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
     onArchiveThread?: (threadId: string) => Promise<void>;
@@ -63,6 +65,7 @@
     onAddWorkspace,
     onOpenSettings,
     onOpenFilesInPane,
+    onOpenSwarm,
     onOpenThreadInPane,
     onQuickLaunchInPane,
     onArchiveThread,
@@ -78,6 +81,7 @@
   let selectedModel = $state('');
   let selectedEffort = $state<EffortLevel>('');
   let ultracodeEnabled = $state(false);
+  let swarmEnabled = $state(false);
   let launching = $state(false);
   let launchError = $state<string | null>(null);
   let commandNotice = $state<string | null>(null);
@@ -357,6 +361,28 @@
             },
           }));
       }
+      if (cmd === '/ultracode') {
+        const opts: Array<{ value: 'on' | 'off'; detail: string }> = [
+          { value: 'on', detail: 'Enable Claude Ultracode mode' },
+          { value: 'off', detail: 'Disable Claude Ultracode mode' },
+        ];
+        return opts
+          .filter((o) => !arg || o.value.includes(arg))
+          .map((o) => ({
+            id: `ultracode:${o.value}`,
+            label: `/ultracode ${o.value}`,
+            detail: o.detail,
+            completion: `/ultracode ${o.value}`,
+            execute: () => {
+              if (selectedHarness !== 'claude') {
+                selectedHarness = 'claude';
+              }
+              ultracodeEnabled = o.value === 'on';
+              promptText = '';
+              showNotice(`Ultracode → ${ultracodeEnabled ? 'ON' : 'OFF'}`);
+            },
+          }));
+      }
       if (cmd === '/skill') {
         return repoSkills
           .filter(
@@ -425,6 +451,24 @@
         completion: '/effort ',
         execute: () => {
           promptText = '/effort ';
+        },
+      },
+      {
+        id: 'cmd:ultracode',
+        label: '/ultracode [on|off]',
+        detail: 'Toggle Claude Ultracode mode',
+        completion: '/ultracode ',
+        execute: () => {
+          promptText = '/ultracode ';
+        },
+      },
+      {
+        id: 'cmd:swarm',
+        label: '/swarm [goal]',
+        detail: 'Launch multi-agent swarm (or open Swarm tab)',
+        completion: '/swarm ',
+        execute: () => {
+          promptText = '/swarm ';
         },
       },
       {
@@ -544,6 +588,34 @@
       promptText = '';
       showNotice(`Ultracode → ${ultracodeEnabled ? 'ON' : 'OFF'}`);
       return true;
+    }
+    if (cmd === '/swarm') {
+      if (!arg) {
+        swarmEnabled = !swarmEnabled;
+        promptText = '';
+        showNotice(`Swarm → ${swarmEnabled ? 'ON' : 'OFF'}`);
+        return true;
+      }
+      if (argLower === 'open' || argLower === 'ui' || argLower === 'view') {
+        promptText = '';
+        onOpenSwarm?.(paneId);
+        return true;
+      }
+      if (argLower === 'on' || argLower === 'true') {
+        swarmEnabled = true;
+        promptText = '';
+        showNotice('Swarm → ON');
+        return true;
+      }
+      if (argLower === 'off' || argLower === 'false') {
+        swarmEnabled = false;
+        promptText = '';
+        showNotice('Swarm → OFF');
+        return true;
+      }
+      swarmEnabled = true;
+      promptText = arg;
+      return false;
     }
     if ((cmd === '/acp' || cmd === '/harness') && arg) {
       const match = agents.find(
@@ -790,7 +862,10 @@
     try {
       const { model, effort } = splitModelAndEffort(selectedModel, selectedEffort);
       const skillPrefix = selectedSkills.map((s) => `/${s}`).join(' ');
-      const combinedPrompt = [skillPrefix, trimmed].filter(Boolean).join('\n').trim();
+      const rawCombined = [skillPrefix, promptText.trim()].filter(Boolean).join('\n').trim();
+      const combinedPrompt = swarmEnabled
+        ? buildSwarmPrompt(selectedHarness, rawCombined)
+        : rawCombined;
       await onQuickLaunchInPane(paneId, {
         harness: selectedHarness,
         accountId: selectedAccountId || undefined,
@@ -871,6 +946,17 @@
           File Browser
         </button>
       {/if}
+      {#if onOpenSwarm}
+        <button
+          type="button"
+          role="tab"
+          aria-selected="false"
+          class="tab-type-btn"
+          onclick={() => onOpenSwarm(paneId)}
+        >
+          Swarm
+        </button>
+      {/if}
       {#if onOpenSettings}
         <button
           type="button"
@@ -892,7 +978,7 @@
           bind:this={promptEl}
           bind:value={promptText}
           rows="2"
-          placeholder="Message… (or /acp, /model, /effort, /skill, /files, /settings)"
+          placeholder="Message… (or /acp, /model, /effort, /ultracode, /swarm, /skill, /files, /settings)"
           aria-label="Prompt"
           disabled={launching}
           oninput={() => {
@@ -1011,6 +1097,18 @@
             Ultracode
           </button>
         {/if}
+
+        <button
+          type="button"
+          class="scope-btn"
+          class:selected={swarmEnabled}
+          disabled={launching}
+          aria-pressed={swarmEnabled}
+          title="Launch as a multi-agent Swarm coordinator"
+          onclick={() => (swarmEnabled = !swarmEnabled)}
+        >
+          Swarm
+        </button>
 
         <!-- Pre-launch Apex Skill picker (from selected repo's installed skills) -->
         {#if repoSkills.length > 0}

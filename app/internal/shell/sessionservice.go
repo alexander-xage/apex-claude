@@ -98,6 +98,11 @@ func (s *SessionService) SetConfigOption(threadID, configID, value string) error
 	return s.m.SetConfigOption(threadID, configID, value)
 }
 
+// SetUltracode toggles Claude Ultracode mode on a thread.
+func (s *SessionService) SetUltracode(threadID string, enabled bool) error {
+	return s.m.SetUltracode(threadID, enabled)
+}
+
 // GetThreadSnapshot returns the thread's status, pending permissions and compacted history.
 func (s *SessionService) GetThreadSnapshot(threadID string) (SessionSnapshot, error) {
 	return s.m.Snapshot(threadID)

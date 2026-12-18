@@ -216,6 +216,7 @@ func (m *SessionManager) AttachStore(s *StateStore) {
 			t.accountID = strings.TrimSpace(lt.Meta.AccountID)
 			t.requestedModel = strings.TrimSpace(lt.Meta.RequestedModel)
 			t.effort = NormalizeEffort(lt.Meta.Effort)
+			t.ultracode = lt.Meta.Ultracode
 			if mStr := strings.TrimSpace(lt.Meta.Model); mStr != "" {
 				t.model = mStr
 			} else if t.requestedModel != "" {
@@ -684,6 +685,25 @@ func (m *SessionManager) SetConfigOption(id, configID, value string) error {
 		return err
 	}
 	return t.SetConfigOption(context.Background(), configID, value)
+}
+
+// SetUltracode toggles Claude Ultracode mode on a thread, persisting the change and updating the roster.
+func (m *SessionManager) SetUltracode(id string, enabled bool) error {
+	t, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	if err := t.SetUltracode(context.Background(), enabled); err != nil {
+		return err
+	}
+	m.regMu.RLock()
+	st := m.store
+	m.regMu.RUnlock()
+	if st != nil {
+		st.MarkThreadsDirty()
+	}
+	m.emitRoster()
+	return nil
 }
 
 // ClearEvents empties a thread's history.

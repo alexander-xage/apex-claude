@@ -31,6 +31,11 @@ describe('parseSlashCommand', () => {
     expect(parseSlashCommand(' /ARCHIVE ')).toEqual({ kind: 'archive' });
     expect(parseSlashCommand('/cancel')).toEqual({ kind: 'cancel' });
     expect(parseSlashCommand('/clear')).toEqual({ kind: 'clear' });
+    expect(parseSlashCommand('/ultracode')).toEqual({ kind: 'ultracode', value: '' });
+    expect(parseSlashCommand('/ultracode on')).toEqual({ kind: 'ultracode', value: 'on' });
+    expect(parseSlashCommand('/ultracode off')).toEqual({ kind: 'ultracode', value: 'off' });
+    expect(parseSlashCommand('/swarm')).toEqual({ kind: 'swarm', goal: '' });
+    expect(parseSlashCommand('/swarm fix auth')).toEqual({ kind: 'swarm', goal: 'fix auth' });
     expect(parseSlashCommand('/help')).toEqual({ kind: 'help' });
   });
 

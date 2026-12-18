@@ -284,6 +284,7 @@ export interface SessionEvent {
   costAmount?: number;
   costCurrency?: string;
   error?: string;
+  ultracode?: boolean;
   recovering?: boolean;
   crashCount?: number;
 
@@ -349,6 +350,7 @@ export interface SessionSnapshot {
   costAmount?: number;
   costCurrency?: string;
   error: string;
+  ultracode?: boolean;
   lastActiveAt?: string;
   lastSeq: number;
   truncated: boolean;

@@ -293,6 +293,7 @@ type persistedThread struct {
 	Model          string      `json:"model,omitempty"`
 	RequestedModel string      `json:"requestedModel,omitempty"`
 	Effort         string      `json:"effort,omitempty"`
+	Ultracode      bool        `json:"ultracode,omitempty"`
 	Archived       bool        `json:"archived,omitempty"`
 	ArchivedAt     string      `json:"archivedAt,omitempty"`
 	ParentThreadID string      `json:"parentThreadId,omitempty"`

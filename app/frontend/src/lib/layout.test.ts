@@ -14,6 +14,7 @@ import {
   findLeaf,
   focusDirection,
   filesTab,
+  swarmTab,
   focusOrOpenTab,
   focusOrOpenThread,
   getActivePane,
@@ -509,5 +510,22 @@ describe('layout binary split-pane tree', () => {
     const leaves = listLeaves(restored!.root);
     expect(leaves[0].tabs).toEqual([tab.id]);
     expect(restored!.tabsById?.[tab.id]).toEqual(tab);
+  });
+
+  it('persists and restores swarm tab in layout', () => {
+    let state = createInitialLayout();
+    const tab = swarmTab('t-root', 'Swarm');
+    state = focusOrOpenTab(state, tab);
+    const serialized = serializeLayout(state);
+    const restored = sanitizeLayout(serialized, new Set(), new Set());
+    expect(restored).not.toBeNull();
+    const leaves = listLeaves(restored!.root);
+    expect(leaves[0].tabs).toEqual(['swarm']);
+    expect(restored!.tabsById?.swarm).toEqual({
+      kind: 'swarm',
+      id: 'swarm',
+      label: 'Swarm',
+      rootThreadId: 't-root',
+    });
   });
 });

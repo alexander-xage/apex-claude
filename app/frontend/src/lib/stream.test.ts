@@ -700,4 +700,41 @@ describe('CP7 stream caps and crash recovery state', () => {
     expect(hydrated.recovering).toBe(false);
     expect(hydrated.crashCount).toBe(3);
   });
+
+  it('tracks ultracode boolean on initial state, state events, and snapshots', () => {
+    let state = createInitialSessionState();
+    expect(state.ultracode).toBe(false);
+
+    state = applySessionEvent(
+      state,
+      ev({ seq: 1, kind: 'state', state: 'idle', harness: 'claude', ultracode: true }),
+    );
+    expect(state.ultracode).toBe(true);
+
+    state = applySessionEvent(
+      state,
+      ev({ seq: 2, kind: 'state', state: 'idle', harness: 'claude', ultracode: false }),
+    );
+    expect(state.ultracode).toBe(false);
+
+    const snap: SessionSnapshot = {
+      threadId: 't1',
+      workspaceId: 'w1',
+      title: 'Claude',
+      sessionId: 's1',
+      state: 'idle',
+      harness: 'claude',
+      model: '',
+      branch: '',
+      cwd: '/repo',
+      permissionMode: 'ask',
+      error: '',
+      ultracode: true,
+      lastSeq: 3,
+      truncated: false,
+      pendingPermissions: [],
+      events: [],
+    };
+    expect(hydrateSnapshot(snap).ultracode).toBe(true);
+  });
 });

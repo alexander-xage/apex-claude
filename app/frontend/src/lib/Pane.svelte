@@ -21,6 +21,8 @@
   } from './layout';
   import LedgerPane from './LedgerPane.svelte';
   import SettingsModal from './SettingsModal.svelte';
+  import SwarmPane from './SwarmPane.svelte';
+  import { extractSwarmActivity } from './swarm';
   import type { SessionState } from './stream';
   import {
     countChildWorkers,
@@ -77,6 +79,7 @@
     onSelectWorkspace: (id: string) => void;
     onOpenSettings: () => void;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
+    onOpenSwarm?: (paneId?: string, rootThreadId?: string) => void;
     onDetachThread: (threadId: string) => void;
     onFocusThread: (threadId: string) => void;
     onOpenLedgerItem: (repoPath: string, agent: string, itemId: number) => void;
@@ -130,6 +133,7 @@
     onSelectWorkspace,
     onOpenSettings,
     onOpenFilesInPane,
+    onOpenSwarm,
     onDetachThread,
     onFocusThread,
     onOpenLedgerItem,
@@ -167,6 +171,14 @@
   let activeChildCount = $derived(
     activeThread ? countChildWorkers(threads, activeThread.info.threadId) : 0,
   );
+  let swarmActiveCount = $derived.by(() => {
+    const hasSwarmTab = pane.tabs.some((id) => tabForId(id).kind === 'swarm');
+    if (!hasSwarmTab) return 0;
+    const list = threads.order
+      .map((id) => threads.byId[id])
+      .filter((r): r is NonNullable<typeof r> => Boolean(r));
+    return extractSwarmActivity(list).activeCount;
+  });
 
   function computeDropZone(event: DragEvent): DropZone {
     if (!paneEl) return 'center';
@@ -543,6 +555,25 @@
               <span class="tab-badge badge-files">FILES</span>
               <span class="tab-title" title={tab.label ?? 'Files'}>{tab.label ?? 'Files'}</span>
             </div>
+          {:else if tab.kind === 'swarm'}
+            <div
+              class="tab tab-inspector"
+              class:selected={isSelected}
+              role="tab"
+              aria-selected={isSelected}
+              tabindex={isSelected ? 0 : -1}
+              onclick={() => onActivateTab(pane.id, tabId)}
+              oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
+              onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
+            >
+              <span class="tab-badge badge-swarm">SWARM</span>
+              <span class="tab-title" title={tab.label ?? 'Swarm'}>{tab.label ?? 'Swarm'}</span>
+              {#if swarmActiveCount > 0}
+                <span class="tab-swarm-count" aria-label={`${swarmActiveCount} active`}>
+                  {swarmActiveCount}
+                </span>
+              {/if}
+            </div>
           {:else}
             {@const title = tab.label ?? `w${tab.workerId}`}
             <div
@@ -676,6 +707,7 @@
         {client}
         threadId={activeTab.threadId}
         thread={activeThread}
+        allThreads={threads}
         {agents}
         focused={isActive && hotkeysEnabled}
         {showSystemLogs}
@@ -687,6 +719,7 @@
         {onArchiveThread}
         onDetachThread={() => onDetachThread(activeTab.threadId)}
         {onOpenSettings}
+        onOpenSwarm={onOpenSwarm ? (rootId) => onOpenSwarm(pane.id, rootId) : undefined}
         onFocusPane={() => onFocus(pane.id)}
       />
     {:else if activeTab?.kind === 'ledger'}
@@ -728,6 +761,22 @@
         {workspaces}
         onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
       />
+    {:else if activeTab?.kind === 'swarm'}
+      <SwarmPane
+        paneId={pane.id}
+        {client}
+        {threads}
+        {workspaces}
+        {activeWorkspaceId}
+        {agents}
+        {defaultHarness}
+        {acpPrefs}
+        {modelRepo}
+        rootThreadId={activeTab.rootThreadId ?? ''}
+        {onOpenThreadInPane}
+        onLaunchSwarm={onQuickLaunchInPane}
+        {onSelectWorkspace}
+      />
     {:else}
       <LauncherPane
         paneId={pane.id}
@@ -744,6 +793,7 @@
         {onAddWorkspace}
         {onOpenSettings}
         {onOpenFilesInPane}
+        onOpenSwarm={onOpenSwarm ? (pId, rootId) => onOpenSwarm(pId, rootId) : undefined}
         {onOpenThreadInPane}
         {onQuickLaunchInPane}
         {onArchiveThread}
@@ -872,6 +922,21 @@
 
   .tab-badge.badge-diff {
     color: var(--warn);
+  }
+
+  .tab-badge.badge-swarm {
+    color: var(--accent);
+  }
+
+  .tab-swarm-count {
+    font-size: 9px;
+    font-weight: 700;
+    color: var(--ok);
+    border: 1px solid color-mix(in srgb, var(--ok) 65%, transparent);
+    background: color-mix(in srgb, var(--ok) 14%, transparent);
+    padding: 0 3px;
+    line-height: 1.25;
+    flex-shrink: 0;
   }
 
   .tab-title {

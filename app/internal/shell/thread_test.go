@@ -796,8 +796,10 @@ func runCustomTestAgent() {
 	var rpcSeq []string
 	curModel := "m1"
 	curMode := "default"
+	curUltracode := "off"
+	includeUltracode := os.Getenv("APEX_TEST_CUSTOM_ULTRACODE") == "1"
 	configOpts := func(modelVal, modeVal string) []map[string]any {
-		return []map[string]any{
+		opts := []map[string]any{
 			{
 				"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": modelVal,
 				"options": []map[string]any{
@@ -813,6 +815,16 @@ func runCustomTestAgent() {
 				},
 			},
 		}
+		if includeUltracode {
+			opts = append(opts, map[string]any{
+				"id": "ultracode", "name": "Ultracode", "category": "ultracode", "type": "select", "currentValue": curUltracode,
+				"options": []map[string]any{
+					{"value": "off", "name": "Off"},
+					{"value": "on", "name": "On"},
+				},
+			})
+		}
+		return opts
 	}
 
 	r := bufio.NewReader(os.Stdin)
@@ -849,6 +861,9 @@ func runCustomTestAgent() {
 					rpcSeq = append(rpcSeq, "set_config_option:"+p.ConfigID+"="+p.Value)
 					if p.ConfigID == "model" {
 						curModel = p.Value
+					}
+					if p.ConfigID == "ultracode" {
+						curUltracode = p.Value
 					}
 					// Deliberately return mode="default" to verify autoApprovePermissions runs after and isn't clobbered.
 					reply(m.ID, map[string]any{"configOptions": configOpts(curModel, "default")})
