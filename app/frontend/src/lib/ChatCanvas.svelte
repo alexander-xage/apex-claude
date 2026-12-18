@@ -428,7 +428,7 @@
       (selectConfigOptions.length > 0 ||
         (session.availableModes?.length ?? 0) > 0 ||
         threadHarness === 'claude' ||
-        (threadHarness === 'agy' && Boolean(onOpenSwarm))),
+        (threadHarness === 'agy' && Boolean(onOpenSwarm) && Boolean(agySwarm?.exists))),
   );
 
   async function handleToggleUltracode(nextValue?: boolean): Promise<void> {
@@ -1010,6 +1010,10 @@
             return;
           }
           if (isSwarmBoardCommand(cmd.goal)) {
+            if (!agySwarm?.exists) {
+              localNotice = 'No active Antigravity swarm detected on this thread yet.';
+              return;
+            }
             onOpenSwarm?.(threadId);
             return;
           }
@@ -1315,7 +1319,7 @@
         {/if}
         <span class="state-label state-text-{displayStateClass}">{displayStateLabel}</span>
       </div>
-      {#if onOpenSwarm && threadHarness === 'agy'}
+      {#if onOpenSwarm && threadHarness === 'agy' && Boolean(agySwarm?.exists)}
         <div class="head-actions">
           <button
             type="button"
@@ -1747,9 +1751,9 @@
           </button>
         {/if}
       </div>
-      {#if miniCtx || miniCost || (minimalChrome && onOpenSwarm && threadHarness === 'agy')}
+      {#if miniCtx || miniCost || (minimalChrome && onOpenSwarm && threadHarness === 'agy' && Boolean(agySwarm?.exists))}
         <div class="acp-config-right">
-          {#if minimalChrome && onOpenSwarm && threadHarness === 'agy'}
+          {#if minimalChrome && onOpenSwarm && threadHarness === 'agy' && Boolean(agySwarm?.exists)}
             <button
               type="button"
               class="acp-toggle-btn"

@@ -14,7 +14,9 @@ import {
   findLeaf,
   focusDirection,
   filesTab,
+  SWARM_TAB_ID,
   swarmTab,
+  swarmTabId,
   vaultTab,
   VAULT_TAB_ID,
   focusOrOpenTab,
@@ -29,6 +31,7 @@ import {
   ledgerTabId,
   listLeaves,
   openTabInPane,
+  openTabInPaneBackground,
   openThreadInPane,
   pruneTab,
   pruneTabsMatching,
@@ -514,21 +517,100 @@ describe('layout binary split-pane tree', () => {
     expect(restored!.tabsById?.[tab.id]).toEqual(tab);
   });
 
+  it('generates per-thread swarm tab IDs with backwards-compatible fallback', () => {
+    expect(SWARM_TAB_ID).toBe('swarm');
+    expect(swarmTabId('')).toBe(SWARM_TAB_ID);
+    expect(swarmTabId('t-root')).toBe('swarm:t-root');
+    expect(swarmTab()).toEqual({ kind: 'swarm', id: 'swarm', label: 'Swarm' });
+    expect(swarmTab('t-root', 'My Swarm')).toEqual({
+      kind: 'swarm',
+      id: 'swarm:t-root',
+      label: 'My Swarm',
+      rootThreadId: 't-root',
+    });
+  });
+
+  it('openTabInPaneBackground inserts swarm right after its host thread without stealing focus and updates label', () => {
+    let state = createInitialLayout('t1');
+    state = openThreadInPane(state, 'p1', 't2');
+    state = splitPane(state, 'p1', 'horizontal', { threadId: 't3' });
+    const p2 = state.activePaneId;
+    state = activateTab(state, 'p1', 't1');
+    state = setActivePane(state, p2);
+
+    const swarm = swarmTab('t1', 'Swarm');
+    state = openTabInPaneBackground(state, 'p1', swarm);
+    assertTreeInvariants(state);
+
+    // Inserted immediately after t1 inside p1, leaving p1 activeTabId and global activePaneId intact.
+    expect(findLeaf(state.root, 'p1')?.tabs).toEqual(['t1', 'swarm:t1', 't2']);
+    expect(findLeaf(state.root, 'p1')?.activeTabId).toBe('t1');
+    expect(state.activePaneId).toBe(p2);
+    expect(state.tabsById?.['swarm:t1']).toEqual({
+      kind: 'swarm',
+      id: 'swarm:t1',
+      label: 'Swarm',
+      rootThreadId: 't1',
+    });
+
+    // Re-opening in background with an updated title refreshes label without reordering or stealing focus.
+    state = openTabInPaneBackground(state, 'p1', swarmTab('t1', 'Build Pipeline'));
+    expect(findLeaf(state.root, 'p1')?.tabs).toEqual(['t1', 'swarm:t1', 't2']);
+    expect(findLeaf(state.root, 'p1')?.activeTabId).toBe('t1');
+    expect(state.activePaneId).toBe(p2);
+    expect(state.tabsById?.['swarm:t1']).toEqual({
+      kind: 'swarm',
+      id: 'swarm:t1',
+      label: 'Build Pipeline',
+      rootThreadId: 't1',
+    });
+
+    // Host thread absent -> appends to end without changing active tab.
+    const orphanSwarm = swarmTab('t-other', 'Other');
+    state = openTabInPaneBackground(state, p2, orphanSwarm);
+    expect(findLeaf(state.root, p2)?.tabs).toEqual(['t3', 'swarm:t-other']);
+    expect(findLeaf(state.root, p2)?.activeTabId).toBe('t3');
+
+    // Empty leaf -> sets activeTabId so the pane displays the new tab.
+    let empty = createInitialLayout();
+    empty = openTabInPaneBackground(empty, 'p1', swarmTab('t1', 'Empty Host'));
+    assertTreeInvariants(empty);
+    expect(findLeaf(empty.root, 'p1')?.tabs).toEqual(['swarm:t1']);
+    expect(findLeaf(empty.root, 'p1')?.activeTabId).toBe('swarm:t1');
+  });
+
+  it('pruneThread cleans up associated per-thread swarm tab without affecting other swarms', () => {
+    let state = createInitialLayout('t1');
+    state = openTabInPaneBackground(state, 'p1', swarmTab('t1', 'Swarm 1'));
+    state = openThreadInPane(state, 'p1', 't2');
+    state = openTabInPaneBackground(state, 'p1', swarmTab('t2', 'Swarm 2'));
+    assertTreeInvariants(state);
+
+    state = pruneThread(state, 't1');
+    assertTreeInvariants(state);
+    expect(findLeaf(state.root, 'p1')?.tabs).toEqual(['t2', 'swarm:t2']);
+    expect(state.tabsById?.['swarm:t1']).toBeUndefined();
+    expect(state.tabsById?.['swarm:t2']).toEqual(swarmTab('t2', 'Swarm 2'));
+  });
+
   it('persists and restores swarm tab in layout', () => {
-    let state = createInitialLayout();
+    let state = createInitialLayout('t-root');
     const tab = swarmTab('t-root', 'Swarm');
     state = focusOrOpenTab(state, tab);
+    const staleTab = swarmTab('t-missing', 'Stale Swarm');
+    state = openTabInPaneBackground(state, 'p1', staleTab);
     const serialized = serializeLayout(state);
-    const restored = sanitizeLayout(serialized, new Set(), new Set());
+    const restored = sanitizeLayout(serialized, new Set(['t-root']), new Set());
     expect(restored).not.toBeNull();
     const leaves = listLeaves(restored!.root);
-    expect(leaves[0].tabs).toEqual(['swarm']);
-    expect(restored!.tabsById?.swarm).toEqual({
+    expect(leaves[0].tabs).toEqual(['t-root', 'swarm:t-root']);
+    expect(restored!.tabsById?.['swarm:t-root']).toEqual({
       kind: 'swarm',
-      id: 'swarm',
+      id: 'swarm:t-root',
       label: 'Swarm',
       rootThreadId: 't-root',
     });
+    expect(restored!.tabsById?.['swarm:t-missing']).toBeUndefined();
   });
 
   it('persists and restores singleton vault tab in layout', () => {

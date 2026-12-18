@@ -41,6 +41,7 @@
     ledgerTab,
     listLeaves,
     openTabInPane,
+    openTabInPaneBackground,
     openThreadInPane,
     pruneThread,
     setActivePane,
@@ -153,8 +154,71 @@
     updateLayout((l) => openTabInPane(l, paneId, filesTab(rootPath)));
   }
 
+  const autoOpenedSwarms = new Set<string>();
+
+  function swarmDetectionKey(snap: AgySwarmSnapshot): string {
+    return `${snap.threadId}:${snap.swarmId || snap.sessionId}`;
+  }
+
+  function ensureSwarmTabForDetected(snap: AgySwarmSnapshot, onlyIfLive = false): void {
+    if (!snap.exists || !snap.threadId) return;
+    if (isPopout) {
+      if (snap.threadId !== popout?.initialThreadId) return;
+    } else if (otherWindows(windows).some((w) => w.threadId === snap.threadId)) {
+      return;
+    }
+    if (onlyIfLive && !snap.live) return;
+
+    const key = swarmDetectionKey(snap);
+    const label = snap.title || 'Swarm';
+    const tab = swarmTab(snap.threadId, label);
+
+    const existsInAnyTab = tabStrip.tabs.some(
+      (ws) => findPaneContainingTab(ws.layout.root, tab.id) !== null,
+    );
+    if (existsInAnyTab) {
+      autoOpenedSwarms.add(key);
+      updateAllLayouts((l) => {
+        const existingMeta = l.tabsById?.[tab.id];
+        if (!existingMeta || existingMeta.kind !== 'swarm' || existingMeta.label === label) {
+          return l;
+        }
+        return {
+          ...l,
+          tabsById: {
+            ...(l.tabsById ?? {}),
+            [tab.id]: { ...existingMeta, label },
+          },
+        };
+      });
+      return;
+    }
+
+    if (autoOpenedSwarms.has(key)) return;
+    autoOpenedSwarms.add(key);
+
+    const hostWsTab = findTabWithThread(tabStrip, snap.threadId);
+    if (hostWsTab) {
+      const hostPane = findPaneContainingTab(hostWsTab.layout.root, snap.threadId);
+      if (hostPane) {
+        tabStrip = {
+          ...tabStrip,
+          tabs: tabStrip.tabs.map((ws) =>
+            ws.id === hostWsTab.id
+              ? { ...ws, layout: openTabInPaneBackground(ws.layout, hostPane.id, tab) }
+              : ws,
+          ),
+        };
+        return;
+      }
+    }
+
+    updateLayout((l) => openTabInPaneBackground(l, l.activePaneId, tab));
+  }
+
   function handleOpenSwarm(paneId?: string, rootThreadId?: string): void {
-    const tab = swarmTab(rootThreadId ?? '');
+    const label = (rootThreadId && agySwarmsByThread[rootThreadId]?.title) || 'Swarm';
+    const tab = swarmTab(rootThreadId ?? '', label);
     updateLayout((l) => {
       const existing = findPaneContainingTab(l.root, tab.id);
       if (existing) {
@@ -428,6 +492,14 @@
       }
 
       if (isInitialHydration) {
+        for (const snap of Object.values(agySwarmsByThread)) {
+          if (!snap.exists || !snap.threadId) continue;
+          if (!snap.live) {
+            autoOpenedSwarms.add(swarmDetectionKey(snap));
+          } else {
+            ensureSwarmTabForDetected(snap, true);
+          }
+        }
         lastSavedLayoutJson = serializeTabStrip(tabStrip);
         pendingLayoutJson = null;
         layoutHydrated = true;
@@ -511,6 +583,9 @@
     const offSwarm = client.onAgySwarmChanged((snap) => {
       if (!snap.threadId) return;
       agySwarmsByThread = { ...agySwarmsByThread, [snap.threadId]: snap };
+      if (layoutHydrated) {
+        ensureSwarmTabForDetected(snap, false);
+      }
     });
 
     const onWindowFocus = (): void => {

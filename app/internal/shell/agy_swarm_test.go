@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"apex/app/internal/acp"
 )
 
 type agySwarmTestEmitter struct {
@@ -497,6 +499,75 @@ func TestSwarmWatcherEmitsOnChangeAndStopsOnShutdown(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Shutdown hung waiting for swarm watcher")
+	}
+}
+
+func TestSwarmWatcherNotifyHintTriggersImmediateEmit(t *testing.T) {
+	appData := t.TempDir()
+	sessionID := "sess-hint"
+	swarmDir := filepath.Join(appData, "brain", sessionID, ".system_generated", "swarm")
+	em := newAgySwarmTestEmitter()
+	m := newTestSwarmManager(em, appData)
+	th := attachTestThread(m, "t-hint", "agy", sessionID, false)
+	defer m.Shutdown()
+
+	m.StartSwarmWatcher(10 * time.Second)
+
+	writeSwarmFile(t, swarmDir, "swarm.json", []byte(`{
+		"version": 1,
+		"backend": "local",
+		"swarm_id": "swarm-hint-1",
+		"created_at": "2026-12-18T15:00:00Z"
+	}`))
+
+	start := time.Now()
+	m.NotifySwarmHint()
+	snap := waitSwarmEvent(t, em.ch, 500*time.Millisecond)
+	elapsed := time.Since(start)
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("expected immediate emit (<500ms), got %v", elapsed)
+	}
+	if !snap.Exists || snap.SwarmID != "swarm-hint-1" || snap.ThreadID != "t-hint" {
+		t.Fatalf("unexpected hinted swarm snapshot: %+v", snap)
+	}
+
+	// Verify thread.onUpdate triggers the wake callback for matching agy tool calls and ignores non-matching ones.
+	titleRead := "read_file"
+	th.onUpdate(th.gen, acp.SessionNotification{
+		SessionID: sessionID,
+		Update: acp.SessionUpdate{
+			Kind: acp.UpdateToolCall,
+			ToolCall: &acp.ToolCallUpdate{
+				ToolCallID: "tc-read",
+				Title:      &titleRead,
+			},
+		},
+	})
+	select {
+	case <-m.swarmWake:
+		t.Fatal("unexpected swarmWake for non-swarm tool call")
+	default:
+	}
+
+	writeSwarmFile(t, swarmDir, "board.jsonl", []byte(`{"seq":1,"agent":"coordinator","text":"instant"}`+"\n"))
+	titlePost := "post_message"
+	start = time.Now()
+	th.onUpdate(th.gen, acp.SessionNotification{
+		SessionID: sessionID,
+		Update: acp.SessionUpdate{
+			Kind: acp.UpdateToolCallUpdate,
+			ToolCall: &acp.ToolCallUpdate{
+				ToolCallID: "tc-1",
+				Title:      &titlePost,
+			},
+		},
+	})
+	updated := waitSwarmEvent(t, em.ch, 500*time.Millisecond)
+	if time.Since(start) >= 500*time.Millisecond {
+		t.Fatalf("expected tool_call_update wake (<500ms), got %v", time.Since(start))
+	}
+	if updated.PostCount != 1 {
+		t.Fatalf("expected PostCount=1 after tool hint wake, got %d", updated.PostCount)
 	}
 }
 

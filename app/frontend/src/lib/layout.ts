@@ -175,10 +175,14 @@ export function settingsTab(label = 'Settings'): SettingsPaneTab {
 
 export const SWARM_TAB_ID = 'swarm';
 
+export function swarmTabId(threadId: string): string {
+  return threadId ? `swarm:${threadId}` : SWARM_TAB_ID;
+}
+
 export function swarmTab(rootThreadId = '', label = 'Swarm'): SwarmPaneTab {
   const tab: SwarmPaneTab = {
     kind: 'swarm',
-    id: SWARM_TAB_ID,
+    id: swarmTabId(rootThreadId),
     label,
   };
   if (rootThreadId) {
@@ -568,6 +572,55 @@ export function openTabInPane(state: LayoutState, paneId: string, tab: PaneTab):
 }
 
 /**
+ * Opens `tab` in `paneId` without stealing focus (`activePaneId` and `leaf.activeTabId`
+ * stay unchanged unless the leaf was empty). For per-thread `swarm` tabs, inserts directly
+ * after the owning thread tab when present in the same pane. Always updates `tabsById`
+ * even when the tab ID is already present so live labels stay fresh.
+ */
+export function openTabInPaneBackground(
+  state: LayoutState,
+  paneId: string,
+  tab: PaneTab,
+): LayoutState {
+  const target = findLeaf(state.root, paneId);
+  if (!target) {
+    return state;
+  }
+
+  const tabId = tab.id;
+  const nextRoot = mapLeaves(state.root, (leaf) => {
+    if (leaf.id !== paneId) {
+      return leaf;
+    }
+    const nextActiveTabId = leaf.activeTabId ?? tabId;
+    if (leaf.tabs.includes(tabId)) {
+      if (nextActiveTabId === leaf.activeTabId) {
+        return leaf;
+      }
+      return { ...leaf, activeTabId: nextActiveTabId };
+    }
+    let tabs: string[];
+    if (tab.kind === 'swarm' && tab.rootThreadId) {
+      const hostIdx = leaf.tabs.indexOf(tab.rootThreadId);
+      if (hostIdx >= 0) {
+        tabs = [...leaf.tabs.slice(0, hostIdx + 1), tabId, ...leaf.tabs.slice(hostIdx + 1)];
+      } else {
+        tabs = [...leaf.tabs, tabId];
+      }
+    } else {
+      tabs = [...leaf.tabs, tabId];
+    }
+    return { ...leaf, tabs, activeTabId: nextActiveTabId };
+  });
+
+  return {
+    ...state,
+    root: nextRoot,
+    tabsById: registerTab(state.tabsById, tab),
+  };
+}
+
+/**
  * Focuses the pane/tab if `tab.id` is already open anywhere in the tree;
  * otherwise opens it as a tab in the currently active pane.
  */
@@ -910,11 +963,21 @@ export function pruneTab(state: LayoutState, tabId: string): LayoutState {
 }
 
 /**
- * Removes all `thread` tabs referencing `threadId` across the tree, ignoring inspectable
- * (`ledger`, `worker-diff`) tabs, and collapsing any non-root leaves that become empty.
+ * Removes all `thread` tabs referencing `threadId` across the tree, plus any associated
+ * per-thread `swarm:${threadId}` tab, ignoring other inspectable (`ledger`, `worker-diff`)
+ * tabs, and collapsing any non-root leaves that become empty.
  */
 export function pruneThread(state: LayoutState, threadId: string): LayoutState {
-  return pruneTabsMatching(state, (tab) => tab.kind === 'thread' && tab.threadId === threadId);
+  if (!threadId) {
+    return state;
+  }
+  const associatedSwarmId = swarmTabId(threadId);
+  return pruneTabsMatching(
+    state,
+    (tab) =>
+      (tab.kind === 'thread' && tab.threadId === threadId) ||
+      (tab.kind === 'swarm' && (tab.id === associatedSwarmId || tab.rootThreadId === threadId)),
+  );
 }
 
 const MAX_LAYOUT_DEPTH = 16;
@@ -1059,12 +1122,13 @@ function isValidPersistedTab(
   if (!tabId) return false;
   const meta = ctx.tabsById[tabId];
   if (meta) {
-    if (
-      meta.kind === 'settings' ||
-      meta.kind === 'files' ||
-      meta.kind === 'swarm' ||
-      meta.kind === 'vault'
-    ) {
+    if (meta.kind === 'settings' || meta.kind === 'files' || meta.kind === 'vault') {
+      return true;
+    }
+    if (meta.kind === 'swarm') {
+      if (meta.rootThreadId) {
+        return ctx.validThreadIds.has(meta.rootThreadId);
+      }
       return true;
     }
     if (meta.kind === 'ledger' || meta.kind === 'worker-diff') {

@@ -564,6 +564,10 @@
               <span class="tab-title" title={tab.label ?? 'Files'}>{tab.label ?? 'Files'}</span>
             </div>
           {:else if tab.kind === 'swarm'}
+            {@const tabSwarm = tab.rootThreadId ? agySwarms[tab.rootThreadId] : null}
+            {@const tabWorkingCount = tab.rootThreadId
+              ? (tabSwarm?.exists && tabSwarm.live ? tabSwarm.workingCount : 0)
+              : swarmActiveCount}
             <div
               class="tab tab-inspector"
               class:selected={isSelected}
@@ -576,9 +580,9 @@
             >
               <span class="tab-badge badge-swarm">SWARM</span>
               <span class="tab-title" title={tab.label ?? 'Swarm'}>{tab.label ?? 'Swarm'}</span>
-              {#if swarmActiveCount > 0}
-                <span class="tab-swarm-count" aria-label={`${swarmActiveCount} active`}>
-                  {swarmActiveCount}
+              {#if tabWorkingCount > 0}
+                <span class="tab-swarm-count" aria-label={`${tabWorkingCount} active`}>
+                  {tabWorkingCount}
                 </span>
               {/if}
             </div>
@@ -792,15 +796,8 @@
         {threads}
         {agySwarms}
         {onSwarmSnapshot}
-        {workspaces}
-        {activeWorkspaceId}
-        {agents}
-        {acpPrefs}
-        {modelRepo}
         rootThreadId={activeTab.rootThreadId ?? ''}
         {onOpenThreadInPane}
-        onLaunchSwarm={onQuickLaunchInPane}
-        {onSelectWorkspace}
       />
     {:else if activeTab?.kind === 'vault'}
       <VaultPane
@@ -825,7 +822,6 @@
         {onAddWorkspace}
         {onOpenSettings}
         {onOpenFilesInPane}
-        onOpenSwarm={onOpenSwarm ? (pId, rootId) => onOpenSwarm(pId, rootId) : undefined}
         onOpenVault={onOpenVault ? (pId) => onOpenVault(pId) : undefined}
         {onOpenThreadInPane}
         {onQuickLaunchInPane}

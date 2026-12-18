@@ -43,7 +43,6 @@
     onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
     onOpenSettings?: () => void;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
-    onOpenSwarm?: (paneId: string, rootThreadId?: string) => void;
     onOpenVault?: (paneId: string) => void;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onQuickLaunchInPane: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
@@ -66,7 +65,6 @@
     onAddWorkspace,
     onOpenSettings,
     onOpenFilesInPane,
-    onOpenSwarm,
     onOpenVault,
     onOpenThreadInPane,
     onQuickLaunchInPane,
@@ -390,18 +388,10 @@
       }
       if (cmd === '/swarm') {
         const opts: Array<{
-          value: 'board' | 'on' | 'off';
+          value: 'on' | 'off';
           detail: string;
           execute: () => void;
         }> = [
-          {
-            value: 'board',
-            detail: 'Open Antigravity Swarm Board tab',
-            execute: () => {
-              promptText = '';
-              onOpenSwarm?.(paneId);
-            },
-          },
           {
             value: 'on',
             detail: 'Enable native Antigravity /swarm (switches to agy)',
@@ -656,7 +646,7 @@
     if (cmd === '/swarm') {
       if (arg && isSwarmBoardCommand(arg)) {
         promptText = '';
-        onOpenSwarm?.(paneId);
+        showNotice('Swarm tab opens automatically when an Antigravity thread starts a swarm.');
         return true;
       }
       if (!arg) {
@@ -1014,18 +1004,6 @@
           }}
         >
           File Browser
-        </button>
-      {/if}
-      {#if onOpenSwarm}
-        <button
-          type="button"
-          role="tab"
-          aria-selected="false"
-          class="tab-type-btn"
-          title="Open Antigravity Swarm board"
-          onclick={() => onOpenSwarm(paneId)}
-        >
-          Swarm
         </button>
       {/if}
       {#if onOpenVault}

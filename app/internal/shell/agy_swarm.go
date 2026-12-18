@@ -35,8 +35,9 @@ const (
 var (
 	agySwarmFiles = []string{"swarm.json", "members.json", "plan.json", "board.jsonl"}
 
-	agyScreenshotLineRe = regexp.MustCompile(`^Screenshot:\s*(.+?)\s*\|\s*(.+)$`)
-	agyMentionTokenRe   = regexp.MustCompile(`@([A-Za-z0-9][A-Za-z0-9_-]*)`)
+	agyScreenshotLineRe  = regexp.MustCompile(`^Screenshot:\s*(.+?)\s*\|\s*(.+)$`)
+	agyMentionTokenRe    = regexp.MustCompile(`@([A-Za-z0-9][A-Za-z0-9_-]*)`)
+	agySwarmToolHintToks = []string{"swarm", "post_message", "read_board", "swarm_wait", "swarm_pane"}
 )
 
 // AgySwarmSnapshot is the parsed state of an Antigravity native /swarm session.
@@ -398,6 +399,35 @@ func (m *SessionManager) GetAgySwarmMemberLog(threadID, memberName string) ([]Ag
 	return readAgyTranscript(logPath, agySwarmMaxLogEntries)
 }
 
+func isAgySwarmToolHint(toolCallID, title, kind string) bool {
+	for _, s := range []string{toolCallID, title, kind} {
+		if s == "" {
+			continue
+		}
+		lower := strings.ToLower(s)
+		for _, tok := range agySwarmToolHintToks {
+			if strings.Contains(lower, tok) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// NotifySwarmHint wakes the swarm watcher goroutine for an immediate poll without blocking.
+func (m *SessionManager) NotifySwarmHint() {
+	m.regMu.RLock()
+	ch := m.swarmWake
+	m.regMu.RUnlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
 // StartSwarmWatcher starts a background goroutine that polls non-archived agy threads for on-disk swarm changes and
 // emits EventAgySwarmChanged only when a thread's swarm fingerprint changes. Safe to call multiple times.
 func (m *SessionManager) StartSwarmWatcher(interval time.Duration) {
@@ -409,6 +439,10 @@ func (m *SessionManager) StartSwarmWatcher(interval time.Duration) {
 		m.regMu.Unlock()
 		return
 	}
+	if m.swarmWake == nil {
+		m.swarmWake = make(chan struct{}, 1)
+	}
+	wake := m.swarmWake
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	m.swarmCancel = cancel
@@ -426,6 +460,8 @@ func (m *SessionManager) StartSwarmWatcher(interval time.Duration) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				m.pollSwarms(prev)
+			case <-wake:
 				m.pollSwarms(prev)
 			}
 		}

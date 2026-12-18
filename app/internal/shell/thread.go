@@ -100,6 +100,7 @@ type thread struct {
 	revokeMCP      func(threadID string)                         // revokes thread's MCP bearer token; nil for none
 	revokeVaultMCP func(threadID string)                         // revokes thread's vault MCP bearer token; nil for none
 	onTurnDone     func(t *thread, outcome turnOutcome)          // called after an active turn completes; nil for none
+	onSwarmHint    func()                                        // called when an agy tool call hints at swarm activity; nil for none
 
 	emitMu sync.Mutex
 	mu     sync.Mutex
@@ -1572,7 +1573,10 @@ func hasOption(opts []PermissionOption, id string) bool {
 
 // onUpdate records a session/update from the client of generation gen.
 func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
-	var agentTitle string
+	var (
+		agentTitle string
+		swarmHint  bool
+	)
 	t.update(func() []SessionEvent {
 		if t.gen != gen || (t.sessionID != "" && n.SessionID != "" && n.SessionID != t.sessionID) {
 			return nil
@@ -1627,6 +1631,9 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 			if u.Kind == acp.UpdateToolCallUpdate {
 				ev.Kind = EvToolUpdate
 			}
+			if strings.EqualFold(t.harness, "agy") && isAgySwarmToolHint(ev.ToolCallID, ev.Title, ev.ToolKind) {
+				swarmHint = true
+			}
 			return []SessionEvent{ev}
 		case acp.UpdatePlan:
 			entries := make([]PlanEntry, 0, len(u.Plan))
@@ -1656,6 +1663,9 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 	})
 	if agentTitle != "" && t.onTitle != nil {
 		t.onTitle(agentTitle)
+	}
+	if swarmHint && t.onSwarmHint != nil {
+		t.onSwarmHint()
 	}
 }
 

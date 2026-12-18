@@ -93,6 +93,7 @@ type SessionManager struct {
 	agySwarmAppDataDirs []string // guarded by regMu; optional override for deterministic tests
 	swarmCancel         context.CancelFunc
 	swarmDone           chan struct{}
+	swarmWake           chan struct{} // buffered size 1; non-blocking wake signal for swarm watcher
 }
 
 // SetObserver registers the observer of closes and renames. Call it before the app runs.
@@ -161,6 +162,7 @@ func NewSessionManager(emitter Emitter, workspaces *WorkspaceRegistry) *SessionM
 		crashWindow:     defaultCrashWindow,
 		threads:         map[string]*thread{},
 		repoLocks:       map[string]*sync.Mutex{},
+		swarmWake:       make(chan struct{}, 1),
 	}
 }
 
@@ -978,6 +980,7 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 	t.revokeMCP = m.revokeMCPToken
 	t.revokeVaultMCP = m.revokeVaultMCPToken
 	t.onTurnDone = m.onThreadTurnDone
+	t.onSwarmHint = m.NotifySwarmHint
 	t.commsPreamble = m.commsInstructions
 	t.autoApprovePermissions = m.autoApprovePermissions
 	return t

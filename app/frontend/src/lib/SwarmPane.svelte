@@ -3,28 +3,14 @@
   import antigravityIcon from '../assets/icons/antigravity.svg';
   import ApexSelect, { type ApexSelectOption } from './ApexSelect.svelte';
   import { formatError, type BackendClient } from './backend';
-  import {
-    defaultEffortForHarness,
-    defaultModelForAccount,
-    effortsForAccountModel,
-    modelsForAccount,
-    providerAccountOptions,
-    splitModelAndEffort,
-    type EffortLevel,
-  } from './models';
-  import { buildAgySwarmCommand, buildSwarmGraph, filterSwarmPosts } from './swarm';
+  import { buildSwarmGraph, filterSwarmPosts } from './swarm';
   import type { ThreadsState } from './threads';
   import type {
-    ACPUIPrefs,
-    AgentInfo,
     AgySwarmLogEntry,
     AgySwarmMember,
     AgySwarmMemberState,
     AgySwarmPost,
     AgySwarmSnapshot,
-    ModelRepositorySnapshot,
-    QuickLaunchOptions,
-    Workspace,
   } from './types';
 
   type SwarmViewTab = 'overview' | 'board' | 'members' | 'graph';
@@ -34,15 +20,8 @@
     client: BackendClient;
     threads: ThreadsState;
     agySwarms?: Record<string, AgySwarmSnapshot>;
-    workspaces: Workspace[];
-    activeWorkspaceId: string;
-    agents: AgentInfo[];
-    acpPrefs?: Record<string, ACPUIPrefs>;
-    modelRepo?: ModelRepositorySnapshot | null;
     rootThreadId?: string;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
-    onLaunchSwarm: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
-    onSelectWorkspace?: (id: string) => void;
     onSwarmSnapshot?: (snap: AgySwarmSnapshot) => void;
   }
 
@@ -51,15 +30,8 @@
     client,
     threads,
     agySwarms = {},
-    workspaces,
-    activeWorkspaceId,
-    agents,
-    acpPrefs,
-    modelRepo = null,
     rootThreadId = '',
     onOpenThreadInPane,
-    onLaunchSwarm,
-    onSelectWorkspace,
     onSwarmSnapshot,
   }: Props = $props();
 
@@ -83,34 +55,33 @@
   let lastRootProp = $state('');
   let activeView = $state<SwarmViewTab>('board');
   let initializedViewFor = $state('');
-  let showLauncher = $state(false);
   let refreshing = $state(false);
   let paneError = $state<string | null>(null);
 
   $effect(() => {
     if (rootThreadId !== lastRootProp) {
       lastRootProp = rootThreadId;
-      if (rootThreadId && agySwarms[rootThreadId]?.exists) {
-        selectedSwarmThreadId = rootThreadId;
-      }
+      selectedSwarmThreadId = rootThreadId;
     }
   });
 
   $effect(() => {
-    if (selectedSwarmThreadId && agySwarms[selectedSwarmThreadId]?.exists) {
+    if (rootThreadId) {
+      selectedSwarmThreadId = rootThreadId;
       return;
     }
-    if (rootThreadId && agySwarms[rootThreadId]?.exists) {
-      selectedSwarmThreadId = rootThreadId;
+    if (selectedSwarmThreadId && agySwarms[selectedSwarmThreadId]?.exists) {
       return;
     }
     selectedSwarmThreadId = availableSwarms[0]?.threadId ?? '';
   });
 
   let activeSwarm = $derived<AgySwarmSnapshot | null>(
-    selectedSwarmThreadId && agySwarms[selectedSwarmThreadId]?.exists
-      ? agySwarms[selectedSwarmThreadId]
-      : (availableSwarms[0] ?? null),
+    rootThreadId
+      ? (agySwarms[rootThreadId]?.exists ? agySwarms[rootThreadId] : null)
+      : selectedSwarmThreadId && agySwarms[selectedSwarmThreadId]?.exists
+        ? agySwarms[selectedSwarmThreadId]
+        : (availableSwarms[0] ?? null),
   );
 
   // Choose default tab (Overview when plan exists, otherwise Board) once per swarm.
@@ -156,108 +127,6 @@
       paneError = formatError(err);
     } finally {
       refreshing = false;
-    }
-  }
-
-  // --- Antigravity-only Quick Launch ---
-
-  let selectedAccountId = $state('');
-  let selectedModel = $state('');
-  let selectedEffort = $state<EffortLevel>('');
-  let launchMode = $state<'workspace' | 'scratch'>('workspace');
-  let selectedWorkspaceId = $state('');
-  let goalText = $state('');
-  let launching = $state(false);
-  let launchError = $state<string | null>(null);
-
-  let agyAccounts = $derived(
-    providerAccountOptions(agents, modelRepo).filter((e) => e.harnessId === 'agy'),
-  );
-
-  $effect(() => {
-    if (activeWorkspaceId && workspaces.some((w) => w.id === activeWorkspaceId)) {
-      selectedWorkspaceId = activeWorkspaceId;
-    } else if (!workspaces.some((w) => w.id === selectedWorkspaceId)) {
-      selectedWorkspaceId = workspaces[0]?.id ?? '';
-    }
-  });
-
-  $effect(() => {
-    if (agyAccounts.length === 0) return;
-    if (!agyAccounts.some((e) => e.accountId === selectedAccountId)) {
-      selectedAccountId = agyAccounts[0].accountId;
-    }
-  });
-
-  let modelOptions = $derived.by(() => {
-    const base = [...modelsForAccount('agy', selectedAccountId, modelRepo)];
-    const configured = acpPrefs?.agy?.defaultModel?.trim();
-    if (configured && !base.some((m) => m.value === configured)) {
-      base.unshift({ value: configured, label: configured });
-    }
-    return base;
-  });
-
-  let effortOptions = $derived(
-    effortsForAccountModel('agy', selectedAccountId, selectedModel, modelRepo),
-  );
-
-  let modelSelectOptions = $derived<ApexSelectOption[]>(
-    modelOptions.length > 0
-      ? modelOptions.map((m) => ({ value: m.value, label: m.label }))
-      : [{ value: '', label: 'Default model', disabled: true }],
-  );
-
-  let effortSelectOptions = $derived<ApexSelectOption[]>(
-    effortOptions.map((ef) => ({ value: ef.value, label: ef.label })),
-  );
-
-  let workspaceSelectOptions = $derived<ApexSelectOption[]>(
-    workspaces.map((ws) => ({ value: ws.id, label: ws.name })),
-  );
-
-  let lastAppliedPrefSig = $state('');
-  $effect(() => {
-    const defModel = defaultModelForAccount('agy', selectedAccountId, acpPrefs, modelRepo);
-    const defEffort = defaultEffortForHarness('agy', acpPrefs, defModel, modelRepo);
-    const sig = `${selectedAccountId}:${defModel}:${defEffort}`;
-    if (sig !== lastAppliedPrefSig) {
-      lastAppliedPrefSig = sig;
-      selectedModel = defModel;
-      selectedEffort = defEffort;
-      return;
-    }
-    if (modelOptions.length > 0 && !modelOptions.some((m) => m.value === selectedModel)) {
-      selectedModel = defModel;
-    }
-    if (!effortOptions.some((e) => e.value === selectedEffort)) {
-      selectedEffort = defEffort;
-    }
-  });
-
-  async function handleLaunch(event?: Event): Promise<void> {
-    event?.preventDefault();
-    const isScratch = launchMode === 'scratch';
-    if (launching || (!isScratch && !selectedWorkspaceId)) return;
-    launching = true;
-    launchError = null;
-    try {
-      const { model, effort } = splitModelAndEffort(selectedModel, selectedEffort);
-      await onLaunchSwarm(paneId, {
-        harness: 'agy',
-        accountId: selectedAccountId || undefined,
-        workspaceId: isScratch ? '' : selectedWorkspaceId,
-        scratch: isScratch,
-        model: model || undefined,
-        effort: effort || undefined,
-        initialPrompt: buildAgySwarmCommand(goalText),
-      });
-      goalText = '';
-      showLauncher = false;
-    } catch (err) {
-      launchError = formatError(err);
-    } finally {
-      launching = false;
     }
   }
 
@@ -667,7 +536,7 @@
       </div>
 
       <div class="header-actions">
-        {#if availableSwarms.length > 1}
+        {#if !rootThreadId && availableSwarms.length > 1}
           <ApexSelect
             bind:value={selectedSwarmThreadId}
             ariaLabel="Active Antigravity swarm"
@@ -692,16 +561,6 @@
             onclick={() => void handleRefresh()}
           >
             {refreshing ? '…' : 'Refresh'}
-          </button>
-        {/if}
-        {#if activeSwarm}
-          <button
-            type="button"
-            class="hdr-btn"
-            class:selected={showLauncher}
-            onclick={() => (showLauncher = !showLauncher)}
-          >
-            + New /swarm
           </button>
         {/if}
       </div>
@@ -754,108 +613,6 @@
       </div>
     {/if}
 
-    {#if !activeSwarm || showLauncher}
-      <form class="launcher-bar" onsubmit={handleLaunch}>
-        <div class="launcher-controls">
-          <span class="agy-only-pill">
-            <img src={antigravityIcon} alt="" class="brand-icon" width="12" height="12" draggable="false" />
-            Antigravity (agy)
-          </span>
-
-          {#if agyAccounts.length > 1}
-            <div class="icon-group" role="radiogroup" aria-label="Antigravity account">
-              {#each agyAccounts as entry (entry.key)}
-                {@const isSel = entry.accountId === selectedAccountId}
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={isSel}
-                  class="toggle-btn"
-                  class:selected={isSel}
-                  onclick={() => (selectedAccountId = entry.accountId)}
-                >
-                  {entry.accountLabel || 'Default'}
-                </button>
-              {/each}
-            </div>
-          {/if}
-
-          <ApexSelect
-            bind:value={selectedModel}
-            ariaLabel="Antigravity model"
-            compact={true}
-            disabled={launching || modelOptions.length === 0}
-            placeholder="Default model"
-            options={modelSelectOptions}
-          />
-
-          <ApexSelect
-            bind:value={selectedEffort}
-            ariaLabel="Antigravity effort"
-            compact={true}
-            disabled={launching}
-            options={effortSelectOptions}
-          />
-
-          <div class="scope-group">
-            <button
-              type="button"
-              class="toggle-btn"
-              class:selected={launchMode === 'workspace'}
-              aria-pressed={launchMode === 'workspace'}
-              onclick={() => (launchMode = 'workspace')}
-            >
-              Workspace
-            </button>
-            <button
-              type="button"
-              class="toggle-btn"
-              class:selected={launchMode === 'scratch'}
-              aria-pressed={launchMode === 'scratch'}
-              onclick={() => (launchMode = 'scratch')}
-            >
-              Scratch
-            </button>
-            {#if launchMode === 'workspace' && workspaces.length > 0}
-              <ApexSelect
-                bind:value={selectedWorkspaceId}
-                ariaLabel="Swarm workspace"
-                compact={true}
-                disabled={launching}
-                options={workspaceSelectOptions}
-                onChange={(id) => {
-                  if (id) onSelectWorkspace?.(id);
-                }}
-              />
-            {/if}
-          </div>
-        </div>
-
-        <div class="goal-row">
-          <span class="prompt-glyph" aria-hidden="true">/swarm</span>
-          <input
-            type="text"
-            class="goal-input"
-            bind:value={goalText}
-            disabled={launching}
-            placeholder="Describe task for native Antigravity /swarm…"
-            aria-label="Antigravity swarm task"
-          />
-          <button
-            type="submit"
-            class="launch-btn"
-            disabled={launching || (launchMode === 'workspace' && !selectedWorkspaceId)}
-          >
-            {launching ? 'Launching…' : 'Start /swarm'}
-          </button>
-        </div>
-
-        {#if launchError}
-          <div class="err-line" role="alert">[err] {launchError}</div>
-        {/if}
-      </form>
-    {/if}
-
     {#if paneError}
       <div class="err-line" role="alert">[err] {paneError}</div>
     {/if}
@@ -864,11 +621,10 @@
   {#if !activeSwarm}
     <div class="empty-root">
       <div class="empty-card">
-        <div class="empty-title">No active Antigravity swarm</div>
+        <div class="empty-title">No swarm detected</div>
         <p class="empty-copy">
-          Native <code>/swarm</code> runs exclusively on Google Antigravity (<code>agy</code>) sessions.
-          Start a new <code>/swarm</code> above or run <code>/swarm &lt;task&gt;</code> inside an
-          <code>agy</code> thread.
+          No swarm detected on this thread yet. Run <code>/swarm &lt;task&gt;</code> in an
+          Antigravity thread to start one.
         </p>
       </div>
     </div>
@@ -1559,8 +1315,7 @@
     flex-shrink: 0;
   }
 
-  .hdr-btn:hover:not(:disabled),
-  .hdr-btn.selected {
+  .hdr-btn:hover:not(:disabled) {
     color: var(--accent);
     border-color: var(--accent);
   }
@@ -1606,47 +1361,6 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .launcher-bar {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 8px 10px;
-    margin-bottom: 8px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-  }
-
-  .launcher-controls {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-
-  .agy-only-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 2px 7px;
-    font-size: 11px;
-    font-weight: 600;
-    color: var(--fg);
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-  }
-
-  .icon-group,
-  .scope-group {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .scope-group {
-    margin-left: auto;
-  }
-
-  .toggle-btn,
   .ctrl-btn {
     padding: 2px 8px;
     font-size: 11px;
@@ -1657,13 +1371,11 @@
     flex-shrink: 0;
   }
 
-  .toggle-btn:hover:not(:disabled),
   .ctrl-btn:hover:not(:disabled) {
     color: var(--fg);
     border-color: var(--border-strong);
   }
 
-  .toggle-btn.selected,
   .ctrl-btn.selected {
     color: var(--accent);
     border-color: var(--accent);
@@ -1675,20 +1387,6 @@
     cursor: default;
   }
 
-  .goal-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .prompt-glyph {
-    color: var(--accent);
-    font-size: 12px;
-    font-weight: 700;
-    flex-shrink: 0;
-  }
-
-  .goal-input,
   .ctrl-input {
     flex: 1;
     min-width: 0;
@@ -1701,7 +1399,6 @@
     outline: none;
   }
 
-  .goal-input:focus,
   .ctrl-input:focus {
     border-color: var(--accent);
   }

@@ -75,9 +75,10 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   `SetMode`/`SetModel`/`SetConfigOption`/`SetUltracode` controls, `/mode`/`/model`/`/effort`/`/ultracode`/`/swarm` and
   `available_commands_update` forwarding; reads and watches native Google Antigravity `/swarm` state under
   `<appData>/brain/<sessionId>/.system_generated/swarm/` (`swarm.json`, `members.json`, `plan.json`, `board.jsonl`,
-  worker `transcript.jsonl`, and validated `Screenshot:` files) via `GetAgySwarm`/`ListAgySwarms`/`GetAgySwarmMemberLog`
-  and `swarm:changed` to power the 4-tab Antigravity `SwarmPane` (**Overview**, **Board**, **Members**, **Graph**) and
-  `ChatCanvas` live status row; tracks `usage_update` cost, permission-prompt diffs, and workspace-scoped
+  worker `transcript.jsonl`, and validated `Screenshot:` files) via `GetAgySwarm`/`ListAgySwarms`/`GetAgySwarmMemberLog`,
+  instant `agy` ACP tool-call watcher nudges (`NotifySwarmHint`), and `swarm:changed` to auto-open a per-thread
+  `[SWARM]` in-TUI tab (`SwarmPane`: **Overview**, **Board**, **Members**, **Graph**) beside the owning thread tab and
+  update the `ChatCanvas` live status row; tracks `usage_update` cost, permission-prompt diffs, and workspace-scoped
   `ListThreadFiles` / `SendPromptWithFiles` (`resource` / `resource_link` blocks with inline text fallback when
   `embeddedContext` is unsupported).
 - **Per-ACP TUI Defaults & Themes (`UIPrefs`):** Persists theme (`dark-tui`, `midnight-black`, `high-contrast`,
