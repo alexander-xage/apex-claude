@@ -1,3 +1,4 @@
 /bin/
+/engine/servo-worker/target/
 # Agent state: ledger, handoff, notes. Local only; holds paths and project names.
 /.apex/

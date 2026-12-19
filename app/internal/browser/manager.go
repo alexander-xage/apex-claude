@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"net/url"
 	"strings"
 	"sync"
@@ -47,6 +48,8 @@ type managedTab struct {
 	linkedAuthCodeID string
 	linkedOrigin     string
 	lastLoginCredID  string
+	liveHash         uint64
+	liveSeq          uint64
 }
 
 // Manager is the pure-Go Agentic Browser control plane managing lazy engine startup,
@@ -476,7 +479,7 @@ func (m *Manager) Open(ctx context.Context, opts OpenTabOptions) (TabInfo, error
 		taint:  NewTabTaintSet(),
 		refs:   make(map[string]DOMRef),
 		netByID: make(map[string]int),
-		policy: NetworkPolicy{EnforceTripwire: true},
+		policy:  NetworkPolicy{EnforceTripwire: false},
 		info: TabInfo{
 			TabID:         tabID,
 			Profile:       profile,
@@ -948,6 +951,61 @@ func (m *Manager) Screenshot(ctx context.Context, opts ScreenshotOptions) (Scree
 	}, nil
 }
 
+// ReadLiveFrame fetches a fast viewport frame for the local UI canvas WebSocket stream.
+// Uses the driver's LiveFrameReader fast-path when available; otherwise falls back to
+// hash-deduplicated PNG capture via Screenshot.
+func (m *Manager) ReadLiveFrame(ctx context.Context, tabID string, lastSeq uint64, quality int) (LiveFrame, error) {
+	mt, ok := m.lookupTab(tabID)
+	if !ok {
+		return LiveFrame{}, ErrTabNotFound
+	}
+	drv, err := m.ensureDriver()
+	if err != nil {
+		return LiveFrame{}, err
+	}
+	if lfr, ok := drv.(LiveFrameReader); ok {
+		return lfr.ReadLiveFrame(ctx, mt.handle, lastSeq, quality)
+	}
+	shot, err := m.Screenshot(ctx, ScreenshotOptions{
+		TabID:       tabID,
+		MaskSecrets: false,
+		ForAgent:    false,
+	})
+	if err != nil {
+		return LiveFrame{}, err
+	}
+	h := fnv.New64a()
+	_, _ = h.Write(shot.PNG)
+	hash := h.Sum64()
+
+	mt.mu.Lock()
+	if lastSeq > 0 && hash == mt.liveHash && mt.liveSeq == lastSeq {
+		seq := mt.liveSeq
+		mt.mu.Unlock()
+		return LiveFrame{
+			Format:    "png",
+			Width:     shot.Width,
+			Height:    shot.Height,
+			DPR:       1,
+			Seq:       seq,
+			Unchanged: true,
+		}, nil
+	}
+	mt.liveHash = hash
+	mt.liveSeq++
+	seq := mt.liveSeq
+	mt.mu.Unlock()
+
+	return LiveFrame{
+		Data:   shot.PNG,
+		Format: "png",
+		Width:  shot.Width,
+		Height: shot.Height,
+		DPR:    1,
+		Seq:    seq,
+	}, nil
+}
+
 // Console returns scrubbed console/error ring entries for a tab.
 func (m *Manager) Console(_ context.Context, opts ConsoleOptions) ([]ConsoleEntry, error) {
 	mt, ok := m.lookupTab(opts.TabID)
@@ -1173,6 +1231,7 @@ func (m *Manager) FillLogin(ctx context.Context, caller string, opts FillLoginOp
 
 	// Register password taint BEFORE injecting into the engine!
 	mt.taint.Add(login.CredentialID, login.CredentialName, login.Password, login.AllowedDomains)
+	m.enableTripwire(ctx, drv, mt)
 
 	// Fill username if ref provided and login has username.
 	if userRef != nil && login.Username != "" {
@@ -1331,6 +1390,7 @@ func (m *Manager) FillAuthCode(ctx context.Context, caller string, opts FillAuth
 		allowedDomains = append(allowedDomains, u.Hostname())
 	}
 	mt.taint.Add(res.CredentialID, res.Name, res.Code, allowedDomains)
+	m.enableTripwire(ctx, drv, mt)
 
 	if err := drv.FillSecretField(ctx, mt.handle, codeRef.BackendNodeID, res.Code, false); err != nil {
 		return FillAuthCodeResult{}, err
@@ -1455,8 +1515,9 @@ func (m *Manager) ResumeAgent(tabID string) (TabInfo, error) {
 	return m.snapshotTabInfo(mt), nil
 }
 
-// ResizeTab updates logical viewport dimensions for a tab.
-func (m *Manager) ResizeTab(_ context.Context, tabID string, width, height int) error {
+// ResizeTab updates logical viewport dimensions for a tab and forwards live resizes
+// to drivers that implement Resizer.
+func (m *Manager) ResizeTab(ctx context.Context, tabID string, width, height int) error {
 	mt, ok := m.lookupTab(tabID)
 	if !ok {
 		return ErrTabNotFound
@@ -1471,7 +1532,17 @@ func (m *Manager) ResizeTab(_ context.Context, tabID string, width, height int) 
 	mt.info.Width = width
 	mt.info.Height = height
 	mt.info.UpdatedAt = time.Now().UTC()
+	handle := mt.handle
 	mt.mu.Unlock()
+
+	m.mu.RLock()
+	drv := m.driver
+	m.mu.RUnlock()
+	if drv != nil {
+		if r, ok := drv.(Resizer); ok {
+			_ = r.ResizeViewport(ctx, handle, width, height)
+		}
+	}
 	m.emitChanged()
 	return nil
 }
@@ -1557,6 +1628,20 @@ func (m *Manager) Close() error {
 		_ = drv.Close()
 	}
 	return nil
+}
+
+func (m *Manager) enableTripwire(ctx context.Context, drv EngineDriver, mt *managedTab) {
+	mt.mu.Lock()
+	need := !mt.policy.EnforceTripwire
+	if need {
+		mt.policy.EnforceTripwire = true
+	}
+	pol := mt.policy
+	handle := mt.handle
+	mt.mu.Unlock()
+	if need {
+		_ = drv.ConfigureNetwork(ctx, handle, pol)
+	}
 }
 
 func (m *Manager) lookupTab(tabID string) (*managedTab, bool) {

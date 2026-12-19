@@ -293,22 +293,31 @@
     };
   });
 
-  // Decode PNG payload onto DPR-scaled canvas and immediately close ImageBitmap.
-  function extractPngBytes(buf: ArrayBuffer): { png: Uint8Array; width?: number; height?: number } | null {
+  // Decode PNG/JPEG payload onto DPR-scaled canvas and immediately close ImageBitmap.
+  function extractFrameBytes(
+    buf: ArrayBuffer,
+  ): { bytes: Uint8Array; mime: 'image/png' | 'image/jpeg'; width?: number; height?: number } | null {
     const bytes = new Uint8Array(buf);
     if (bytes.length < 8) return null;
     // Direct PNG magic header
     if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
-      return { png: bytes };
+      return { bytes, mime: 'image/png' };
     }
-    // stream.go 13-byte binary packet: [1B kind=1][4B seq][2B x][2B y][2B w][2B h][PNG...]
-    if (bytes.length > 13 && bytes[0] === 1) {
+    // Direct JPEG magic header
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+      return { bytes, mime: 'image/jpeg' };
+    }
+    // stream.go 13-byte binary packet: [1B kind=1|2][4B seq][2B x][2B y][2B w][2B h][payload...]
+    if (bytes.length > 13 && (bytes[0] === 1 || bytes[0] === 2)) {
       const view = new DataView(buf);
       const w = view.getUint16(9, false);
       const h = view.getUint16(11, false);
       const payload = bytes.subarray(13);
-      if (payload.length >= 8 && payload[0] === 0x89 && payload[1] === 0x50) {
-        return { png: payload, width: w > 0 ? w : undefined, height: h > 0 ? h : undefined };
+      if (bytes[0] === 1 && payload.length >= 8 && payload[0] === 0x89 && payload[1] === 0x50) {
+        return { bytes: payload, mime: 'image/png', width: w > 0 ? w : undefined, height: h > 0 ? h : undefined };
+      }
+      if (bytes[0] === 2 && payload.length >= 3 && payload[0] === 0xff && payload[1] === 0xd8 && payload[2] === 0xff) {
+        return { bytes: payload, mime: 'image/jpeg', width: w > 0 ? w : undefined, height: h > 0 ? h : undefined };
       }
     }
     return null;
@@ -340,14 +349,14 @@
 
     const drawBuffer = async (buf: ArrayBuffer): Promise<void> => {
       if (disposed) return;
-      const extracted = extractPngBytes(buf);
+      const extracted = extractFrameBytes(buf);
       if (!extracted) return;
 
       let bitmap: ImageBitmap | null = null;
       try {
-        const copy = new Uint8Array(extracted.png.byteLength);
-        copy.set(extracted.png);
-        const blob = new Blob([copy], { type: 'image/png' });
+        const copy = new Uint8Array(extracted.bytes.byteLength);
+        copy.set(extracted.bytes);
+        const blob = new Blob([copy], { type: extracted.mime });
         bitmap = await createImageBitmap(blob);
         if (disposed) return;
 
@@ -797,8 +806,21 @@
 
   function handleCanvasPointerMove(e: PointerEvent): void {
     if (inputMode !== 'human') return;
+    const canvas = canvasEl;
+    if (!canvas) return;
+    const rect = canvas.getBoundingClientRect();
+    if (
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      e.clientX < rect.left ||
+      e.clientX > rect.right ||
+      e.clientY < rect.top ||
+      e.clientY > rect.bottom
+    ) {
+      return;
+    }
     const now = performance.now();
-    if (now - lastPointerMoveMs < 32) return;
+    if (now - lastPointerMoveMs < 50) return;
     lastPointerMoveMs = now;
     const pt = mapCanvasCoords(e);
     if (!pt) return;

@@ -82,6 +82,10 @@ app-canary-install: app-canary-build
 	cp app/build/darwin/Info.canary.plist "$$STAGE/ApexCode Canary.app/Contents/Info.plist"; \
 	cp app/build/darwin/icons.icns "$$STAGE/ApexCode Canary.app/Contents/Resources/icons.icns"; \
 	if [ -f app/build/darwin/Assets.car ]; then cp app/build/darwin/Assets.car "$$STAGE/ApexCode Canary.app/Contents/Resources/Assets.car"; fi; \
+	if [ -f bin/apex-servo-worker ]; then \
+		mkdir -p "$$STAGE/ApexCode Canary.app/Contents/Helpers"; \
+		cp bin/apex-servo-worker "$$STAGE/ApexCode Canary.app/Contents/Helpers/apex-servo-worker"; \
+	fi; \
 	: >"$$STAGE/ApexCode Canary.app/Contents/Resources/.apex-installed"; \
 	xattr -cr "$$STAGE/ApexCode Canary.app"; \
 	codesign --force --deep --sign - "$$STAGE/ApexCode Canary.app"; \
@@ -102,6 +106,10 @@ app-active-install: app-frontend
 	cp app/build/darwin/Info.plist "$$STAGE/ApexCode.app/Contents/Info.plist"; \
 	cp app/build/darwin/icons.icns "$$STAGE/ApexCode.app/Contents/Resources/icons.icns"; \
 	if [ -f app/build/darwin/Assets.car ]; then cp app/build/darwin/Assets.car "$$STAGE/ApexCode.app/Contents/Resources/Assets.car"; fi; \
+	if [ -f bin/apex-servo-worker ]; then \
+		mkdir -p "$$STAGE/ApexCode.app/Contents/Helpers"; \
+		cp bin/apex-servo-worker "$$STAGE/ApexCode.app/Contents/Helpers/apex-servo-worker"; \
+	fi; \
 	: >"$$STAGE/ApexCode.app/Contents/Resources/.apex-installed"; \
 	xattr -cr "$$STAGE/ApexCode.app"; \
 	codesign --force --deep --sign - "$$STAGE/ApexCode.app"; \

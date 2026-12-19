@@ -29,6 +29,28 @@ type EngineDriver interface {
 	EngineName() string
 }
 
+// LiveFrame is a fast viewport frame for the local UI canvas WebSocket stream.
+type LiveFrame struct {
+	Data      []byte
+	Format    string // "jpeg" or "png"
+	Width     int
+	Height    int
+	DPR       float64
+	Seq       uint64
+	Unchanged bool
+}
+
+// LiveFrameReader is optionally implemented by EngineDriver backends that support fast
+// JPEG encoding and/or sequence-based unchanged-frame short-circuiting for 60 fps UI streaming.
+type LiveFrameReader interface {
+	ReadLiveFrame(ctx context.Context, tab TabHandle, lastSeq uint64, quality int) (LiveFrame, error)
+}
+
+// Resizer is optionally implemented by EngineDriver backends that support live viewport resizing.
+type Resizer interface {
+	ResizeViewport(ctx context.Context, tab TabHandle, width, height int) error
+}
+
 // EngineConfig configures engine discovery and instantiation.
 type EngineConfig struct {
 	Engine       string // "auto" | "servo" | "gecko" | "mock"
@@ -82,8 +104,10 @@ func DiscoverEngines(stateDir, customBinary string) DiscoveredEngines {
 			servoCandidates = append(servoCandidates,
 				filepath.Join(exeDir, "apex-servo-worker"),
 				filepath.Join(exeDir, "..", "Helpers", "apex-servo-worker"),
+				filepath.Join(exeDir, "..", "..", "bin", "apex-servo-worker"),
 			)
 		}
+		servoCandidates = append(servoCandidates, filepath.Join("bin", "apex-servo-worker"))
 		if strings.TrimSpace(stateDir) != "" {
 			servoCandidates = append(servoCandidates,
 				filepath.Join(stateDir, "engines", "apex-servo-worker"),

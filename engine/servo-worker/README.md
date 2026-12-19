@@ -6,14 +6,14 @@ Standalone out-of-process **Mozilla-lineage Servo** (`libservo`: **SpiderMonkey*
 
 Speaks length-prefixed (`u32` big-endian) **JSON-RPC 2.0** over a `0600` Unix Domain Socket matching `app/internal/browser/servo_driver.go`:
 
-- `tab.create` / `tab.close`
+- `tab.create` / `tab.close` / `tab.resize`
 - `tab.navigate`
-- `tab.committedState` (authoritative `Constellation` origin — never spoofable by page JS)
-- `tab.captureDOMAndAX` (DOM + AccessKit tree + tainted node bitmask)
-- `tab.dispatchInput` (trusted `isTrusted: true` input events)
-- `tab.fillSecretField` (native Rust `HTMLInputElement` value setter + non-script-clearable `VAULT_TAINTED` flag)
-- `tab.evalJS` (isolated SpiderMonkey compartment)
-- `tab.readFrame` (offscreen WebRender frame + sensitive layout rects)
+- `tab.committedState` (authoritative `WebView` origin — never spoofable by page JS)
+- `tab.captureDOMAndAX` (DOM + layout rects + tainted node tracking)
+- `tab.dispatchInput` (trusted `isTrusted: true` input events with `notify_input_event_handled` completion wait)
+- `tab.fillSecretField` (native `HTMLInputElement.prototype.value` setter + `VAULT_TAINTED` getter redaction)
+- `tab.evalJS` (SpiderMonkey JS evaluation)
+- `tab.readFrame` (fast 60 fps `format: "jpeg"` with `lastSeq` unchanged-frame short-circuit, plus lossless `format: "png"` + `sensitiveRects` for agent screenshots)
 - `tab.setNativeWindowVisible`
 - `tab.configureNetwork`
 
@@ -29,16 +29,13 @@ cargo build --release
 ```
 
 ### Full `libservo` Engine (Prebuilt `mozjs` — Zero C++ JS VM Rebuild)
-Servo delegates ECMAScript/Wasm to Mozilla **SpiderMonkey** via [`servo/mozjs`](https://github.com/servo/mozjs). By default, `mozjs-sys` downloads precompiled target archives (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`) automatically—no local C++ SpiderMonkey build is needed.
+`Cargo.toml` is pinned to `servo/servo@396ddcf` (`servo v0.9.0`, Rust `1.99.1`) with `default-features = false, features = ["aws-lc-rs", "bundled", "js_jit"]`. `mozjs-sys` downloads precompiled SpiderMonkey archives (`aarch64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`) automatically—no C++ JS VM build required.
 
-1. Pin a verified `servo/servo` commit in `Cargo.toml` under `[dependencies]` behind `--features servo-engine`.
-2. Build on macOS `arm64`:
-   ```sh
-   cargo build --release --features servo-engine
-   ```
-3. Place the signed binary at:
-   - `ApexCode.app/Contents/Helpers/apex-servo-worker`, OR
-   - `<stateDir>/engines/apex-servo-worker`, OR
-   - set `APEXCODE_SERVO_BIN=/path/to/apex-servo-worker`.
+```sh
+CARGO_NET_GIT_FETCH_WITH_CLI=true cargo build --release --features servo-engine
+cp target/release/apex-servo-worker ../../bin/apex-servo-worker.tmp && mv -f ../../bin/apex-servo-worker.tmp ../../bin/apex-servo-worker
+```
 
-When `apex-servo-worker` is not yet built/installed, `browser.NewEngineDriver` in `"auto"` mode automatically uses the real **Mozilla Gecko WebDriver BiDi** driver (`Firefox Developer Edition.app` / `Firefox.app` / `librewolf` / `waterfox` / `camoufox`).
+When `bin/apex-servo-worker` is present, `make app-canary-install` and `make app-active-install` bundle and sign it automatically at `Contents/Helpers/apex-servo-worker`. You can also place it at `<stateDir>/engines/apex-servo-worker` or set `APEXCODE_SERVO_WORKER=/path/to/apex-servo-worker`.
+
+When `apex-servo-worker` is absent, `browser.NewEngineDriver` in `"auto"` mode falls back cleanly to the **Mozilla Gecko WebDriver BiDi** driver (`Firefox Developer Edition.app` / `Firefox.app` / `librewolf` / `waterfox` / `camoufox`).

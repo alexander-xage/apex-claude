@@ -454,6 +454,78 @@ func (d *ServoDriver) ReadFrame(ctx context.Context, tab TabHandle) (FrameBuffer
 	}, nil
 }
 
+// ReadLiveFrame fetches a fast JPEG (or PNG fallback) viewport frame from apex-servo-worker,
+// short-circuiting with zero allocation when the worker reports unchanged for lastSeq.
+func (d *ServoDriver) ReadLiveFrame(ctx context.Context, tab TabHandle, lastSeq uint64, quality int) (LiveFrame, error) {
+	if quality <= 0 || quality > 100 {
+		quality = 75
+	}
+	var res struct {
+		Unchanged  bool    `json:"unchanged"`
+		Format     string  `json:"format"`
+		JPEGBase64 string  `json:"jpegBase64"`
+		PNGBase64  string  `json:"pngBase64"`
+		Width      int     `json:"width"`
+		Height     int     `json:"height"`
+		DPR        float64 `json:"dpr"`
+		Seq        uint64  `json:"seq"`
+	}
+	if err := d.call(ctx, "tab.readFrame", map[string]any{
+		"tabId":        tab.ID,
+		"format":       "jpeg",
+		"quality":      quality,
+		"lastSeq":      lastSeq,
+		"includeRects": false,
+	}, &res); err != nil {
+		return LiveFrame{}, err
+	}
+	format := res.Format
+	if format == "" {
+		format = "jpeg"
+	}
+	if res.Unchanged {
+		return LiveFrame{
+			Format:    format,
+			Width:     res.Width,
+			Height:    res.Height,
+			DPR:       res.DPR,
+			Seq:       res.Seq,
+			Unchanged: true,
+		}, nil
+	}
+	var data []byte
+	var err error
+	if format == "png" || (res.JPEGBase64 == "" && res.PNGBase64 != "") {
+		format = "png"
+		if res.PNGBase64 != "" {
+			data, err = decodeBase64Flexible(res.PNGBase64)
+		}
+	} else if res.JPEGBase64 != "" {
+		format = "jpeg"
+		data, err = decodeBase64Flexible(res.JPEGBase64)
+	}
+	if err != nil {
+		return LiveFrame{}, err
+	}
+	return LiveFrame{
+		Data:   data,
+		Format: format,
+		Width:  res.Width,
+		Height: res.Height,
+		DPR:    res.DPR,
+		Seq:    res.Seq,
+	}, nil
+}
+
+// ResizeViewport notifies apex-servo-worker to resize the tab's live rendering viewport.
+func (d *ServoDriver) ResizeViewport(ctx context.Context, tab TabHandle, width, height int) error {
+	return d.call(ctx, "tab.resize", map[string]any{
+		"tabId":  tab.ID,
+		"width":  width,
+		"height": height,
+	}, nil)
+}
+
 func (d *ServoDriver) SetNativeWindowVisible(ctx context.Context, tab TabHandle, visible bool) error {
 	return d.call(ctx, "tab.setNativeWindowVisible", map[string]any{
 		"tabId":   tab.ID,

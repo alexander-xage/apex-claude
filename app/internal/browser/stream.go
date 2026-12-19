@@ -18,8 +18,15 @@ import (
 )
 
 const (
-	streamFrameKindPNG = byte(1)
-	streamHeaderLen    = 13 // [1B kind][4B seq][2B x][2B y][2B w][2B h]
+	streamFrameKindPNG  = byte(1)
+	streamFrameKindJPEG = byte(2)
+	streamHeaderLen     = 13 // [1B kind][4B seq][2B x][2B y][2B w][2B h]
+	streamJPEGQuality   = 75
+
+	streamIntervalActive = 16 * time.Millisecond  // ~60 fps right after input/change
+	streamIntervalWarm   = 33 * time.Millisecond  // ~30 fps after 8 unchanged frames
+	streamIntervalCool   = 80 * time.Millisecond  // ~12.5 fps after 20 unchanged frames
+	streamIntervalIdle   = 250 * time.Millisecond // 4 fps after 40 unchanged frames
 )
 
 type streamServer struct {
@@ -110,7 +117,43 @@ func (s *streamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	// Upstream reader: forward Human Mode input packets to DispatchHumanInput.
+	// Coalesced non-blocking input pipeline: conn.Read never blocks on DispatchHumanInput.
+	moveCh := make(chan TrustedInputEvent, 1)
+	inputCh := make(chan TrustedInputEvent, 64)
+	nudgeCh := make(chan struct{}, 1)
+	nudge := func() {
+		select {
+		case nudgeCh <- struct{}{}:
+		default:
+		}
+	}
+
+	// Dedicated input worker: prioritizes discrete events (clicks/keys/wheel) over coalesced moves.
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev := <-inputCh:
+				_ = s.mgr.DispatchHumanInput(ctx, tabID, ev)
+				nudge()
+				continue
+			default:
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case ev := <-inputCh:
+				_ = s.mgr.DispatchHumanInput(ctx, tabID, ev)
+				nudge()
+			case ev := <-moveCh:
+				_ = s.mgr.DispatchHumanInput(ctx, tabID, ev)
+				nudge()
+			}
+		}
+	}()
+
+	// Upstream reader: enqueue Human Mode input packets without blocking.
 	go func() {
 		defer cancel()
 		for {
@@ -128,76 +171,170 @@ func (s *streamServer) handleWS(w http.ResponseWriter, r *http.Request) {
 			if ev.Kind == "" || ev.Kind == "ping" {
 				continue
 			}
-			_ = s.mgr.DispatchHumanInput(ctx, tabID, ev)
+			if ev.Kind == "move" {
+				select {
+				case <-moveCh:
+				default:
+				}
+				select {
+				case moveCh <- ev:
+				default:
+				}
+				continue
+			}
+			select {
+			case inputCh <- ev:
+			default:
+			}
 		}
 	}()
 
-	// Downstream writer: push PNG frames + JSON ref metadata.
-	var seq uint32
-	ticker := time.NewTicker(125 * time.Millisecond) // ~8 fps smooth default without saturating CPU
-	defer ticker.Stop()
+	type metaFingerprint struct {
+		width       int
+		height      int
+		state       TabState
+		inputMode   InputMode
+		humanReason string
+		epoch       uint64
+	}
 
-	sendFrame := func() error {
-		shot, err := s.mgr.Screenshot(ctx, ScreenshotOptions{
-			TabID:       tabID,
-			MaskSecrets: true,
-			ForAgent:    false,
-		})
-		if err != nil {
-			return err
+	// Downstream writer: adaptive ~60 fps JPEG/PNG frame stream + change-gated JSON ref metadata.
+	var lastSeq uint64
+	var wsSeq uint32
+	var unchangedStreak int
+	var lastMeta metaFingerprint
+	var haveMeta bool
+
+	nextInterval := func(streak int) time.Duration {
+		switch {
+		case streak >= 40:
+			return streamIntervalIdle
+		case streak >= 20:
+			return streamIntervalCool
+		case streak >= 8:
+			return streamIntervalWarm
+		default:
+			return streamIntervalActive
 		}
-		seq++
-		pkt := make([]byte, streamHeaderLen+len(shot.PNG))
-		pkt[0] = streamFrameKindPNG
-		binary.BigEndian.PutUint32(pkt[1:5], seq)
-		binary.BigEndian.PutUint16(pkt[5:7], 0)
-		binary.BigEndian.PutUint16(pkt[7:9], 0)
-		binary.BigEndian.PutUint16(pkt[9:11], uint16(shot.Width))
-		binary.BigEndian.PutUint16(pkt[11:13], uint16(shot.Height))
-		copy(pkt[streamHeaderLen:], shot.PNG)
+	}
 
-		wctx, wcancel := context.WithTimeout(ctx, 2*time.Second)
-		err = conn.Write(wctx, websocket.MessageBinary, pkt)
-		wcancel()
+	sendFrame := func() (changed bool, err error) {
+		frame, err := s.mgr.ReadLiveFrame(ctx, tabID, lastSeq, streamJPEGQuality)
 		if err != nil {
-			return err
+			return false, err
+		}
+		lastSeq = frame.Seq
+		if !frame.Unchanged && len(frame.Data) > 0 {
+			wsSeq++
+			pkt := make([]byte, streamHeaderLen+len(frame.Data))
+			if frame.Format == "jpeg" {
+				pkt[0] = streamFrameKindJPEG
+			} else {
+				pkt[0] = streamFrameKindPNG
+			}
+			binary.BigEndian.PutUint32(pkt[1:5], wsSeq)
+			binary.BigEndian.PutUint16(pkt[5:7], 0)
+			binary.BigEndian.PutUint16(pkt[7:9], 0)
+			binary.BigEndian.PutUint16(pkt[9:11], uint16(frame.Width))
+			binary.BigEndian.PutUint16(pkt[11:13], uint16(frame.Height))
+			copy(pkt[streamHeaderLen:], frame.Data)
+
+			wctx, wcancel := context.WithTimeout(ctx, 2*time.Second)
+			err = conn.Write(wctx, websocket.MessageBinary, pkt)
+			wcancel()
+			if err != nil {
+				return false, err
+			}
+			changed = true
 		}
 
 		if mt, ok := s.mgr.lookupTab(tabID); ok {
 			mt.mu.RLock()
-			meta := map[string]any{
-				"type":        "refs",
-				"tabId":       tabID,
-				"width":       shot.Width,
-				"height":      shot.Height,
-				"state":       mt.info.State,
-				"inputMode":   mt.info.InputMode,
-				"humanReason": mt.info.HumanReason,
-				"refs":        mt.refList,
+			fp := metaFingerprint{
+				width:       frame.Width,
+				height:      frame.Height,
+				state:       mt.info.State,
+				inputMode:   mt.info.InputMode,
+				humanReason: mt.info.HumanReason,
+				epoch:       mt.info.SnapshotEpoch,
+			}
+			var raw []byte
+			var marshalErr error
+			if !haveMeta || fp != lastMeta {
+				meta := map[string]any{
+					"type":        "refs",
+					"tabId":       tabID,
+					"width":       frame.Width,
+					"height":      frame.Height,
+					"state":       mt.info.State,
+					"inputMode":   mt.info.InputMode,
+					"humanReason": mt.info.HumanReason,
+					"refs":        mt.refList,
+				}
+				raw, marshalErr = json.Marshal(meta)
 			}
 			mt.mu.RUnlock()
-			if raw, err := json.Marshal(meta); err == nil {
+			if raw != nil && marshalErr == nil {
 				mctx, mcancel := context.WithTimeout(ctx, time.Second)
-				_ = conn.Write(mctx, websocket.MessageText, raw)
+				writeErr := conn.Write(mctx, websocket.MessageText, raw)
 				mcancel()
+				if writeErr == nil {
+					lastMeta = fp
+					haveMeta = true
+				}
 			}
 		}
-		return nil
+		return changed, nil
 	}
 
 	// Send initial frame immediately.
-	_ = sendFrame()
+	if changed, err := sendFrame(); err != nil {
+		if _, ok := s.mgr.lookupTab(tabID); !ok {
+			return
+		}
+		unchangedStreak = 1
+	} else if !changed {
+		unchangedStreak = 1
+	}
+
+	timer := time.NewTimer(nextInterval(unchangedStreak))
+	defer timer.Stop()
+	resetTimer := func(d time.Duration) {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(d)
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
-			if err := sendFrame(); err != nil {
-				// Tab may have closed.
+		case <-nudgeCh:
+			unchangedStreak = 0
+			if _, err := sendFrame(); err != nil {
 				if _, ok := s.mgr.lookupTab(tabID); !ok {
 					return
 				}
 			}
+			resetTimer(streamIntervalActive)
+		case <-timer.C:
+			changed, err := sendFrame()
+			if err != nil {
+				// Tab may have closed.
+				if _, ok := s.mgr.lookupTab(tabID); !ok {
+					return
+				}
+				unchangedStreak++
+			} else if changed {
+				unchangedStreak = 0
+			} else {
+				unchangedStreak++
+			}
+			timer.Reset(nextInterval(unchangedStreak))
 		}
 	}
 }
