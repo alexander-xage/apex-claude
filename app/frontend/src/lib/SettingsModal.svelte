@@ -43,6 +43,8 @@
   import type {
     ACPUIPrefs,
     AgentInfo,
+    BrowserMCPConfig,
+    BrowserMCPStatus,
     GlobalMCPServer,
     ManagedHarnessStatus,
     MCPTransport,
@@ -162,7 +164,7 @@
   let mcpBusy = $state(false);
   let mcpError = $state<string | null>(null);
 
-  // Built-in MCP servers (apexcode-vault + Phase 2 apexcode-browser)
+  // Built-in MCP servers (apexcode-vault + apexcode-browser)
   let vaultMCP = $state<VaultMCPStatus>({
     internalEnabled: true,
     externalEnabled: false,
@@ -177,6 +179,25 @@
   let vaultShowToken = $state(false);
   let vaultCopiedKey = $state<string | null>(null);
   let vaultCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  let browserMCP = $state<BrowserMCPStatus>({
+    internalEnabled: false,
+    externalEnabled: false,
+    externalPort: 18791,
+    externalRunning: false,
+    engine: 'auto',
+    activeEngine: '',
+    availableEngines: [],
+    openTabs: 0,
+  });
+  let browserPortDraft = $state('18791');
+  let browserEngineDraft = $state('auto');
+  let browserCustomBinDraft = $state('');
+  let browserMCPBusy = $state(false);
+  let browserMCPError = $state<string | null>(null);
+  let browserShowToken = $state(false);
+  let browserCopiedKey = $state<string | null>(null);
+  let browserCopyTimer: ReturnType<typeof setTimeout> | null = null;
 
   let placement = $derived(
     normalizeSidebarPlacement(prefs.sidebarPlacement ?? defaultSidebarPlacement()),
@@ -206,15 +227,162 @@
     return [...modelsForHarness(harnessId, modelRepo)];
   }
 
+  function syncBrowserDrafts(st: BrowserMCPStatus): void {
+    browserMCP = st;
+    browserPortDraft = String(st.externalPort || 18791);
+    browserEngineDraft = st.engine || 'auto';
+    browserCustomBinDraft = st.customBinaryPath ?? '';
+  }
+
+  function resolveBrowserExternalUrl(st: BrowserMCPStatus): string {
+    if (st.externalUrl) return st.externalUrl;
+    const port = st.externalPort > 0 ? st.externalPort : 18791;
+    return `http://127.0.0.1:${port}/mcp`;
+  }
+
+  function buildBrowserExternalSnippet(st: BrowserMCPStatus): string {
+    const url = resolveBrowserExternalUrl(st);
+    const token = st.externalToken || '<YOUR_EXTERNAL_TOKEN>';
+    return JSON.stringify(
+      {
+        mcpServers: {
+          'apexcode-browser': {
+            type: 'http',
+            url,
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          },
+        },
+      },
+      null,
+      2,
+    );
+  }
+
+  function browserEngineBadgeLabel(st: BrowserMCPStatus): string {
+    const raw = (st.activeEngine || '').toLowerCase();
+    if (raw.includes('servo')) return 'Servo';
+    if (raw.includes('gecko') || raw.includes('firefox')) return 'Gecko';
+    if (st.availableEngines.some((e) => e.toLowerCase().includes('servo'))) return 'Servo';
+    if (st.availableEngines.some((e) => e.toLowerCase().includes('gecko'))) return 'Gecko';
+    if (raw) return st.activeEngine;
+    return 'Not detected';
+  }
+
+  let browserActiveEngineLabel = $derived(browserEngineBadgeLabel(browserMCP));
+
+  function flashBrowserCopy(key: string, label: string): void {
+    browserCopiedKey = key;
+    cmdFeedback = label;
+    if (browserCopyTimer) clearTimeout(browserCopyTimer);
+    browserCopyTimer = setTimeout(() => {
+      if (browserCopiedKey === key) browserCopiedKey = null;
+      browserCopyTimer = null;
+    }, 1500);
+  }
+
+  async function copyBrowserValue(key: string, value: string, label: string): Promise<void> {
+    if (!value) return;
+    const ok = await copyTextToClipboard(value);
+    if (ok) {
+      flashBrowserCopy(key, label);
+    } else {
+      browserMCPError = 'Clipboard copy failed.';
+    }
+  }
+
+  async function applyBrowserMCPConfig(patch: Partial<BrowserMCPConfig>): Promise<void> {
+    if (browserMCPBusy) return;
+    browserMCPBusy = true;
+    browserMCPError = null;
+    try {
+      const parsedPort = Number.parseInt(browserPortDraft.trim(), 10);
+      const nextCfg: BrowserMCPConfig = {
+        internalEnabled: patch.internalEnabled ?? browserMCP.internalEnabled,
+        externalEnabled: patch.externalEnabled ?? browserMCP.externalEnabled,
+        externalPort:
+          patch.externalPort ??
+          (Number.isFinite(parsedPort) && parsedPort > 0
+            ? parsedPort
+            : browserMCP.externalPort || 18791),
+        engine: patch.engine ?? (browserEngineDraft || browserMCP.engine || 'auto'),
+        customBinaryPath:
+          patch.customBinaryPath !== undefined
+            ? patch.customBinaryPath
+            : browserCustomBinDraft.trim(),
+      };
+      const updated = await client.updateBrowserMCPConfig(nextCfg);
+      syncBrowserDrafts(updated);
+      cmdFeedback = 'Updated apexcode-browser configuration';
+    } catch (err) {
+      browserMCPError = formatError(err);
+      void client
+        .getBrowserMCPStatus()
+        .then((st) => syncBrowserDrafts(st))
+        .catch(() => {});
+    } finally {
+      browserMCPBusy = false;
+    }
+  }
+
+  async function handleRotateBrowserToken(): Promise<void> {
+    if (browserMCPBusy) return;
+    browserMCPBusy = true;
+    browserMCPError = null;
+    try {
+      const updated = await client.rotateBrowserExternalToken();
+      syncBrowserDrafts(updated);
+      cmdFeedback = 'Rotated external Browser MCP bearer token';
+    } catch (err) {
+      browserMCPError = formatError(err);
+    } finally {
+      browserMCPBusy = false;
+    }
+  }
+
+  async function handleCopyBrowserToken(): Promise<void> {
+    let st: BrowserMCPStatus;
+    try {
+      st = await client.getBrowserMCPStatus();
+      syncBrowserDrafts(st);
+    } catch (err) {
+      browserMCPError = formatError(err);
+      return;
+    }
+    if (!st.externalToken) {
+      browserMCPError = 'Enable External MCP to generate a bearer token.';
+      return;
+    }
+    await copyBrowserValue('token', st.externalToken, 'Copied external Browser MCP bearer token');
+  }
+
+  async function handleCopyBrowserSnippet(): Promise<void> {
+    let st: BrowserMCPStatus;
+    try {
+      st = await client.getBrowserMCPStatus();
+      syncBrowserDrafts(st);
+    } catch (err) {
+      browserMCPError = formatError(err);
+      return;
+    }
+    await copyBrowserValue(
+      'snippet',
+      buildBrowserExternalSnippet(st),
+      'Copied apexcode-browser MCP JSON snippet',
+    );
+  }
+
   async function refreshHarnesses(): Promise<void> {
     loading = true;
     error = null;
     try {
-      const [hList, mRepo, mcpList, vStatus] = await Promise.all([
+      const [hList, mRepo, mcpList, vStatus, bStatus] = await Promise.all([
         client.listHarnesses(),
         client.listModels(),
         client.listMCPServers().catch(() => [] as GlobalMCPServer[]),
         client.getVaultMCPStatus().catch(() => null),
+        client.getBrowserMCPStatus().catch(() => null),
       ]);
       harnesses = hList;
       modelRepo = mRepo;
@@ -222,6 +390,9 @@
       if (vStatus) {
         vaultMCP = vStatus;
         vaultPortDraft = String(vStatus.externalPort || 18790);
+      }
+      if (bStatus) {
+        syncBrowserDrafts(bStatus);
       }
       hasLoaded = true;
     } catch (err) {
@@ -531,14 +702,35 @@
           .catch(() => {});
       }
     });
+    let browserCfgFetchSeq = 0;
+    const offBrowserCfg = client.onBrowserConfigChanged((incoming) => {
+      // EventBrowserConfigChanged redacts externalToken; never retain a potentially rotated/revoked token.
+      syncBrowserDrafts(incoming);
+      if (incoming.externalEnabled || incoming.externalRunning) {
+        const seq = ++browserCfgFetchSeq;
+        void client
+          .getBrowserMCPStatus()
+          .then((full) => {
+            if (seq === browserCfgFetchSeq) {
+              syncBrowserDrafts(full);
+            }
+          })
+          .catch(() => {});
+      }
+    });
     return () => {
       offH();
       offM();
       offMCP();
       offVaultCfg();
+      offBrowserCfg();
       if (vaultCopyTimer) {
         clearTimeout(vaultCopyTimer);
         vaultCopyTimer = null;
+      }
+      if (browserCopyTimer) {
+        clearTimeout(browserCopyTimer);
+        browserCopyTimer = null;
       }
     };
   });
@@ -1954,45 +2146,246 @@
                 {/if}
               </div>
 
-              <!-- apexcode-browser (Phase 2) -->
-              <div class="builtin-mcp-card phase2-card">
+              <!-- apexcode-browser (Mozilla Agentic Browser MCP) -->
+              <div class="builtin-mcp-card">
                 <div class="builtin-mcp-head">
                   <div class="mcp-card-head">
                     <span class="mcp-name">apexcode-browser</span>
-                    <span class="mcp-badge muted">Phase 2 · Coming Soon</span>
+                    <span class="mcp-badge">Agentic Browser</span>
+                    <span
+                      class="mcp-status-pill"
+                      class:status-on={browserActiveEngineLabel !== 'Not detected'}
+                      title={browserMCP.geckoBinary || browserMCP.servoBinary || 'Engine binary discovery'}
+                    >
+                      {browserActiveEngineLabel}
+                    </span>
+                    {#if browserMCP.openTabs > 0}
+                      <span class="mcp-badge muted">
+                        {browserMCP.openTabs} {browserMCP.openTabs === 1 ? 'tab' : 'tabs'}
+                      </span>
+                    {/if}
                   </div>
                 </div>
                 <p class="builtin-row-sub">
-                  Hackable Mozilla Browser MCP for domain-checked blind credential autofill and visual agent browsing. Preferences are saved ahead of Phase 2.
+                  Mozilla-lineage agentic browser with domain-verified blind Vault autofill, secret taint scrubbing, and visual human handoff.
                 </p>
+
+                {#if browserMCPError}
+                  <div class="err">[err] {browserMCPError}</div>
+                {/if}
+
                 <div class="pref-row">
-                  <span class="pref-label">Internal MCP (ACP sessions)</span>
-                  <button
-                    type="button"
-                    class:selected={vaultMCP.browserInternalEnabled}
-                    disabled={vaultMCPBusy}
-                    onclick={() =>
-                      void applyVaultMCPConfig({
-                        browserInternalEnabled: !vaultMCP.browserInternalEnabled,
-                      })}
-                  >
-                    {vaultMCP.browserInternalEnabled ? 'Enabled (Phase 2)' : 'Disabled'}
-                  </button>
+                  <div class="builtin-row-label">
+                    <span class="pref-label">Mozilla Engine</span>
+                    <span class="builtin-row-sub">
+                      {#if browserMCP.servoBinary || browserMCP.geckoBinary}
+                        Detected: {[
+                          browserMCP.servoBinary ? `Servo (${browserMCP.servoBinary})` : '',
+                          browserMCP.geckoBinary ? `Gecko (${browserMCP.geckoBinary})` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      {:else}
+                        Select Auto (Servo → Gecko), Mozilla Gecko (BiDi), or Servo Worker
+                      {/if}
+                    </span>
+                  </div>
+                  <div class="builtin-row-controls">
+                    <ApexSelect
+                      value={browserEngineDraft}
+                      options={[
+                        { value: 'auto', label: 'Auto (Servo → Gecko)' },
+                        { value: 'gecko', label: 'Mozilla Gecko (BiDi)' },
+                        { value: 'servo', label: 'Servo Worker' },
+                      ]}
+                      ariaLabel="Mozilla Browser Engine"
+                      compact={true}
+                      disabled={browserMCPBusy}
+                      onChange={(v) => {
+                        browserEngineDraft = v;
+                        void applyBrowserMCPConfig({ engine: v });
+                      }}
+                    />
+                  </div>
                 </div>
+
                 <div class="pref-row">
-                  <span class="pref-label">External MCP (localhost)</span>
-                  <button
-                    type="button"
-                    class:selected={vaultMCP.browserExternalEnabled}
-                    disabled={vaultMCPBusy}
-                    onclick={() =>
-                      void applyVaultMCPConfig({
-                        browserExternalEnabled: !vaultMCP.browserExternalEnabled,
-                      })}
-                  >
-                    {vaultMCP.browserExternalEnabled ? 'Enabled (Phase 2)' : 'Disabled'}
-                  </button>
+                  <div class="builtin-row-label">
+                    <span class="pref-label">Custom Binary Path</span>
+                    <span class="builtin-row-sub">Optional override path to Firefox / Gecko or apex-servo-worker binary</span>
+                  </div>
+                  <div class="builtin-row-controls">
+                    <input
+                      type="text"
+                      class="browser-bin-input"
+                      bind:value={browserCustomBinDraft}
+                      placeholder="Auto-detected if empty"
+                      aria-label="Custom browser binary path"
+                      disabled={browserMCPBusy}
+                      onkeydown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void applyBrowserMCPConfig({});
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        browserMCPBusy ||
+                        (browserCustomBinDraft.trim() === (browserMCP.customBinaryPath ?? '') &&
+                          browserEngineDraft === (browserMCP.engine || 'auto'))
+                      }
+                      onclick={() => void applyBrowserMCPConfig({})}
+                    >
+                      Save
+                    </button>
+                  </div>
                 </div>
+
+                <div class="pref-row">
+                  <div class="builtin-row-label">
+                    <span class="pref-label">Internal MCP</span>
+                    <span class="builtin-row-sub">Inject into ApexCode ACP sessions (per-thread bearer token)</span>
+                  </div>
+                  <div class="builtin-row-controls">
+                    <span
+                      class="mcp-status-pill"
+                      class:status-on={browserMCP.internalEnabled}
+                    >
+                      {browserMCP.internalEnabled ? 'Running' : 'Off'}
+                    </span>
+                    <button
+                      type="button"
+                      class:selected={browserMCP.internalEnabled}
+                      disabled={browserMCPBusy}
+                      onclick={() =>
+                        void applyBrowserMCPConfig({
+                          internalEnabled: !browserMCP.internalEnabled,
+                        })}
+                    >
+                      {browserMCP.internalEnabled ? 'Enabled' : 'Disabled'}
+                    </button>
+                  </div>
+                </div>
+
+                <div class="pref-row">
+                  <div class="builtin-row-label">
+                    <span class="pref-label">External MCP</span>
+                    <span class="builtin-row-sub">Expose on localhost for external MCP clients (agy CLI / Claude Desktop)</span>
+                  </div>
+                  <div class="builtin-row-controls">
+                    <span
+                      class="mcp-status-pill"
+                      class:status-on={browserMCP.externalRunning}
+                      class:status-err={browserMCP.externalEnabled && Boolean(browserMCP.externalError)}
+                    >
+                      {browserMCP.externalRunning
+                        ? 'Listening'
+                        : browserMCP.externalEnabled && browserMCP.externalError
+                          ? 'Error'
+                          : 'Off'}
+                    </span>
+                    <label class="port-field">
+                      <span>Port</span>
+                      <input
+                        type="number"
+                        class="port-input"
+                        min="1024"
+                        max="65535"
+                        bind:value={browserPortDraft}
+                        disabled={browserMCPBusy}
+                        aria-label="External Browser MCP port"
+                        onkeydown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void applyBrowserMCPConfig({});
+                          }
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={
+                        browserMCPBusy ||
+                        Number.parseInt(browserPortDraft, 10) === browserMCP.externalPort
+                      }
+                      onclick={() => void applyBrowserMCPConfig({})}
+                    >
+                      Apply Port
+                    </button>
+                    <button
+                      type="button"
+                      class:selected={browserMCP.externalEnabled}
+                      disabled={browserMCPBusy}
+                      onclick={() =>
+                        void applyBrowserMCPConfig({
+                          externalEnabled: !browserMCP.externalEnabled,
+                        })}
+                    >
+                      {browserMCP.externalEnabled ? 'Enabled' : 'Disabled'}
+                    </button>
+                  </div>
+                </div>
+
+                {#if browserMCP.externalError}
+                  <div class="err">[err] {browserMCP.externalError}</div>
+                {/if}
+
+                {#if browserMCP.externalEnabled || browserMCP.externalRunning || browserMCP.externalToken}
+                  {@const extBrowserUrl = resolveBrowserExternalUrl(browserMCP)}
+                  <div class="ext-config-box">
+                    <div class="ext-config-row">
+                      <span class="ext-label">URL</span>
+                      <code class="ext-val">{extBrowserUrl}</code>
+                      <button
+                        type="button"
+                        onclick={() =>
+                          void copyBrowserValue('url', extBrowserUrl, 'Copied external Browser MCP URL')}
+                      >
+                        {browserCopiedKey === 'url' ? 'Copied ✓' : 'Copy URL'}
+                      </button>
+                    </div>
+                    <div class="ext-config-row">
+                      <span class="ext-label">Bearer Token</span>
+                      <code class="ext-val">
+                        {browserShowToken && browserMCP.externalToken
+                          ? browserMCP.externalToken
+                          : maskBearerToken(browserMCP.externalToken)}
+                      </code>
+                      <div class="btn-group">
+                        <button
+                          type="button"
+                          disabled={!browserMCP.externalToken}
+                          onclick={() => (browserShowToken = !browserShowToken)}
+                        >
+                          {browserShowToken ? 'Hide' : 'Show'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={browserMCPBusy}
+                          onclick={() => void handleCopyBrowserToken()}
+                        >
+                          {browserCopiedKey === 'token' ? 'Copied ✓' : 'Copy Token'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={browserMCPBusy}
+                          onclick={() => void handleCopyBrowserSnippet()}
+                        >
+                          {browserCopiedKey === 'snippet' ? 'Copied ✓' : 'Copy JSON Snippet'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={browserMCPBusy}
+                          onclick={() => void handleRotateBrowserToken()}
+                        >
+                          Rotate Token
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                {/if}
               </div>
             </div>
           </section>
@@ -2184,6 +2577,7 @@
               <span>/resume · /restart</span><span>Resume or start fresh ACP session</span>
               <span>/stop · /cancel</span><span>Stop session or cancel active turn</span>
               <span>/clear</span><span>Clear local chat scrollback</span>
+              <span>/browser [url]</span><span>Open Mozilla Agentic Browser tab</span>
               <span>/vault</span><span>Open Credential Vault (Settings → Vault)</span>
               <span>/settings</span><span>Open Settings</span>
             </div>
@@ -3118,6 +3512,17 @@
     background: var(--bg-elevated);
     color: var(--fg);
     font-variant-numeric: tabular-nums;
+  }
+
+  .browser-bin-input {
+    width: 220px;
+    max-width: 100%;
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--fg);
+    font-family: var(--font-mono);
+    font-size: 0.86em;
   }
 
   .ext-config-box {

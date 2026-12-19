@@ -47,7 +47,11 @@ agents side by side over the Agent Client Protocol (ACP):
   **Settings → Vault** (`VaultPane`, `/vault`) with 3
   credential types (`secret` env-var injection with echo scrubbing, domain-checked `password` logins, and RFC 6238
   `auth_code` TOTP codes that never expose seeds) exposed over a togglable internal + optional external `apexcode-vault`
-  Streamable HTTP MCP server (**Settings → MCP**), live Claude `/ultracode [on|off]` + toggle pill mid-session, `@file`
+  Streamable HTTP MCP server (**Settings → MCP**), built-in Mozilla-engine **Agentic Browser** (`BrowserPane`, New Tab →
+  **Browser** or `/browser [url]`, live `<canvas>` WebSocket stream + Agent/Human mode + CAPTCHA/SSO handoff + 1-click
+  blind Vault login/2FA autofill backed by a pure-Go control plane with real Mozilla **Gecko BiDi** + out-of-process
+  **Servo** drivers, 5-layer zero-leak Vault defense, and togglable internal/external 12-tool `apexcode-browser` MCP
+  under **Settings → MCP**), live Claude `/ultracode [on|off]` + toggle pill mid-session, `@file`
   prompt autocomplete with ACP embedded resource blocks, live mode/model/effort controls and `/mode`/`/model`/`/effort`
   plus agent-advertised slash commands, diff-rendering permission prompts, session cost/context telemetry, right-click
   context menus, external & detached windows (`Cmd+Shift+T` / `Cmd+Shift+O`), launcher prompt box with per-account

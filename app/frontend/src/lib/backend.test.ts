@@ -3,7 +3,13 @@ import {
   APEX_METHODS,
   APEX_SERVICE_FQN,
   APP_SERVICE_FQN,
+  BROWSER_METHODS,
+  BROWSER_SERVICE_FQN,
   EVENT_AGY_SWARM_CHANGED,
+  EVENT_BROWSER_CHANGED,
+  EVENT_BROWSER_CONFIG_CHANGED,
+  EVENT_BROWSER_HUMAN_REQUIRED,
+  EVENT_BROWSER_OPEN,
   EVENT_VAULT_CHANGED,
   EVENT_VAULT_CONFIG_CHANGED,
   EVENTS,
@@ -1416,5 +1422,256 @@ describe('normalizers & helpers', () => {
     offCfg();
     expect(listenerCount(EVENT_VAULT_CHANGED)).toBe(0);
     expect(listenerCount(EVENT_VAULT_CONFIG_CHANGED)).toBe(0);
+  });
+
+  it('wires all 19 BrowserService RPCs and 4 browser:* events cleanly without unwrapping single-element arrays', async () => {
+    expect(BROWSER_SERVICE_FQN).toBe('apex/app/internal/shell.BrowserService');
+    expect(BROWSER_METHODS.getBrowserStatus).toBe(
+      'apex/app/internal/shell.BrowserService.GetBrowserStatus',
+    );
+    expect(BROWSER_METHODS.getBrowserMCPStatus).toBe(
+      'apex/app/internal/shell.BrowserService.GetBrowserMCPStatus',
+    );
+    expect(BROWSER_METHODS.updateBrowserMCPConfig).toBe(
+      'apex/app/internal/shell.BrowserService.UpdateBrowserMCPConfig',
+    );
+    expect(BROWSER_METHODS.rotateBrowserExternalToken).toBe(
+      'apex/app/internal/shell.BrowserService.RotateBrowserExternalToken',
+    );
+    expect(BROWSER_METHODS.listTabs).toBe('apex/app/internal/shell.BrowserService.ListTabs');
+    expect(BROWSER_METHODS.openTab).toBe('apex/app/internal/shell.BrowserService.OpenTab');
+    expect(BROWSER_METHODS.closeTab).toBe('apex/app/internal/shell.BrowserService.CloseTab');
+    expect(BROWSER_METHODS.navigate).toBe('apex/app/internal/shell.BrowserService.Navigate');
+    expect(BROWSER_METHODS.getSnapshot).toBe('apex/app/internal/shell.BrowserService.GetSnapshot');
+    expect(BROWSER_METHODS.getConsole).toBe('apex/app/internal/shell.BrowserService.GetConsole');
+    expect(BROWSER_METHODS.getNetwork).toBe('apex/app/internal/shell.BrowserService.GetNetwork');
+    expect(BROWSER_METHODS.setInputMode).toBe('apex/app/internal/shell.BrowserService.SetInputMode');
+    expect(BROWSER_METHODS.resumeAgent).toBe('apex/app/internal/shell.BrowserService.ResumeAgent');
+    expect(BROWSER_METHODS.fillVaultLoginUI).toBe(
+      'apex/app/internal/shell.BrowserService.FillVaultLoginUI',
+    );
+    expect(BROWSER_METHODS.fillVaultAuthCodeUI).toBe(
+      'apex/app/internal/shell.BrowserService.FillVaultAuthCodeUI',
+    );
+    expect(BROWSER_METHODS.getStreamEndpoint).toBe(
+      'apex/app/internal/shell.BrowserService.GetStreamEndpoint',
+    );
+    expect(BROWSER_METHODS.sendHumanInput).toBe(
+      'apex/app/internal/shell.BrowserService.SendHumanInput',
+    );
+    expect(BROWSER_METHODS.resizeTab).toBe('apex/app/internal/shell.BrowserService.ResizeTab');
+    expect(BROWSER_METHODS.setNativeWindowVisible).toBe(
+      'apex/app/internal/shell.BrowserService.SetNativeWindowVisible',
+    );
+    expect(EVENT_BROWSER_CHANGED).toBe('browser:changed');
+    expect(EVENT_BROWSER_OPEN).toBe('browser:open');
+    expect(EVENT_BROWSER_HUMAN_REQUIRED).toBe('browser:human-required');
+    expect(EVENT_BROWSER_CONFIG_CHANGED).toBe('browser:config-changed');
+    expect(EVENTS.browserChanged).toBe('browser:changed');
+    expect(EVENTS.browserOpen).toBe('browser:open');
+    expect(EVENTS.browserHumanRequired).toBe('browser:human-required');
+    expect(EVENTS.browserConfigChanged).toBe('browser:config-changed');
+
+    const { adapter, callByName, emit, listenerCount } = makeMockAdapter();
+    const client = createWailsBackend(adapter);
+
+    const browserStatus = {
+      configuredEngine: 'auto',
+      activeEngine: 'gecko',
+      availableEngines: ['gecko'],
+      geckoBinary: '/Applications/Firefox.app/Contents/MacOS/firefox',
+      workerRunning: true,
+      openTabs: 1,
+    };
+    const browserMcpStatus = {
+      internalEnabled: true,
+      internalUrl: 'http://127.0.0.1:54322/mcp',
+      externalEnabled: true,
+      externalPort: 18791,
+      externalUrl: 'http://127.0.0.1:18791/mcp',
+      externalToken: 'btok_1234',
+      externalRunning: true,
+      engine: 'auto',
+      activeEngine: 'gecko',
+      availableEngines: ['gecko'],
+      geckoBinary: '/Applications/Firefox.app/Contents/MacOS/firefox',
+      openTabs: 1,
+    };
+    const tabRaw = {
+      tabId: 'bt-1',
+      title: 'GitHub Login',
+      committedUrl: 'https://github.com/login',
+      origin: 'https://github.com',
+      profile: 'ephemeral',
+      state: 'active',
+      inputMode: 'agent',
+      snapshotEpoch: 3,
+      width: 1280,
+      height: 800,
+      engine: 'gecko',
+      vaultMatches: {
+        host: 'github.com',
+        valid: true,
+        passwords: [{ id: 'p1', name: 'GitHub', kind: 'password', username: 'octocat' }],
+        authCodes: [{ id: 'a1', name: 'GitHub 2FA', kind: 'auth_code', issuer: 'GitHub' }],
+      },
+    };
+    const navResult = {
+      tabId: 'bt-1',
+      status: 'ok',
+      httpStatus: 200,
+      committedUrl: 'https://github.com/login',
+      origin: 'https://github.com',
+      title: 'GitHub Login',
+      snapshotEpoch: 4,
+      vaultMatches: tabRaw.vaultMatches,
+    };
+    const snapshotRaw = {
+      tabId: 'bt-1',
+      committedUrl: 'https://github.com/login',
+      origin: 'https://github.com',
+      title: 'GitHub Login',
+      snapshotEpoch: 4,
+      refs: [
+        {
+          ref: '@e1',
+          role: 'textbox',
+          tag: 'input',
+          inputType: 'password',
+          value: '[REDACTED:vault]',
+          tainted: true,
+          rect: { x: 10, y: 20, width: 200, height: 32 },
+        },
+      ],
+      treeText: '@e1 input[password]',
+    };
+    const oneConsole = {
+      seq: 1,
+      level: 'warn',
+      text: 'Slow script',
+      sourceUrl: 'https://github.com/app.js',
+      timestamp: '2026-12-18T00:00:00Z',
+    };
+    const oneNetwork = {
+      requestId: 'req-1',
+      method: 'POST',
+      url: 'https://evil.example/steal',
+      status: 0,
+      blocked: true,
+      blockReason: 'exfil_tripwire',
+      timestamp: '2026-12-18T00:00:00Z',
+    };
+
+    callByName
+      .mockResolvedValueOnce(browserStatus)
+      .mockResolvedValueOnce(browserMcpStatus)
+      .mockResolvedValueOnce(browserMcpStatus)
+      .mockResolvedValueOnce({ ...browserMcpStatus, externalToken: 'btok_rotated' })
+      .mockResolvedValueOnce([tabRaw]) // 1-element array must NOT be unwrapped
+      .mockResolvedValueOnce(tabRaw)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(navResult)
+      .mockResolvedValueOnce(snapshotRaw)
+      .mockResolvedValueOnce([oneConsole]) // 1-element array must NOT be unwrapped
+      .mockResolvedValueOnce([oneNetwork]) // 1-element array must NOT be unwrapped
+      .mockResolvedValueOnce({ ...tabRaw, inputMode: 'human' })
+      .mockResolvedValueOnce({ ...tabRaw, state: 'active', inputMode: 'agent' })
+      .mockResolvedValueOnce({ filled: true, credentialId: 'p1', matchedDomain: 'github.com', submitted: false })
+      .mockResolvedValueOnce({ filled: true, credentialId: 'a1', expiresInSeconds: 22, submitted: false })
+      .mockResolvedValueOnce({ url: 'ws://127.0.0.1:45678/ws/browser', token: 'ws_tok', tabId: 'bt-1' })
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined);
+
+    await expect(client.getBrowserStatus()).resolves.toMatchObject({
+      activeEngine: 'gecko',
+      workerRunning: true,
+    });
+    await expect(client.getBrowserMCPStatus()).resolves.toMatchObject({
+      externalPort: 18791,
+      externalToken: 'btok_1234',
+    });
+    await expect(
+      client.updateBrowserMCPConfig({
+        internalEnabled: true,
+        externalEnabled: true,
+        externalPort: 18791,
+        engine: 'auto',
+      }),
+    ).resolves.toMatchObject({ activeEngine: 'gecko' });
+    await expect(client.rotateBrowserExternalToken()).resolves.toMatchObject({
+      externalToken: 'btok_rotated',
+    });
+
+    const tabs = await client.listTabs();
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0].tabId).toBe('bt-1');
+    expect(tabs[0].vaultMatches).toHaveLength(2);
+    expect(tabs[0].vaultMatches[0]).toMatchObject({ id: 'p1', kind: 'password', username: 'octocat' });
+    expect(tabs[0].vaultMatches[1]).toMatchObject({ id: 'a1', kind: 'auth_code', issuer: 'GitHub' });
+
+    const opened = await client.openTab('https://github.com/login', 'ephemeral');
+    expect(opened.tabId).toBe('bt-1');
+    await expect(client.closeTab('bt-1')).resolves.toBeUndefined();
+    await expect(client.navigate('bt-1', 'goto', 'https://github.com/login')).resolves.toMatchObject({
+      status: 'ok',
+      httpStatus: 200,
+      snapshotEpoch: 4,
+    });
+    const snap = await client.getSnapshot('bt-1', 'interactive');
+    expect(snap.refs).toHaveLength(1);
+    expect(snap.refs[0]).toMatchObject({ ref: '@e1', tainted: true });
+    const cons = await client.getConsole('bt-1', 50);
+    expect(cons).toHaveLength(1);
+    expect(cons[0]).toMatchObject({ level: 'warn', text: 'Slow script' });
+    const net = await client.getNetwork('bt-1', 50);
+    expect(net).toHaveLength(1);
+    expect(net[0]).toMatchObject({ requestId: 'req-1', blocked: true, blockReason: 'exfil_tripwire' });
+    await expect(client.setInputMode('bt-1', 'human')).resolves.toMatchObject({ inputMode: 'human' });
+    await expect(client.resumeAgent('bt-1')).resolves.toMatchObject({ state: 'active', inputMode: 'agent' });
+    await expect(client.fillVaultLoginUI('bt-1', 'p1')).resolves.toMatchObject({
+      filled: true,
+      matchedDomain: 'github.com',
+    });
+    await expect(client.fillVaultAuthCodeUI('bt-1', 'a1')).resolves.toMatchObject({
+      filled: true,
+      expiresInSeconds: 22,
+    });
+    await expect(client.getStreamEndpoint('bt-1')).resolves.toEqual({
+      url: 'ws://127.0.0.1:45678/ws/browser',
+      token: 'ws_tok',
+      tabId: 'bt-1',
+    });
+    await expect(client.sendHumanInput('bt-1', { kind: 'down', x: 50, y: 60, button: 'left' })).resolves.toBeUndefined();
+    await expect(client.resizeTab('bt-1', 1440, 900)).resolves.toBeUndefined();
+    await expect(client.setNativeWindowVisible('bt-1', true)).resolves.toBeUndefined();
+
+    const changedCounts: number[] = [];
+    const openedIds: string[] = [];
+    const humanReasons: string[] = [];
+    const cfgPorts: number[] = [];
+    const offChanged = client.onBrowserChanged((list) => changedCounts.push(list.length));
+    const offOpen = client.onBrowserOpen((ev) => openedIds.push(ev.tabId));
+    const offHuman = client.onBrowserHumanRequired((ev) => humanReasons.push(ev.reason));
+    const offCfg = client.onBrowserConfigChanged((st) => cfgPorts.push(st.externalPort));
+
+    emit(EVENT_BROWSER_CHANGED, [[tabRaw]]);
+    emit(EVENT_BROWSER_OPEN, [{ tabId: 'bt-1', url: 'https://github.com', title: 'GitHub' }]);
+    emit(EVENT_BROWSER_HUMAN_REQUIRED, [{ tabId: 'bt-1', url: 'https://github.com', reason: 'cloudflare_turnstile' }]);
+    emit(EVENT_BROWSER_CONFIG_CHANGED, [{ ...browserMcpStatus, externalToken: '' }]);
+
+    expect(changedCounts).toEqual([1]);
+    expect(openedIds).toEqual(['bt-1']);
+    expect(humanReasons).toEqual(['cloudflare_turnstile']);
+    expect(cfgPorts).toEqual([18791]);
+
+    offChanged();
+    offOpen();
+    offHuman();
+    offCfg();
+    expect(listenerCount(EVENT_BROWSER_CHANGED)).toBe(0);
+    expect(listenerCount(EVENT_BROWSER_OPEN)).toBe(0);
+    expect(listenerCount(EVENT_BROWSER_HUMAN_REQUIRED)).toBe(0);
+    expect(listenerCount(EVENT_BROWSER_CONFIG_CHANGED)).toBe(0);
   });
 });

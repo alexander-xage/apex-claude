@@ -821,6 +821,166 @@ func (s *Store) GetPasswordForAgent(idOrName, rawURL, caller string) (PasswordRe
 	}, nil
 }
 
+// ResolveLoginForAutofill resolves a KindPassword credential strictly for ApexCode's
+// trusted internal browser control plane to perform blind origin-verified DOM autofill.
+// Unlike GetPasswordForAgent, this succeeds even when AllowAgentRead is false because
+// the password remains inside trusted Go/Engine IPC.
+func (s *Store) ResolveLoginForAutofill(idOrNameOrDomain, verifiedOriginURL, caller string) (AutofillLogin, error) {
+	origin := strings.TrimSpace(verifiedOriginURL)
+	query := strings.TrimSpace(idOrNameOrDomain)
+	if origin == "" {
+		err := fmt.Errorf("%w: verified origin URL is required", ErrInvalidInput)
+		s.recordAudit(AuditEntry{
+			Action:  "browser_fill_login",
+			Outcome: "denied",
+			Caller:  caller,
+			Target:  query,
+			Detail:  err.Error(),
+		})
+		return AutofillLogin{}, err
+	}
+
+	s.mu.RLock()
+	var (
+		rec   CredentialRecord
+		found bool
+		err   error
+	)
+	if query != "" {
+		if candidate, ok := s.findLocked(query); ok {
+			if candidate.Kind != KindPassword {
+				rec = candidate
+				err = ErrWrongKind
+			} else {
+				rec = candidate
+				found = true
+			}
+		} else if candidate, ok := s.findPasswordByDomainLocked(query); ok {
+			rec = candidate
+			found = true
+		} else {
+			err = ErrNotFound
+		}
+	} else {
+		if candidate, ok := s.findPasswordByDomainLocked(origin); ok {
+			rec = candidate
+			found = true
+		} else {
+			err = ErrNotFound
+		}
+	}
+	s.mu.RUnlock()
+
+	if err != nil {
+		entry := AuditEntry{
+			Action:  "browser_fill_login",
+			Outcome: "denied",
+			Caller:  caller,
+			Target:  nonEmpty(origin, query),
+			Detail:  err.Error(),
+		}
+		if errors.Is(err, ErrWrongKind) {
+			entry.CredentialID = rec.ID
+			entry.CredentialName = rec.Name
+			entry.CredentialKind = rec.Kind
+		}
+		s.recordAudit(entry)
+		return AutofillLogin{}, err
+	}
+	if !found {
+		s.recordAudit(AuditEntry{
+			Action:  "browser_fill_login",
+			Outcome: "denied",
+			Caller:  caller,
+			Target:  nonEmpty(origin, query),
+			Detail:  ErrNotFound.Error(),
+		})
+		return AutofillLogin{}, ErrNotFound
+	}
+
+	matchedDomain, ok := DomainMatchesURL(rec.Domains, origin)
+	if !ok {
+		s.recordAudit(AuditEntry{
+			Action:         "browser_fill_login",
+			Outcome:        "denied",
+			Caller:         caller,
+			CredentialID:   rec.ID,
+			CredentialName: rec.Name,
+			CredentialKind: rec.Kind,
+			Target:         origin,
+			Detail:         ErrDomainMismatch.Error(),
+		})
+		return AutofillLogin{}, ErrDomainMismatch
+	}
+
+	var allowedDomains []string
+	if len(rec.Domains) > 0 {
+		allowedDomains = append([]string(nil), rec.Domains...)
+	}
+
+	s.recordAudit(AuditEntry{
+		Action:         "browser_fill_login",
+		Outcome:        "ok",
+		Caller:         caller,
+		CredentialID:   rec.ID,
+		CredentialName: rec.Name,
+		CredentialKind: KindPassword,
+		Target:         origin,
+		Detail:         "matched=" + matchedDomain,
+	})
+
+	return AutofillLogin{
+		CredentialID:     rec.ID,
+		CredentialName:   rec.Name,
+		MatchedDomain:    matchedDomain,
+		Username:         rec.Username,
+		Password:         rec.Password,
+		LinkedAuthCodeID: rec.LinkedAuthCodeID,
+		AllowedDomains:   allowedDomains,
+	}, nil
+}
+
+func (s *Store) findPasswordByDomainLocked(rawURL string) (CredentialRecord, bool) {
+	var matches []CredentialRecord
+	for _, rec := range s.records {
+		if rec.Kind != KindPassword || len(rec.Domains) == 0 {
+			continue
+		}
+		if _, matched := DomainMatchesURL(rec.Domains, rawURL); matched {
+			matches = append(matches, rec)
+		}
+	}
+	if len(matches) == 0 {
+		return CredentialRecord{}, false
+	}
+	sort.Slice(matches, func(i, j int) bool {
+		return strings.ToLower(matches[i].Name) < strings.ToLower(matches[j].Name)
+	})
+	return matches[0], true
+}
+
+// RecordSecurityAudit records a security audit event (e.g., denied_exfil,
+// browser_fill_auth_code) directly into the vault audit log.
+func (s *Store) RecordSecurityAudit(action, outcome, caller, credID, credName, target, detail string) {
+	action = strings.TrimSpace(action)
+	if action == "" {
+		action = "browser_security"
+	}
+	outcome = strings.TrimSpace(outcome)
+	if outcome == "" {
+		outcome = "denied"
+	}
+	s.recordAudit(AuditEntry{
+		Action:         action,
+		Outcome:        outcome,
+		Caller:         caller,
+		CredentialID:   credID,
+		CredentialName: credName,
+		Target:         target,
+		Detail:         detail,
+	})
+}
+
 // ResolveForDomain returns non-secret summaries of all password and auth_code credentials
 // matching rawURL.
 func (s *Store) ResolveForDomain(rawURL string) DomainMatchResult {

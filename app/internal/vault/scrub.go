@@ -12,6 +12,13 @@ const (
 	minScrubSecretLen   = 1
 )
 
+// ScrubSecrets redacts every occurrence of any secret in secrets (including raw,
+// trimmed, URL/path-escaped, and Base64 std/raw/URL variants) using a single
+// left-to-right non-overlapping pass, returning the redacted string and replacement count.
+func ScrubSecrets(input string, secrets []string) (string, int) {
+	return newScrubber(secrets).scrub(input)
+}
+
 type scrubber struct {
 	variants []string
 }

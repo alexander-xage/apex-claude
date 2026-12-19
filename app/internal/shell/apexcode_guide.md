@@ -26,7 +26,8 @@ ApexCode stores persistent app state under `<stateDir>` (`~/Library/Application 
 | `threads.json` + `transcripts/` | Active/archived thread metadata and bounded event transcripts for `session/load` resume. |
 | `mcp_servers.json` | Global MCP server definitions (`stdio`, `http`, `sse`) injected into every ACP session. |
 | `vault.enc` | AES-256-GCM encrypted credential vault (master key stored in the OS keychain, isolated per app channel). |
-| `vault_mcp.json` | Built-in `apexcode-vault` (and upcoming `apexcode-browser`) MCP toggle config and external localhost Bearer token (`0600`). |
+| `vault_mcp.json` | Built-in `apexcode-vault` MCP toggle config and external localhost Bearer token (`0600`). |
+| `browser_mcp.json` | Built-in `apexcode-browser` MCP toggle config, Mozilla engine selector (`auto`/`gecko`/`servo`), and external localhost Bearer token (`0600`, default port `18791`). |
 | `vault_audit.jsonl` | Bounded audit log of vault accesses (metadata only; never stores secret values). |
 | `models.json` | Discovered per-harness and per-account model catalogs and enabled toggles. |
 | `APEXCODE_GUIDE.md` | This guide, auto-installed on startup for direct file reading. |
@@ -89,11 +90,27 @@ Changes apply to newly started or restarted ACP sessions.
 
 ---
 
-## Built-in Credential Vault (`apexcode-vault`) & Upcoming `apexcode-browser`
+## Built-in Credential Vault (`apexcode-vault`) & Mozilla Agentic Browser (`apexcode-browser`)
 
-ApexCode ships a togglable built-in **`apexcode-vault`** Streamable HTTP MCP server (internal per-thread injection enabled by default; optional localhost external MCP server configurable in Settings → **MCP** or the **Vault** tab via `/vault`). The name **`apexcode-browser`** is also reserved for the upcoming Phase 2 hackable browser MCP server (placeholder toggles appear in Settings → **MCP**).
+ApexCode ships two togglable built-in loopback Streamable HTTP MCP servers configured under **Settings → MCP**:
+- **`apexcode-vault`** (internal per-thread injection enabled by default; manage credentials under **Settings → Vault** or `/vault`).
+- **`apexcode-browser`** (Mozilla-engine agentic browser using Gecko BiDi or Servo worker; internal per-thread injection + optional external localhost port `18791`; open manually from New Tab → **Browser** or `/browser [url]`, or automatically when an agent calls `browser_open`).
 
-Never ask the user to paste API keys, passwords, or 2FA seeds into chat. Direct them to the **Vault** tab (`/vault`) and use the `apexcode-vault` tools instead.
+Never ask the user to paste API keys, passwords, or 2FA seeds into chat. Direct them to **Settings → Vault** (`/vault`) and use `apexcode-vault` / `apexcode-browser` blind autofill tools instead.
+
+### `apexcode-browser` MCP Tools (12 Tools)
+
+| Tool | Arguments | Behavior |
+|---|---|---|
+| `browser_open` | `{url?, profile?, width?, height?, openPane?}` | Opens a Mozilla browser tab (auto-opening a `[WEB]` pane when `openPane: true`) and returns `{tabId, title, committedUrl, origin, snapshotEpoch, vaultMatches}`. |
+| `browser_navigate` | `{tabId, action, url?, waitUntil?}` | Navigates (`goto`/`back`/`forward`/`reload`), blocking `file://`, `javascript:`, and cloud metadata SSRF endpoints. |
+| `browser_snapshot` | `{tabId, mode?, scopeRef?, maxNodes?}` | Returns token-dense `@e1..@eN` DOM+AX refs with `snapshotEpoch` and Vault-tainted fields always redacted. |
+| `browser_click` / `browser_type` / `browser_scroll` | `{tabId, ref, snapshotEpoch, ...}` | Dispatches native trusted (`isTrusted: true`) input with stale-epoch guards (`ERR_STALE_SNAPSHOT`). |
+| `browser_screenshot` | `{tabId, ref?, fullPage?}` | Returns a PNG screenshot with all password and Vault-tainted layout rects forcibly masked. |
+| `browser_console` / `browser_network` / `browser_eval` | `{tabId, ...}` | Inspects scrubbed console/network rings or evaluates JS in SpiderMonkey's isolated sandbox (`sandbox: "apexcode"`). |
+| `browser_fill_login` / `browser_fill_auth_code` | `{tabId, ..., snapshotEpoch, credential?, submitRef?}` | Blind origin-verified Vault password & TOTP autofill — never accepts a `url` arg and never returns secret material. |
+
+**Anti-CAPTCHA Boundary:** When any browser tool returns `human_required`, stop immediately and ask the user to complete verification/SSO in `BrowserPane` and click **Resume Agent**.
 
 ### Credential Types
 

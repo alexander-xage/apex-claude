@@ -44,6 +44,7 @@
     onOpenSettings?: () => void;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onOpenVault?: (paneId: string) => void;
+    onOpenBrowser?: (paneId: string, url?: string) => void;
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onQuickLaunchInPane: (paneId: string, opts: QuickLaunchOptions) => Promise<void>;
     onArchiveThread?: (threadId: string) => Promise<void>;
@@ -66,6 +67,7 @@
     onOpenSettings,
     onOpenFilesInPane,
     onOpenVault,
+    onOpenBrowser,
     onOpenThreadInPane,
     onQuickLaunchInPane,
     onArchiveThread,
@@ -553,6 +555,16 @@
         },
       },
       {
+        id: 'cmd:browser',
+        label: '/browser [url]',
+        detail: 'Open Mozilla Agentic Browser tab (with blind Vault autofill)',
+        completion: '/browser ',
+        execute: () => {
+          promptText = '';
+          onOpenBrowser?.(paneId);
+        },
+      },
+      {
         id: 'cmd:vault',
         label: '/vault',
         detail: 'Open Credential Vault in Settings (secrets, passwords, 2FA)',
@@ -615,6 +627,11 @@
     if (cmd === '/settings') {
       promptText = '';
       onOpenSettings?.();
+      return true;
+    }
+    if (cmd === '/browser') {
+      promptText = '';
+      onOpenBrowser?.(paneId, arg || undefined);
       return true;
     }
     if (cmd === '/vault') {
@@ -992,6 +1009,17 @@
       <button type="button" role="tab" aria-selected="true" class="tab-type-btn selected">
         Agent Thread
       </button>
+      {#if onOpenBrowser}
+        <button
+          type="button"
+          role="tab"
+          aria-selected="false"
+          class="tab-type-btn"
+          onclick={() => onOpenBrowser(paneId)}
+        >
+          Browser
+        </button>
+      {/if}
       {#if onOpenFilesInPane}
         <button
           type="button"
@@ -1027,7 +1055,7 @@
           bind:this={promptEl}
           bind:value={promptText}
           rows="2"
-          placeholder="Message… (or /acp, /model, /effort, /ultracode, /swarm, /skill, /files, /vault, /settings)"
+          placeholder="Message… (or /acp, /model, /effort, /ultracode, /swarm, /skill, /browser, /files, /vault, /settings)"
           aria-label="Prompt"
           disabled={launching}
           oninput={() => {

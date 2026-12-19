@@ -2,7 +2,14 @@ export type SplitDirection = 'horizontal' | 'vertical';
 export type FocusDirection = 'left' | 'right' | 'up' | 'down';
 export type DropZone = 'center' | 'left' | 'right' | 'top' | 'bottom';
 
-export type PaneTabKind = 'thread' | 'ledger' | 'worker-diff' | 'settings' | 'files' | 'swarm';
+export type PaneTabKind =
+  | 'thread'
+  | 'ledger'
+  | 'worker-diff'
+  | 'settings'
+  | 'files'
+  | 'swarm'
+  | 'browser';
 
 export interface ThreadPaneTab {
   kind: 'thread';
@@ -48,13 +55,21 @@ export interface SwarmPaneTab {
   rootThreadId?: string;
 }
 
+export interface BrowserPaneTab {
+  kind: 'browser';
+  id: string;
+  tabId: string;
+  label?: string;
+}
+
 export type PaneTab =
   | ThreadPaneTab
   | LedgerPaneTab
   | WorkerDiffPaneTab
   | SettingsPaneTab
   | FilesPaneTab
-  | SwarmPaneTab;
+  | SwarmPaneTab
+  | BrowserPaneTab;
 
 export interface LeafNode {
   kind: 'leaf';
@@ -180,6 +195,22 @@ export function swarmTab(rootThreadId = '', label = 'Swarm'): SwarmPaneTab {
   };
   if (rootThreadId) {
     tab.rootThreadId = rootThreadId;
+  }
+  return tab;
+}
+
+export function browserTabId(tabId: string): string {
+  return `browser:${encodeURIComponent(tabId)}`;
+}
+
+export function browserTab(tabId: string, label?: string): BrowserPaneTab {
+  const tab: BrowserPaneTab = {
+    kind: 'browser',
+    id: browserTabId(tabId),
+    tabId,
+  };
+  if (label) {
+    tab.label = label;
   }
   return tab;
 }
@@ -1077,6 +1108,18 @@ function sanitizeTabsById(raw: unknown): Record<string, PaneTab> {
         tab.rootThreadId = value.rootThreadId;
       }
       out[key] = tab;
+    } else if (value.kind === 'browser') {
+      if (typeof value.tabId === 'string' && value.tabId.trim().length > 0) {
+        const tab: BrowserPaneTab = {
+          kind: 'browser',
+          id: key,
+          tabId: value.tabId.trim(),
+        };
+        if (typeof value.label === 'string' && value.label.length > 0) {
+          tab.label = value.label;
+        }
+        out[key] = tab;
+      }
     }
   }
   return out;
@@ -1098,7 +1141,7 @@ function isValidPersistedTab(
   if (!tabId) return false;
   const meta = ctx.tabsById[tabId];
   if (meta) {
-    if (meta.kind === 'settings' || meta.kind === 'files') {
+    if (meta.kind === 'settings' || meta.kind === 'files' || meta.kind === 'browser') {
       return true;
     }
     if (meta.kind === 'swarm') {

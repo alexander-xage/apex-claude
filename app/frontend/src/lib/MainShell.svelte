@@ -27,6 +27,8 @@
   } from './detached';
   import {
     activateTab,
+    browserTab,
+    browserTabId,
     closePane,
     closeTab,
     dropThreadOnPane,
@@ -92,6 +94,7 @@
     AgentInfo,
     AgySwarmSnapshot,
     ApexChangedEvent,
+    BrowserTabInfo,
     CreateThreadRequest,
     ModelRepositorySnapshot,
     QuickLaunchOptions,
@@ -244,6 +247,33 @@
     });
   }
 
+  async function handleOpenBrowser(paneId?: string, url?: string): Promise<void> {
+    globalError = null;
+    try {
+      const info = await client.openTab(url ?? '', 'ephemeral');
+      const label = info.title || info.committedUrl || info.url || 'Browser';
+      const tab = browserTab(info.tabId, label);
+      updateLayout((l) => {
+        const existing = findPaneContainingTab(l.root, tab.id);
+        if (existing) {
+          return openTabInPane(l, existing.id, tab);
+        }
+        return openTabInPane(l, paneId ?? l.activePaneId, tab);
+      });
+    } catch (err) {
+      globalError = formatError(err);
+    }
+  }
+
+  function handleReplaceBrowserTab(paneId: string, oldTabId: string, newTab: BrowserTabInfo): void {
+    const label = newTab.title || newTab.committedUrl || newTab.url || 'Browser';
+    const nextTab = browserTab(newTab.tabId, label);
+    updateLayout((l) => {
+      const withNew = openTabInPane(l, paneId, nextTab);
+      return closeTab(withNew, paneId, oldTabId);
+    });
+  }
+
   function otherWindows(list: WindowInfo[]): WindowInfo[] {
     if (!popout) return list;
     return list.filter((w) => w.id !== popout.windowId);
@@ -276,6 +306,9 @@
     }
     if (meta.kind === 'swarm') {
       return meta.label ?? 'Swarm';
+    }
+    if (meta.kind === 'browser') {
+      return meta.label ?? 'Browser';
     }
     return meta.label ?? `diff:${meta.workerId}`;
   }
@@ -589,6 +622,40 @@
         ensureSwarmTabForDetected(snap, false);
       }
     });
+    const offBrowserOpen = client.onBrowserOpen((ev) => {
+      if (isPopout || !ev.tabId) return;
+      const label = ev.title || ev.url || 'Browser';
+      const tab = browserTab(ev.tabId, label);
+      updateLayout((l) => focusOrOpenTab(l, tab));
+    });
+    const offBrowserChanged = client.onBrowserChanged((browserTabs) => {
+      if (browserTabs.length === 0) return;
+      const byPaneTabId = new Map<string, string>();
+      for (const bt of browserTabs) {
+        if (!bt.tabId) continue;
+        byPaneTabId.set(browserTabId(bt.tabId), bt.title || bt.committedUrl || bt.url || 'Browser');
+      }
+      if (byPaneTabId.size === 0) return;
+      updateAllLayouts((l) => {
+        if (!l.tabsById) return l;
+        let changed = false;
+        let nextTabsById: Record<string, import('./layout').PaneTab> | null = null;
+        for (const [paneTabKey, nextLabel] of byPaneTabId.entries()) {
+          const existing = l.tabsById[paneTabKey];
+          if (existing && existing.kind === 'browser' && existing.label !== nextLabel) {
+            if (!nextTabsById) nextTabsById = { ...l.tabsById };
+            nextTabsById[paneTabKey] = { ...existing, label: nextLabel };
+            changed = true;
+          }
+        }
+        return changed && nextTabsById ? { ...l, tabsById: nextTabsById } : l;
+      });
+    });
+    const offBrowserHuman = client.onBrowserHumanRequired((ev) => {
+      if (isPopout || !ev.tabId) return;
+      const tab = browserTab(ev.tabId, ev.url || 'Browser');
+      updateLayout((l) => focusOrOpenTab(l, tab));
+    });
 
     const onWindowFocus = (): void => {
       focusRefreshTick += 1;
@@ -619,6 +686,9 @@
       offHarnesses();
       offModels();
       offSwarm();
+      offBrowserOpen();
+      offBrowserChanged();
+      offBrowserHuman();
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('beforeunload', onPageHide);
       window.removeEventListener('pagehide', onPageHide);
@@ -914,8 +984,12 @@
     updateLayout((l) => activateTab(l, paneId, threadId));
   }
 
-  function handleCloseTab(paneId: string, threadId: string): void {
-    updateLayout((l) => closeTab(l, paneId, threadId));
+  function handleCloseTab(paneId: string, tabId: string): void {
+    const meta = layout.tabsById?.[tabId];
+    updateLayout((l) => closeTab(l, paneId, tabId));
+    if (meta?.kind === 'browser') {
+      void client.closeTab(meta.tabId).catch(() => {});
+    }
   }
 
   function handleClosePane(paneId: string): void {
@@ -1579,6 +1653,8 @@
           onOpenFilesInPane={handleOpenFilesInPane}
           onOpenSwarm={handleOpenSwarm}
           onOpenVault={handleOpenVault}
+          onOpenBrowser={(pId, url) => void handleOpenBrowser(pId, url)}
+          onReplaceBrowserTab={handleReplaceBrowserTab}
           onDetachThread={(tid) => {
             if (popout?.initialThreadId && tid === popout.initialThreadId) {
               void handleRedockThread(tid);

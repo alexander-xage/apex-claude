@@ -17,6 +17,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"apex/app/internal/acp"
+	"apex/app/internal/browser"
 	"apex/app/internal/shell"
 	"apex/app/internal/vault"
 )
@@ -45,6 +46,10 @@ func init() {
 	application.RegisterEvent[shell.AgySwarmSnapshot](shell.EventAgySwarmChanged)
 	application.RegisterEvent[vault.VaultStatus](shell.EventVaultChanged)
 	application.RegisterEvent[shell.VaultMCPStatus](shell.EventVaultConfigChanged)
+	application.RegisterEvent[[]browser.TabInfo](shell.EventBrowserChanged)
+	application.RegisterEvent[browser.OpenPaneEvent](shell.EventBrowserOpen)
+	application.RegisterEvent[browser.HumanRequiredEvent](shell.EventBrowserHumanRequired)
+	application.RegisterEvent[shell.BrowserMCPStatus](shell.EventBrowserConfigChanged)
 }
 
 func main() {
@@ -90,12 +95,19 @@ func main() {
 	} else {
 		defer vaultManager.Shutdown()
 	}
+	browserManager, browserErr := shell.NewBrowserManager(shell.DefaultStateDir(), vaultManager, host)
+	if browserErr != nil {
+		log.Printf("apexcode: browser unavailable (continuing without browser): %v", browserErr)
+	} else {
+		defer browserManager.Shutdown()
+	}
 	sessions := shell.NewSessionManager(host, workspaces)
 	sessions.AttachStore(stateStore)
 	sessions.SetApex(apex)
 	sessions.SetHarnessManager(harnesses)
 	sessions.SetMCPStore(mcpStore)
 	sessions.SetVaultManager(vaultManager)
+	sessions.SetBrowserManager(browserManager)
 	shell.InstallCommsSkill()
 	shell.InstallAppGuide(shell.DefaultStateDir())
 	sessions.SetCommsInstructions(shell.CommsSessionPreamble())
@@ -127,6 +139,7 @@ func main() {
 		Services: []application.Service{
 			application.NewService(appService),
 			application.NewService(shell.NewVaultService(vaultManager)),
+			application.NewService(shell.NewBrowserService(browserManager)),
 			application.NewService(shell.NewSessionService(sessions)),
 			application.NewService(wsService),
 			application.NewService(apex),

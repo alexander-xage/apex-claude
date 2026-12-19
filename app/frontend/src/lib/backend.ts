@@ -15,6 +15,24 @@ import type {
   ApexChangedScope,
   ApexErrorCode,
   ApexRepoOverview,
+  BrowserConsoleEntry,
+  BrowserDOMRef,
+  BrowserFillAuthCodeResult,
+  BrowserFillLoginResult,
+  BrowserHumanEvent,
+  BrowserInputEvent,
+  BrowserInputMode,
+  BrowserMCPConfig,
+  BrowserMCPStatus,
+  BrowserNavigateResult,
+  BrowserNetworkEntry,
+  BrowserOpenEvent,
+  BrowserRect,
+  BrowserSnapshotResult,
+  BrowserStatus,
+  BrowserStreamEndpoint,
+  BrowserTabInfo,
+  BrowserVaultMatch,
   CloneWorkspaceRequest,
   CreateThreadRequest,
   DiffFileStat,
@@ -91,6 +109,29 @@ export const WORKSPACE_SERVICE_FQN = 'apex/app/internal/shell.WorkspaceService';
 export const APEX_SERVICE_FQN = 'apex/app/internal/shell.ApexService';
 export const HARNESS_SERVICE_FQN = 'apex/app/internal/shell.HarnessService';
 export const VAULT_SERVICE_FQN = 'apex/app/internal/shell.VaultService';
+export const BROWSER_SERVICE_FQN = 'apex/app/internal/shell.BrowserService';
+
+export const BROWSER_METHODS = {
+  getBrowserStatus: `${BROWSER_SERVICE_FQN}.GetBrowserStatus`,
+  getBrowserMCPStatus: `${BROWSER_SERVICE_FQN}.GetBrowserMCPStatus`,
+  updateBrowserMCPConfig: `${BROWSER_SERVICE_FQN}.UpdateBrowserMCPConfig`,
+  rotateBrowserExternalToken: `${BROWSER_SERVICE_FQN}.RotateBrowserExternalToken`,
+  listTabs: `${BROWSER_SERVICE_FQN}.ListTabs`,
+  openTab: `${BROWSER_SERVICE_FQN}.OpenTab`,
+  closeTab: `${BROWSER_SERVICE_FQN}.CloseTab`,
+  navigate: `${BROWSER_SERVICE_FQN}.Navigate`,
+  getSnapshot: `${BROWSER_SERVICE_FQN}.GetSnapshot`,
+  getConsole: `${BROWSER_SERVICE_FQN}.GetConsole`,
+  getNetwork: `${BROWSER_SERVICE_FQN}.GetNetwork`,
+  setInputMode: `${BROWSER_SERVICE_FQN}.SetInputMode`,
+  resumeAgent: `${BROWSER_SERVICE_FQN}.ResumeAgent`,
+  fillVaultLoginUI: `${BROWSER_SERVICE_FQN}.FillVaultLoginUI`,
+  fillVaultAuthCodeUI: `${BROWSER_SERVICE_FQN}.FillVaultAuthCodeUI`,
+  getStreamEndpoint: `${BROWSER_SERVICE_FQN}.GetStreamEndpoint`,
+  sendHumanInput: `${BROWSER_SERVICE_FQN}.SendHumanInput`,
+  resizeTab: `${BROWSER_SERVICE_FQN}.ResizeTab`,
+  setNativeWindowVisible: `${BROWSER_SERVICE_FQN}.SetNativeWindowVisible`,
+} as const;
 
 export const VAULT_METHODS = {
   listCredentials: `${VAULT_SERVICE_FQN}.ListCredentials`,
@@ -211,6 +252,10 @@ export const APEX_METHODS = {
 export const EVENT_AGY_SWARM_CHANGED = 'swarm:changed';
 export const EVENT_VAULT_CHANGED = 'vault:changed';
 export const EVENT_VAULT_CONFIG_CHANGED = 'vault:config-changed';
+export const EVENT_BROWSER_CHANGED = 'browser:changed';
+export const EVENT_BROWSER_OPEN = 'browser:open';
+export const EVENT_BROWSER_HUMAN_REQUIRED = 'browser:human-required';
+export const EVENT_BROWSER_CONFIG_CHANGED = 'browser:config-changed';
 
 export const EVENTS = {
   windowsChanged: 'windows:changed',
@@ -227,6 +272,10 @@ export const EVENTS = {
   swarmChanged: EVENT_AGY_SWARM_CHANGED,
   vaultChanged: EVENT_VAULT_CHANGED,
   vaultConfigChanged: EVENT_VAULT_CONFIG_CHANGED,
+  browserChanged: EVENT_BROWSER_CHANGED,
+  browserOpen: EVENT_BROWSER_OPEN,
+  browserHumanRequired: EVENT_BROWSER_HUMAN_REQUIRED,
+  browserConfigChanged: EVENT_BROWSER_CONFIG_CHANGED,
 } as const;
 
 export interface WailsAdapter {
@@ -386,6 +435,31 @@ export interface BackendClient {
   rotateExternalToken(): Promise<VaultMCPStatus>;
   onVaultChanged(handler: (status: VaultStatus) => void): () => void;
   onVaultConfigChanged(handler: (status: VaultMCPStatus) => void): () => void;
+
+  // BrowserService (Phase 2: Mozilla Agentic Browser & Built-in MCP)
+  getBrowserStatus(): Promise<BrowserStatus>;
+  getBrowserMCPStatus(): Promise<BrowserMCPStatus>;
+  updateBrowserMCPConfig(cfg: BrowserMCPConfig): Promise<BrowserMCPStatus>;
+  rotateBrowserExternalToken(): Promise<BrowserMCPStatus>;
+  listTabs(): Promise<BrowserTabInfo[]>;
+  openTab(url?: string, profile?: string): Promise<BrowserTabInfo>;
+  closeTab(tabId: string): Promise<void>;
+  navigate(tabId: string, action: string, url?: string): Promise<BrowserNavigateResult>;
+  getSnapshot(tabId: string, mode?: string): Promise<BrowserSnapshotResult>;
+  getConsole(tabId: string, limit?: number): Promise<BrowserConsoleEntry[]>;
+  getNetwork(tabId: string, limit?: number): Promise<BrowserNetworkEntry[]>;
+  setInputMode(tabId: string, mode: BrowserInputMode): Promise<BrowserTabInfo>;
+  resumeAgent(tabId: string): Promise<BrowserTabInfo>;
+  fillVaultLoginUI(tabId: string, credential?: string): Promise<BrowserFillLoginResult>;
+  fillVaultAuthCodeUI(tabId: string, credential?: string): Promise<BrowserFillAuthCodeResult>;
+  getStreamEndpoint(tabId: string): Promise<BrowserStreamEndpoint>;
+  sendHumanInput(tabId: string, ev: BrowserInputEvent): Promise<void>;
+  resizeTab(tabId: string, width: number, height: number): Promise<void>;
+  setNativeWindowVisible(tabId: string, visible: boolean): Promise<void>;
+  onBrowserChanged(handler: (tabs: BrowserTabInfo[]) => void): () => void;
+  onBrowserOpen(handler: (event: BrowserOpenEvent) => void): () => void;
+  onBrowserHumanRequired(handler: (event: BrowserHumanEvent) => void): () => void;
+  onBrowserConfigChanged(handler: (status: BrowserMCPStatus) => void): () => void;
 }
 
 const DEFAULT_BADGES: Record<string, string> = {
@@ -1690,6 +1764,363 @@ export function normalizeVaultMCPStatus(raw: unknown): VaultMCPStatus {
   return status;
 }
 
+// --- BrowserService normalizers ---
+
+function normalizeBrowserRect(raw: unknown): BrowserRect | undefined {
+  if (!isRecord(raw)) return undefined;
+  const x = asNumber(raw.x, Number.NaN);
+  const y = asNumber(raw.y, Number.NaN);
+  const width = asNumber(raw.width ?? raw.w, Number.NaN);
+  const height = asNumber(raw.height ?? raw.h, Number.NaN);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+    return undefined;
+  }
+  return { x, y, width, height };
+}
+
+function normalizeBrowserVaultMatch(raw: unknown): BrowserVaultMatch | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id || raw.credentialId);
+  const name = asString(raw.name || raw.credentialName);
+  if (!id && !name) return null;
+  const match: BrowserVaultMatch = {
+    id: id || name,
+    name: name || id,
+    kind: asString(raw.kind) || 'password',
+  };
+  if (typeof raw.username === 'string' && raw.username) match.username = raw.username;
+  if (typeof raw.issuer === 'string' && raw.issuer) match.issuer = raw.issuer;
+  if (typeof raw.account === 'string' && raw.account) match.account = raw.account;
+  if (Array.isArray(raw.domains)) {
+    match.domains = raw.domains.filter((d): d is string => typeof d === 'string' && d.length > 0);
+  }
+  if (typeof raw.linkedAuthCodeId === 'string' && raw.linkedAuthCodeId) {
+    match.linkedAuthCodeId = raw.linkedAuthCodeId;
+  }
+  return match;
+}
+
+function normalizeBrowserVaultMatches(raw: unknown): BrowserVaultMatch[] {
+  if (Array.isArray(raw)) {
+    return raw
+      .map(normalizeBrowserVaultMatch)
+      .filter((m): m is BrowserVaultMatch => m !== null);
+  }
+  if (isRecord(raw)) {
+    const out: BrowserVaultMatch[] = [];
+    if (Array.isArray(raw.passwords)) {
+      for (const item of raw.passwords) {
+        const m = normalizeBrowserVaultMatch(item);
+        if (m) out.push({ ...m, kind: m.kind || 'password' });
+      }
+    }
+    if (Array.isArray(raw.authCodes)) {
+      for (const item of raw.authCodes) {
+        const m = normalizeBrowserVaultMatch(item);
+        if (m) out.push({ ...m, kind: m.kind || 'auth_code' });
+      }
+    }
+    return out;
+  }
+  return [];
+}
+
+export function normalizeBrowserTabInfo(raw: unknown): BrowserTabInfo | null {
+  const src = unwrapEventData(raw);
+  if (!isRecord(src)) return null;
+  const tabId = asString(src.tabId || src.id);
+  if (!tabId) return null;
+  const url = asString(src.url || src.committedUrl);
+  const committedUrl = asString(src.committedUrl || src.url);
+  const info: BrowserTabInfo = {
+    tabId,
+    url,
+    committedUrl,
+    title: asString(src.title),
+    state: asString(src.state) || 'active',
+    inputMode: src.inputMode === 'human' ? 'human' : 'agent',
+    engine: asString(src.engine),
+    width: asNumber(src.width, 1280),
+    height: asNumber(src.height, 800),
+    snapshotEpoch: asNumber(src.snapshotEpoch, 0),
+    vaultMatches: normalizeBrowserVaultMatches(src.vaultMatches),
+  };
+  if (typeof src.origin === 'string' && src.origin) info.origin = src.origin;
+  if (typeof src.profile === 'string' && src.profile) info.profile = src.profile;
+  if (typeof src.humanReason === 'string' && src.humanReason) info.humanReason = src.humanReason;
+  if (src.hasTaintedFields === true) info.hasTaintedFields = true;
+  if (typeof src.nativeWindowOpen === 'boolean') {
+    info.nativeWindowOpen = src.nativeWindowOpen;
+  } else if (typeof src.nativeWindowVisible === 'boolean') {
+    info.nativeWindowOpen = src.nativeWindowVisible;
+  }
+  if (typeof src.error === 'string' && src.error) info.error = src.error;
+  else if (typeof src.lastError === 'string' && src.lastError) info.error = src.lastError;
+  if (typeof src.createdAt === 'string' && src.createdAt) info.createdAt = src.createdAt;
+  if (typeof src.updatedAt === 'string' && src.updatedAt) info.updatedAt = src.updatedAt;
+  return info;
+}
+
+export function normalizeBrowserTabList(raw: unknown): BrowserTabInfo[] {
+  if (!Array.isArray(raw)) return [];
+  const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
+  return candidate
+    .map((item) => (isRecord(item) ? normalizeBrowserTabInfo(item) : null))
+    .filter((tab): tab is BrowserTabInfo => tab !== null);
+}
+
+export function normalizeBrowserStatus(raw: unknown): BrowserStatus {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const availableEngines = Array.isArray(rec.availableEngines)
+    ? rec.availableEngines.filter((e): e is string => typeof e === 'string' && e.length > 0)
+    : [];
+  const st: BrowserStatus = {
+    configuredEngine: asString(rec.configuredEngine || rec.engine) || 'auto',
+    activeEngine: asString(rec.activeEngine),
+    availableEngines,
+    openTabs: asNumber(rec.openTabs, 0),
+    workerRunning: Boolean(rec.workerRunning ?? rec.running),
+  };
+  if (typeof rec.geckoBinary === 'string' && rec.geckoBinary) st.geckoBinary = rec.geckoBinary;
+  if (typeof rec.servoBinary === 'string' && rec.servoBinary) st.servoBinary = rec.servoBinary;
+  if (typeof rec.lastError === 'string' && rec.lastError) st.lastError = rec.lastError;
+  return st;
+}
+
+export function normalizeBrowserDOMRef(raw: unknown): BrowserDOMRef | null {
+  if (!isRecord(raw)) return null;
+  const ref = asString(raw.ref);
+  if (!ref) return null;
+  const tag = asString(raw.tag) || asString(raw.role) || 'element';
+  const entry: BrowserDOMRef = {
+    ref,
+    role: asString(raw.role) || tag,
+    tag,
+  };
+  if (typeof raw.name === 'string' && raw.name) entry.name = raw.name;
+  if (typeof raw.label === 'string' && raw.label) entry.label = raw.label;
+  if (typeof raw.text === 'string' && raw.text) entry.text = raw.text;
+  if (typeof raw.value === 'string' && raw.value) entry.value = raw.value;
+  if (typeof raw.inputType === 'string' && raw.inputType) entry.inputType = raw.inputType;
+  if (typeof raw.autocomplete === 'string' && raw.autocomplete) entry.autocomplete = raw.autocomplete;
+  if (typeof raw.placeholder === 'string' && raw.placeholder) entry.placeholder = raw.placeholder;
+  if (typeof raw.href === 'string' && raw.href) entry.href = raw.href;
+  if (raw.tainted === true) entry.tainted = true;
+  if (typeof raw.visible === 'boolean') entry.visible = raw.visible;
+  if (raw.disabled === true) entry.disabled = true;
+  if (raw.checked === true) entry.checked = true;
+  if (raw.focused === true) entry.focused = true;
+  if (typeof raw.frameOrigin === 'string' && raw.frameOrigin) entry.frameOrigin = raw.frameOrigin;
+  const rect = normalizeBrowserRect(raw.rect ?? raw.bbox ?? raw.bounds);
+  if (rect) entry.rect = rect;
+  return entry;
+}
+
+export function normalizeBrowserSnapshotResult(raw: unknown): BrowserSnapshotResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const refs = Array.isArray(rec.refs)
+    ? rec.refs.map(normalizeBrowserDOMRef).filter((r): r is BrowserDOMRef => r !== null)
+    : [];
+  const res: BrowserSnapshotResult = {
+    tabId: asString(rec.tabId),
+    committedUrl: asString(rec.committedUrl || rec.url),
+    snapshotEpoch: asNumber(rec.snapshotEpoch, 0),
+    refs,
+    treeText: asString(rec.treeText),
+  };
+  if (typeof rec.origin === 'string' && rec.origin) res.origin = rec.origin;
+  if (typeof rec.title === 'string' && rec.title) res.title = rec.title;
+  if (rec.humanRequired === true) res.humanRequired = true;
+  if (typeof rec.humanReason === 'string' && rec.humanReason) res.humanReason = rec.humanReason;
+  return res;
+}
+
+export function normalizeBrowserConsoleEntry(raw: unknown): BrowserConsoleEntry | null {
+  if (!isRecord(raw)) return null;
+  const entry: BrowserConsoleEntry = {
+    seq: asNumber(raw.seq, 0),
+    timestamp: asString(raw.timestamp),
+    level: asString(raw.level) || 'log',
+    text: asString(raw.text || raw.message),
+  };
+  const sourceUrl = asString(raw.sourceUrl || raw.source || raw.url);
+  if (sourceUrl) entry.sourceUrl = sourceUrl;
+  if (typeof raw.line === 'number' && Number.isFinite(raw.line) && raw.line > 0) {
+    entry.line = Math.floor(raw.line);
+  }
+  return entry;
+}
+
+export function normalizeBrowserConsoleList(raw: unknown): BrowserConsoleEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
+  return candidate
+    .map(normalizeBrowserConsoleEntry)
+    .filter((e): e is BrowserConsoleEntry => e !== null);
+}
+
+export function normalizeBrowserNetworkEntry(raw: unknown): BrowserNetworkEntry | null {
+  if (!isRecord(raw)) return null;
+  const requestId = asString(raw.requestId || raw.id);
+  const url = asString(raw.url);
+  if (!requestId && !url) return null;
+  const entry: BrowserNetworkEntry = {
+    requestId: requestId || `${asString(raw.method)}:${url}:${asString(raw.timestamp)}`,
+    timestamp: asString(raw.timestamp),
+    method: asString(raw.method) || 'GET',
+    url,
+    status: asNumber(raw.status, 0),
+  };
+  if (typeof raw.host === 'string' && raw.host) entry.host = raw.host;
+  const contentType = asString(raw.contentType || raw.resourceType);
+  if (contentType) entry.contentType = contentType;
+  if (raw.blocked === true) entry.blocked = true;
+  if (typeof raw.blockReason === 'string' && raw.blockReason) entry.blockReason = raw.blockReason;
+  if (typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs)) {
+    entry.durationMs = raw.durationMs;
+  }
+  if (typeof raw.sizeBytes === 'number' && Number.isFinite(raw.sizeBytes)) {
+    entry.sizeBytes = raw.sizeBytes;
+  }
+  if (typeof raw.error === 'string' && raw.error) entry.error = raw.error;
+  return entry;
+}
+
+export function normalizeBrowserNetworkList(raw: unknown): BrowserNetworkEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
+  return candidate
+    .map(normalizeBrowserNetworkEntry)
+    .filter((e): e is BrowserNetworkEntry => e !== null);
+}
+
+export function normalizeBrowserNavigateResult(raw: unknown): BrowserNavigateResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const res: BrowserNavigateResult = {
+    tabId: asString(rec.tabId),
+    status: typeof rec.status === 'string' ? rec.status : 'ok',
+    committedUrl: asString(rec.committedUrl || rec.url),
+    title: asString(rec.title),
+    snapshotEpoch: asNumber(rec.snapshotEpoch, 0),
+    vaultMatches: normalizeBrowserVaultMatches(rec.vaultMatches),
+  };
+  if (typeof rec.httpStatus === 'number' && Number.isFinite(rec.httpStatus)) {
+    res.httpStatus = rec.httpStatus;
+  } else if (typeof rec.status === 'number' && Number.isFinite(rec.status)) {
+    res.httpStatus = rec.status;
+  }
+  if (typeof rec.origin === 'string' && rec.origin) res.origin = rec.origin;
+  if (typeof rec.humanChallenge === 'string' && rec.humanChallenge) {
+    res.humanChallenge = rec.humanChallenge;
+  } else if (typeof rec.humanReason === 'string' && rec.humanReason) {
+    res.humanChallenge = rec.humanReason;
+  }
+  return res;
+}
+
+export function normalizeBrowserFillLoginResult(raw: unknown): BrowserFillLoginResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const res: BrowserFillLoginResult = {
+    filled: Boolean(rec.filled),
+    credentialId: asString(rec.credentialId),
+    matchedDomain: asString(rec.matchedDomain),
+  };
+  if (typeof rec.credentialName === 'string' && rec.credentialName) {
+    res.credentialName = rec.credentialName;
+  }
+  if (typeof rec.submitted === 'boolean') res.submitted = rec.submitted;
+  return res;
+}
+
+export function normalizeBrowserFillAuthCodeResult(raw: unknown): BrowserFillAuthCodeResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const res: BrowserFillAuthCodeResult = {
+    filled: Boolean(rec.filled),
+    credentialId: asString(rec.credentialId),
+    expiresInSeconds: asNumber(rec.expiresInSeconds, 0),
+  };
+  if (typeof rec.credentialName === 'string' && rec.credentialName) {
+    res.credentialName = rec.credentialName;
+  }
+  if (typeof rec.submitted === 'boolean') res.submitted = rec.submitted;
+  return res;
+}
+
+export function normalizeBrowserStreamEndpoint(raw: unknown): BrowserStreamEndpoint {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  return {
+    url: asString(rec.url),
+    token: asString(rec.token),
+    tabId: asString(rec.tabId),
+  };
+}
+
+export function normalizeBrowserMCPStatus(raw: unknown): BrowserMCPStatus {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const availableEngines = Array.isArray(rec.availableEngines)
+    ? rec.availableEngines.filter((e): e is string => typeof e === 'string' && e.length > 0)
+    : [];
+  const status: BrowserMCPStatus = {
+    internalEnabled: Boolean(rec.internalEnabled),
+    externalEnabled: Boolean(rec.externalEnabled),
+    externalPort: asNumber(rec.externalPort, 18791),
+    externalRunning: Boolean(rec.externalRunning),
+    engine: asString(rec.engine) || 'auto',
+    activeEngine: asString(rec.activeEngine),
+    availableEngines,
+    openTabs: asNumber(rec.openTabs, 0),
+  };
+  if (typeof rec.internalUrl === 'string' && rec.internalUrl) status.internalUrl = rec.internalUrl;
+  if (typeof rec.externalUrl === 'string' && rec.externalUrl) status.externalUrl = rec.externalUrl;
+  if (typeof rec.externalToken === 'string' && rec.externalToken) {
+    status.externalToken = rec.externalToken;
+  }
+  if (typeof rec.externalError === 'string' && rec.externalError) {
+    status.externalError = rec.externalError;
+  }
+  if (typeof rec.customBinaryPath === 'string' && rec.customBinaryPath) {
+    status.customBinaryPath = rec.customBinaryPath;
+  }
+  if (typeof rec.geckoBinary === 'string' && rec.geckoBinary) {
+    status.geckoBinary = rec.geckoBinary;
+  }
+  if (typeof rec.servoBinary === 'string' && rec.servoBinary) {
+    status.servoBinary = rec.servoBinary;
+  }
+  return status;
+}
+
+export function normalizeBrowserOpenEvent(raw: unknown): BrowserOpenEvent | null {
+  const src = unwrapEventData(raw);
+  if (!isRecord(src)) return null;
+  const tabId = asString(src.tabId);
+  if (!tabId) return null;
+  return {
+    tabId,
+    url: asString(src.url),
+    title: asString(src.title),
+  };
+}
+
+export function normalizeBrowserHumanEvent(raw: unknown): BrowserHumanEvent | null {
+  const src = unwrapEventData(raw);
+  if (!isRecord(src)) return null;
+  const tabId = asString(src.tabId);
+  if (!tabId) return null;
+  return {
+    tabId,
+    url: asString(src.url),
+    reason: asString(src.reason),
+  };
+}
+
 const defaultAdapter: WailsAdapter = {
   callByName: (methodName, ...args) => Call.ByName(methodName, ...args),
   onEvent: (eventName, callback) => Events.On(eventName, (ev) => callback({ data: ev.data })),
@@ -2480,6 +2911,159 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
     onVaultConfigChanged(handler: (status: VaultMCPStatus) => void): () => void {
       return adapter.onEvent(EVENT_VAULT_CONFIG_CHANGED, (event) => {
         handler(normalizeVaultMCPStatus(event.data));
+      });
+    },
+
+    // --- BrowserService ---
+
+    async getBrowserStatus(): Promise<BrowserStatus> {
+      const result = await adapter.callByName(BROWSER_METHODS.getBrowserStatus);
+      return normalizeBrowserStatus(result);
+    },
+
+    async getBrowserMCPStatus(): Promise<BrowserMCPStatus> {
+      const result = await adapter.callByName(BROWSER_METHODS.getBrowserMCPStatus);
+      return normalizeBrowserMCPStatus(result);
+    },
+
+    async updateBrowserMCPConfig(cfg: BrowserMCPConfig): Promise<BrowserMCPStatus> {
+      const result = await adapter.callByName(BROWSER_METHODS.updateBrowserMCPConfig, cfg);
+      return normalizeBrowserMCPStatus(result);
+    },
+
+    async rotateBrowserExternalToken(): Promise<BrowserMCPStatus> {
+      const result = await adapter.callByName(BROWSER_METHODS.rotateBrowserExternalToken);
+      return normalizeBrowserMCPStatus(result);
+    },
+
+    async listTabs(): Promise<BrowserTabInfo[]> {
+      const result = await adapter.callByName(BROWSER_METHODS.listTabs);
+      return normalizeBrowserTabList(result);
+    },
+
+    async openTab(url = '', profile = 'ephemeral'): Promise<BrowserTabInfo> {
+      const result = await adapter.callByName(BROWSER_METHODS.openTab, url, profile);
+      const tab = normalizeBrowserTabInfo(result);
+      if (!tab) {
+        throw new Error('Invalid browser tab response from backend');
+      }
+      return tab;
+    },
+
+    async closeTab(tabId: string): Promise<void> {
+      await adapter.callByName(BROWSER_METHODS.closeTab, tabId);
+    },
+
+    async navigate(
+      tabId: string,
+      action: string,
+      url = '',
+    ): Promise<BrowserNavigateResult> {
+      const result = await adapter.callByName(BROWSER_METHODS.navigate, tabId, action, url);
+      return normalizeBrowserNavigateResult(result);
+    },
+
+    async getSnapshot(tabId: string, mode = 'interactive'): Promise<BrowserSnapshotResult> {
+      const result = await adapter.callByName(BROWSER_METHODS.getSnapshot, tabId, mode);
+      return normalizeBrowserSnapshotResult(result);
+    },
+
+    async getConsole(tabId: string, limit = 100): Promise<BrowserConsoleEntry[]> {
+      const result = await adapter.callByName(BROWSER_METHODS.getConsole, tabId, limit);
+      return normalizeBrowserConsoleList(result);
+    },
+
+    async getNetwork(tabId: string, limit = 100): Promise<BrowserNetworkEntry[]> {
+      const result = await adapter.callByName(BROWSER_METHODS.getNetwork, tabId, limit);
+      return normalizeBrowserNetworkList(result);
+    },
+
+    async setInputMode(tabId: string, mode: BrowserInputMode): Promise<BrowserTabInfo> {
+      const result = await adapter.callByName(BROWSER_METHODS.setInputMode, tabId, mode);
+      const tab = normalizeBrowserTabInfo(result);
+      if (!tab) {
+        throw new Error('Invalid browser tab response from backend');
+      }
+      return tab;
+    },
+
+    async resumeAgent(tabId: string): Promise<BrowserTabInfo> {
+      const result = await adapter.callByName(BROWSER_METHODS.resumeAgent, tabId);
+      const tab = normalizeBrowserTabInfo(result);
+      if (!tab) {
+        throw new Error('Invalid browser tab response from backend');
+      }
+      return tab;
+    },
+
+    async fillVaultLoginUI(
+      tabId: string,
+      credential = '',
+    ): Promise<BrowserFillLoginResult> {
+      const result = await adapter.callByName(
+        BROWSER_METHODS.fillVaultLoginUI,
+        tabId,
+        credential,
+      );
+      return normalizeBrowserFillLoginResult(result);
+    },
+
+    async fillVaultAuthCodeUI(
+      tabId: string,
+      credential = '',
+    ): Promise<BrowserFillAuthCodeResult> {
+      const result = await adapter.callByName(
+        BROWSER_METHODS.fillVaultAuthCodeUI,
+        tabId,
+        credential,
+      );
+      return normalizeBrowserFillAuthCodeResult(result);
+    },
+
+    async getStreamEndpoint(tabId: string): Promise<BrowserStreamEndpoint> {
+      const result = await adapter.callByName(BROWSER_METHODS.getStreamEndpoint, tabId);
+      return normalizeBrowserStreamEndpoint(result);
+    },
+
+    async sendHumanInput(tabId: string, ev: BrowserInputEvent): Promise<void> {
+      await adapter.callByName(BROWSER_METHODS.sendHumanInput, tabId, ev);
+    },
+
+    async resizeTab(tabId: string, width: number, height: number): Promise<void> {
+      await adapter.callByName(BROWSER_METHODS.resizeTab, tabId, width, height);
+    },
+
+    async setNativeWindowVisible(tabId: string, visible: boolean): Promise<void> {
+      await adapter.callByName(BROWSER_METHODS.setNativeWindowVisible, tabId, visible);
+    },
+
+    onBrowserChanged(handler: (tabs: BrowserTabInfo[]) => void): () => void {
+      return adapter.onEvent(EVENT_BROWSER_CHANGED, (event) => {
+        handler(normalizeBrowserTabList(event.data));
+      });
+    },
+
+    onBrowserOpen(handler: (event: BrowserOpenEvent) => void): () => void {
+      return adapter.onEvent(EVENT_BROWSER_OPEN, (event) => {
+        const parsed = normalizeBrowserOpenEvent(event.data);
+        if (parsed) {
+          handler(parsed);
+        }
+      });
+    },
+
+    onBrowserHumanRequired(handler: (event: BrowserHumanEvent) => void): () => void {
+      return adapter.onEvent(EVENT_BROWSER_HUMAN_REQUIRED, (event) => {
+        const parsed = normalizeBrowserHumanEvent(event.data);
+        if (parsed) {
+          handler(parsed);
+        }
+      });
+    },
+
+    onBrowserConfigChanged(handler: (status: BrowserMCPStatus) => void): () => void {
+      return adapter.onEvent(EVENT_BROWSER_CONFIG_CHANGED, (event) => {
+        handler(normalizeBrowserMCPStatus(event.data));
       });
     },
   };

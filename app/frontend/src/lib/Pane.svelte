@@ -1,6 +1,7 @@
 <script lang="ts">
   import { formatLedgerId } from './apex';
   import { harnessBadge, type BackendClient } from './backend';
+  import BrowserPane from './BrowserPane.svelte';
   import ChatCanvas from './ChatCanvas.svelte';
   import {
     copyText,
@@ -34,6 +35,7 @@
     AgentInfo,
     AgySwarmSnapshot,
     ApexChangedEvent,
+    BrowserTabInfo,
     QuickLaunchOptions,
     UIPrefs,
     Workspace,
@@ -85,6 +87,8 @@
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onOpenSwarm?: (paneId?: string, rootThreadId?: string) => void;
     onOpenVault?: (paneId?: string) => void;
+    onOpenBrowser?: (paneId?: string, url?: string) => void;
+    onReplaceBrowserTab?: (paneId: string, oldTabId: string, newTab: BrowserTabInfo) => void;
     onDetachThread: (threadId: string) => void;
     onFocusThread: (threadId: string) => void;
     onOpenLedgerItem: (repoPath: string, agent: string, itemId: number) => void;
@@ -143,6 +147,8 @@
     onOpenFilesInPane,
     onOpenSwarm,
     onOpenVault,
+    onOpenBrowser,
+    onReplaceBrowserTab,
     onDetachThread,
     onFocusThread,
     onOpenLedgerItem,
@@ -565,6 +571,20 @@
               <span class="tab-badge badge-files">FILES</span>
               <span class="tab-title" title={tab.label ?? 'Files'}>{tab.label ?? 'Files'}</span>
             </div>
+          {:else if tab.kind === 'browser'}
+            <div
+              class="tab tab-inspector"
+              class:selected={isSelected}
+              role="tab"
+              aria-selected={isSelected}
+              tabindex={isSelected ? 0 : -1}
+              onclick={() => onActivateTab(pane.id, tabId)}
+              oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
+              onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
+            >
+              <span class="tab-badge badge-browser">WEB</span>
+              <span class="tab-title" title={tab.label ?? 'Browser'}>{tab.label ?? 'Browser'}</span>
+            </div>
           {:else if tab.kind === 'swarm'}
             {@const tabSwarm = tab.rootThreadId ? agySwarms[tab.rootThreadId] : null}
             {@const tabWorkingCount = tab.rootThreadId
@@ -735,6 +755,7 @@
         {onOpenSettings}
         onOpenSwarm={onOpenSwarm ? (rootId) => onOpenSwarm(pane.id, rootId) : undefined}
         onOpenVault={onOpenVault ? () => onOpenVault(pane.id) : undefined}
+        onOpenBrowser={onOpenBrowser ? (url) => onOpenBrowser(pane.id, url) : undefined}
         onFocusPane={() => onFocus(pane.id)}
       />
     {:else if activeTab?.kind === 'ledger'}
@@ -779,6 +800,16 @@
         {workspaces}
         onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
       />
+    {:else if activeTab?.kind === 'browser'}
+      <BrowserPane
+        {client}
+        tabId={activeTab.tabId}
+        focused={isActive && hotkeysEnabled}
+        onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
+        onReopenTab={onReplaceBrowserTab
+          ? (newTab) => onReplaceBrowserTab(pane.id, activeTab.id, newTab)
+          : undefined}
+      />
     {:else if activeTab?.kind === 'swarm'}
       <SwarmPane
         paneId={pane.id}
@@ -806,6 +837,7 @@
         {onOpenSettings}
         {onOpenFilesInPane}
         onOpenVault={onOpenVault ? (pId) => onOpenVault(pId) : undefined}
+        onOpenBrowser={onOpenBrowser ? (pId, url) => onOpenBrowser(pId, url) : undefined}
         {onOpenThreadInPane}
         {onQuickLaunchInPane}
         {onArchiveThread}
@@ -938,6 +970,10 @@
 
   .tab-badge.badge-swarm {
     color: var(--accent);
+  }
+
+  .tab-badge.badge-browser {
+    color: var(--ok);
   }
 
   .tab-swarm-count {

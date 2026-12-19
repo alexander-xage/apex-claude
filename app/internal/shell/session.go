@@ -76,6 +76,7 @@ type SessionManager struct {
 	observer          ThreadObserver  // guarded by regMu; nil for none
 	harnesses         *HarnessManager // guarded by regMu; nil in unit tests using lookup directly
 	vault             *VaultManager   // guarded by regMu; nil when vault unavailable
+	browser           *BrowserManager // guarded by regMu; nil when browser unavailable
 	store             *StateStore     // guarded by regMu; nil for memory-only
 	mcpStore          *MCPStore       // guarded by regMu; global MCP servers injected into all ACP sessions
 	broker            *mcpbroker.Broker
@@ -366,6 +367,33 @@ func (m *SessionManager) vaultShellEnv(workspaceID string) []string {
 		return nil
 	}
 	return v.ShellEnvForWorkspace(workspaceID)
+}
+
+// SetBrowserManager attaches the Mozilla-engine Agentic Browser manager for per-thread
+// apexcode-browser MCP injection and token revocation.
+func (m *SessionManager) SetBrowserManager(b *BrowserManager) {
+	m.regMu.Lock()
+	m.browser = b
+	m.regMu.Unlock()
+}
+
+func (m *SessionManager) issueBrowserMCPServer(threadID string) (acp.McpServer, bool) {
+	m.regMu.RLock()
+	b := m.browser
+	m.regMu.RUnlock()
+	if b == nil {
+		return acp.McpServer{}, false
+	}
+	return b.MCPServerForThread(threadID)
+}
+
+func (m *SessionManager) revokeBrowserMCPToken(threadID string) {
+	m.regMu.RLock()
+	b := m.browser
+	m.regMu.RUnlock()
+	if b != nil {
+		b.RevokeThread(threadID)
+	}
 }
 
 func (m *SessionManager) resolveAgent(harnessID, accountID string) (acp.AgentConfig, error) {
@@ -976,9 +1004,11 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 	}
 	t.mcpServer = m.issueMCPServer
 	t.vaultMCP = m.issueVaultMCPServer
+	t.browserMCP = m.issueBrowserMCPServer
 	t.globalMCP = m.globalMCPServers
 	t.revokeMCP = m.revokeMCPToken
 	t.revokeVaultMCP = m.revokeVaultMCPToken
+	t.revokeBrowserMCP = m.revokeBrowserMCPToken
 	t.onTurnDone = m.onThreadTurnDone
 	t.onSwarmHint = m.NotifySwarmHint
 	t.commsPreamble = m.commsInstructions

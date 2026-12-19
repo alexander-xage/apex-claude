@@ -94,11 +94,13 @@ type thread struct {
 	onState         func()                                        // called after any update that emitted a state event; nil for none
 	onTitle         func(title string)                            // called when the agent self-names the session via session_info_update
 	onPersist      func(transcriptChanged bool)                  // called after any update that changed state or history; nil for none
-	mcpServer      func(threadID string) (*acp.McpServer, error) // issues per-thread HTTP MCP server descriptor; nil for none
-	vaultMCP       func(threadID string) (acp.McpServer, bool)   // issues per-thread apexcode-vault HTTP MCP server descriptor; nil for none
-	globalMCP      func(supportsHTTP, supportsSSE bool) []acp.McpServer
-	revokeMCP      func(threadID string)                         // revokes thread's MCP bearer token; nil for none
-	revokeVaultMCP func(threadID string)                         // revokes thread's vault MCP bearer token; nil for none
+	mcpServer        func(threadID string) (*acp.McpServer, error) // issues per-thread HTTP MCP server descriptor; nil for none
+	vaultMCP         func(threadID string) (acp.McpServer, bool)   // issues per-thread apexcode-vault HTTP MCP server descriptor; nil for none
+	browserMCP       func(threadID string) (acp.McpServer, bool)   // issues per-thread apexcode-browser HTTP MCP server descriptor; nil for none
+	globalMCP        func(supportsHTTP, supportsSSE bool) []acp.McpServer
+	revokeMCP        func(threadID string)                         // revokes thread's MCP bearer token; nil for none
+	revokeVaultMCP   func(threadID string)                         // revokes thread's vault MCP bearer token; nil for none
+	revokeBrowserMCP func(threadID string)                         // revokes thread's browser MCP bearer token; nil for none
 	onTurnDone     func(t *thread, outcome turnOutcome)          // called after an active turn completes; nil for none
 	onSwarmHint    func()                                        // called when an agy tool call hints at swarm activity; nil for none
 
@@ -634,6 +636,9 @@ func (t *thread) revokeAllMCP() {
 	if t.revokeVaultMCP != nil {
 		t.revokeVaultMCP(t.id)
 	}
+	if t.revokeBrowserMCP != nil {
+		t.revokeBrowserMCP(t.id)
+	}
 }
 
 // finish runs the start or resume that begin/beginResume/beginAutoResume committed to.
@@ -693,6 +698,15 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 			}
 		} else if t.revokeVaultMCP != nil {
 			t.revokeVaultMCP(t.id)
+		}
+	}
+	if t.browserMCP != nil {
+		if init.SupportsHTTPMCP() {
+			if srv, ok := t.browserMCP(t.id); ok {
+				mcpServers = append(mcpServers, srv)
+			}
+		} else if t.revokeBrowserMCP != nil {
+			t.revokeBrowserMCP(t.id)
 		}
 	}
 	if t.globalMCP != nil {

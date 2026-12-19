@@ -1029,3 +1029,223 @@ export interface VaultMCPStatus {
   browserInternalEnabled: boolean;
   browserExternalEnabled: boolean;
 }
+
+// --- Phase 2: Mozilla Agentic Browser & Built-in MCP ---
+
+export type BrowserTabState =
+  | 'idle'
+  | 'active'
+  | 'loading'
+  | 'awaiting_human'
+  | 'crashed'
+  | 'closed'
+  | string;
+
+export type BrowserInputMode = 'agent' | 'human';
+
+export type BrowserEnginePreference = 'auto' | 'gecko' | 'servo';
+
+export interface BrowserRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface BrowserVaultMatch {
+  id: string;
+  name: string;
+  kind: VaultCredentialKind | string;
+  username?: string;
+  issuer?: string;
+  account?: string;
+  domains?: string[];
+  linkedAuthCodeId?: string;
+}
+
+export interface BrowserTabInfo {
+  tabId: string;
+  url: string;
+  committedUrl: string;
+  origin?: string;
+  title: string;
+  state: BrowserTabState;
+  inputMode: BrowserInputMode;
+  engine: string;
+  profile?: string;
+  width: number;
+  height: number;
+  snapshotEpoch: number;
+  humanReason?: string;
+  hasTaintedFields?: boolean;
+  nativeWindowOpen?: boolean;
+  vaultMatches: BrowserVaultMatch[];
+  error?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface BrowserStatus {
+  configuredEngine: string;
+  activeEngine: string;
+  availableEngines: string[];
+  geckoBinary?: string;
+  servoBinary?: string;
+  openTabs: number;
+  workerRunning: boolean;
+  lastError?: string;
+}
+
+export interface BrowserDOMRef {
+  ref: string;
+  role: string;
+  tag: string;
+  name?: string;
+  label?: string;
+  text?: string;
+  value?: string;
+  inputType?: string;
+  autocomplete?: string;
+  placeholder?: string;
+  href?: string;
+  tainted?: boolean;
+  visible?: boolean;
+  disabled?: boolean;
+  checked?: boolean;
+  focused?: boolean;
+  frameOrigin?: string;
+  rect?: BrowserRect;
+}
+
+export interface BrowserSnapshotResult {
+  tabId: string;
+  committedUrl: string;
+  origin?: string;
+  title?: string;
+  snapshotEpoch: number;
+  refs: BrowserDOMRef[];
+  treeText: string;
+  humanRequired?: boolean;
+  humanReason?: string;
+}
+
+export interface BrowserConsoleEntry {
+  seq: number;
+  timestamp: string;
+  level: string;
+  text: string;
+  sourceUrl?: string;
+  line?: number;
+}
+
+export interface BrowserNetworkEntry {
+  requestId: string;
+  timestamp: string;
+  method: string;
+  url: string;
+  host?: string;
+  status: number;
+  contentType?: string;
+  blocked?: boolean;
+  blockReason?: string;
+  durationMs?: number;
+  sizeBytes?: number;
+  error?: string;
+}
+
+export interface BrowserNavigateResult {
+  tabId: string;
+  status: string;
+  httpStatus?: number;
+  committedUrl: string;
+  origin?: string;
+  title: string;
+  snapshotEpoch: number;
+  vaultMatches: BrowserVaultMatch[];
+  humanChallenge?: string;
+}
+
+export interface BrowserFillLoginResult {
+  filled: boolean;
+  credentialId: string;
+  credentialName?: string;
+  matchedDomain: string;
+  submitted?: boolean;
+}
+
+export interface BrowserFillAuthCodeResult {
+  filled: boolean;
+  credentialId: string;
+  credentialName?: string;
+  expiresInSeconds: number;
+  submitted?: boolean;
+}
+
+export interface BrowserStreamEndpoint {
+  url: string;
+  token: string;
+  tabId: string;
+}
+
+export type BrowserInputEventKind =
+  | 'click'
+  | 'move'
+  | 'down'
+  | 'up'
+  | 'type'
+  | 'key'
+  | 'wheel'
+  | 'focus'
+  | 'clear';
+
+export interface BrowserInputEvent {
+  kind: BrowserInputEventKind;
+  x?: number;
+  y?: number;
+  button?: 'left' | 'right' | 'middle';
+  clickCount?: number;
+  modifiers?: string[];
+  text?: string;
+  key?: string;
+  deltaX?: number;
+  deltaY?: number;
+  nodeId?: number;
+}
+
+export interface BrowserMCPConfig {
+  internalEnabled: boolean;
+  externalEnabled: boolean;
+  externalPort: number;
+  engine: BrowserEnginePreference | string;
+  customBinaryPath?: string;
+}
+
+export interface BrowserMCPStatus {
+  internalEnabled: boolean;
+  internalUrl?: string;
+  externalEnabled: boolean;
+  externalPort: number;
+  externalUrl?: string;
+  externalToken?: string;
+  externalRunning: boolean;
+  externalError?: string;
+  engine: BrowserEnginePreference | string;
+  customBinaryPath?: string;
+  activeEngine: string;
+  availableEngines: string[];
+  geckoBinary?: string;
+  servoBinary?: string;
+  openTabs: number;
+}
+
+export interface BrowserOpenEvent {
+  tabId: string;
+  url: string;
+  title: string;
+}
+
+export interface BrowserHumanEvent {
+  tabId: string;
+  url: string;
+  reason: string;
+}

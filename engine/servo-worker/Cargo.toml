@@ -1,0 +1,19 @@
+[package]
+name = "apex-servo-worker"
+version = "0.1.0"
+edition = "2021"
+description = "Out-of-process Mozilla-lineage Servo (libservo + SpiderMonkey + WebRender) worker for ApexCode Agentic Browser"
+license = "MPL-2.0"
+
+[features]
+default = []
+# Enable real libservo embedding once pinned servo/servo checkout or crate is configured.
+# See README.md for prebuilt mozjs archive setup (zero C++ JS-VM rebuild required).
+servo-engine = []
+
+[dependencies]
+# When building with --features servo-engine, add the pinned servo dependency here:
+# servo = { git = "https://github.com/servo/servo", rev = "<pinned-rev>" }
+# accesskit = "0.17"
+# Note: default scaffold builds with pure Rust std (zero external crates required)
+# and speaks the exact length-prefixed JSON-RPC 2.0 protocol expected by app/internal/browser/servo_driver.go.

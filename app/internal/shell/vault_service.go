@@ -155,6 +155,14 @@ func NewVaultManagerWithStore(stateDir string, store *vault.Store, emitter Emitt
 	return m, nil
 }
 
+// Store returns the underlying encrypted *vault.Store (nil-safe).
+func (m *VaultManager) Store() *vault.Store {
+	if m == nil {
+		return nil
+	}
+	return m.store
+}
+
 // SetEmitter replaces the event emitter used for EventVaultChanged and EventVaultConfigChanged.
 func (m *VaultManager) SetEmitter(emitter Emitter) {
 	if m == nil {

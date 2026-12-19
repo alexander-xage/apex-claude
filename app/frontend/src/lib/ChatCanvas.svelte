@@ -66,6 +66,7 @@
     onOpenSettings?: () => void;
     onOpenSwarm?: (rootThreadId?: string) => void;
     onOpenVault?: () => void;
+    onOpenBrowser?: (url?: string) => void;
     onFocusPane?: () => void;
   }
 
@@ -89,6 +90,7 @@
     onOpenSettings,
     onOpenSwarm,
     onOpenVault,
+    onOpenBrowser,
     onFocusPane,
   }: Props = $props();
 
@@ -124,6 +126,7 @@
     { cmd: '/detach', description: 'Pop out thread into floating window', source: 'builtin', submitImmediately: true },
     { cmd: '/redock', description: 'Re-dock floating window into main window', source: 'builtin', submitImmediately: true },
     { cmd: '/settings', description: 'Open ApexCode Settings', source: 'builtin', submitImmediately: true },
+    { cmd: '/browser', usage: '/browser [url]', description: 'Open Mozilla Agentic Browser tab', source: 'builtin' },
     { cmd: '/vault', description: 'Open Credential Vault tab', source: 'builtin', submitImmediately: true },
     { cmd: '/help', description: 'Show commands and shortcuts', source: 'builtin', submitImmediately: true },
   ];
@@ -1064,6 +1067,9 @@
           return;
         case 'vault':
           onOpenVault?.();
+          return;
+        case 'browser':
+          onOpenBrowser?.(cmd.url);
           return;
         case 'help':
           localNotice = HELP_TEXT;

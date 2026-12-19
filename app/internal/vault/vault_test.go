@@ -819,3 +819,227 @@ func TestShellEnvResolveDomainAuditRingAndConcurrency(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestScrubSecretsExported(t *testing.T) {
+	secret := "s3cr3t+val/ue=99"
+	urlQuery := url.QueryEscape(secret)
+	urlPath := url.PathEscape(secret)
+	b64Std := base64.StdEncoding.EncodeToString([]byte(secret))
+	b64Raw := base64.RawStdEncoding.EncodeToString([]byte(secret))
+	b64URL := base64.URLEncoding.EncodeToString([]byte(secret))
+	b64RawURL := base64.RawURLEncoding.EncodeToString([]byte(secret))
+
+	input := fmt.Sprintf("raw=%s q=%s p=%s b64=%s rawb64=%s b64url=%s rawb64url=%s",
+		secret, urlQuery, urlPath, b64Std, b64Raw, b64URL, b64RawURL)
+	out, n := ScrubSecrets(input, []string{secret})
+	if n != 7 {
+		t.Fatalf("expected 7 replacements, got %d (out=%q)", n, out)
+	}
+	for _, needle := range []string{secret, urlQuery, urlPath, b64Std, b64Raw, b64URL, b64RawURL} {
+		if strings.Contains(out, needle) {
+			t.Fatalf("leaked variant %q in %q", needle, out)
+		}
+	}
+
+	// Overlapping variants: earliest/longest match wins.
+	out, n = ScrubSecrets("abcdef ab", []string{"ab", "abcdef"})
+	if out != "[REDACTED] [REDACTED]" || n != 2 {
+		t.Fatalf("overlap scrub mismatch: %q n=%d", out, n)
+	}
+
+	// Non-re-scanning of [REDACTED] placeholder substrings.
+	out, n = ScrubSecrets("x ACTED y RED z E w", []string{"ACTED", "RED", "E"})
+	if out != "x [REDACTED] y [REDACTED] z [REDACTED] w" || n != 3 {
+		t.Fatalf("placeholder re-scan corrupted output: %q n=%d", out, n)
+	}
+
+	// Empty secrets / empty input are no-ops.
+	if out, n := ScrubSecrets("safe", nil); out != "safe" || n != 0 {
+		t.Fatalf("nil secrets altered output: %q n=%d", out, n)
+	}
+	if out, n := ScrubSecrets("", []string{secret}); out != "" || n != 0 {
+		t.Fatalf("empty input altered output: %q n=%d", out, n)
+	}
+}
+
+func TestResolveLoginForAutofill(t *testing.T) {
+	store, err := NewStore("", NewMemoryKeyProvider())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	secretPassword := "ghp_ultra_blind_autofill_pw!"
+	ghAlpha, err := store.Upsert(CredentialInput{
+		Name:             "alpha-github",
+		Kind:             KindPassword,
+		Domains:          []string{"github.com", "*.github.com"},
+		Username:         "alice",
+		Password:         secretPassword,
+		LinkedAuthCodeID: "cred_totp_1",
+		AllowAgentRead:   false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Upsert(CredentialInput{
+		Name:           "zeta-github",
+		Kind:           KindPassword,
+		Domains:        []string{"github.com"},
+		Username:       "zoe",
+		Password:       "other-pw",
+		AllowAgentRead: false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ac, err := store.Upsert(CredentialInput{
+		Name:    "gh-totp",
+		Kind:    KindAuthCode,
+		Domains: []string{"github.com"},
+		Seed:    "JBSWY3DPEHPK3PXP",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sec, err := store.Upsert(CredentialInput{
+		Name:   "gh-token",
+		Kind:   KindSecret,
+		EnvVar: "GH_TOKEN",
+		Value:  "tok_123",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Succeeds when AllowAgentRead == false via ID.
+	res, err := store.ResolveLoginForAutofill(ghAlpha.ID, "https://github.com/login", "browser-ctrl")
+	if err != nil {
+		t.Fatalf("ResolveLoginForAutofill by ID failed: %v", err)
+	}
+	if res.CredentialID != ghAlpha.ID || res.CredentialName != "alpha-github" ||
+		res.MatchedDomain != "github.com" || res.Username != "alice" ||
+		res.Password != secretPassword || res.LinkedAuthCodeID != "cred_totp_1" {
+		t.Fatalf("unexpected AutofillLogin result: %+v", res)
+	}
+
+	// AllowedDomains must be a cloned slice.
+	res.AllowedDomains[0] = "mutated.evil"
+	res2, err := store.ResolveLoginForAutofill("alpha-github", "https://github.com/login", "browser-ctrl")
+	if err != nil {
+		t.Fatalf("ResolveLoginForAutofill by name failed: %v", err)
+	}
+	if res2.AllowedDomains[0] != "github.com" {
+		t.Fatalf("AllowedDomains was not cloned: %v", res2.AllowedDomains)
+	}
+
+	// json.Marshal MUST NEVER contain the password.
+	rawJSON, err := json.Marshal(res2)
+	if err != nil {
+		t.Fatalf("json.Marshal(AutofillLogin) failed: %v", err)
+	}
+	if strings.Contains(string(rawJSON), secretPassword) {
+		t.Fatalf("json.Marshal(AutofillLogin) leaked password: %s", string(rawJSON))
+	}
+
+	// Empty query auto-matches deterministically by domain (alphabetical by lowercase name).
+	autoRes, err := store.ResolveLoginForAutofill("", "https://github.com/login", "browser-ctrl")
+	if err != nil {
+		t.Fatalf("ResolveLoginForAutofill auto-match failed: %v", err)
+	}
+	if autoRes.CredentialID != ghAlpha.ID {
+		t.Fatalf("expected alpha-github (alphabetically first), got %s", autoRes.CredentialName)
+	}
+
+	// Domain query matching works when query is not an ID/name.
+	domRes, err := store.ResolveLoginForAutofill("https://gist.github.com", "https://gist.github.com/login", "browser-ctrl")
+	if err != nil {
+		t.Fatalf("ResolveLoginForAutofill by domain query failed: %v", err)
+	}
+	if domRes.CredentialID != ghAlpha.ID || domRes.MatchedDomain != "gist.github.com" {
+		t.Fatalf("unexpected domain-query result: %+v", domRes)
+	}
+
+	// Fails with ErrDomainMismatch on wrong domain and userinfo spoofing.
+	if _, err := store.ResolveLoginForAutofill(ghAlpha.ID, "https://evil.com/login", "browser-ctrl"); !errors.Is(err, ErrDomainMismatch) {
+		t.Fatalf("expected ErrDomainMismatch on wrong domain, got %v", err)
+	}
+	if _, err := store.ResolveLoginForAutofill(ghAlpha.ID, "https://github.com@evil.com/login", "browser-ctrl"); !errors.Is(err, ErrDomainMismatch) {
+		t.Fatalf("expected ErrDomainMismatch on userinfo spoofing, got %v", err)
+	}
+
+	// Fails with ErrInvalidInput when verifiedOriginURL is empty.
+	if _, err := store.ResolveLoginForAutofill(ghAlpha.ID, "   ", "browser-ctrl"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput on empty origin, got %v", err)
+	}
+
+	// Fails with ErrWrongKind for auth_code and secret IDs.
+	if _, err := store.ResolveLoginForAutofill(ac.ID, "https://github.com/login", "browser-ctrl"); !errors.Is(err, ErrWrongKind) {
+		t.Fatalf("expected ErrWrongKind for auth_code, got %v", err)
+	}
+	if _, err := store.ResolveLoginForAutofill(sec.ID, "https://github.com/login", "browser-ctrl"); !errors.Is(err, ErrWrongKind) {
+		t.Fatalf("expected ErrWrongKind for secret, got %v", err)
+	}
+
+	// Fails with ErrNotFound when no matching credential exists.
+	if _, err := store.ResolveLoginForAutofill("missing-cred", "https://github.com/login", "browser-ctrl"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing query, got %v", err)
+	}
+	if _, err := store.ResolveLoginForAutofill("", "https://unmatched.example.org/login", "browser-ctrl"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for unmatched origin, got %v", err)
+	}
+
+	// Verify audit entries contain both "ok" and "denied" with Action == "browser_fill_login" and never leak password.
+	entries := store.ListAudit(0)
+	var okCount, deniedCount int
+	for _, e := range entries {
+		if e.Action != "browser_fill_login" {
+			t.Fatalf("unexpected audit action: %q", e.Action)
+		}
+		switch e.Outcome {
+		case "ok":
+			okCount++
+		case "denied":
+			deniedCount++
+		default:
+			t.Fatalf("unexpected audit outcome: %q", e.Outcome)
+		}
+	}
+	if okCount != 4 || deniedCount != 7 {
+		t.Fatalf("expected 4 ok and 7 denied audit entries, got ok=%d denied=%d", okCount, deniedCount)
+	}
+	rawAudit, _ := json.Marshal(entries)
+	if strings.Contains(string(rawAudit), secretPassword) {
+		t.Fatal("audit log leaked password")
+	}
+}
+
+func TestRecordSecurityAudit(t *testing.T) {
+	dir := t.TempDir()
+	kp := NewMemoryKeyProvider()
+	store, err := NewStore(dir, kp)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	store.RecordSecurityAudit("denied_exfil", "denied", "browser", "cred_1", "gh-login", "https://evil.example", "blocked cross-origin post")
+	store.RecordSecurityAudit("browser_fill_auth_code", "ok", "browser", "cred_2", "gh-2fa", "https://github.com/sessions/two-factor", "matched=github.com")
+	store.RecordSecurityAudit("", "", "browser", "", "", "https://example.com", "defaults applied")
+
+	reloaded, err := NewStore(dir, kp)
+	if err != nil {
+		t.Fatalf("reload failed: %v", err)
+	}
+	entries := reloaded.ListAudit(10)
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 persisted audit entries, got %d", len(entries))
+	}
+	// Newest first.
+	if entries[0].Action != "browser_security" || entries[0].Outcome != "denied" {
+		t.Fatalf("expected sanitized defaults, got %+v", entries[0])
+	}
+	if entries[1].Action != "browser_fill_auth_code" || entries[1].Outcome != "ok" || entries[1].CredentialID != "cred_2" {
+		t.Fatalf("unexpected browser_fill_auth_code entry: %+v", entries[1])
+	}
+	if entries[2].Action != "denied_exfil" || entries[2].Outcome != "denied" || entries[2].CredentialName != "gh-login" {
+		t.Fatalf("unexpected denied_exfil entry: %+v", entries[2])
+	}
+}

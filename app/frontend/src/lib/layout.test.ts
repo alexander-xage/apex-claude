@@ -4,6 +4,8 @@ import {
   MAX_SPLIT_RATIO,
   MIN_SPLIT_RATIO,
   activateTab,
+  browserTab,
+  browserTabId,
   clampRatio,
   closePane,
   closeTab,
@@ -661,5 +663,53 @@ describe('layout binary split-pane tree', () => {
     expect(listLeaves(restoredEmpty!.root)[0].tabs).toEqual([]);
     expect(listLeaves(restoredEmpty!.root)[0].activeTabId).toBeNull();
     expect(restoredEmpty!.tabsById?.vault).toBeUndefined();
+  });
+
+  it('persists and restores browser tabs cleanly in layout', () => {
+    expect(browserTabId('bt-1')).toBe('browser:bt-1');
+    const tab = browserTab('bt-1', 'GitHub');
+    expect(tab).toEqual({
+      kind: 'browser',
+      id: 'browser:bt-1',
+      tabId: 'bt-1',
+      label: 'GitHub',
+    });
+
+    let state = createInitialLayout('t1');
+    state = focusOrOpenTab(state, tab);
+    assertTreeInvariants(state);
+    expect(getActiveTab(state)).toEqual(tab);
+    expect(isDetachableTab(getActiveTab(state))).toBe(false);
+    expect(getActiveThreadId(state)).toBeNull();
+
+    // Re-focusing focuses existing pane without duplicating.
+    state = focusOrOpenTab(state, browserTab('bt-1', 'GitHub Dashboard'));
+    expect(getActivePane(state).tabs).toEqual(['t1', 'browser:bt-1']);
+    expect(state.tabsById?.['browser:bt-1']?.kind).toBe('browser');
+
+    const serialized = serializeLayout(state);
+    const restored = sanitizeLayout(serialized, new Set(['t1']), new Set());
+    expect(restored).not.toBeNull();
+    assertTreeInvariants(restored!);
+    const leaves = listLeaves(restored!.root);
+    expect(leaves[0].tabs).toEqual(['t1', 'browser:bt-1']);
+    expect(restored!.tabsById?.['browser:bt-1']).toEqual({
+      kind: 'browser',
+      id: 'browser:bt-1',
+      tabId: 'bt-1',
+      label: 'GitHub Dashboard',
+    });
+
+    // Invalid persisted browser tab with empty tabId is dropped safely.
+    const invalidJson = JSON.stringify({
+      root: { kind: 'leaf', id: 'p1', tabs: ['browser:bad'], activeTabId: 'browser:bad' },
+      activePaneId: 'p1',
+      zoomedPaneId: null,
+      nextId: 2,
+      tabsById: { 'browser:bad': { kind: 'browser', id: 'browser:bad', tabId: '' } },
+    });
+    const cleaned = sanitizeLayout(invalidJson, new Set(), new Set());
+    expect(cleaned).not.toBeNull();
+    expect(listLeaves(cleaned!.root)[0].tabs).toEqual([]);
   });
 });

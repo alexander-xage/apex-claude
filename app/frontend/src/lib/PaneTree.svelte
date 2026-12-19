@@ -19,6 +19,7 @@
     AgentInfo,
     AgySwarmSnapshot,
     ApexChangedEvent,
+    BrowserTabInfo,
     QuickLaunchOptions,
     UIPrefs,
     Workspace,
@@ -69,6 +70,8 @@
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onOpenSwarm?: (paneId?: string, rootThreadId?: string) => void;
     onOpenVault?: (paneId?: string) => void;
+    onOpenBrowser?: (paneId?: string, url?: string) => void;
+    onReplaceBrowserTab?: (paneId: string, oldTabId: string, newTab: BrowserTabInfo) => void;
     onDetachThread: (threadId: string) => void;
     onFocusThread: (threadId: string) => void;
     onOpenLedgerItem: (repoPath: string, agent: string, itemId: number) => void;
@@ -126,6 +129,8 @@
     onOpenFilesInPane,
     onOpenSwarm,
     onOpenVault,
+    onOpenBrowser,
+    onReplaceBrowserTab,
     onDetachThread,
     onFocusThread,
     onOpenLedgerItem,
@@ -250,6 +255,8 @@
     {onOpenFilesInPane}
     {onOpenSwarm}
     {onOpenVault}
+    {onOpenBrowser}
+    {onReplaceBrowserTab}
     {onDetachThread}
     {onFocusThread}
     {onOpenLedgerItem}
@@ -303,6 +310,8 @@
     {onOpenFilesInPane}
     {onOpenSwarm}
     {onOpenVault}
+    {onOpenBrowser}
+    {onReplaceBrowserTab}
     {onDetachThread}
     {onFocusThread}
     {onOpenLedgerItem}
@@ -362,6 +371,8 @@
         {onOpenFilesInPane}
         {onOpenSwarm}
         {onOpenVault}
+        {onOpenBrowser}
+        {onReplaceBrowserTab}
         {onDetachThread}
         {onFocusThread}
         {onOpenLedgerItem}
@@ -433,6 +444,8 @@
         {onOpenFilesInPane}
         {onOpenSwarm}
         {onOpenVault}
+        {onOpenBrowser}
+        {onReplaceBrowserTab}
         {onDetachThread}
         {onFocusThread}
         {onOpenLedgerItem}

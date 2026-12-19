@@ -185,6 +185,19 @@ type PasswordResult struct {
 	LinkedAuthCodeID string `json:"linkedAuthCodeId,omitempty"`
 }
 
+// AutofillLogin is returned ONLY to ApexCode's trusted internal browser control plane
+// for blind origin-verified DOM autofill. Password is tagged json:"-" so accidental
+// serialization can never leak it.
+type AutofillLogin struct {
+	CredentialID     string   `json:"credentialId"`
+	CredentialName   string   `json:"credentialName"`
+	MatchedDomain    string   `json:"matchedDomain"`
+	Username         string   `json:"username"`
+	Password         string   `json:"-"`
+	LinkedAuthCodeID string   `json:"linkedAuthCodeId,omitempty"`
+	AllowedDomains   []string `json:"allowedDomains"`
+}
+
 // DomainMatchResult lists metadata-only credentials matching a target URL.
 type DomainMatchResult struct {
 	Host      string              `json:"host"`
