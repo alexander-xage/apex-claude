@@ -1043,7 +1043,7 @@ export type BrowserTabState =
 
 export type BrowserInputMode = 'agent' | 'human';
 
-export type BrowserEnginePreference = 'auto' | 'chromium' | 'gecko';
+export type BrowserEnginePreference = 'auto' | 'cef' | 'chromium' | 'gecko';
 
 export interface BrowserRect {
   x: number;
@@ -1079,6 +1079,7 @@ export interface BrowserTabInfo {
   humanReason?: string;
   hasTaintedFields?: boolean;
   nativeWindowOpen?: boolean;
+  embedded?: boolean;
   vaultMatches: BrowserVaultMatch[];
   error?: string;
   createdAt?: string;
@@ -1091,6 +1092,7 @@ export interface BrowserStatus {
   availableEngines: string[];
   chromiumBinary?: string;
   geckoBinary?: string;
+  embeddedCef?: boolean;
   openTabs: number;
   workerRunning: boolean;
   lastError?: string;
@@ -1214,6 +1216,7 @@ export interface BrowserMCPStatus {
   availableEngines: string[];
   chromiumBinary?: string;
   geckoBinary?: string;
+  embeddedCef?: boolean;
   openTabs: number;
 }
 
@@ -1227,4 +1230,10 @@ export interface BrowserHumanEvent {
   tabId: string;
   url: string;
   reason: string;
+}
+
+export interface BrowserHostContext {
+  readonly windowId: string;
+  readonly overlaySuppressed: boolean;
+  readonly uiScale: number;
 }

@@ -25,14 +25,16 @@ const (
 
 // ManagerConfig configures a browser.Manager instance.
 type ManagerConfig struct {
-	StateDir     string
-	Engine       string // "auto" | "chromium" | "gecko" | "mock" (legacy "servo" maps to "auto")
-	CustomBinary string
-	Profile      string // "ephemeral" | "workspace"
-	Headless     bool   // default false: launches a visible headful Chromium window
-	Vault        VaultProvider
-	Driver       EngineDriver // Optional pre-built driver (e.g. MockEngineDriver in tests)
-	OnEvent      func(BrowserEvent)
+	StateDir             string
+	Engine               string // "auto" | "cef" | "chromium" | "gecko" | "mock" (legacy "servo" maps to "auto")
+	CustomBinary         string
+	Profile              string // "ephemeral" | "workspace"
+	Headless             bool   // default false: launches a visible headful Chromium window
+	CEFBackend           CEFBackend
+	BlockedLoopbackPorts []int
+	Vault                VaultProvider
+	Driver               EngineDriver // Optional pre-built driver (e.g. MockEngineDriver in tests)
+	OnEvent              func(BrowserEvent)
 }
 
 type managedTab struct {
@@ -108,7 +110,7 @@ func (m *Manager) SetEventHandler(fn func(BrowserEvent)) {
 func (m *Manager) Configure(engine, customBinary string) error {
 	mode := normalizeEngineMode(engine)
 	switch mode {
-	case "auto", "chromium", "gecko", "mock":
+	case "auto", "cef", "chromium", "gecko", "mock":
 	default:
 		return fmt.Errorf("%w: unknown engine %q", ErrEngineUnavailable, mode)
 	}
@@ -157,6 +159,7 @@ func (m *Manager) Status() EngineStatus {
 		AvailableEngines: disc.Available,
 		ChromiumBinary:   disc.ChromiumBinary,
 		GeckoBinary:      disc.GeckoBinary,
+		EmbeddedCEF:      cfg.CEFBackend != nil,
 		WorkerRunning:    running,
 		OpenTabs:         openTabs,
 		LastError:        lastErr,
@@ -188,12 +191,14 @@ func (m *Manager) ensureDriver() (EngineDriver, error) {
 		return m.driver, nil
 	}
 	created, err := NewEngineDriver(EngineConfig{
-		Engine:        m.cfg.Engine,
-		StateDir:      m.cfg.StateDir,
-		CustomBinary:  m.cfg.CustomBinary,
-		Profile:       m.cfg.Profile,
-		Headless:      m.isHeadless(),
-		CheckOutbound: m.CheckOutbound,
+		Engine:               m.cfg.Engine,
+		StateDir:             m.cfg.StateDir,
+		CustomBinary:         m.cfg.CustomBinary,
+		Profile:              m.cfg.Profile,
+		Headless:             m.isHeadless(),
+		CEFBackend:           m.cfg.CEFBackend,
+		BlockedLoopbackPorts: m.cfg.BlockedLoopbackPorts,
+		CheckOutbound:        m.CheckOutbound,
 	})
 	if err != nil {
 		m.lastErr = err.Error()
@@ -496,11 +501,13 @@ func (m *Manager) Open(ctx context.Context, opts OpenTabOptions) (TabInfo, error
 		return TabInfo{}, err
 	}
 
+	ec, hasEC := drv.(EmbeddedController)
+	isEmbedded := hasEC && ec.IsEmbedded()
 	now := time.Now().UTC()
 	mt := &managedTab{
-		handle: handle,
-		taint:  NewTabTaintSet(),
-		refs:   make(map[string]DOMRef),
+		handle:  handle,
+		taint:   NewTabTaintSet(),
+		refs:    make(map[string]DOMRef),
 		netByID: make(map[string]int),
 		policy:  NetworkPolicy{EnforceTripwire: false},
 		info: TabInfo{
@@ -512,7 +519,8 @@ func (m *Manager) Open(ctx context.Context, opts OpenTabOptions) (TabInfo, error
 			Width:            w,
 			Height:           h,
 			Engine:           drv.EngineName(),
-			NativeWindowOpen: drv.EngineName() == "chromium" && !m.isHeadless(),
+			Embedded:         isEmbedded,
+			NativeWindowOpen: drv.EngineName() == "chromium" && !isEmbedded && !m.isHeadless(),
 			CreatedAt:        now,
 			UpdatedAt:        now,
 		},
@@ -619,11 +627,13 @@ func (m *Manager) Navigate(ctx context.Context, opts NavigateOptions) (NavigateR
 		if cerr != nil {
 			return NavigateResult{}, cerr
 		}
+		ec, hasEC := drv.(EmbeddedController)
 		mt.mu.Lock()
 		mt.handle = handle
 		mt.info.State = StateActive
 		mt.info.Error = ""
 		mt.info.Engine = drv.EngineName()
+		mt.info.Embedded = hasEC && ec.IsEmbedded()
 		mt.mu.Unlock()
 		if act == NavReload && prevURL != "" {
 			act = NavGoto
@@ -1506,6 +1516,53 @@ func (m *Manager) SetNativeWindowVisible(ctx context.Context, tabID string, visi
 	return nil
 }
 
+// SyncEmbeddedBounds updates the native DIP overlay bounds and visibility for an embedded CEF tab.
+func (m *Manager) SyncEmbeddedBounds(tabID, windowID string, bounds EmbeddedBounds) error {
+	mt, ok := m.lookupTab(tabID)
+	if !ok {
+		return ErrTabNotFound
+	}
+	m.mu.RLock()
+	drv := m.driver
+	m.mu.RUnlock()
+	if drv == nil {
+		return ErrEngineUnavailable
+	}
+	ec, ok := drv.(EmbeddedController)
+	if !ok || !ec.IsEmbedded() {
+		return fmt.Errorf("%w: active engine does not support embedded views", ErrEngineUnavailable)
+	}
+	if err := ec.SyncEmbeddedBounds(mt.handle, windowID, bounds); err != nil {
+		return err
+	}
+	if bounds.Width > 0 && bounds.Height > 0 {
+		mt.mu.Lock()
+		mt.info.Width = bounds.Width
+		mt.info.Height = bounds.Height
+		mt.mu.Unlock()
+	}
+	return nil
+}
+
+// ToggleDevTools opens or closes Chromium DevTools for an embedded CEF tab.
+func (m *Manager) ToggleDevTools(tabID string) error {
+	mt, ok := m.lookupTab(tabID)
+	if !ok {
+		return ErrTabNotFound
+	}
+	m.mu.RLock()
+	drv := m.driver
+	m.mu.RUnlock()
+	if drv == nil {
+		return ErrEngineUnavailable
+	}
+	ec, ok := drv.(EmbeddedController)
+	if !ok || !ec.IsEmbedded() {
+		return fmt.Errorf("%w: active engine does not support embedded DevTools", ErrEngineUnavailable)
+	}
+	return ec.ToggleDevTools(mt.handle)
+}
+
 // Close shuts down the event pump and managed engine driver.
 func (m *Manager) Close() error {
 	if !m.closed.CompareAndSwap(false, true) {
@@ -1610,7 +1667,7 @@ func (m *Manager) markHumanRequired(mt *managedTab, reason string) {
 			m.mu.RLock()
 			drv := m.driver
 			m.mu.RUnlock()
-			if drv != nil && drv.EngineName() == "chromium" {
+			if drv != nil && (drv.EngineName() == "chromium" || drv.EngineName() == "chromium-cef") {
 				mt.mu.RLock()
 				h := mt.handle
 				mt.mu.RUnlock()

@@ -1,4 +1,3 @@
-import { Call, Events } from '@wailsio/runtime';
 import type {
   AddWorkspaceRequest,
   AgentInfo,
@@ -128,6 +127,8 @@ export const BROWSER_METHODS = {
   fillVaultAuthCodeUI: `${BROWSER_SERVICE_FQN}.FillVaultAuthCodeUI`,
   captureScreenshot: `${BROWSER_SERVICE_FQN}.CaptureScreenshot`,
   setNativeWindowVisible: `${BROWSER_SERVICE_FQN}.SetNativeWindowVisible`,
+  syncEmbeddedBounds: `${BROWSER_SERVICE_FQN}.SyncEmbeddedBounds`,
+  toggleDevTools: `${BROWSER_SERVICE_FQN}.ToggleDevTools`,
 } as const;
 
 export const VAULT_METHODS = {
@@ -275,10 +276,29 @@ export const EVENTS = {
   browserConfigChanged: EVENT_BROWSER_CONFIG_CHANGED,
 } as const;
 
+export interface ApexRPCConfig {
+  rpcUrl: string;
+  wsUrl: string;
+  token: string;
+}
+
+declare global {
+  interface Window {
+    __APEX_RPC__?: Readonly<ApexRPCConfig>;
+  }
+}
+
 export interface WailsAdapter {
   callByName(methodName: string, ...args: unknown[]): Promise<unknown>;
   onEvent(eventName: string, callback: (event: { data: unknown }) => void): () => void;
 }
+
+export interface RPCTransport {
+  call(methodName: string, ...args: unknown[]): Promise<unknown>;
+  onEvent(eventName: string, callback: (event: { data: unknown }) => void): () => void;
+}
+
+export type BackendAdapterInput = WailsAdapter | RPCTransport;
 
 export interface BackendClient {
   // AppService (CP0 + CP3)
@@ -451,6 +471,16 @@ export interface BackendClient {
   fillVaultAuthCodeUI(tabId: string, credential?: string): Promise<BrowserFillAuthCodeResult>;
   captureScreenshot(tabId: string): Promise<BrowserScreenshotResult>;
   setNativeWindowVisible(tabId: string, visible: boolean): Promise<void>;
+  syncEmbeddedBounds(
+    tabId: string,
+    windowId: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    visible: boolean,
+  ): Promise<void>;
+  toggleDevTools(tabId: string): Promise<void>;
   onBrowserChanged(handler: (tabs: BrowserTabInfo[]) => void): () => void;
   onBrowserOpen(handler: (event: BrowserOpenEvent) => void): () => void;
   onBrowserHumanRequired(handler: (event: BrowserHumanEvent) => void): () => void;
@@ -1849,6 +1879,9 @@ export function normalizeBrowserTabInfo(raw: unknown): BrowserTabInfo | null {
   } else if (typeof src.nativeWindowVisible === 'boolean') {
     info.nativeWindowOpen = src.nativeWindowVisible;
   }
+  if (typeof src.embedded === 'boolean') {
+    info.embedded = src.embedded;
+  }
   if (typeof src.error === 'string' && src.error) info.error = src.error;
   else if (typeof src.lastError === 'string' && src.lastError) info.error = src.lastError;
   if (typeof src.createdAt === 'string' && src.createdAt) info.createdAt = src.createdAt;
@@ -1881,6 +1914,7 @@ export function normalizeBrowserStatus(raw: unknown): BrowserStatus {
     st.chromiumBinary = rec.chromiumBinary;
   }
   if (typeof rec.geckoBinary === 'string' && rec.geckoBinary) st.geckoBinary = rec.geckoBinary;
+  if (typeof rec.embeddedCef === 'boolean') st.embeddedCef = rec.embeddedCef;
   if (typeof rec.lastError === 'string' && rec.lastError) st.lastError = rec.lastError;
   return st;
 }
@@ -2105,6 +2139,9 @@ export function normalizeBrowserMCPStatus(raw: unknown): BrowserMCPStatus {
   if (typeof rec.geckoBinary === 'string' && rec.geckoBinary) {
     status.geckoBinary = rec.geckoBinary;
   }
+  if (typeof rec.embeddedCef === 'boolean') {
+    status.embeddedCef = rec.embeddedCef;
+  }
   return status;
 }
 
@@ -2132,12 +2169,207 @@ export function normalizeBrowserHumanEvent(raw: unknown): BrowserHumanEvent | nu
   };
 }
 
+function readApexRPCConfig(): Readonly<ApexRPCConfig> | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const cfg = window.__APEX_RPC__;
+  if (
+    !cfg ||
+    typeof cfg.rpcUrl !== 'string' ||
+    !cfg.rpcUrl ||
+    typeof cfg.wsUrl !== 'string' ||
+    !cfg.wsUrl ||
+    typeof cfg.token !== 'string' ||
+    !cfg.token
+  ) {
+    return null;
+  }
+  return cfg;
+}
+
+export async function rpcCall(method: string, ...args: unknown[]): Promise<unknown> {
+  const cfg = readApexRPCConfig();
+  if (!cfg) {
+    throw new Error('ApexCode RPC transport is not initialized (missing window.__APEX_RPC__)');
+  }
+  const resp = await fetch(cfg.rpcUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Apex-Token': cfg.token,
+    },
+    body: JSON.stringify({ method, args }),
+  });
+
+  let payload: { result?: unknown; error?: unknown } | null = null;
+  try {
+    payload = (await resp.json()) as { result?: unknown; error?: unknown };
+  } catch {
+    // Non-JSON response falls through to HTTP status error.
+  }
+
+  if (payload && typeof payload.error === 'string' && payload.error.length > 0) {
+    throw new Error(payload.error);
+  }
+  if (!resp.ok) {
+    throw new Error(`RPC request failed (HTTP ${resp.status})`);
+  }
+  return payload?.result;
+}
+
+type EventListener = (event: { data: unknown }) => void;
+
+export function createLoopbackEventSubscriber(
+  getConfig: () => Readonly<ApexRPCConfig> | null = readApexRPCConfig,
+): (eventName: string, callback: EventListener) => () => void {
+  const listeners = new Map<string, Set<EventListener>>();
+  let ws: WebSocket | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let backoffMs = 250;
+  let totalListeners = 0;
+
+  function clearReconnectTimer(): void {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function scheduleReconnect(): void {
+    if (totalListeners <= 0 || reconnectTimer !== null) {
+      return;
+    }
+    const delay = backoffMs;
+    backoffMs = Math.min(backoffMs * 2, 5000);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null;
+      ensureSocket();
+    }, delay);
+  }
+
+  function ensureSocket(): void {
+    if (ws || totalListeners <= 0) {
+      return;
+    }
+    if (typeof WebSocket === 'undefined') {
+      return;
+    }
+    const cfg = getConfig();
+    if (!cfg) {
+      return;
+    }
+    const sep = cfg.wsUrl.includes('?') ? '&' : '?';
+    const socketUrl = `${cfg.wsUrl}${sep}token=${encodeURIComponent(cfg.token)}`;
+    const socket = new WebSocket(socketUrl);
+    ws = socket;
+
+    socket.addEventListener('open', () => {
+      if (ws === socket) {
+        backoffMs = 250;
+      }
+    });
+
+    socket.addEventListener('message', (msgEvent) => {
+      if (typeof msgEvent.data !== 'string') {
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(msgEvent.data);
+      } catch {
+        return;
+      }
+      if (!isRecord(parsed) || typeof parsed.event !== 'string') {
+        return;
+      }
+      const set = listeners.get(parsed.event);
+      if (!set || set.size === 0) {
+        return;
+      }
+      const ev = { data: parsed.data };
+      for (const cb of [...set]) {
+        cb(ev);
+      }
+    });
+
+    socket.addEventListener('close', () => {
+      if (ws === socket) {
+        ws = null;
+      }
+      scheduleReconnect();
+    });
+
+    socket.addEventListener('error', () => {
+      // Close event handles cleanup and reconnect backoff.
+    });
+  }
+
+  function teardownIfIdle(): void {
+    if (totalListeners > 0) {
+      return;
+    }
+    clearReconnectTimer();
+    backoffMs = 250;
+    if (ws) {
+      const active = ws;
+      ws = null;
+      active.close();
+    }
+  }
+
+  return (eventName: string, callback: EventListener): (() => void) => {
+    let set = listeners.get(eventName);
+    if (!set) {
+      set = new Set();
+      listeners.set(eventName, set);
+    }
+    if (!set.has(callback)) {
+      set.add(callback);
+      totalListeners += 1;
+    }
+    ensureSocket();
+
+    let removed = false;
+    return () => {
+      if (removed) {
+        return;
+      }
+      removed = true;
+      const current = listeners.get(eventName);
+      if (current && current.delete(callback)) {
+        totalListeners = Math.max(0, totalListeners - 1);
+        if (current.size === 0) {
+          listeners.delete(eventName);
+        }
+      }
+      teardownIfIdle();
+    };
+  };
+}
+
+export const rpcOnEvent = createLoopbackEventSubscriber();
+
 const defaultAdapter: WailsAdapter = {
-  callByName: (methodName, ...args) => Call.ByName(methodName, ...args),
-  onEvent: (eventName, callback) => Events.On(eventName, (ev) => callback({ data: ev.data })),
+  callByName: (methodName, ...args) => rpcCall(methodName, ...args),
+  onEvent: (eventName, callback) => rpcOnEvent(eventName, callback),
 };
 
-export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): BackendClient {
+function toWailsAdapter(input?: BackendAdapterInput): WailsAdapter {
+  if (!input) {
+    return defaultAdapter;
+  }
+  if ('callByName' in input) {
+    return input;
+  }
+  return {
+    callByName: (methodName, ...args) => input.call(methodName, ...args),
+    onEvent: (eventName, callback) => input.onEvent(eventName, callback),
+  };
+}
+
+export function createWailsBackend(input?: BackendAdapterInput): BackendClient {
+  const adapter = toWailsAdapter(input);
   return {
     async getWorkspaceInfo(): Promise<WorkspaceInfo> {
       const result = await adapter.callByName(METHODS.getWorkspaceInfo);
@@ -3040,6 +3272,31 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
       await adapter.callByName(BROWSER_METHODS.setNativeWindowVisible, tabId, visible);
     },
 
+    async syncEmbeddedBounds(
+      tabId: string,
+      windowId: string,
+      x: number,
+      y: number,
+      width: number,
+      height: number,
+      visible: boolean,
+    ): Promise<void> {
+      await adapter.callByName(
+        BROWSER_METHODS.syncEmbeddedBounds,
+        tabId,
+        windowId,
+        Math.round(x),
+        Math.round(y),
+        Math.round(width),
+        Math.round(height),
+        visible,
+      );
+    },
+
+    async toggleDevTools(tabId: string): Promise<void> {
+      await adapter.callByName(BROWSER_METHODS.toggleDevTools, tabId);
+    },
+
     onBrowserChanged(handler: (tabs: BrowserTabInfo[]) => void): () => void {
       return adapter.onEvent(EVENT_BROWSER_CHANGED, (event) => {
         handler(normalizeBrowserTabList(event.data));
@@ -3071,5 +3328,7 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
     },
   };
 }
+
+export const createBackend = createWailsBackend;
 
 export const backend: BackendClient = createWailsBackend();

@@ -14,6 +14,7 @@ INSTALL_ARGS = $(COMMON) $(call flag,WORKFLOW,--workflow) $(call flag,HARNESS,--
   $(if $(CHECK_PONYTAIL),--check-ponytail) $(if $(YES),--yes) $(call flag,BIN,--bin)
 
 .PHONY: build test install install-custom install-orchestration install-multi-agent uninstall check
+.PHONY: cef-sdk cef-helper
 .PHONY: app-frontend app-test app-soak app-build app-dev app-package-darwin app-package-linux app-package-windows
 .PHONY: app-canary-build app-canary-install app-active-install
 
@@ -44,15 +45,78 @@ test:
 	@if command -v node >/dev/null; then node scripts/check-pr-review.mjs; else echo "skipped scripts/check-pr-review.mjs: node is not on PATH"; fi
 	@if [ -f scripts/check-terms.mjs ] && command -v node >/dev/null; then node scripts/check-terms.mjs; else echo "skipped scripts/check-terms.mjs: missing or node is not on PATH"; fi
 
-# ApexCode (app/, Wails v3 + Svelte). Native Linux builds use cgo GTK4 + WebKitGTK 6.0, which needs
-# libgtk-4-dev and libwebkitgtk-6.0-dev (Debian/Ubuntu). Without those headers APP_TAGS defaults to purego, which
-# compiles and tests with no headers; running the app then needs only the libwebkitgtk-6.0-4 runtime.
-# Override with APP_TAGS= (cgo) or APP_TAGS=gtk3 (WebKit2GTK 4.1).
-APP_TAGS ?= $(shell [ "$$(uname -s)" = Linux ] && ! pkg-config --exists gtk4 webkitgtk-6.0 2>/dev/null && echo purego)
+# ApexCode (app/, cross-platform Go + CEF C-API + Svelte).
+# Without -tags cef (default for app-test), pure-Go stubs compile with zero CEF headers.
+# Build targets (app-build, app-canary-build, app-canary-install, app-active-install, app-package-*)
+# fetch the pinned CEF 156 SDK via scripts/fetch-cef.sh and compile with -tags cef.
+CEF_DIR ?= $(shell sh scripts/fetch-cef.sh 2>/dev/null)
+APP_TAGS ?=
 APP_GO_TAGS = $(if $(APP_TAGS),-tags $(APP_TAGS))
-APP_CGO = $(if $(filter purego,$(subst $(comma), ,$(APP_TAGS))),CGO_ENABLED=0)
+APP_CEF_TAGS = cef$(if $(APP_TAGS),$(comma)$(APP_TAGS))
+APP_CEF_GO_TAGS = -tags $(APP_CEF_TAGS)
 APP_DARWIN_ENV = $(if $(filter Darwin,$(shell uname -s)),CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=13.0 CGO_CFLAGS=-mmacosx-version-min=13.0 CGO_LDFLAGS=-mmacosx-version-min=13.0)
+APP_CEF_CFLAGS = $(if $(filter Darwin,$(shell uname -s)),-mmacosx-version-min=13.0 -I$(CEF_DIR),-I$(CEF_DIR))
+APP_CEF_LDFLAGS = $(if $(filter Darwin,$(shell uname -s)),-mmacosx-version-min=13.0)
+APP_CEF_ENV = CGO_ENABLED=1 $(if $(filter Darwin,$(shell uname -s)),GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=13.0) CGO_CFLAGS='$(APP_CEF_CFLAGS)' CGO_LDFLAGS='$(APP_CEF_LDFLAGS)'
 comma := ,
+
+# Reusable macOS CEF bundle assembler: $(1)=app_dir $(2)=bundle_name $(3)=bundle_id $(4)=main_bin $(5)=plist_src $(6)=marker(0|1)
+define bundle_cef_darwin
+	mkdir -p "$(1)/Contents/MacOS" "$(1)/Contents/Resources" "$(1)/Contents/Frameworks"; \
+	cp "$(4)" "$(1)/Contents/MacOS/$$(basename "$(4)")"; \
+	cp "$(5)" "$(1)/Contents/Info.plist"; \
+	cp app/build/darwin/icons.icns "$(1)/Contents/Resources/icons.icns"; \
+	if [ -f app/build/darwin/Assets.car ]; then cp app/build/darwin/Assets.car "$(1)/Contents/Resources/Assets.car"; fi; \
+	if [ "$(6)" = "1" ]; then : >"$(1)/Contents/Resources/.apex-installed"; fi; \
+	printf 'APPL????' >"$(1)/Contents/PkgInfo"; \
+	FW_DEST="$(1)/Contents/Frameworks/Chromium Embedded Framework.framework"; \
+	mkdir -p "$$FW_DEST/Versions/A"; \
+	cp -R "$(CEF_DIR)/Release/Chromium Embedded Framework.framework/"* "$$FW_DEST/Versions/A/"; \
+	ln -sfn A "$$FW_DEST/Versions/Current"; \
+	ln -sfn "Versions/A/Chromium Embedded Framework" "$$FW_DEST/Chromium Embedded Framework"; \
+	ln -sfn Versions/A/Libraries "$$FW_DEST/Libraries"; \
+	ln -sfn Versions/A/Resources "$$FW_DEST/Resources"; \
+	for spec in \
+		":helper" \
+		" (Alerts):helper.alerts" \
+		" (GPU):helper.gpu" \
+		" (Plugin):helper.plugin" \
+		" (Renderer):helper.renderer"; do \
+		SUFFIX="$${spec%%:*}"; \
+		ID_SFX="$${spec##*:}"; \
+		HNAME="$(2) Helper$${SUFFIX}"; \
+		HAPP="$(1)/Contents/Frameworks/$${HNAME}.app"; \
+		mkdir -p "$$HAPP/Contents/MacOS"; \
+		cp bin/apexcode-helper "$$HAPP/Contents/MacOS/$${HNAME}"; \
+		chmod +x "$$HAPP/Contents/MacOS/$${HNAME}"; \
+		printf 'APPL????' >"$$HAPP/Contents/PkgInfo"; \
+		printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>CFBundleExecutable</key>\n\t<string>%s</string>\n\t<key>CFBundleIdentifier</key>\n\t<string>%s.%s</string>\n\t<key>CFBundleName</key>\n\t<string>%s</string>\n\t<key>CFBundlePackageType</key>\n\t<string>APPL</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>1.0.0</string>\n\t<key>CFBundleVersion</key>\n\t<string>1.0.0</string>\n\t<key>LSMinimumSystemVersion</key>\n\t<string>13.0.0</string>\n\t<key>LSUIElement</key>\n\t<true/>\n\t<key>NSSupportsAutomaticGraphicsSwitching</key>\n\t<true/>\n</dict>\n</plist>\n' \
+			"$$HNAME" "$(3)" "$$ID_SFX" "$$HNAME" >"$$HAPP/Contents/Info.plist"; \
+	done; \
+	xattr -cr "$(1)"; \
+	codesign --force --sign - "$$FW_DEST"; \
+	for spec in "" " (Alerts)" " (GPU)" " (Plugin)" " (Renderer)"; do \
+		codesign --force --sign - "$(1)/Contents/Frameworks/$(2) Helper$${spec}.app"; \
+	done; \
+	codesign --force --sign - "$(1)"; \
+	codesign --verify --deep --strict "$(1)"
+endef
+
+cef-sdk:
+	@sh scripts/fetch-cef.sh
+
+cef-helper:
+	@set -e; \
+	SDK="$$(sh scripts/fetch-cef.sh)"; \
+	mkdir -p bin; \
+	if [ "$$(uname -s)" = "Darwin" ]; then \
+		if [ "$$(uname -m)" != "arm64" ]; then echo "ApexCode on macOS requires Apple Silicon (arm64)" >&2; exit 1; fi; \
+		clang -O2 -mmacosx-version-min=13.0 -arch arm64 -I"$$SDK" -o bin/apexcode-helper app/cmd/cef-helper/main.c -ldl; \
+	elif [ "$$(uname -s)" = "Linux" ]; then \
+		cc -O2 -I"$$SDK" -o bin/apexcode-helper app/cmd/cef-helper/main.c -ldl; \
+	else \
+		cc -O2 -I"$$SDK" -o bin/apexcode-helper.exe app/cmd/cef-helper/main.c; \
+	fi
 
 app-frontend:
 	cd app/frontend && if [ -f package-lock.json ]; then npm ci; else npm install; fi && npm run build
@@ -61,67 +125,53 @@ app-test:
 	cd app && $(APP_DARWIN_ENV) go vet $(APP_GO_TAGS) ./... && $(APP_DARWIN_ENV) go test -race $(APP_GO_TAGS) ./...
 	@if [ -f app/frontend/package.json ]; then cd app/frontend && npm run check && npm test; else echo "skipped frontend checks: app/frontend/package.json missing"; fi
 
-app-build: app-frontend
+app-build: app-frontend cef-helper
 	@if [ "$$(uname -s)" = "Darwin" ] && [ "$$(uname -m)" != "arm64" ]; then \
 		echo "ApexCode on macOS requires Apple Silicon (M-series, arm64); Intel Macs are not supported" >&2; exit 1; \
 	fi
-	cd app && $(APP_DARWIN_ENV) $(APP_CGO) go build -trimpath $(APP_GO_TAGS) -o ../bin/apexcode .
+	cd app && $(APP_CEF_ENV) go build -trimpath $(APP_CEF_GO_TAGS) -o ../bin/apexcode .
 
-app-canary-build: app-frontend
+app-canary-build: app-frontend cef-helper
 	@if [ "$$(uname -s)" = "Darwin" ] && [ "$$(uname -m)" != "arm64" ]; then \
 		echo "ApexCode Canary on macOS requires Apple Silicon (M-series, arm64); Intel Macs are not supported" >&2; exit 1; \
 	fi
-	cd app && $(APP_DARWIN_ENV) $(APP_CGO) go build -tags production -trimpath -ldflags="-w -s -X apex/app/internal/shell.BuildChannel=canary" -o ../bin/apexcode-canary .
+	cd app && $(APP_CEF_ENV) go build -tags "production,cef" -trimpath -ldflags="-w -s -X apex/app/internal/shell.BuildChannel=canary" -o ../bin/apexcode-canary .
 
 app-canary-install: app-canary-build
 	@set -e; \
 	if [ "$$(uname -s)" != "Darwin" ]; then echo "app-canary-install requires macOS" >&2; exit 1; fi; \
+	CEF_DIR="$$(sh scripts/fetch-cef.sh)"; \
 	STAGE="$$(mktemp -d)"; \
-	mkdir -p "$$STAGE/ApexCode Canary.app/Contents/MacOS" "$$STAGE/ApexCode Canary.app/Contents/Resources"; \
-	cp bin/apexcode-canary "$$STAGE/ApexCode Canary.app/Contents/MacOS/apexcode-canary"; \
-	cp app/build/darwin/Info.canary.plist "$$STAGE/ApexCode Canary.app/Contents/Info.plist"; \
-	cp app/build/darwin/icons.icns "$$STAGE/ApexCode Canary.app/Contents/Resources/icons.icns"; \
-	if [ -f app/build/darwin/Assets.car ]; then cp app/build/darwin/Assets.car "$$STAGE/ApexCode Canary.app/Contents/Resources/Assets.car"; fi; \
-	: >"$$STAGE/ApexCode Canary.app/Contents/Resources/.apex-installed"; \
-	xattr -cr "$$STAGE/ApexCode Canary.app"; \
-	codesign --force --deep --sign - "$$STAGE/ApexCode Canary.app"; \
-	codesign --verify --deep --strict "$$STAGE/ApexCode Canary.app"; \
+	trap 'rm -rf "$$STAGE"' EXIT; \
+	$(call bundle_cef_darwin,$$STAGE/ApexCode Canary.app,ApexCode Canary,dev.apex.apexcode.canary,bin/apexcode-canary,app/build/darwin/Info.canary.plist,1); \
 	pkill -x apexcode-canary 2>/dev/null || true; sleep 0.4; \
 	rm -rf "/Applications/ApexCode Canary.app" && mv "$$STAGE/ApexCode Canary.app" "/Applications/ApexCode Canary.app"; \
-	rm -rf "$$STAGE"; \
-	open "/Applications/ApexCode Canary.app"
+	if [ "$(OPEN)" = "bg" ]; then \
+		open -g -j "/Applications/ApexCode Canary.app"; \
+	elif [ "$(OPEN)" = "1" ]; then \
+		open "/Applications/ApexCode Canary.app"; \
+	fi
 
-app-active-install: app-frontend
+app-active-install: app-frontend cef-helper
 	@set -e; \
 	if [ "$$(uname -s)" != "Darwin" ]; then echo "app-active-install requires macOS" >&2; exit 1; fi; \
-	(cd app && $(APP_DARWIN_ENV) go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode .); \
-	cp app/bin/apexcode bin/apexcode.tmp && mv -f bin/apexcode.tmp bin/apexcode; \
+	CEF_DIR="$$(sh scripts/fetch-cef.sh)"; \
+	(cd app && CEF_DIR="$$CEF_DIR" $(APP_CEF_ENV) go build -tags "production,cef" -trimpath -ldflags="-w -s" -o ../bin/apexcode .); \
 	STAGE="$$(mktemp -d)"; \
-	mkdir -p "$$STAGE/ApexCode.app/Contents/MacOS" "$$STAGE/ApexCode.app/Contents/Resources"; \
-	cp app/bin/apexcode "$$STAGE/ApexCode.app/Contents/MacOS/apexcode"; \
-	cp app/build/darwin/Info.plist "$$STAGE/ApexCode.app/Contents/Info.plist"; \
-	cp app/build/darwin/icons.icns "$$STAGE/ApexCode.app/Contents/Resources/icons.icns"; \
-	if [ -f app/build/darwin/Assets.car ]; then cp app/build/darwin/Assets.car "$$STAGE/ApexCode.app/Contents/Resources/Assets.car"; fi; \
-	: >"$$STAGE/ApexCode.app/Contents/Resources/.apex-installed"; \
-	xattr -cr "$$STAGE/ApexCode.app"; \
-	codesign --force --deep --sign - "$$STAGE/ApexCode.app"; \
-	codesign --verify --deep --strict "$$STAGE/ApexCode.app"; \
+	trap 'rm -rf "$$STAGE"' EXIT; \
+	$(call bundle_cef_darwin,$$STAGE/ApexCode.app,ApexCode,dev.apex.apexcode,bin/apexcode,app/build/darwin/Info.plist,1); \
 	pkill -x apexcode 2>/dev/null || true; sleep 0.4; \
 	rm -rf "/Applications/ApexCode.app" && mv "$$STAGE/ApexCode.app" "/Applications/ApexCode.app"; \
-	rm -rf "$$STAGE"; \
 	open "/Applications/ApexCode.app"
 
 app-soak:
 	cd app && $(APP_DARWIN_ENV) APEXCODE_SOAK_DURATION="$${APEXCODE_SOAK_DURATION:-30s}" go test -v -race $(APP_GO_TAGS) -run TestEightThreadStreamingSoak ./internal/shell
 
-app-dev:
-	cd app && wails3 dev -config ./build/config.yml
+app-dev: app-build
+	APEXCODE_CEF_DIR="$$(sh scripts/fetch-cef.sh)" ./bin/apexcode
 
-# Platform installer packaging targets. Native installers require OS-specific toolchains (see docs/apexcode.md):
-# - macOS: Apple Silicon (M-series, arm64) host with Xcode Command Line Tools (codesign, hdiutil), plus optional wails3 CLI. Intel Macs are not supported.
-# - Linux: wails3 CLI + libgtk-4-dev, libwebkitgtk-6.0-dev, libx11-dev (Ubuntu 24.04+ / Debian 13+).
-# - Windows: wails3 CLI + NSIS (makensis).
-app-package-darwin: app-frontend
+# Platform installer packaging targets (Go + CEF C-API).
+app-package-darwin: app-frontend cef-helper
 	@set -e; \
 	if [ "$$(uname -s)" != "Darwin" ]; then \
 		echo "app-package-darwin requires a macOS Apple Silicon (arm64) host (codesign, hdiutil)" >&2; exit 1; \
@@ -129,27 +179,29 @@ app-package-darwin: app-frontend
 	if [ "$$(uname -m)" != "arm64" ]; then \
 		echo "app-package-darwin requires Apple Silicon (M-series, arm64); Intel Macs are not supported" >&2; exit 1; \
 	fi; \
-	if command -v wails3 >/dev/null 2>&1; then \
-		cd app && ARCH=arm64 wails3 task darwin:package:dmg; \
-	else \
-		cd app && mkdir -p bin && \
-		CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=13.0 CGO_CFLAGS=-mmacosx-version-min=13.0 CGO_LDFLAGS=-mmacosx-version-min=13.0 go build -tags production -trimpath -ldflags="-w -s" -o bin/apexcode . && \
-		rm -rf bin/ApexCode.app && mkdir -p bin/ApexCode.app/Contents/MacOS bin/ApexCode.app/Contents/Resources && \
-		cp bin/apexcode bin/ApexCode.app/Contents/MacOS/apexcode && \
-		cp build/darwin/Info.plist bin/ApexCode.app/Contents/Info.plist && \
-		cp build/darwin/icons.icns bin/ApexCode.app/Contents/Resources/icons.icns && \
-		if [ -f build/darwin/Assets.car ]; then cp build/darwin/Assets.car bin/ApexCode.app/Contents/Resources/Assets.car; fi && \
-		xattr -cr bin/ApexCode.app && codesign --force --deep --sign - bin/ApexCode.app && codesign --verify --deep --strict bin/ApexCode.app && \
-		STAGE="$$(mktemp -d)" && cp -R bin/ApexCode.app "$$STAGE/ApexCode.app" && ln -s /Applications "$$STAGE/Applications" && \
-		hdiutil create -volname "ApexCode" -srcfolder "$$STAGE" -ov -format UDZO bin/ApexCode-darwin-arm64.dmg && \
-		rm -rf "$$STAGE"; \
-	fi
+	CEF_DIR="$$(sh scripts/fetch-cef.sh)"; \
+	(cd app && mkdir -p bin && CEF_DIR="$$CEF_DIR" $(APP_CEF_ENV) go build -tags "production,cef" -trimpath -ldflags="-w -s" -o bin/apexcode .); \
+	rm -rf app/bin/ApexCode.app; \
+	$(call bundle_cef_darwin,app/bin/ApexCode.app,ApexCode,dev.apex.apexcode,app/bin/apexcode,app/build/darwin/Info.plist,0); \
+	STAGE="$$(mktemp -d)"; \
+	trap 'rm -rf "$$STAGE"' EXIT; \
+	cp -R app/bin/ApexCode.app "$$STAGE/ApexCode.app" && ln -s /Applications "$$STAGE/Applications"; \
+	hdiutil create -volname "ApexCode" -srcfolder "$$STAGE" -ov -format UDZO app/bin/ApexCode-darwin-arm64.dmg
 
-app-package-linux: app-frontend
-	@command -v wails3 >/dev/null 2>&1 || { echo "app-package-linux requires wails3 on PATH (go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0)" >&2; exit 1; }
-	cd app && GOARCH="$${GOARCH:-$$(go env GOARCH)}" wails3 task linux:package:release
+app-package-linux: app-frontend cef-helper
+	@set -e; \
+	SDK="$$(sh scripts/fetch-cef.sh)"; \
+	mkdir -p dist/linux; \
+	(cd app && CEF_DIR="$$SDK" CGO_ENABLED=1 CGO_CFLAGS="-I$$SDK" go build -tags "production,cef" -trimpath -ldflags="-w -s" -o ../dist/linux/apexcode .); \
+	cp bin/apexcode-helper dist/linux/apexcode-helper; \
+	cp -R "$$SDK/Release/"* dist/linux/; \
+	cp -R "$$SDK/Resources/"* dist/linux/
 
-app-package-windows: app-frontend
-	@command -v wails3 >/dev/null 2>&1 || { echo "app-package-windows requires wails3 on PATH (go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0)" >&2; exit 1; }
-	@command -v makensis >/dev/null 2>&1 || { echo "app-package-windows requires NSIS (makensis) on PATH" >&2; exit 1; }
-	cd app && ARCH="$${ARCH:-amd64}" wails3 task windows:package
+app-package-windows: app-frontend cef-helper
+	@set -e; \
+	SDK="$$(sh scripts/fetch-cef.sh)"; \
+	mkdir -p dist/windows; \
+	(cd app && CEF_DIR="$$SDK" CGO_ENABLED=1 CGO_CFLAGS="-I$$SDK" go build -tags "production,cef" -trimpath -ldflags="-w -s -H=windowsgui" -o ../dist/windows/apexcode.exe .); \
+	cp bin/apexcode-helper.exe dist/windows/apexcode-helper.exe; \
+	cp -R "$$SDK/Release/"* dist/windows/; \
+	cp -R "$$SDK/Resources/"* dist/windows/

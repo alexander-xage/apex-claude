@@ -77,6 +77,7 @@ type BrowserMCPStatus struct {
 	AvailableEngines []string `json:"availableEngines"`
 	ChromiumBinary   string   `json:"chromiumBinary,omitempty"`
 	GeckoBinary      string   `json:"geckoBinary,omitempty"`
+	EmbeddedCEF      bool     `json:"embeddedCef,omitempty"`
 	OpenTabs         int      `json:"openTabs"`
 }
 
@@ -100,9 +101,9 @@ func normalizeBrowserMCPConfig(in BrowserMCPConfig) (BrowserMCPConfig, error) {
 		eng = "auto"
 	}
 	switch eng {
-	case "auto", "chromium", "gecko", "mock":
+	case "auto", "cef", "chromium", "gecko", "mock":
 	default:
-		return BrowserMCPConfig{}, fmt.Errorf("unsupported browser engine %q (expected auto, chromium, or gecko)", out.Engine)
+		return BrowserMCPConfig{}, fmt.Errorf("unsupported browser engine %q (expected auto, cef, chromium, or gecko)", out.Engine)
 	}
 	out.Engine = eng
 	out.CustomBinaryPath = strings.TrimSpace(out.CustomBinaryPath)
@@ -129,12 +130,22 @@ type BrowserManager struct {
 // loads <stateDir>/browser_mcp.json (seeding initial internal/external toggles from vault_mcp.json
 // when browser_mcp.json does not exist yet), and starts configured browser MCP listeners.
 func NewBrowserManager(stateDir string, vaultMgr *VaultManager, emitter Emitter) (*BrowserManager, error) {
-	return NewBrowserManagerWithDriver(stateDir, vaultMgr, nil, emitter)
+	return newBrowserManager(stateDir, vaultMgr, nil, nil, nil, emitter)
 }
 
 // NewBrowserManagerWithDriver constructs a BrowserManager backed by an optional pre-built EngineDriver
 // (such as browser.NewMockEngineDriver() in tests).
 func NewBrowserManagerWithDriver(stateDir string, vaultMgr *VaultManager, driver browser.EngineDriver, emitter Emitter) (*BrowserManager, error) {
+	return newBrowserManager(stateDir, vaultMgr, driver, nil, nil, emitter)
+}
+
+// NewBrowserManagerWithCEF constructs a BrowserManager wired to an in-process CEFBackend
+// for native in-pane embedded Chromium tabs, blocking access to blockedPorts (e.g. the shell RPC port).
+func NewBrowserManagerWithCEF(stateDir string, vaultMgr *VaultManager, cefBackend browser.CEFBackend, blockedPorts []int, emitter Emitter) (*BrowserManager, error) {
+	return newBrowserManager(stateDir, vaultMgr, nil, cefBackend, blockedPorts, emitter)
+}
+
+func newBrowserManager(stateDir string, vaultMgr *VaultManager, driver browser.EngineDriver, cefBackend browser.CEFBackend, blockedPorts []int, emitter Emitter) (*BrowserManager, error) {
 	dir := strings.TrimSpace(stateDir)
 	m := &BrowserManager{
 		stateDir: dir,
@@ -151,12 +162,14 @@ func NewBrowserManagerWithDriver(stateDir string, vaultMgr *VaultManager, driver
 	}
 
 	m.browser = browser.NewManager(browser.ManagerConfig{
-		StateDir:     dir,
-		Engine:       m.cfg.Engine,
-		CustomBinary: m.cfg.CustomBinaryPath,
-		Vault:        vp,
-		Driver:       driver,
-		OnEvent:      m.handleBrowserEvent,
+		StateDir:             dir,
+		Engine:               m.cfg.Engine,
+		CustomBinary:         m.cfg.CustomBinaryPath,
+		CEFBackend:           cefBackend,
+		BlockedLoopbackPorts: append([]int(nil), blockedPorts...),
+		Vault:                vp,
+		Driver:               driver,
+		OnEvent:              m.handleBrowserEvent,
 	})
 
 	srv, err := browsermcp.Start(m.browser, browsermcp.Options{
@@ -324,6 +337,7 @@ func (m *BrowserManager) buildStatus(includeToken bool) BrowserMCPStatus {
 		}
 		st.ChromiumBinary = eng.ChromiumBinary
 		st.GeckoBinary = eng.GeckoBinary
+		st.EmbeddedCEF = eng.EmbeddedCEF
 		st.OpenTabs = eng.OpenTabs
 	}
 	return st
@@ -680,6 +694,28 @@ func (m *BrowserManager) SetNativeWindowVisible(tabID string, visible bool) erro
 	return m.browser.SetNativeWindowVisible(ctx, strings.TrimSpace(tabID), visible)
 }
 
+// SyncEmbeddedBounds updates the native in-pane CEF overlay rectangle and visibility for an embedded tab.
+func (m *BrowserManager) SyncEmbeddedBounds(tabID, windowID string, x, y, width, height int, visible bool) error {
+	if m == nil || m.browser == nil {
+		return errors.New("browser is unavailable")
+	}
+	return m.browser.SyncEmbeddedBounds(strings.TrimSpace(tabID), strings.TrimSpace(windowID), browser.EmbeddedBounds{
+		X:       x,
+		Y:       y,
+		Width:   width,
+		Height:  height,
+		Visible: visible,
+	})
+}
+
+// ToggleDevTools opens or closes Chromium DevTools for an embedded CEF tab.
+func (m *BrowserManager) ToggleDevTools(tabID string) error {
+	if m == nil || m.browser == nil {
+		return errors.New("browser is unavailable")
+	}
+	return m.browser.ToggleDevTools(strings.TrimSpace(tabID))
+}
+
 // Shutdown revokes all browser MCP tokens, stops internal/external MCP listeners, and closes the browser engine.
 func (m *BrowserManager) Shutdown() {
 	if m == nil {
@@ -783,6 +819,14 @@ func (s *BrowserService) CaptureScreenshot(tabID string) (browser.ScreenshotResu
 
 func (s *BrowserService) SetNativeWindowVisible(tabID string, visible bool) error {
 	return s.manager.SetNativeWindowVisible(tabID, visible)
+}
+
+func (s *BrowserService) SyncEmbeddedBounds(tabID string, windowID string, x int, y int, width int, height int, visible bool) error {
+	return s.manager.SyncEmbeddedBounds(tabID, windowID, x, y, width, height, visible)
+}
+
+func (s *BrowserService) ToggleDevTools(tabID string) error {
+	return s.manager.ToggleDevTools(tabID)
 }
 
 // ServiceShutdown stops browser MCP listeners and the browser engine when Wails exits; it is not bound to the frontend.

@@ -25,8 +25,8 @@ The contracts are [docs/design/orchestration.md](docs/design/orchestration.md) (
 
 ## ApexCode Desktop App
 
-ApexCode (`app/`) is a native desktop shell (Wails v3 + Go backend + Svelte 5 TUI frontend) for running multiple coding
-agents side by side over the Agent Client Protocol (ACP):
+ApexCode (`app/`) is a native desktop shell (custom Go + CEF C-API host + Svelte 5 TUI frontend; zero Electron, zero
+Wails) for running multiple coding agents side by side over the Agent Client Protocol (ACP):
 
 - **Supported ACP harnesses & Model Repository:** Antigravity (`agy`), Claude Code (`@anthropic-ai/claude-agent-sdk`
   with embedded Claude ACP bridge, Ultracode toggle, and Agent Teams support), and Codex (`@agentclientprotocol/codex-acp`),
@@ -47,12 +47,13 @@ agents side by side over the Agent Client Protocol (ACP):
   **Settings → Vault** (`VaultPane`, `/vault`) with 3
   credential types (`secret` env-var injection with echo scrubbing, domain-checked `password` logins, and RFC 6238
   `auth_code` TOTP codes that never expose seeds) exposed over a togglable internal + optional external `apexcode-vault`
-  Streamable HTTP MCP server (**Settings → MCP**), built-in Chromium **Agentic Browser** (`BrowserPane` Control Center,
-  New Tab → **Browser** or `/browser [url]`, managed real headful Chromium window driven over CDP + **Focus Chromium**
-  button + Agent/Human mode + CAPTCHA/SSO handoff + 1-click blind Vault login/2FA autofill + live DOM Refs/Network/Console
-  & on-demand redacted Snapshot tabs, backed by a pure-Go control plane with **`ChromiumCDPDriver`** and optional
-  **Gecko BiDi** fallback, 5-layer zero-leak Vault defense, and togglable internal/external 12-tool `apexcode-browser` MCP
-  under **Settings → MCP**), live Claude `/ultracode [on|off]` + toggle pill mid-session, `@file`
+  Streamable HTTP MCP server (**Settings → MCP**), built-in native in-pane Chromium **Agentic Browser** (`BrowserPane`,
+  New Tab → **Browser** or `/browser [url]`, real native Chromium embedded directly inside split panes via CEF Views
+  `CefOverlayController` + in-process CDP with zero open TCP ports + 1-click native Chromium **DevTools** + Agent/Human
+  mode + CAPTCHA/SSO handoff + 1-click blind Vault login/2FA autofill + collapsible DOM Refs/Network/Console & on-demand
+  redacted Snapshot drawer, backed by a pure-Go control plane with **`ChromiumCEFDriver`** plus optional external
+  **Chromium CDP** and **Gecko BiDi** fallbacks, 5-layer zero-leak Vault defense, and togglable internal/external 12-tool
+  `apexcode-browser` MCP under **Settings → MCP**), live Claude `/ultracode [on|off]` + toggle pill mid-session, `@file`
   prompt autocomplete with ACP embedded resource blocks, live mode/model/effort controls and `/mode`/`/model`/`/effort`
   plus agent-advertised slash commands, diff-rendering permission prompts, session cost/context telemetry, right-click
   context menus, external & detached windows (`Cmd+Shift+T` / `Cmd+Shift+O`), launcher prompt box with per-account

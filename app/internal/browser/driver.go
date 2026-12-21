@@ -30,13 +30,26 @@ type EngineDriver interface {
 	EngineName() string
 }
 
+// EmbeddedController is optionally implemented by EngineDrivers that render
+// directly inside the host shell window as a native overlay view.
+type EmbeddedController interface {
+	SyncEmbeddedBounds(tab TabHandle, windowID string, bounds EmbeddedBounds) error
+	ToggleDevTools(tab TabHandle) error
+	IsEmbedded() bool
+}
+
 // EngineConfig configures engine discovery and instantiation.
 type EngineConfig struct {
-	Engine       string // "auto" | "chromium" | "gecko" | "mock" (legacy "servo" maps to "auto")
+	Engine       string // "auto" | "cef" | "chromium" | "gecko" | "mock" (legacy "servo" maps to "auto")
 	StateDir     string
 	CustomBinary string
 	Profile      string // "ephemeral" | "workspace"
 	Headless     bool
+	// CEFBackend enables in-process embedded Chromium tabs via CEF when non-nil.
+	CEFBackend CEFBackend
+	// BlockedLoopbackPorts lists host loopback ports (such as ApexCode's RPC server)
+	// that embedded browser tabs must never reach.
+	BlockedLoopbackPorts []int
 	// CheckOutbound is an optional callback invoked for cross-origin exfiltration checks.
 	CheckOutbound func(tabID, url, method, body string, headers map[string]string) (blocked bool, reason string)
 }
@@ -192,15 +205,32 @@ func normalizeEngineMode(engine string) string {
 }
 
 // NewEngineDriver constructs an EngineDriver based on cfg.Engine:
-// "auto" prefers Chromium (CDP) and falls back to Gecko BiDi;
-// "chromium", "gecko", and "mock" select explicitly. Legacy "servo" maps silently to "auto".
+// "auto" prefers embedded Chromium (CEF) when cfg.CEFBackend != nil, then external Chromium (CDP),
+// then Gecko BiDi; "cef", "chromium", "gecko", and "mock" select explicitly.
+// Legacy "servo" maps silently to "auto".
 func NewEngineDriver(cfg EngineConfig) (EngineDriver, error) {
 	mode := normalizeEngineMode(cfg.Engine)
 
 	switch mode {
 	case "mock":
 		return NewMockEngineDriver(), nil
+	case "cef":
+		if cfg.CEFBackend == nil {
+			return nil, fmt.Errorf("%w: embedded CEF backend is unavailable", ErrEngineUnavailable)
+		}
+		return NewChromiumCEFDriver(CEFDriverConfig{
+			Backend:       cfg.CEFBackend,
+			BlockedPorts:  cfg.BlockedLoopbackPorts,
+			CheckOutbound: cfg.CheckOutbound,
+		})
 	case "chromium":
+		if cfg.CEFBackend != nil {
+			return NewChromiumCEFDriver(CEFDriverConfig{
+				Backend:       cfg.CEFBackend,
+				BlockedPorts:  cfg.BlockedLoopbackPorts,
+				CheckOutbound: cfg.CheckOutbound,
+			})
+		}
 		disc := DiscoverEngines(cfg.StateDir, cfg.CustomBinary)
 		if disc.ChromiumBinary == "" {
 			return nil, fmt.Errorf("%w: no Chromium binary found (install Chrome/Chromium/Playwright or set APEXCODE_CHROMIUM_BIN)", ErrEngineUnavailable)
@@ -225,6 +255,13 @@ func NewEngineDriver(cfg EngineConfig) (EngineDriver, error) {
 			CheckOutbound: cfg.CheckOutbound,
 		})
 	case "auto":
+		if cfg.CEFBackend != nil {
+			return NewChromiumCEFDriver(CEFDriverConfig{
+				Backend:       cfg.CEFBackend,
+				BlockedPorts:  cfg.BlockedLoopbackPorts,
+				CheckOutbound: cfg.CheckOutbound,
+			})
+		}
 		disc := DiscoverEngines(cfg.StateDir, cfg.CustomBinary)
 		if disc.ChromiumBinary != "" {
 			return NewChromiumCDPDriver(ChromiumDriverConfig{
@@ -246,7 +283,7 @@ func NewEngineDriver(cfg EngineConfig) (EngineDriver, error) {
 		}
 		return nil, fmt.Errorf("%w: no browser engine found (install Chrome/Chromium or Firefox)", ErrEngineUnavailable)
 	default:
-		return nil, fmt.Errorf("%w: unknown engine %q (expected auto, chromium, gecko, or mock)", ErrEngineUnavailable, mode)
+		return nil, fmt.Errorf("%w: unknown engine %q (expected auto, cef, chromium, gecko, or mock)", ErrEngineUnavailable, mode)
 	}
 }
 

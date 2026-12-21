@@ -2,6 +2,7 @@ package shell
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"image/png"
@@ -611,5 +612,134 @@ func TestBrowserServiceEndToEndRPCsAndEvents(t *testing.T) {
 	if _, err := nilBM.CaptureScreenshot("tab-1"); err == nil {
 		t.Fatal("nil BrowserManager.CaptureScreenshot must return error")
 	}
+	if err := nilBM.SyncEmbeddedBounds("tab-1", "main", 0, 0, 100, 100, true); err == nil {
+		t.Fatal("nil BrowserManager.SyncEmbeddedBounds must return error")
+	}
+	if err := nilBM.ToggleDevTools("tab-1"); err == nil {
+		t.Fatal("nil BrowserManager.ToggleDevTools must return error")
+	}
 	nilBM.Shutdown()
+}
+
+type fakeShellCEFBackend struct {
+	cb         browser.CEFCallbacks
+	lastBounds browser.EmbeddedBounds
+	lastWinID  string
+	lastTabID  string
+	devTools   []string
+	closed     []string
+}
+
+func (f *fakeShellCEFBackend) SetCallbacks(cb browser.CEFCallbacks) { f.cb = cb }
+func (f *fakeShellCEFBackend) CreateEmbeddedTab(_ context.Context, _, _, _, _ string, _ browser.EmbeddedBounds) error {
+	return nil
+}
+func (f *fakeShellCEFBackend) SyncEmbeddedBounds(tabID, windowID string, bounds browser.EmbeddedBounds) error {
+	f.lastTabID = tabID
+	f.lastWinID = windowID
+	f.lastBounds = bounds
+	return nil
+}
+func (f *fakeShellCEFBackend) CloseEmbeddedTab(_ context.Context, tabID string) error {
+	f.closed = append(f.closed, tabID)
+	return nil
+}
+func (f *fakeShellCEFBackend) FocusEmbeddedTab(string) error { return nil }
+func (f *fakeShellCEFBackend) ToggleDevTools(tabID string) error {
+	f.devTools = append(f.devTools, tabID)
+	return nil
+}
+func (f *fakeShellCEFBackend) SendDevToolsMessage(tabID string, rawJSON []byte) error {
+	var cmd struct {
+		ID     uint64 `json:"id"`
+		Method string `json:"method"`
+	}
+	_ = json.Unmarshal(rawJSON, &cmd)
+	resp := map[string]any{"id": cmd.ID, "result": map[string]any{}}
+	if cmd.Method == "Page.getFrameTree" {
+		resp["result"] = map[string]any{
+			"frameTree": map[string]any{
+				"frame": map[string]any{
+					"id":             "f1",
+					"url":            "about:blank",
+					"securityOrigin": "null",
+				},
+			},
+		}
+	} else if cmd.Method == "Page.createIsolatedWorld" {
+		resp["result"] = map[string]any{"executionContextId": 10}
+	}
+	out, _ := json.Marshal(resp)
+	if f.cb.OnDevToolsMessage != nil {
+		go f.cb.OnDevToolsMessage(tabID, out)
+	}
+	return nil
+}
+
+func TestBrowserServiceEmbeddedCEFAndBlockedRPCPort(t *testing.T) {
+	dir := t.TempDir()
+	em := &fakeEmitter{}
+	be := &fakeShellCEFBackend{}
+	rpcPort := 54321
+
+	bm, err := NewBrowserManagerWithCEF(dir, nil, be, []int{rpcPort}, em)
+	if err != nil {
+		t.Fatalf("NewBrowserManagerWithCEF: %v", err)
+	}
+	t.Cleanup(bm.Shutdown)
+	svc := NewBrowserService(bm)
+
+	// EmbeddedCEF flag exposed on both EngineStatus and BrowserMCPStatus.
+	if eng := svc.GetBrowserStatus(); !eng.EmbeddedCEF {
+		t.Fatalf("expected EngineStatus.EmbeddedCEF=true, got %+v", eng)
+	}
+	mcpSt := svc.GetBrowserMCPStatus()
+	if !mcpSt.EmbeddedCEF {
+		t.Fatalf("expected BrowserMCPStatus.EmbeddedCEF=true, got %+v", mcpSt)
+	}
+
+	// Explicit "cef" engine preference is accepted and persisted.
+	updated, err := svc.UpdateBrowserMCPConfig(BrowserMCPConfig{
+		InternalEnabled: false,
+		ExternalEnabled: false,
+		ExternalPort:    browsermcp.DefaultExternalPort,
+		Engine:          "cef",
+	})
+	if err != nil {
+		t.Fatalf("UpdateBrowserMCPConfig(cef): %v", err)
+	}
+	if updated.Engine != "cef" || !updated.EmbeddedCEF {
+		t.Fatalf("unexpected updated CEF config status: %+v", updated)
+	}
+
+	// Opening a tab marks Embedded=true and ActiveEngine="chromium-cef".
+	tab, err := svc.OpenTab("", "ephemeral")
+	if err != nil {
+		t.Fatalf("OpenTab: %v", err)
+	}
+	if !tab.Embedded || tab.Engine != "chromium-cef" || tab.NativeWindowOpen {
+		t.Fatalf("unexpected embedded tab info: %+v", tab)
+	}
+	if svc.GetBrowserStatus().ActiveEngine != "chromium-cef" {
+		t.Fatalf("expected ActiveEngine=chromium-cef, got %+v", svc.GetBrowserStatus())
+	}
+
+	// SyncEmbeddedBounds & ToggleDevTools route cleanly to the CEFBackend.
+	if err := svc.SyncEmbeddedBounds(tab.TabID, "main", 20, 60, 800, 600, true); err != nil {
+		t.Fatalf("SyncEmbeddedBounds: %v", err)
+	}
+	if be.lastTabID != tab.TabID || be.lastWinID != "main" || be.lastBounds.Width != 800 || be.lastBounds.Height != 600 || !be.lastBounds.Visible {
+		t.Fatalf("unexpected SyncEmbeddedBounds state: tab=%s win=%s bounds=%+v", be.lastTabID, be.lastWinID, be.lastBounds)
+	}
+	if err := svc.ToggleDevTools(tab.TabID); err != nil {
+		t.Fatalf("ToggleDevTools: %v", err)
+	}
+	if len(be.devTools) != 1 || be.devTools[0] != tab.TabID {
+		t.Fatalf("unexpected devTools log: %+v", be.devTools)
+	}
+
+	// Blocked loopback RPC port enforced at the C resource-load hook.
+	if blocked, reason := be.cb.OnBeforeResourceLoad(tab.TabID, "http://127.0.0.1:54321/rpc", "POST", false); !blocked || reason == "" {
+		t.Fatalf("expected loopback RPC port %d to be blocked, got (%v, %q)", rpcPort, blocked, reason)
+	}
 }

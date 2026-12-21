@@ -12,7 +12,11 @@
   interface Props {
     client: BackendClient;
     tabId: string;
+    windowId?: string;
+    overlaySuppressed?: boolean;
+    isActiveTab?: boolean;
     focused?: boolean;
+    uiScale?: number;
     onLabelChange?: (label: string) => void;
     onReopenTab?: (newTab: BrowserTabInfo) => void;
   }
@@ -20,7 +24,11 @@
   let {
     client,
     tabId,
+    windowId = 'main',
+    overlaySuppressed = false,
+    isActiveTab = true,
     focused = false,
+    uiScale = 1,
     onLabelChange,
     onReopenTab,
   }: Props = $props();
@@ -56,7 +64,11 @@
   let nowMs = $state(Date.now());
   const fetchingCodeIds = new Set<string>();
 
-  // Full-pane inspector tabs
+  // Native embedded CEF viewport slot & collapsible Agent Inspector drawer
+  let slotEl = $state<HTMLDivElement | null>(null);
+  let inspectorOpen = $state(false);
+
+  // Inspector tabs (full-pane when external CDP/Gecko; collapsible drawer when embedded CEF)
   let activeTab = $state<InspectorTab>('refs');
   let inspectorLoading = $state(false);
   let refSearch = $state('');
@@ -72,6 +84,7 @@
   let capturedAt = $state<string>('');
   let capturingSnapshot = $state(false);
 
+  let isEmbedded = $derived(Boolean(tab?.embedded));
   let effectiveUrl = $derived(tab?.committedUrl || tab?.url || '');
   let inputMode = $derived<BrowserInputMode>(tab?.inputMode ?? 'agent');
   let isAwaitingHuman = $derived(tab?.state === 'awaiting_human' || Boolean(humanBannerReason));
@@ -86,7 +99,9 @@
     const raw = (tab?.engine || '').toLowerCase();
     if (raw.includes('gecko') || raw.includes('firefox')) return 'Gecko';
     if (raw.includes('mock')) return 'Mock';
-    if (raw.includes('chromium') || raw.includes('chrome')) return 'Chromium';
+    if (raw.includes('chromium') || raw.includes('chrome') || raw.includes('cef')) {
+      return 'Chromium';
+    }
     return tab?.engine ? tab.engine : 'Chromium';
   });
 
@@ -274,7 +289,7 @@
       (nextUrl && nextUrl !== prevUrl) ||
       (next.snapshotEpoch > 0 && next.snapshotEpoch !== prevEpoch);
     // Refresh live metadata tab on navigation/epoch change — NEVER auto-capture screenshots.
-    if (wasHydrated && changed && activeTab !== 'snapshot' && !tabNotFound) {
+    if (wasHydrated && changed && (!next.embedded || inspectorOpen) && activeTab !== 'snapshot' && !tabNotFound) {
       void refreshInspectorTab(activeTab);
     }
   }
@@ -373,7 +388,7 @@
     });
 
     void refreshTabMeta(currentTabId).then((found) => {
-      if (!disposed && found && !tabNotFound && activeTab !== 'snapshot') {
+      if (!disposed && found && !tabNotFound && (!tab?.embedded || inspectorOpen) && activeTab !== 'snapshot') {
         void refreshInspectorTab(activeTab, currentTabId);
       }
     });
@@ -382,6 +397,174 @@
       disposed = true;
       offChanged();
       offHuman();
+    };
+  });
+
+  // --- Native CEF Embedded Viewport Bounds Synchronization ---
+  // Coordinate system invariant:
+  //   CEF Views `CefOverlayController::set_bounds()` expects logical window DIP coordinates
+  //   relative to the CefWindow content area (independent of `window.devicePixelRatio`).
+  //   `Element.getBoundingClientRect()` returns CSS pixels in the shell viewport. When the shell
+  //   CefBrowser applies native page zoom via `uiScale` (`set_zoom_level(log(scale)/log(1.2))`),
+  //   1 CSS px = `uiScale` window DIPs, so multiplying rect values by `zoom` converts CSS px to
+  //   exact window DIPs. When `uiScale === 1.0`, DIPs === CSS pixels.
+  let lastSentBoundsKey = '';
+  let syncedEmbeddedTabKey = '';
+
+  function pushEmbeddedBoundsNow(
+    targetTabId: string,
+    targetWindowId: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    visible: boolean,
+    force = false,
+  ): void {
+    if (!targetTabId || typeof client.syncEmbeddedBounds !== 'function') return;
+    const rx = visible ? Math.max(0, Math.round(x)) : 0;
+    const ry = visible ? Math.max(0, Math.round(y)) : 0;
+    const rw = visible ? Math.max(0, Math.round(width)) : 0;
+    const rh = visible ? Math.max(0, Math.round(height)) : 0;
+    const key = `${targetTabId}|${targetWindowId}|${rx}|${ry}|${rw}|${rh}|${visible ? 1 : 0}`;
+    if (!force && key === lastSentBoundsKey) return;
+    lastSentBoundsKey = key;
+    syncedEmbeddedTabKey = `${targetTabId}|${targetWindowId}`;
+    void client
+      .syncEmbeddedBounds(targetTabId, targetWindowId, rx, ry, rw, rh, visible)
+      .catch(() => {});
+  }
+
+  // Immediately hide any active native CEF overlay when unmounting, switching tabs, or moving windows
+  // so no native Chromium overlay ever ghosts over another tab.
+  $effect(() => {
+    const currentTabId = tabId;
+    const currentWindowId = windowId || 'main';
+    lastSentBoundsKey = '';
+    syncedEmbeddedTabKey = '';
+
+    return () => {
+      if (
+        currentTabId &&
+        (syncedEmbeddedTabKey === `${currentTabId}|${currentWindowId}` || tab?.embedded)
+      ) {
+        pushEmbeddedBoundsNow(currentTabId, currentWindowId, 0, 0, 0, 0, false, true);
+      }
+    };
+  });
+
+  // Coalesced ResizeObserver + window resize + reactive overlay suppression sync.
+  $effect(() => {
+    const currentTabId = tabId;
+    const currentWindowId = windowId || 'main';
+    const embedded = isEmbedded;
+    const tabState = tab?.state;
+    const suppressed = overlaySuppressed;
+    const vaultOpen = vaultPopoverOpen;
+    const missing = tabNotFound;
+    const active = isActiveTab;
+    const inspector = inspectorOpen;
+    const scale = Number.isFinite(uiScale) && uiScale > 0 ? uiScale : 1;
+    const el = slotEl;
+
+    // Re-measure whenever dynamic flex siblings above/beside `.native-browser-slot` toggle.
+    void isAwaitingHuman;
+    void vaultMatches.length;
+    void tab?.hasTaintedFields;
+    void paneError;
+    void notice;
+    void inspector;
+    void focused;
+
+    if (!currentTabId) return;
+
+    if (!embedded) {
+      if (syncedEmbeddedTabKey === `${currentTabId}|${currentWindowId}`) {
+        pushEmbeddedBoundsNow(currentTabId, currentWindowId, 0, 0, 0, 0, false);
+      }
+      return;
+    }
+
+    const canShow = Boolean(
+      embedded &&
+        active &&
+        !missing &&
+        tabState !== 'closed' &&
+        tabState !== 'crashed' &&
+        !suppressed &&
+        !vaultOpen,
+    );
+
+    if (!canShow || !el) {
+      // Hide immediately (without waiting for rAF) so modals/popovers are never occluded for a frame.
+      pushEmbeddedBoundsNow(currentTabId, currentWindowId, 0, 0, 0, 0, false);
+      return;
+    }
+
+    let rafId = 0;
+    let disposed = false;
+
+    const measureAndSync = (): void => {
+      rafId = 0;
+      if (disposed || !el) return;
+      const r = el.getBoundingClientRect();
+      const width = Math.round(r.width * scale);
+      const height = Math.round(r.height * scale);
+      const visible = width > 10 && height > 10;
+      if (!visible) {
+        pushEmbeddedBoundsNow(currentTabId, currentWindowId, 0, 0, 0, 0, false);
+        return;
+      }
+      pushEmbeddedBoundsNow(
+        currentTabId,
+        currentWindowId,
+        Math.round(r.left * scale),
+        Math.round(r.top * scale),
+        width,
+        height,
+        true,
+      );
+    };
+
+    const scheduleSync = (): void => {
+      if (disposed || rafId !== 0) return;
+      if (typeof requestAnimationFrame === 'function') {
+        rafId = requestAnimationFrame(measureAndSync);
+      } else {
+        measureAndSync();
+      }
+    };
+
+    scheduleSync();
+
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(() => scheduleSync());
+      ro.observe(el);
+      if (typeof document !== 'undefined' && document.documentElement) {
+        ro.observe(document.documentElement);
+      }
+    }
+
+    const onWindowEvent = (): void => scheduleSync();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', onWindowEvent);
+      window.addEventListener('scroll', onWindowEvent, true);
+      window.addEventListener('transitionend', onWindowEvent, true);
+    }
+
+    return () => {
+      disposed = true;
+      if (rafId !== 0 && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      ro?.disconnect();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', onWindowEvent);
+        window.removeEventListener('scroll', onWindowEvent, true);
+        window.removeEventListener('transitionend', onWindowEvent, true);
+      }
     };
   });
 
@@ -484,13 +667,33 @@
         humanBannerReason = '';
       }
       onLabelChange?.(res.title || res.committedUrl || 'Browser');
-      if (activeTab !== 'snapshot') {
+      if ((!isEmbedded || inspectorOpen) && activeTab !== 'snapshot') {
         void refreshInspectorTab(activeTab);
       }
     } catch (err) {
       paneError = formatError(err);
     } finally {
       navigating = false;
+    }
+  }
+
+  async function handleToggleDevTools(): Promise<void> {
+    if (actionBusy || tabNotFound || !isEmbedded) return;
+    actionBusy = true;
+    paneError = null;
+    try {
+      await client.toggleDevTools(tabId);
+    } catch (err) {
+      paneError = formatError(err);
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  function handleToggleInspector(): void {
+    inspectorOpen = !inspectorOpen;
+    if (inspectorOpen && activeTab !== 'snapshot' && !tabNotFound) {
+      void refreshInspectorTab(activeTab);
     }
   }
 
@@ -555,7 +758,7 @@
           ? `Blind-filled login for ${res.matchedDomain || 'origin'}`
           : 'No matching login fields found on page',
       );
-      if (activeTab === 'refs') {
+      if ((!isEmbedded || inspectorOpen) && activeTab === 'refs') {
         void refreshInspectorTab('refs');
       }
     } catch (err) {
@@ -577,7 +780,7 @@
           ? `Blind-filled 2FA code (${res.expiresInSeconds}s remaining)`
           : 'No 2FA input field found on page',
       );
-      if (activeTab === 'refs') {
+      if ((!isEmbedded || inspectorOpen) && activeTab === 'refs') {
         void refreshInspectorTab('refs');
       }
     } catch (err) {
@@ -708,15 +911,17 @@
         {engineLabel}
       </span>
 
-      <button
-        type="button"
-        class="chrome-btn focus-browser-btn"
-        title={`Raise and activate this tab in the real ${browserWindowLabel} window`}
-        disabled={actionBusy || tabNotFound}
-        onclick={() => void handleFocusBrowserWindow()}
-      >
-        ↗ {focusButtonLabel}
-      </button>
+      {#if !isEmbedded}
+        <button
+          type="button"
+          class="chrome-btn focus-browser-btn"
+          title={`Raise and activate this tab in the real ${browserWindowLabel} window`}
+          disabled={actionBusy || tabNotFound}
+          onclick={() => void handleFocusBrowserWindow()}
+        >
+          ↗ {focusButtonLabel}
+        </button>
+      {/if}
 
       <button
         type="button"
@@ -824,6 +1029,31 @@
           </div>
         {/if}
       </div>
+
+      {#if isEmbedded}
+        <button
+          type="button"
+          class="chrome-btn"
+          title="Toggle Chromium DevTools for this tab"
+          disabled={actionBusy || tabNotFound}
+          onclick={() => void handleToggleDevTools()}
+        >
+          DevTools
+        </button>
+
+        <button
+          type="button"
+          class="chrome-btn"
+          class:active={inspectorOpen}
+          title={inspectorOpen
+            ? 'Collapse Agent Inspector drawer'
+            : 'Open Agent Inspector (DOM Refs, Network, Console, Snapshot)'}
+          disabled={tabNotFound}
+          onclick={handleToggleInspector}
+        >
+          Inspector
+        </button>
+      {/if}
     </div>
   </header>
 
@@ -833,18 +1063,24 @@
       <div class="human-banner-text">
         <span class="human-tag">HUMAN ACTION REQUIRED:</span>
         <span>
-          {activeHumanReason} — Complete verification/SSO in the {browserWindowLabel} window, then click Resume Agent
+          {#if isEmbedded}
+            {activeHumanReason} — Complete verification/SSO directly in the browser below, then click Resume Agent
+          {:else}
+            {activeHumanReason} — Complete verification/SSO in the {browserWindowLabel} window, then click Resume Agent
+          {/if}
         </span>
       </div>
       <div class="human-banner-actions">
-        <button
-          type="button"
-          class="chrome-btn focus-browser-btn"
-          disabled={actionBusy || tabNotFound}
-          onclick={() => void handleFocusBrowserWindow()}
-        >
-          ↗ {focusButtonLabel}
-        </button>
+        {#if !isEmbedded}
+          <button
+            type="button"
+            class="chrome-btn focus-browser-btn"
+            disabled={actionBusy || tabNotFound}
+            onclick={() => void handleFocusBrowserWindow()}
+          >
+            ↗ {focusButtonLabel}
+          </button>
+        {/if}
         <button
           type="button"
           class="chrome-btn resume-btn"
@@ -855,6 +1091,47 @@
         </button>
       </div>
     </div>
+  {:else if isEmbedded}
+    {#if sessionStatus.kind === 'live' && (vaultMatches.length > 0 || tab?.hasTaintedFields)}
+      <div class="quick-vault-bar">
+        <div class="quick-vault-bar-left">
+          {#if vaultMatches.length > 0}
+            <div class="quick-vault-chips" aria-label="Quick Vault autofill">
+              {#each passwordMatches.slice(0, 3) as m (m.id)}
+                <button
+                  type="button"
+                  class="vault-chip"
+                  title={`1-click blind login autofill: ${m.name}${m.username ? ` (${m.username})` : ''}`}
+                  disabled={actionBusy}
+                  onclick={() => void handleFillVaultLogin(m.id)}
+                >
+                  🔑 Fill {m.name}
+                </button>
+              {/each}
+              {#each authCodeMatches.slice(0, 2) as m (m.id)}
+                <button
+                  type="button"
+                  class="vault-chip totp-chip"
+                  title={`1-click blind 2FA autofill: ${m.name}`}
+                  disabled={actionBusy}
+                  onclick={() => void handleFillVaultAuthCode(m.id)}
+                >
+                  ⏱ 2FA {m.name}
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+        {#if tab?.hasTaintedFields}
+          <span
+            class="badge-tainted"
+            title="Page contains Vault-tainted secret fields; agent JS reads are blocked/redacted"
+          >
+            🔒 Vault-tainted
+          </span>
+        {/if}
+      </div>
+    {/if}
   {:else}
     <div class="session-strip">
       <div class="session-meta">
@@ -955,7 +1232,7 @@
     </div>
   {/if}
 
-  <!-- Full-Pane Inspector -->
+  {#snippet inspectorSection()}
   <section class="inspector" aria-label="Browser Control Center Inspector">
     <div class="inspector-bar">
       <div class="inspector-tabs" role="tablist">
@@ -1282,8 +1559,13 @@
           <div class="empty-state">
             <div class="empty-title">On-Demand Page Snapshot</div>
             <div class="empty-sub">
-              The live interactive session renders directly in the real {browserWindowLabel} window.
-              Capture a static Vault-redacted PNG snapshot on demand whenever you need to inspect layout here.
+              {#if isEmbedded}
+                The live interactive Chromium browser is rendered directly in this pane.
+                Capture a static Vault-redacted PNG snapshot on demand whenever you need to verify redaction.
+              {:else}
+                The live interactive session renders directly in the real {browserWindowLabel} window.
+                Capture a static Vault-redacted PNG snapshot on demand whenever you need to inspect layout here.
+              {/if}
             </div>
             <div class="empty-actions">
               <button
@@ -1294,14 +1576,16 @@
               >
                 {capturingSnapshot ? 'Capturing Snapshot…' : 'Capture Page Snapshot'}
               </button>
-              <button
-                type="button"
-                class="chrome-btn"
-                disabled={actionBusy}
-                onclick={() => void handleFocusBrowserWindow()}
-              >
-                ↗ {focusButtonLabel}
-              </button>
+              {#if !isEmbedded}
+                <button
+                  type="button"
+                  class="chrome-btn"
+                  disabled={actionBusy}
+                  onclick={() => void handleFocusBrowserWindow()}
+                >
+                  ↗ {focusButtonLabel}
+                </button>
+              {/if}
             </div>
           </div>
         {:else}
@@ -1333,6 +1617,76 @@
       {/if}
     </div>
   </section>
+  {/snippet}
+
+  {#if isEmbedded}
+    <div class="embedded-workspace" class:inspector-open={inspectorOpen}>
+      <div class="native-browser-slot" bind:this={slotEl}>
+        {#if tabNotFound}
+          <div class="empty-state">
+            <div class="empty-title">Browser tab closed</div>
+            <div class="empty-sub">
+              Tab <code>{tabId}</code> is no longer open in the embedded Chromium session.
+            </div>
+            {#if onReopenTab}
+              <button
+                type="button"
+                class="chrome-btn primary"
+                disabled={actionBusy}
+                onclick={() => void handleReopenFreshTab()}
+              >
+                Reopen Browser Tab
+              </button>
+            {/if}
+          </div>
+        {:else if tab?.state === 'crashed'}
+          <div class="empty-state">
+            <div class="empty-title err-text">Browser process crashed</div>
+            <div class="empty-sub">
+              {tab.error || 'The embedded Chromium tab exited unexpectedly.'} Reload or reopen a fresh tab to recover.
+            </div>
+            <div class="empty-actions">
+              <button
+                type="button"
+                class="chrome-btn primary"
+                disabled={navigating}
+                onclick={() => void handleNavigate('reload')}
+              >
+                ↻ Reload Tab
+              </button>
+              {#if onReopenTab}
+                <button
+                  type="button"
+                  class="chrome-btn"
+                  disabled={actionBusy}
+                  onclick={() => void handleReopenFreshTab()}
+                >
+                  Reopen Tab
+                </button>
+              {/if}
+            </div>
+          </div>
+        {:else if overlaySuppressed || vaultPopoverOpen || !isActiveTab}
+          <div class="overlay-paused" role="status" aria-live="polite">
+            <span class="overlay-paused-pill">Chromium view paused</span>
+            <span class="overlay-paused-sub">
+              {vaultPopoverOpen
+                ? 'Vault autofill menu open'
+                : 'Overlay active — browser resumes automatically when closed'}
+            </span>
+          </div>
+        {/if}
+      </div>
+
+      {#if inspectorOpen}
+        <aside class="inspector-drawer" aria-label="Agent Inspector Drawer">
+          {@render inspectorSection()}
+        </aside>
+      {/if}
+    </div>
+  {:else}
+    {@render inspectorSection()}
+  {/if}
 </div>
 
 <style>
@@ -1792,6 +2146,100 @@
     cursor: pointer;
     font-size: 13px;
     padding: 0 4px;
+  }
+
+  /* Native Embedded Chromium Workspace & Viewport Slot */
+
+  .quick-vault-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 3px 8px;
+    background: var(--bg-code);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .quick-vault-bar-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .embedded-workspace {
+    display: flex;
+    flex-direction: row;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    position: relative;
+    background: var(--bg);
+  }
+
+  .native-browser-slot {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    background: #0d0e10;
+    overflow: hidden;
+  }
+
+  .overlay-paused {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 16px;
+    text-align: center;
+    background: color-mix(in srgb, var(--bg) 92%, var(--bg-elevated));
+    user-select: none;
+  }
+
+  .overlay-paused-pill {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--fg-muted);
+    padding: 2px 9px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+  }
+
+  .overlay-paused-sub {
+    font-size: 10.5px;
+    color: var(--fg-dim);
+  }
+
+  .inspector-drawer {
+    flex: 0 0 clamp(280px, 38%, 480px);
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border-left: 1px solid var(--border);
+    background: var(--bg);
+    overflow: hidden;
+  }
+
+  @media (max-width: 780px) {
+    .embedded-workspace {
+      flex-direction: column;
+    }
+
+    .inspector-drawer {
+      flex: 0 0 42%;
+      border-left: none;
+      border-top: 1px solid var(--border);
+    }
   }
 
   /* Full-Pane Inspector */

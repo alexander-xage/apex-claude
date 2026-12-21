@@ -6,7 +6,7 @@ This guide explains how **ApexCode** works, how its settings, windows, workspace
 
 ## Overview
 
-ApexCode is a native desktop shell (Wails v3 + Svelte 5 + Go) that hosts concurrent **ACP (Agent Client Protocol)** sessions across multiple harnesses (`agy` / Antigravity, `claude` / Claude Code, `codex` / Codex).
+ApexCode is a native desktop shell (custom Go + CEF C-API host + Svelte 5) that hosts concurrent **ACP (Agent Client Protocol)** sessions across multiple harnesses (`agy` / Antigravity, `claude` / Claude Code, `codex` / Codex).
 
 - Every ACP session receives an authenticated per-thread bearer token to the in-process `apexcode` HTTP MCP server.
 - Sessions are stateless and ledger-scoped (`.apex/` holds ledgers, handoffs, and notes; ApexCode persists workspaces, thread metadata, transcripts, UI prefs, window geometry, and global MCP servers under `<stateDir>`).
@@ -27,7 +27,7 @@ ApexCode stores persistent app state under `<stateDir>` (`~/Library/Application 
 | `mcp_servers.json` | Global MCP server definitions (`stdio`, `http`, `sse`) injected into every ACP session. |
 | `vault.enc` | AES-256-GCM encrypted credential vault (master key stored in the OS keychain, isolated per app channel). |
 | `vault_mcp.json` | Built-in `apexcode-vault` MCP toggle config and external localhost Bearer token (`0600`). |
-| `browser_mcp.json` | Built-in `apexcode-browser` MCP toggle config, browser engine selector (`auto`/`chromium`/`gecko`), and external localhost Bearer token (`0600`, default port `18791`). |
+| `browser_mcp.json` | Built-in `apexcode-browser` MCP toggle config, browser engine selector (`auto`/`cef`/`chromium`/`gecko`), and external localhost Bearer token (`0600`, default port `18791`). |
 | `vault_audit.jsonl` | Bounded audit log of vault accesses (metadata only; never stores secret values). |
 | `models.json` | Discovered per-harness and per-account model catalogs and enabled toggles. |
 | `APEXCODE_GUIDE.md` | This guide, auto-installed on startup for direct file reading. |

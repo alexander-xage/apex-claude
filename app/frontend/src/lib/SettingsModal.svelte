@@ -188,6 +188,7 @@
     engine: 'auto',
     activeEngine: '',
     availableEngines: [],
+    embeddedCef: false,
     openTabs: 0,
   });
   let browserPortDraft = $state('18791');
@@ -262,8 +263,14 @@
 
   function browserEngineBadgeLabel(st: BrowserMCPStatus): string {
     const raw = (st.activeEngine || '').toLowerCase();
-    if (raw.includes('chromium') || raw.includes('chrome')) return 'Chromium';
+    if (raw === 'chromium-cef' || raw.includes('cef')) return 'Chromium (Embedded)';
     if (raw.includes('gecko') || raw.includes('firefox')) return 'Gecko';
+    if (raw.includes('chromium') || raw.includes('chrome')) {
+      return st.embeddedCef ? 'Chromium (Embedded)' : 'Chromium';
+    }
+    if (st.embeddedCef || st.availableEngines.some((e) => e.toLowerCase().includes('cef'))) {
+      return 'Chromium (Embedded)';
+    }
     if (st.availableEngines.some((e) => e.toLowerCase().includes('chromium'))) return 'Chromium';
     if (st.availableEngines.some((e) => e.toLowerCase().includes('gecko'))) return 'Gecko';
     if (raw) return st.activeEngine;
@@ -2167,7 +2174,7 @@
                   </div>
                 </div>
                 <p class="builtin-row-sub">
-                  Managed headful Chromium (CDP) agentic browser with domain-verified blind Vault autofill, secret taint scrubbing, and human handoff (optional Gecko fallback).
+                  In-pane embedded Chromium (CEF) agentic browser with domain-verified blind Vault autofill, secret taint scrubbing, and human handoff (with External Chromium CDP &amp; Gecko fallbacks).
                 </p>
 
                 {#if browserMCPError}
@@ -2178,15 +2185,16 @@
                   <div class="builtin-row-label">
                     <span class="pref-label">Browser Engine</span>
                     <span class="builtin-row-sub">
-                      {#if browserMCP.chromiumBinary || browserMCP.geckoBinary}
+                      {#if browserMCP.embeddedCef || browserMCP.chromiumBinary || browserMCP.geckoBinary}
                         Detected: {[
+                          browserMCP.embeddedCef ? 'Embedded Chromium (CEF)' : '',
                           browserMCP.chromiumBinary ? `Chromium (${browserMCP.chromiumBinary})` : '',
                           browserMCP.geckoBinary ? `Gecko (${browserMCP.geckoBinary})` : '',
                         ]
                           .filter(Boolean)
                           .join(' · ')}
                       {:else}
-                        Select Auto (Chromium), Chromium (CDP), or Gecko (BiDi)
+                        Select Auto (Embedded CEF), Embedded Chromium (CEF), External Chromium (CDP), or Gecko (BiDi)
                       {/if}
                     </span>
                   </div>
@@ -2194,8 +2202,9 @@
                     <ApexSelect
                       value={browserEngineDraft}
                       options={[
-                        { value: 'auto', label: 'Auto (Chromium)' },
-                        { value: 'chromium', label: 'Chromium (CDP)' },
+                        { value: 'auto', label: 'Auto (Embedded CEF)' },
+                        { value: 'cef', label: 'Embedded Chromium (CEF)' },
+                        { value: 'chromium', label: 'External Chromium (CDP)' },
                         { value: 'gecko', label: 'Gecko (BiDi)' },
                       ]}
                       ariaLabel="Browser Engine"

@@ -20,6 +20,8 @@ import {
   VAULT_SERVICE_FQN,
   WORKSPACE_METHODS,
   WORKSPACE_SERVICE_FQN,
+  createBackend,
+  createLoopbackEventSubscriber,
   createWailsBackend,
   formatError,
   harnessBadge,
@@ -27,6 +29,7 @@ import {
   normalizeAgySwarmSnapshot,
   normalizeAgySwarmSnapshotList,
   normalizeApexChangedEvent,
+  normalizeBrowserTabInfo,
   normalizeHarnessHealthList,
   normalizeMergeWorkerResult,
   normalizeRedockEvent,
@@ -43,6 +46,7 @@ import {
   normalizeWorkerListResult,
   normalizeWorkspaceList,
   parseApexError,
+  rpcCall,
   type WailsAdapter,
 } from './backend';
 import type {
@@ -220,6 +224,8 @@ describe('createWailsBackend', () => {
       .mockResolvedValueOnce(spawned)
       .mockResolvedValueOnce(list)
       .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined);
 
     const client = createWailsBackend(adapter);
@@ -375,6 +381,8 @@ describe('createWailsBackend', () => {
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(t1)
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined);
 
     const client = createWailsBackend(adapter);
@@ -647,6 +655,8 @@ describe('createWailsBackend', () => {
         source: 'repo',
         body: '# Go Dev',
       })
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined);
 
@@ -1424,7 +1434,7 @@ describe('normalizers & helpers', () => {
     expect(listenerCount(EVENT_VAULT_CONFIG_CHANGED)).toBe(0);
   });
 
-  it('wires all 17 BrowserService RPCs and 4 browser:* events cleanly without unwrapping single-element arrays', async () => {
+  it('wires all 19 BrowserService RPCs and 4 browser:* events cleanly without unwrapping single-element arrays', async () => {
     expect(BROWSER_SERVICE_FQN).toBe('apex/app/internal/shell.BrowserService');
     expect(BROWSER_METHODS.getBrowserStatus).toBe(
       'apex/app/internal/shell.BrowserService.GetBrowserStatus',
@@ -1459,6 +1469,12 @@ describe('normalizers & helpers', () => {
     expect(BROWSER_METHODS.setNativeWindowVisible).toBe(
       'apex/app/internal/shell.BrowserService.SetNativeWindowVisible',
     );
+    expect(BROWSER_METHODS.syncEmbeddedBounds).toBe(
+      'apex/app/internal/shell.BrowserService.SyncEmbeddedBounds',
+    );
+    expect(BROWSER_METHODS.toggleDevTools).toBe(
+      'apex/app/internal/shell.BrowserService.ToggleDevTools',
+    );
     expect(EVENT_BROWSER_CHANGED).toBe('browser:changed');
     expect(EVENT_BROWSER_OPEN).toBe('browser:open');
     expect(EVENT_BROWSER_HUMAN_REQUIRED).toBe('browser:human-required');
@@ -1477,6 +1493,7 @@ describe('normalizers & helpers', () => {
       availableEngines: ['chromium', 'gecko'],
       chromiumBinary: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       geckoBinary: '/Applications/Firefox.app/Contents/MacOS/firefox',
+      embeddedCef: true,
       workerRunning: true,
       openTabs: 1,
     };
@@ -1493,6 +1510,7 @@ describe('normalizers & helpers', () => {
       availableEngines: ['chromium', 'gecko'],
       chromiumBinary: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       geckoBinary: '/Applications/Firefox.app/Contents/MacOS/firefox',
+      embeddedCef: true,
       openTabs: 1,
     };
     const tabRaw = {
@@ -1506,7 +1524,8 @@ describe('normalizers & helpers', () => {
       snapshotEpoch: 3,
       width: 1280,
       height: 800,
-      engine: 'chromium',
+      engine: 'chromium-cef',
+      embedded: true,
       vaultMatches: {
         host: 'github.com',
         valid: true,
@@ -1584,18 +1603,22 @@ describe('normalizers & helpers', () => {
         height: 840,
         maskedRects: 2,
       })
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
       .mockResolvedValueOnce(undefined);
 
     await expect(client.getBrowserStatus()).resolves.toMatchObject({
       activeEngine: 'chromium',
       chromiumBinary: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       geckoBinary: '/Applications/Firefox.app/Contents/MacOS/firefox',
+      embeddedCef: true,
       workerRunning: true,
     });
     await expect(client.getBrowserMCPStatus()).resolves.toMatchObject({
       externalPort: 18791,
       externalToken: 'btok_1234',
       chromiumBinary: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      embeddedCef: true,
     });
     await expect(
       client.updateBrowserMCPConfig({
@@ -1612,6 +1635,7 @@ describe('normalizers & helpers', () => {
     const tabs = await client.listTabs();
     expect(tabs).toHaveLength(1);
     expect(tabs[0].tabId).toBe('bt-1');
+    expect((tabs[0] as { embedded?: boolean }).embedded).toBe(true);
     expect(tabs[0].vaultMatches).toHaveLength(2);
     expect(tabs[0].vaultMatches[0]).toMatchObject({ id: 'p1', kind: 'password', username: 'octocat' });
     expect(tabs[0].vaultMatches[1]).toMatchObject({ id: 'a1', kind: 'auth_code', issuer: 'GitHub' });
@@ -1652,6 +1676,25 @@ describe('normalizers & helpers', () => {
       redactedCount: 2,
     });
     await expect(client.setNativeWindowVisible('bt-1', true)).resolves.toBeUndefined();
+    await expect(
+      client.syncEmbeddedBounds('bt-1', 'main', 12.4, 48.6, 800.2, 600.8, true),
+    ).resolves.toBeUndefined();
+    expect(callByName).toHaveBeenCalledWith(
+      BROWSER_METHODS.syncEmbeddedBounds,
+      'bt-1',
+      'main',
+      12,
+      49,
+      800,
+      601,
+      true,
+    );
+    await expect(client.toggleDevTools('bt-1')).resolves.toBeUndefined();
+    expect(callByName).toHaveBeenCalledWith(BROWSER_METHODS.toggleDevTools, 'bt-1');
+    expect(
+      (normalizeBrowserTabInfo({ tabId: 'bt-2', embedded: false }) as { embedded?: boolean })
+        .embedded,
+    ).toBe(false);
 
     const changedCounts: number[] = [];
     const openedIds: string[] = [];
@@ -1680,5 +1723,144 @@ describe('normalizers & helpers', () => {
     expect(listenerCount(EVENT_BROWSER_OPEN)).toBe(0);
     expect(listenerCount(EVENT_BROWSER_HUMAN_REQUIRED)).toBe(0);
     expect(listenerCount(EVENT_BROWSER_CONFIG_CHANGED)).toBe(0);
+  });
+});
+
+describe('loopback RPC & WebSocket transport', () => {
+  it('supports createBackend alias with { call, onEvent } transport', async () => {
+    const call = vi.fn().mockResolvedValueOnce(undefined);
+    const onEvent = vi.fn(() => () => {});
+    const client = createBackend({ call, onEvent });
+    await client.toggleDevTools('bt-9');
+    expect(call).toHaveBeenCalledWith(BROWSER_METHODS.toggleDevTools, 'bt-9');
+    const unsub = client.onBrowserChanged(() => {});
+    expect(onEvent).toHaveBeenCalledWith(EVENT_BROWSER_CHANGED, expect.any(Function));
+    unsub();
+  });
+
+  it('rpcCall posts JSON with X-Apex-Token and handles result, RPC errors, and missing config', async () => {
+    const origWindow = (globalThis as { window?: unknown }).window;
+    const origFetch = globalThis.fetch;
+    try {
+      (globalThis as { window?: unknown }).window = undefined;
+      await expect(rpcCall('svc.Ping')).rejects.toThrow(/__APEX_RPC__/);
+
+      (globalThis as { window?: unknown }).window = {
+        __APEX_RPC__: Object.freeze({
+          rpcUrl: '/rpc',
+          wsUrl: 'ws://127.0.0.1:4321/events',
+          token: 'deadbeef'.repeat(8),
+        }),
+      };
+
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ result: 42 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ error: 'boom' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          }),
+        )
+        .mockResolvedValueOnce(new Response('nope', { status: 403 }));
+      globalThis.fetch = fetchMock as typeof fetch;
+
+      await expect(rpcCall('apex/test.Add', 19, 23)).resolves.toBe(42);
+      expect(fetchMock).toHaveBeenCalledWith('/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Apex-Token': 'deadbeef'.repeat(8),
+        },
+        body: JSON.stringify({ method: 'apex/test.Add', args: [19, 23] }),
+      });
+      await expect(rpcCall('apex/test.Fail')).rejects.toThrow('boom');
+      await expect(rpcCall('apex/test.Denied')).rejects.toThrow(/HTTP 403/);
+    } finally {
+      (globalThis as { window?: unknown }).window = origWindow;
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('createLoopbackEventSubscriber connects lazily, dispatches, reconnects with backoff, and closes cleanly', () => {
+    vi.useFakeTimers();
+    const origWS = globalThis.WebSocket;
+    class FakeWebSocket {
+      static instances: FakeWebSocket[] = [];
+      url: string;
+      closed = false;
+      private handlers = new Map<string, Array<(ev: unknown) => void>>();
+      constructor(url: string) {
+        this.url = url;
+        FakeWebSocket.instances.push(this);
+      }
+      addEventListener(type: string, cb: (ev: unknown) => void) {
+        const list = this.handlers.get(type) ?? [];
+        list.push(cb);
+        this.handlers.set(type, list);
+      }
+      emit(type: string, ev: unknown = {}) {
+        for (const cb of this.handlers.get(type) ?? []) {
+          cb(ev);
+        }
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+
+    try {
+      // Gracefully no-ops when config is absent.
+      const noopSub = createLoopbackEventSubscriber(() => null);
+      const offNoop = noopSub('test:ev', () => {});
+      expect(FakeWebSocket.instances).toHaveLength(0);
+      offNoop();
+
+      const cfg = {
+        rpcUrl: '/rpc',
+        wsUrl: 'ws://127.0.0.1:4321/events',
+        token: 'tok+1',
+      };
+      const sub = createLoopbackEventSubscriber(() => cfg);
+      const received: unknown[] = [];
+      const off = sub('browser:changed', (ev) => received.push(ev.data));
+
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      expect(FakeWebSocket.instances[0].url).toBe('ws://127.0.0.1:4321/events?token=tok%2B1');
+
+      FakeWebSocket.instances[0].emit('open');
+      FakeWebSocket.instances[0].emit('message', {
+        data: JSON.stringify({ event: 'browser:changed', data: [{ tabId: 't1' }] }),
+      });
+      FakeWebSocket.instances[0].emit('message', {
+        data: JSON.stringify({ event: 'other', data: 123 }),
+      });
+      FakeWebSocket.instances[0].emit('message', { data: '{bad json' });
+      expect(received).toEqual([[{ tabId: 't1' }]]);
+
+      // Unexpected close triggers backoff reconnect.
+      FakeWebSocket.instances[0].emit('close');
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      vi.advanceTimersByTime(249);
+      expect(FakeWebSocket.instances).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(FakeWebSocket.instances).toHaveLength(2);
+
+      // Unsubscribing last listener closes socket and cancels reconnect.
+      off();
+      expect(FakeWebSocket.instances[1].closed).toBe(true);
+      FakeWebSocket.instances[1].emit('close');
+      vi.advanceTimersByTime(10000);
+      expect(FakeWebSocket.instances).toHaveLength(2);
+    } finally {
+      globalThis.WebSocket = origWS;
+      vi.useRealTimers();
+    }
   });
 });

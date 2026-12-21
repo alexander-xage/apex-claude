@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { getContext } from 'svelte';
   import { formatLedgerId } from './apex';
   import { harnessBadge, type BackendClient } from './backend';
   import BrowserPane from './BrowserPane.svelte';
@@ -35,6 +36,7 @@
     AgentInfo,
     AgySwarmSnapshot,
     ApexChangedEvent,
+    BrowserHostContext,
     BrowserTabInfo,
     QuickLaunchOptions,
     UIPrefs,
@@ -46,6 +48,8 @@
     tabsById: Record<string, PaneTab>;
     isActive: boolean;
     hotkeysEnabled?: boolean;
+    windowId?: string;
+    overlaySuppressed?: boolean;
     isZoomed: boolean;
     canClose: boolean;
     canSwap: boolean;
@@ -106,6 +110,8 @@
     tabsById,
     isActive,
     hotkeysEnabled = true,
+    windowId,
+    overlaySuppressed,
     isZoomed,
     canClose,
     canSwap,
@@ -158,6 +164,13 @@
 
   let paneEl: HTMLElement | undefined = $state();
   let dropZone = $state<DropZone | null>(null);
+
+  const browserHostCtx = getContext<BrowserHostContext | undefined>('apexcode:browser-host-context');
+  let effectiveWindowId = $derived(windowId ?? browserHostCtx?.windowId ?? 'main');
+  let effectiveOverlaySuppressed = $derived(
+    Boolean(overlaySuppressed ?? browserHostCtx?.overlaySuppressed ?? false) || Boolean(dropZone),
+  );
+  let effectiveUIScale = $derived(uiPrefs?.uiScale ?? browserHostCtx?.uiScale ?? 1);
 
   function tabForId(tabId: string): PaneTab {
     return tabsById[tabId] ?? threadTab(tabId);
@@ -801,15 +814,21 @@
         onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
       />
     {:else if activeTab?.kind === 'browser'}
-      <BrowserPane
-        {client}
-        tabId={activeTab.tabId}
-        focused={isActive && hotkeysEnabled}
-        onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
-        onReopenTab={onReplaceBrowserTab
-          ? (newTab) => onReplaceBrowserTab(pane.id, activeTab.id, newTab)
-          : undefined}
-      />
+      {#key activeTab.tabId}
+        <BrowserPane
+          {client}
+          tabId={activeTab.tabId}
+          windowId={effectiveWindowId}
+          overlaySuppressed={effectiveOverlaySuppressed}
+          isActiveTab={pane.activeTabId === activeTab.id}
+          focused={isActive && hotkeysEnabled}
+          uiScale={effectiveUIScale}
+          onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
+          onReopenTab={onReplaceBrowserTab
+            ? (newTab) => onReplaceBrowserTab(pane.id, activeTab.id, newTab)
+            : undefined}
+        />
+      {/key}
     {:else if activeTab?.kind === 'swarm'}
       <SwarmPane
         paneId={pane.id}

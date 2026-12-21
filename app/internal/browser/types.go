@@ -105,6 +105,7 @@ type TabInfo struct {
 	VaultMatches     *vault.DomainMatchResult `json:"vaultMatches,omitempty"`
 	HasTaintedFields bool                     `json:"hasTaintedFields,omitempty"`
 	NativeWindowOpen bool                     `json:"nativeWindowOpen,omitempty"`
+	Embedded         bool                     `json:"embedded,omitempty"`
 	Error            string                   `json:"error,omitempty"`
 	CreatedAt        time.Time                `json:"createdAt"`
 	UpdatedAt        time.Time                `json:"updatedAt"`
@@ -117,6 +118,7 @@ type EngineStatus struct {
 	AvailableEngines []string `json:"availableEngines"`
 	ChromiumBinary   string   `json:"chromiumBinary,omitempty"`
 	GeckoBinary      string   `json:"geckoBinary,omitempty"`
+	EmbeddedCEF      bool     `json:"embeddedCef,omitempty"`
 	WorkerRunning    bool     `json:"workerRunning"`
 	OpenTabs         int      `json:"openTabs"`
 	LastError        string   `json:"lastError,omitempty"`

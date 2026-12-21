@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { setContext } from 'svelte';
   import { formatLedgerId } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
   import { defaultEffortForHarness, defaultModelForHarness } from './models';
   import ContextMenu from './ContextMenu.svelte';
-  import { openContextMenu, type ContextMenuItem } from './contextMenu';
+  import { openContextMenu, subscribeContextMenu, type ContextMenuItem } from './contextMenu';
   import {
     addWorkspaceTab,
     closeActiveInTabStrip,
@@ -94,6 +95,7 @@
     AgentInfo,
     AgySwarmSnapshot,
     ApexChangedEvent,
+    BrowserHostContext,
     BrowserTabInfo,
     CreateThreadRequest,
     ModelRepositorySnapshot,
@@ -116,6 +118,20 @@
 
   let { client, popout }: Props = $props();
   let isPopout = $derived(Boolean(popout));
+  let currentWindowId = $derived(popout?.windowId ?? 'main');
+
+  // Native CEF browser overlay suppression: true whenever ANY modal backdrop, context menu,
+  // command palette, floating select/command dropdown, sidebar hover-peek overlay, split-pane
+  // drag, thread drag-and-drop, or hidden document could overlap or obscure a pane.
+  const BROWSER_OVERLAY_SELECTOR =
+    '.backdrop, [aria-modal="true"], .ctx-menu, .sidebar-shell.peeking, .split.dragging, .apex-select-menu, .cmd-menu, .ws-dropdown-menu';
+  let contextMenuOpen = $state(false);
+  let domOverlayOpen = $state(false);
+  let dragOverlayActive = $state(false);
+  let documentHidden = $state(typeof document !== 'undefined' ? document.hidden : false);
+  let browserOverlaySuppressed = $derived(
+    contextMenuOpen || domOverlayOpen || dragOverlayActive || documentHidden,
+  );
 
   let workspaces = $state<Workspace[]>([]);
   let activeWorkspaceId = $state('');
@@ -146,6 +162,102 @@
   let layoutHydrated = $state(false);
   let settingsTabSeq = 0;
   let settingsTabRequest = $state<{ tab: SettingsTab; seq: number } | null>(null);
+
+  setContext<BrowserHostContext>('apexcode:browser-host-context', {
+    get windowId() {
+      return currentWindowId;
+    },
+    get overlaySuppressed() {
+      return browserOverlaySuppressed;
+    },
+    get uiScale() {
+      return uiPrefs.uiScale;
+    },
+  });
+
+  // Track floating overlays (context menu, modals, sidebar hover-peek, split-pane drag,
+  // thread drag-and-drop, and page visibility) so native CEF browser views hide immediately
+  // whenever any shell overlay could paint over a pane.
+  $effect(() => {
+    const offCtx = subscribeContextMenu((state) => {
+      contextMenuOpen = state.open;
+    });
+
+    if (typeof document === 'undefined' || typeof window === 'undefined') {
+      return () => {
+        offCtx();
+      };
+    }
+
+    let checkQueued = false;
+    const syncDomOverlay = (): void => {
+      checkQueued = false;
+      domOverlayOpen = Boolean(document.querySelector(BROWSER_OVERLAY_SELECTOR));
+    };
+    const scheduleDomOverlayCheck = (): void => {
+      if (checkQueued) return;
+      checkQueued = true;
+      queueMicrotask(syncDomOverlay);
+    };
+
+    syncDomOverlay();
+
+    let mo: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined' && document.body) {
+      mo = new MutationObserver((records) => {
+        for (const rec of records) {
+          if (rec.type === 'attributes') {
+            scheduleDomOverlayCheck();
+            return;
+          }
+          if (rec.addedNodes.length > 0 || rec.removedNodes.length > 0) {
+            for (const n of rec.addedNodes) {
+              if (n.nodeType === 1) {
+                scheduleDomOverlayCheck();
+                return;
+              }
+            }
+            for (const n of rec.removedNodes) {
+              if (n.nodeType === 1) {
+                scheduleDomOverlayCheck();
+                return;
+              }
+            }
+          }
+        }
+      });
+      mo.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class'],
+      });
+    }
+
+    const onDragStart = (): void => {
+      dragOverlayActive = true;
+    };
+    const onDragEnd = (): void => {
+      dragOverlayActive = false;
+    };
+    const onVisibilityChange = (): void => {
+      documentHidden = document.hidden;
+    };
+
+    window.addEventListener('dragstart', onDragStart, true);
+    window.addEventListener('dragend', onDragEnd, true);
+    window.addEventListener('drop', onDragEnd, true);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      offCtx();
+      mo?.disconnect();
+      window.removeEventListener('dragstart', onDragStart, true);
+      window.removeEventListener('dragend', onDragEnd, true);
+      window.removeEventListener('drop', onDragEnd, true);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  });
 
   function handleOpenSettings(): void {
     const active = getActiveTab(layout);
@@ -1775,6 +1887,12 @@
         <span class="status-harness">[SETTINGS]</span>
       {:else if activeTab?.kind === 'swarm'}
         <span class="status-harness">[SWARM]</span>
+      {:else if activeTab?.kind === 'browser'}
+        <span class="status-harness">[BROWSER]</span>
+        {#if activeTab.label}
+          <span>·</span>
+          <span class="truncate" title={activeTab.label}>{activeTab.label}</span>
+        {/if}
       {:else if activeWorkspace}
         <span class="status-harness">[{activeWorkspace.name}]</span>
         <span>·</span>
