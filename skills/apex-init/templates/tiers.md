@@ -17,22 +17,24 @@ the Orchestrator's `deep` model). Keep only the harness columns this repo uses.
 
 ## Workflow role models
 
-| Role | Effort | Claude Code | T3 Code | Codex | Other |
-|---|---|---|---|---|---|
-| **Dev Model** (implementer) | `medium`–`high` | `sonnet` | `claudeAgent/claude-sonnet-5-5 (effort=medium..high)` | default | default |
-| **Review Model** (reviewer) | `medium` (always) | `sonnet` | `claudeAgent/claude-sonnet-5-5 (effort=medium)` | default | default |
+| Role | Effort | Claude Code | Antigravity | T3 Code | Codex | Other |
+|---|---|---|---|---|---|---|
+| **Dev Model** (implementer) | `medium`–`high` | `sonnet` | `Gemini Helium (High)` | `claudeAgent/claude-sonnet-5-5 (effort=medium..high)` | default | default |
+| **Review Model** (reviewer) | `medium` (always) | `sonnet` | `Gemini Helium (Medium)` | `claudeAgent/claude-sonnet-5-5 (effort=medium)` | default | default |
 
 ## Capability tiers
 
-| Tier | Effort | For | Claude Code | T3 Code | Codex | Other |
-|---|---|---|---|---|---|---|
-| `fast` | `low`–`medium` | search, lookups, mechanical edits | `haiku` | `claudeAgent/claude-haiku-5-5 (effort=low)` | default | default |
-| `standard` | `medium`–`high` | most implementation and debugging | `sonnet` | `claudeAgent/claude-sonnet-5-5 (effort=medium)` | default | default |
-| `deep` | `medium`–`high` | design, hard debugging, judging | `opus` | `claudeAgent/claude-opus-5-5 (effort=high)` | default | default |
-| `audit` | `medium` | an independent second check | `fable` | `claudeAgent/claude-fable-5-2 (effort=medium)` | default | default |
-| `security` | `medium`–`high` | security review | `mythos` | none | none | none |
+| Tier | Effort | For | Claude Code | Antigravity | T3 Code | Codex | Other |
+|---|---|---|---|---|---|---|---|
+| `fast` | `low`–`medium` | search, lookups, mechanical edits | `haiku` | `Gemini Helium (Low)` | `claudeAgent/claude-haiku-5-5 (effort=low)` | default | default |
+| `standard` | `medium`–`high` | most implementation and debugging | `sonnet` | `Gemini Helium (High)` | `claudeAgent/claude-sonnet-5-5 (effort=medium)` | default | default |
+| `deep` | `medium`–`high` | design, hard debugging, judging | `opus` | `Gemini Neon (High)` | `claudeAgent/claude-opus-5-5 (effort=high)` | default | default |
+| `audit` | `medium` | an independent second check | `fable` | `Gemini Carbon (Medium)` | `claudeAgent/claude-fable-5-2 (effort=medium)` | default | default |
+| `security` | `medium`–`high` | security review | `mythos` | `Gemini Carbon (High)` | none | none | none |
 
-Claude Code takes the alias as the delegate's model, so each tier follows the latest model of its family. T3 Code cells
+Claude Code takes the alias as the delegate's model, so each tier follows the latest model of its family. Antigravity
+(`agy`) delegates take explicit `Gemini Helium (...)` / `gemini-helium-*` (and `Gemini Neon` / `Gemini Carbon`) — never
+use `Gemini Hydrogen` (`gemini-4-hydrogen`) or `flash`/`flash_lite` aliases. T3 Code cells
 are `providerInstanceId/model (options)`; it also supports Codex and Gemini providers, so list the providers and
 models `orchestrator_capabilities` reports and remap a tier or role model to any of them. `none` means no model fits
 (`security` stays `none` on T3 Code until configured): a role that needs the tier stops and says so.
