@@ -206,3 +206,65 @@ func TestConfigOffloadCLIAndCorruptExit4(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigInitExtendedEnvFlags(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"
+
+	// Invalid env flags exit 64.
+	for _, args := range [][]string{
+		{"config", "init", "--env-port", "70000"},
+		{"config", "init", "--env-host-key-policy", "off"},
+		{"config", "init", "--env-host-key-policy", "pinned"},
+		{"config", "init", "--env-distro", "-oBad"},
+		{"config", "init", "--env-workdir", "relative"},
+		{"config", "init", "--env-mount", "/etc:/etc"},
+	} {
+		if code, _, errs := apex(t, root, args...); code != 64 {
+			t.Errorf("apex %v: exit %d, want 64 (%s)", args, code, strings.TrimSpace(errs))
+		}
+	}
+
+	code, out, errs := apex(t, root, "config", "init",
+		"--env", "remote",
+		"--env-distro", "Ubuntu",
+		"--env-vm", "apex-vm",
+		"--env-host", "dev.internal",
+		"--env-user", "coder",
+		"--env-port", "2222",
+		"--env-workdir", "/workspace/app",
+		"--env-credential", "cred_01",
+		"--env-host-key-policy", "pinned",
+		"--env-fingerprint", fp,
+		"--env-mount", dataDir+":/data:rw",
+		"--env-mount", ".:/workspace/app:ro",
+		"--env-auto-start",
+		"--env-forward-mcp=false",
+		"--json",
+	)
+	if code != 0 {
+		t.Fatalf("config init extended env: exit %d: %s", code, errs)
+	}
+	var view struct {
+		Config *config.Config
+	}
+	if err := json.Unmarshal([]byte(out), &view); err != nil {
+		t.Fatal(err)
+	}
+	e := view.Config.Environment
+	if e.Target != "remote" || e.Distro != "Ubuntu" || e.VMName != "apex-vm" ||
+		e.Host != "dev.internal" || e.User != "coder" || e.Port != 2222 ||
+		e.WorkDir != "/workspace/app" || e.CredentialID != "cred_01" ||
+		e.HostKeyPolicy != "pinned" || e.HostFingerprint != fp ||
+		!e.AutoStart || e.ForwardMCP == nil || *e.ForwardMCP != false ||
+		len(e.Mounts) != 2 {
+		t.Fatalf("unexpected EnvironmentConfig: %+v", e)
+	}
+}

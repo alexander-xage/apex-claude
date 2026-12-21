@@ -19,6 +19,7 @@ type AgentConfig struct {
 	Args       []string // arguments that select ACP over stdio
 	Env        []string // extra KEY=VALUE pairs on top of the app's environment
 	Alternates []Launch // tried in order when Command does not resolve
+	OnCleanup  func()   `json:"-"` // optional deterministic cleanup hook run on Start failure or when Client exits
 }
 
 // Launch is one candidate command line for a harness.

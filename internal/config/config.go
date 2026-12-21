@@ -9,8 +9,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"unicode"
@@ -34,6 +37,50 @@ const (
 	EnvTart   = "tart"
 	EnvVM     = "vm"
 	EnvRemote = "remote"
+
+	HostKeyAcceptNew = "accept-new"
+	HostKeyStrict    = "strict"
+	HostKeyPinned    = "pinned"
+)
+
+var (
+	envVarNameRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	hostFingerprintRe = regexp.MustCompile(`^SHA256:[A-Za-z0-9+/=]{32,64}$`)
+
+	blockedEnvVars = map[string]struct{}{
+		"ANTHROPIC_API_KEY":     {},
+		"ANTHROPIC_AUTH_TOKEN":  {},
+		"OPENAI_API_KEY":        {},
+		"CODEX_API_KEY":         {},
+		"GEMINI_API_KEY":        {},
+		"GOOGLE_API_KEY":        {},
+		"GOOGLE_GENAI_API_KEY":  {},
+		"CLAUDE_API_KEY":        {},
+		"ANTIGRAVITY_API_KEY":   {},
+		"XAI_API_KEY":           {},
+		"OPENROUTER_API_KEY":    {},
+		"AWS_ACCESS_KEY_ID":     {},
+		"AWS_SECRET_ACCESS_KEY": {},
+		"AWS_SESSION_TOKEN":     {},
+		"GITHUB_TOKEN":          {},
+		"GH_TOKEN":              {},
+		"NPM_TOKEN":             {},
+		"SSH_AUTH_SOCK":         {},
+		"SSH_AGENT_PID":         {},
+		"SSH_ASKPASS":           {},
+		"SSH_ASKPASS_REQUIRE":   {},
+		"GIT_ASKPASS":           {},
+		"GIT_SSH_COMMAND":       {},
+		"BASH_ENV":              {},
+		"ENV":                   {},
+		"PROMPT_COMMAND":        {},
+		"LD_PRELOAD":            {},
+		"LD_LIBRARY_PATH":       {},
+		"DYLD_INSERT_LIBRARIES": {},
+		"DYLD_LIBRARY_PATH":     {},
+		"DYLD_FRAMEWORK_PATH":   {},
+		"WSLENV":                {},
+	}
 )
 
 // Config is the static per-repo configuration document stored at .apex/config.json or apex.config.json.
@@ -67,15 +114,23 @@ type DefaultsConfig struct {
 }
 
 type EnvironmentConfig struct {
-	Target   string            `json:"target,omitempty"`
-	Distro   string            `json:"distro,omitempty"`
-	VMName   string            `json:"vmName,omitempty"`
-	Host     string            `json:"host,omitempty"`
-	User     string            `json:"user,omitempty"`
-	Port     int               `json:"port,omitempty"`
-	WorkDir  string            `json:"workDir,omitempty"`
-	Mounts   []string          `json:"mounts,omitempty"`
-	Metadata map[string]string `json:"metadata,omitempty"`
+	Target          string            `json:"target,omitempty"`
+	Distro          string            `json:"distro,omitempty"`
+	VMName          string            `json:"vmName,omitempty"`
+	Host            string            `json:"host,omitempty"`
+	User            string            `json:"user,omitempty"`
+	Port            int               `json:"port,omitempty"`
+	WorkDir         string            `json:"workDir,omitempty"`
+	Mounts          []string          `json:"mounts,omitempty"`
+	CredentialID    string            `json:"credentialId,omitempty"`
+	HostKeyPolicy   string            `json:"hostKeyPolicy,omitempty"`
+	KnownHostsPath  string            `json:"knownHostsPath,omitempty"`
+	HostFingerprint string            `json:"hostFingerprint,omitempty"`
+	ForwardMCP      *bool             `json:"forwardMcp,omitempty"`
+	AutoStart       bool              `json:"autoStart,omitempty"`
+	Headless        *bool             `json:"headless,omitempty"`
+	EnvAllowlist    []string          `json:"envAllowlist,omitempty"`
+	Metadata        map[string]string `json:"metadata,omitempty"`
 }
 
 type OffloadOptions struct {
@@ -113,6 +168,112 @@ func ValidEnvTarget(t string) bool {
 	default:
 		return false
 	}
+}
+
+// ValidHostKeyPolicy reports whether p is empty or a supported SSH host-key verification policy.
+func ValidHostKeyPolicy(p string) bool {
+	switch p {
+	case "", HostKeyAcceptNew, HostKeyStrict, HostKeyPinned:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateEnvIdentifier validates distro, vmName, host, and user fields against leading flags, control characters,
+// whitespace, NUL bytes, '..' segments, and shell metacharacters. Host fields reject '@', '/', '~', '+' and only
+// allow '[' and ']' as an outer pair wrapping a valid IPv6 literal. Distro and vmName fields also reject '@'.
+func ValidateEnvIdentifier(field, val string) error {
+	if val == "" {
+		return nil
+	}
+	if err := checkSingleLine(field, val); err != nil {
+		return err
+	}
+	if strings.HasPrefix(val, "-") {
+		return fmt.Errorf("%w: %s must not start with '-'", exit.Corrupt, field)
+	}
+	if strings.Contains(val, "..") {
+		return fmt.Errorf("%w: %s must not contain '..'", exit.Corrupt, field)
+	}
+	isHost := field == "environment.host" || field == "host" || strings.HasSuffix(strings.ToLower(field), "host")
+	isDistroOrVM := field == "environment.distro" || field == "distro" ||
+		field == "environment.vmName" || field == "vmName" ||
+		strings.HasSuffix(strings.ToLower(field), "distro") ||
+		strings.HasSuffix(strings.ToLower(field), "vmname") ||
+		strings.HasSuffix(strings.ToLower(field), "-vm")
+
+	if isHost && strings.ContainsAny(val, "[]") {
+		if !strings.HasPrefix(val, "[") || !strings.HasSuffix(val, "]") {
+			return fmt.Errorf("%w: %s brackets must wrap a single IPv6 literal", exit.Corrupt, field)
+		}
+		inner := val[1 : len(val)-1]
+		if strings.ContainsAny(inner, "[]") {
+			return fmt.Errorf("%w: %s contains invalid IPv6 brackets", exit.Corrupt, field)
+		}
+		ip := net.ParseIP(inner)
+		if ip == nil || !strings.Contains(inner, ":") {
+			return fmt.Errorf("%w: %s bracketed value %q is not a valid IPv6 literal", exit.Corrupt, field, val)
+		}
+		return nil
+	}
+
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		if c == 0 || c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f' {
+			return fmt.Errorf("%w: %s contains whitespace or control character", exit.Corrupt, field)
+		}
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		switch c {
+		case '.', '_', ':', '-':
+			continue
+		case '@':
+			if !isHost && !isDistroOrVM {
+				continue
+			}
+		case '/', '+', '~':
+			if !isHost {
+				continue
+			}
+		}
+		return fmt.Errorf("%w: %s contains disallowed character %q", exit.Corrupt, field, c)
+	}
+	return nil
+}
+
+// ValidateGuestWorkDir validates an absolute POSIX guest path (empty allowed).
+func ValidateGuestWorkDir(val string) error {
+	if val == "" {
+		return nil
+	}
+	if err := checkSingleLine("environment.workDir", val); err != nil {
+		return err
+	}
+	if !strings.HasPrefix(val, "/") {
+		return fmt.Errorf("%w: guest path %q must be an absolute POSIX path starting with '/'", exit.Corrupt, val)
+	}
+	for _, seg := range strings.Split(val, "/") {
+		if seg == ".." {
+			return fmt.Errorf("%w: guest path %q must not contain '..' segments", exit.Corrupt, val)
+		}
+	}
+	if path.Clean(val) == "/" {
+		return fmt.Errorf("%w: guest path %q must not be bare '/'", exit.Corrupt, val)
+	}
+	return nil
+}
+
+// ValidateEnvVarAllowlistEntry validates a forwarded environment variable name and rejects credential/injection vars.
+func ValidateEnvVarAllowlistEntry(name string) error {
+	if !envVarNameRe.MatchString(name) {
+		return fmt.Errorf("%w: invalid environment variable name %q", exit.Corrupt, name)
+	}
+	if _, blocked := blockedEnvVars[strings.ToUpper(name)]; blocked {
+		return fmt.Errorf("%w: environment variable %q is blocked for security reasons", exit.Corrupt, name)
+	}
+	return nil
 }
 
 // Find checks <root>/.apex/config.json first, then <root>/apex.config.json. It returns any existing entry
@@ -205,6 +366,20 @@ func (c *Config) Validate() error {
 	if !ValidEnvTarget(c.Environment.Target) {
 		return fmt.Errorf("%w: invalid environment.target %q", exit.Corrupt, c.Environment.Target)
 	}
+	if !ValidHostKeyPolicy(c.Environment.HostKeyPolicy) {
+		return fmt.Errorf("%w: invalid environment.hostKeyPolicy %q", exit.Corrupt, c.Environment.HostKeyPolicy)
+	}
+	if c.Environment.HostKeyPolicy == HostKeyPinned && c.Environment.HostFingerprint == "" {
+		return fmt.Errorf("%w: environment.hostFingerprint is required when hostKeyPolicy is %q", exit.Corrupt, HostKeyPinned)
+	}
+	if c.Environment.HostFingerprint != "" {
+		if err := checkSingleLine("environment.hostFingerprint", c.Environment.HostFingerprint); err != nil {
+			return err
+		}
+		if !hostFingerprintRe.MatchString(c.Environment.HostFingerprint) {
+			return fmt.Errorf("%w: invalid environment.hostFingerprint %q (want SHA256:<base64>)", exit.Corrupt, c.Environment.HostFingerprint)
+		}
+	}
 	if c.Environment.Port < 0 || c.Environment.Port > 65535 {
 		return fmt.Errorf("%w: invalid environment.port %d (want 0..65535)", exit.Corrupt, c.Environment.Port)
 	}
@@ -217,13 +392,40 @@ func (c *Config) Validate() error {
 		{"defaults.harness", c.Defaults.Harness},
 		{"defaults.model", c.Defaults.Model},
 		{"defaults.effort", c.Defaults.Effort},
+	} {
+		if err := checkSingleLine(f.name, f.val); err != nil {
+			return err
+		}
+	}
+	for _, id := range []struct {
+		name string
+		val  string
+	}{
 		{"environment.distro", c.Environment.Distro},
 		{"environment.vmName", c.Environment.VMName},
 		{"environment.host", c.Environment.Host},
 		{"environment.user", c.Environment.User},
-		{"environment.workDir", c.Environment.WorkDir},
 	} {
-		if err := checkSingleLine(f.name, f.val); err != nil {
+		if err := ValidateEnvIdentifier(id.name, id.val); err != nil {
+			return err
+		}
+	}
+	if err := ValidateGuestWorkDir(c.Environment.WorkDir); err != nil {
+		return err
+	}
+	if c.Environment.CredentialID != "" {
+		if err := checkSingleLine("environment.credentialId", c.Environment.CredentialID); err != nil {
+			return err
+		}
+		if strings.ContainsFunc(c.Environment.CredentialID, unicode.IsSpace) {
+			return fmt.Errorf("%w: environment.credentialId must not contain whitespace", exit.Corrupt)
+		}
+		if strings.Contains(strings.ToUpper(c.Environment.CredentialID), "-----BEGIN") {
+			return fmt.Errorf("%w: environment.credentialId must not contain raw PEM key material", exit.Corrupt)
+		}
+	}
+	if c.Environment.KnownHostsPath != "" {
+		if _, err := ValidateKnownHostsPath("", c.Environment.KnownHostsPath); err != nil {
 			return err
 		}
 	}
@@ -243,9 +445,12 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
-	for i, m := range c.Environment.Mounts {
-		if err := checkSingleLine(fmt.Sprintf("environment.mounts[%d]", i), m); err != nil {
-			return err
+	if _, err := ParseMounts("", c.Environment.Mounts); err != nil {
+		return err
+	}
+	for i, name := range c.Environment.EnvAllowlist {
+		if err := ValidateEnvVarAllowlistEntry(name); err != nil {
+			return fmt.Errorf("environment.envAllowlist[%d]: %w", i, err)
 		}
 	}
 	for k, v := range c.Environment.Metadata {
@@ -297,6 +502,14 @@ func (c *Config) validateDirsForRoot(root string) error {
 		if _, err := ResolvePath(root, d.val); err != nil {
 			return fmt.Errorf("%w: invalid %s: %v", exit.Corrupt, d.name, err)
 		}
+	}
+	if c.Environment.KnownHostsPath != "" {
+		if _, err := ValidateKnownHostsPath(root, c.Environment.KnownHostsPath); err != nil {
+			return err
+		}
+	}
+	if _, err := ParseMounts(root, c.Environment.Mounts); err != nil {
+		return err
 	}
 	return nil
 }

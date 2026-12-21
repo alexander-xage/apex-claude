@@ -1,6 +1,20 @@
 <script lang="ts">
   import ApexSelect, { type ApexSelectOption } from './ApexSelect.svelte';
   import { formatError, type BackendClient } from './backend';
+  import {
+    checkEnvAllowlistEntryWarning,
+    checkGuestPathWarning,
+    checkMountBoundaryWarning,
+    envStateLabel,
+    envStateTone,
+    formatMountSpec,
+    HOST_KEY_POLICY_OPTIONS,
+    isNonLocalTarget,
+    isValidHostFingerprint,
+    parseEnvAllowlistInput,
+    parseMountInput,
+    type MountRow,
+  } from './env';
   import { effortsForModel, modelsForHarness } from './models';
   import {
     buildPreviewConfig,
@@ -14,6 +28,7 @@
     parseTagsInput,
     PROJECT_ENV_OPTIONS,
     PROJECT_WORKFLOW_OPTIONS,
+    slugifyProjectName,
     suggestOffloadPath,
     validateOnboardingStep,
     type ProjectModalMode,
@@ -22,6 +37,10 @@
   } from './onboarding';
   import type {
     AgentInfo,
+    EnvironmentDiscovery,
+    EnvironmentProbeResult,
+    EnvironmentStatus,
+    HostKeyPolicy,
     ModelRepositorySnapshot,
     OffloadApexStateResult,
     OnboardProjectRequest,
@@ -36,6 +55,7 @@
     RelocateMode,
     RelocateWorkspaceResult,
     UIPrefs,
+    VaultCredentialSummary,
     Workspace,
   } from './types';
 
@@ -111,6 +131,27 @@
   let envUser = $state('');
   let envPort = $state('');
   let envWorkDir = $state('');
+  let envCredentialId = $state('');
+  let envHostKeyPolicy = $state<HostKeyPolicy>('accept-new');
+  let envKnownHostsPath = $state('');
+  let envHostFingerprint = $state('');
+  let envAutoStart = $state(false);
+  let envForwardMcp = $state(false);
+  let envHeadless = $state(true);
+  let envAllowlistText = $state('');
+  let envMounts = $state<MountRow[]>([]);
+
+  // --- Environment discovery, credentials & live lifecycle state ---
+  let envDiscovery = $state<EnvironmentDiscovery | null>(null);
+  let envDiscoveryLoading = $state(false);
+  let vaultCredentials = $state<VaultCredentialSummary[]>([]);
+  let envStatus = $state<EnvironmentStatus | null>(null);
+  let envStatusLoading = $state(false);
+  let envActionBusy = $state<'start' | 'stop' | 'probe' | 'attach' | null>(null);
+  let envForceStopPending = $state(false);
+  let envProbeResult = $state<EnvironmentProbeResult | null>(null);
+  let envDiscoverySeq = 0;
+  let envStatusSeq = 0;
 
   // --- Manage Mode state ---
   let activeTab = $state<ProjectModalTab>('config');
@@ -194,9 +235,102 @@
     return opts;
   });
 
-  let currentEnvConfig = $derived.by<ProjectEnvironmentConfig | undefined>(() => {
+  let envCredentialOptions = $derived.by<ApexSelectOption[]>(() => {
+    const eligible = vaultCredentials.filter(
+      (c) => c.kind === 'ssh_key' || c.kind === 'password',
+    );
+    const opts: ApexSelectOption[] = [
+      { value: '', label: 'None (default SSH / agentless)' },
+    ];
+    for (const c of eligible) {
+      const kindTag = c.kind === 'ssh_key' ? 'SSH Key' : 'Password';
+      const scopeTag = !c.scope || c.scope === 'global' ? 'global' : 'workspace';
+      const detail = [kindTag, scopeTag, c.username ? `user:${c.username}` : '']
+        .filter(Boolean)
+        .join(' · ');
+      opts.push({
+        value: c.id,
+        label: c.name,
+        detail,
+      });
+    }
+    if (envCredentialId && !opts.some((o) => o.value === envCredentialId)) {
+      opts.push({
+        value: envCredentialId,
+        label: envCredentialId,
+        detail: 'configured credential ID',
+      });
+    }
+    return opts;
+  });
+
+  let wslDistroOptions = $derived.by<ApexSelectOption[]>(() => {
+    const opts: ApexSelectOption[] = [{ value: '', label: 'Custom / Default distro' }];
+    for (const d of envDiscovery?.wslDistros ?? []) {
+      const details = [d.state || 'unknown', d.version ? `v${d.version}` : '', d.default ? 'default' : '']
+        .filter(Boolean)
+        .join(' · ');
+      opts.push({
+        value: d.name,
+        label: d.name,
+        detail: details,
+      });
+    }
+    if (envDistro && !opts.some((o) => o.value === envDistro)) {
+      opts.push({ value: envDistro, label: envDistro, detail: 'custom' });
+    }
+    return opts;
+  });
+
+  let tartVmOptions = $derived.by<ApexSelectOption[]>(() => {
+    const opts: ApexSelectOption[] = [{ value: '', label: 'Select Tart VM or type below' }];
+    for (const vm of envDiscovery?.tartVms ?? []) {
+      const details = [vm.state || 'unknown', vm.ip || '', vm.diskGb ? `${vm.diskGb}GB` : '']
+        .filter(Boolean)
+        .join(' · ');
+      opts.push({
+        value: vm.name,
+        label: vm.name,
+        detail: details,
+      });
+    }
+    if (envVmName && !opts.some((o) => o.value === envVmName)) {
+      opts.push({ value: envVmName, label: envVmName, detail: 'custom' });
+    }
+    return opts;
+  });
+
+  let hostKeyPolicyOptions = $derived<ApexSelectOption[]>(
+    HOST_KEY_POLICY_OPTIONS.map((o) => ({
+      value: o.value,
+      label: o.label,
+      detail: o.detail,
+    })),
+  );
+
+  let envAllowlistEntries = $derived(parseEnvAllowlistInput(envAllowlistText));
+  let envAllowlistWarnings = $derived(
+    envAllowlistEntries
+      .map((name) => checkEnvAllowlistEntryWarning(name))
+      .filter((w): w is string => Boolean(w)),
+  );
+
+  let envMountSpecs = $derived(
+    envMounts.map((row) => formatMountSpec(row)).filter(Boolean),
+  );
+
+  let hasMountBoundaryIssue = $derived(
+    envMounts.some(
+      (row) =>
+        Boolean(checkMountBoundaryWarning(row.hostPath)) ||
+        Boolean(checkGuestPathWarning(row.guestPath)),
+    ),
+  );
+
+  let rawEnvFormConfig = $derived.by<ProjectEnvironmentConfig>(() => {
     const parsedPort = envPort.trim() ? Number(envPort.trim()) : undefined;
-    return normalizeEnvForPayload({
+    const isNonLocal = isNonLocalTarget(envTarget);
+    return {
       target: envTarget,
       distro: envDistro,
       vmName: envVmName,
@@ -204,8 +338,19 @@
       user: envUser,
       port: Number.isFinite(parsedPort) ? parsedPort : undefined,
       workDir: envWorkDir,
-    });
+      mounts: isNonLocal ? envMountSpecs : [],
+      credentialId: isNonLocal ? envCredentialId : '',
+      hostKeyPolicy: isNonLocal ? envHostKeyPolicy : '',
+      knownHostsPath: isNonLocal ? envKnownHostsPath : '',
+      hostFingerprint: isNonLocal ? envHostFingerprint : '',
+      forwardMcp: isNonLocal ? envForwardMcp : undefined,
+      autoStart: isNonLocal ? envAutoStart : false,
+      headless: envTarget === 'tart' ? envHeadless : undefined,
+      envAllowlist: isNonLocal ? envAllowlistEntries : [],
+    };
   });
+
+  let currentEnvConfig = $derived(normalizeEnvForPayload(rawEnvFormConfig));
 
   let previewConfig = $derived.by(() => {
     const input = {
@@ -220,7 +365,7 @@
       harness: defaultHarness,
       model: defaultModel,
       effort: defaultEffort,
-      environment: currentEnvConfig,
+      environment: rawEnvFormConfig,
     };
     if (mode === 'manage' && configSnapshot?.exists) {
       return mergeProjectConfigForManage(configSnapshot.config, input);
@@ -269,13 +414,179 @@
       relocateUpdateConfig = true;
       const root = workspace?.repos[0]?.path ?? workspace?.roots[0] ?? '';
       selectedRepoRoot = root;
+      envProbeResult = null;
+      envForceStopPending = false;
       if (root) {
         void loadProjectConfig(root);
       } else {
         configSnapshot = null;
       }
+      if (initialTab === 'environment') {
+        void loadEnvDiscoveryAndCredentials();
+        if (workspace?.id) {
+          void loadEnvStatus(workspace.id);
+        }
+      }
     }
   });
+
+  // Auto-run discovery + credential list whenever Environment controls become active.
+  $effect(() => {
+    if (!open) return;
+    if ((mode === 'onboard' && step === 3) || (mode === 'manage' && activeTab === 'environment')) {
+      if (!envDiscovery && !envDiscoveryLoading) {
+        void loadEnvDiscoveryAndCredentials();
+      }
+      if (mode === 'manage' && activeTab === 'environment' && workspace?.id && !envStatus && !envStatusLoading) {
+        void loadEnvStatus(workspace.id);
+      }
+    }
+  });
+
+  async function loadEnvDiscoveryAndCredentials(): Promise<void> {
+    const seq = ++envDiscoverySeq;
+    envDiscoveryLoading = true;
+    try {
+      const [disc, creds] = await Promise.all([
+        client.discoverEnvironments().catch(() => null),
+        client.listCredentials('').catch(() => [] as VaultCredentialSummary[]),
+      ]);
+      if (seq !== envDiscoverySeq) return;
+      if (disc) envDiscovery = disc;
+      vaultCredentials = creds;
+    } finally {
+      if (seq === envDiscoverySeq) {
+        envDiscoveryLoading = false;
+      }
+    }
+  }
+
+  async function loadEnvStatus(wsId: string): Promise<void> {
+    if (!wsId) return;
+    const seq = ++envStatusSeq;
+    envStatusLoading = true;
+    try {
+      const st = await client.getEnvironmentStatus(wsId);
+      if (seq !== envStatusSeq) return;
+      envStatus = st;
+    } catch (err) {
+      if (seq !== envStatusSeq) return;
+      error = formatError(err);
+    } finally {
+      if (seq === envStatusSeq) {
+        envStatusLoading = false;
+      }
+    }
+  }
+
+  function addMountRow(preset?: MountRow): void {
+    envMounts = [
+      ...envMounts,
+      preset ?? { hostPath: '', guestPath: '/workspace', readOnly: true },
+    ];
+  }
+
+  function addProjectRootMountPreset(): void {
+    const hostRoot =
+      mode === 'manage'
+        ? selectedRepoRoot || workspace?.roots[0] || '.'
+        : source === 'existing'
+          ? existingPath.trim() || '.'
+          : '.';
+    const slug = slugifyProjectName(
+      mode === 'manage' ? workspace?.name || deriveProjectNameFromPathOrUrl(hostRoot) : effectiveProjectName,
+    );
+    const guestPath = `/workspace/${slug}`;
+    if (envMounts.some((m) => m.guestPath === guestPath)) return;
+    envMounts = [...envMounts, { hostPath: hostRoot, guestPath, readOnly: false }];
+    if (!envWorkDir.trim()) {
+      envWorkDir = guestPath;
+    }
+  }
+
+  function removeMountRow(index: number): void {
+    envMounts = envMounts.filter((_, i) => i !== index);
+  }
+
+  function updateMountRow(index: number, patch: Partial<MountRow>): void {
+    envMounts = envMounts.map((row, i) => (i === index ? { ...row, ...patch } : row));
+  }
+
+  async function handleStartEnv(): Promise<void> {
+    if (!workspace?.id || envActionBusy) return;
+    envActionBusy = 'start';
+    envForceStopPending = false;
+    error = null;
+    notice = null;
+    try {
+      const st = await client.startEnvironment(workspace.id);
+      envStatus = st;
+      notice = `Environment ${st.summary || st.target} is ${envStateLabel(st.state)}`;
+    } catch (err) {
+      error = formatError(err);
+    } finally {
+      envActionBusy = null;
+    }
+  }
+
+  async function handleStopEnv(force = false): Promise<void> {
+    if (!workspace?.id || envActionBusy) return;
+    envActionBusy = 'stop';
+    error = null;
+    notice = null;
+    try {
+      const st = await client.stopEnvironment(workspace.id, force);
+      envStatus = st;
+      envForceStopPending = false;
+      notice = force
+        ? `Force-stopped active threads and environment ${st.summary || st.target}`
+        : `Stopped environment ${st.summary || st.target}`;
+    } catch (err) {
+      const msg = formatError(err);
+      error = msg;
+      if (!force && /active thread/i.test(msg)) {
+        envForceStopPending = true;
+      }
+    } finally {
+      envActionBusy = null;
+    }
+  }
+
+  async function handleProbeEnv(): Promise<void> {
+    if (!workspace?.id || envActionBusy) return;
+    envActionBusy = 'probe';
+    error = null;
+    notice = null;
+    try {
+      const res = await client.probeEnvironment(workspace.id);
+      envProbeResult = res;
+      envStatus = res.status;
+      notice = res.reachable
+        ? `Probe succeeded (${res.guestOs || res.status.target})`
+        : res.error || 'Environment is not reachable';
+    } catch (err) {
+      error = formatError(err);
+    } finally {
+      envActionBusy = null;
+    }
+  }
+
+  async function handleAttachEnv(): Promise<void> {
+    if (!workspace?.id || envActionBusy) return;
+    envActionBusy = 'attach';
+    error = null;
+    notice = null;
+    try {
+      const res = await client.attachEnvironmentShell(workspace.id);
+      notice = res.launched
+        ? `${res.detail || 'Launched terminal'}${res.command ? ` · ${res.command}` : ''}`
+        : res.detail || res.command || 'Attach command prepared';
+    } catch (err) {
+      error = formatError(err);
+    } finally {
+      envActionBusy = null;
+    }
+  }
 
   function resetOnboardForm(): void {
     step = 1;
@@ -308,6 +619,36 @@
     envUser = '';
     envPort = '';
     envWorkDir = '';
+    envCredentialId = '';
+    envHostKeyPolicy = 'accept-new';
+    envKnownHostsPath = '';
+    envHostFingerprint = '';
+    envAutoStart = false;
+    envForwardMcp = false;
+    envHeadless = true;
+    envAllowlistText = '';
+    envMounts = [];
+  }
+
+  function hydrateEnvFields(env?: ProjectEnvironmentConfig): void {
+    envTarget = env?.target || 'local';
+    envDistro = env?.distro ?? '';
+    envVmName = env?.vmName ?? '';
+    envHost = env?.host ?? '';
+    envUser = env?.user ?? '';
+    envPort = env?.port ? String(env.port) : '';
+    envWorkDir = env?.workDir ?? '';
+    envCredentialId = env?.credentialId ?? '';
+    envHostKeyPolicy = env?.hostKeyPolicy || 'accept-new';
+    envKnownHostsPath = env?.knownHostsPath ?? '';
+    envHostFingerprint = env?.hostFingerprint ?? '';
+    envAutoStart = Boolean(env?.autoStart);
+    envForwardMcp = Boolean(env?.forwardMcp);
+    envHeadless = env?.headless !== false;
+    envAllowlistText = (env?.envAllowlist ?? []).join(', ');
+    envMounts = (env?.mounts ?? [])
+      .map((raw) => parseMountInput(raw))
+      .filter((m): m is MountRow => m !== null);
   }
 
   function hydrateConfigFields(cfg?: ProjectConfigSnapshot['config']): void {
@@ -321,13 +662,7 @@
     defaultHarness = cfg?.defaults?.harness ?? '';
     defaultModel = cfg?.defaults?.model ?? '';
     defaultEffort = cfg?.defaults?.effort ?? '';
-    envTarget = cfg?.environment?.target || 'local';
-    envDistro = cfg?.environment?.distro ?? '';
-    envVmName = cfg?.environment?.vmName ?? '';
-    envHost = cfg?.environment?.host ?? '';
-    envUser = cfg?.environment?.user ?? '';
-    envPort = cfg?.environment?.port ? String(cfg.environment.port) : '';
-    envWorkDir = cfg?.environment?.workDir ?? '';
+    hydrateEnvFields(cfg?.environment);
   }
 
   async function loadProjectConfig(repoRoot: string): Promise<void> {
@@ -400,13 +735,7 @@
         defaultModel = res.config.defaults?.model ?? defaultModel;
         defaultEffort = res.config.defaults?.effort ?? defaultEffort;
         if (res.config.environment) {
-          envTarget = res.config.environment.target || 'local';
-          envDistro = res.config.environment.distro ?? '';
-          envVmName = res.config.environment.vmName ?? '';
-          envHost = res.config.environment.host ?? '';
-          envUser = res.config.environment.user ?? '';
-          envPort = res.config.environment.port ? String(res.config.environment.port) : '';
-          envWorkDir = res.config.environment.workDir ?? '';
+          hydrateEnvFields(res.config.environment);
         }
       }
     } catch (err) {
@@ -444,6 +773,8 @@
       offloadStateDir,
       envTarget,
       envPort,
+      envHostKeyPolicy,
+      envHostFingerprint,
     });
     if (msg) {
       error = msg;
@@ -479,10 +810,24 @@
         offloadStateDir,
         envTarget,
         envPort,
+        envHostKeyPolicy,
+        envHostFingerprint,
       });
       if (msg) {
         step = s;
         error = msg;
+        return;
+      }
+    }
+    if (isNonLocalTarget(envTarget)) {
+      if (hasMountBoundaryIssue) {
+        step = 3;
+        error = 'Resolve blocked or invalid mount paths before saving.';
+        return;
+      }
+      if (envAllowlistWarnings.length > 0) {
+        step = 3;
+        error = envAllowlistWarnings[0];
         return;
       }
     }
@@ -545,19 +890,41 @@
     }
   }
 
+  function validateEnvironmentFields(): string | null {
+    if (!isNonLocalTarget(envTarget)) return null;
+    if (envTarget === 'tart' || envTarget === 'vm' || envTarget === 'remote') {
+      if (envPort.trim() !== '') {
+        const parsed = Number(envPort.trim());
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+          return 'Environment port must be an integer between 1 and 65535.';
+        }
+      }
+      if (envHostKeyPolicy === 'pinned') {
+        if (!envHostFingerprint.trim() || !isValidHostFingerprint(envHostFingerprint)) {
+          return 'Pinned host key policy requires a valid SHA256:<base64> fingerprint.';
+        }
+      } else if (envHostFingerprint.trim() !== '' && !isValidHostFingerprint(envHostFingerprint)) {
+        return 'Host key fingerprint must match SHA256:<base64>.';
+      }
+    }
+    if (hasMountBoundaryIssue) {
+      return 'Resolve blocked or invalid mount paths before saving.';
+    }
+    if (envAllowlistWarnings.length > 0) {
+      return envAllowlistWarnings[0];
+    }
+    return null;
+  }
+
   async function submitSaveConfig(event: Event): Promise<void> {
     event.preventDefault();
     if (busy || !selectedRepoRoot) return;
     error = null;
     notice = null;
-    if (envTarget === 'vm' || envTarget === 'remote') {
-      if (envPort.trim() !== '') {
-        const parsed = Number(envPort.trim());
-        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
-          error = 'Environment port must be an integer between 1 and 65535.';
-          return;
-        }
-      }
+    const envErr = validateEnvironmentFields();
+    if (envErr) {
+      error = envErr;
+      return;
     }
     busy = true;
     try {
@@ -569,6 +936,59 @@
       configSnapshot = updated;
       notice = `Saved static config to ${updated.configPath || (rootConfigFile ? 'apex.config.json' : '.apex/config.json')}`;
       onProjectUpdated?.(workspace ?? undefined);
+      if (workspace?.id) {
+        void loadEnvStatus(workspace.id);
+      }
+    } catch (err) {
+      error = formatError(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function submitSaveEnvironmentConfig(event: Event): Promise<void> {
+    event.preventDefault();
+    if (busy || !selectedRepoRoot) return;
+    error = null;
+    notice = null;
+    const envErr = validateEnvironmentFields();
+    if (envErr) {
+      error = envErr;
+      return;
+    }
+    busy = true;
+    try {
+      // Preserve every existing non-environment config section untouched.
+      const baseCfg = configSnapshot?.config ?? { version: 1 };
+      const nextCfg: ProjectConfigSnapshot['config'] = {
+        ...baseCfg,
+        version: baseCfg.version || 1,
+      };
+      if (currentEnvConfig) {
+        const mergedMeta =
+          baseCfg.environment?.metadata && Object.keys(baseCfg.environment.metadata).length > 0
+            ? { ...baseCfg.environment.metadata, ...(currentEnvConfig.metadata ?? {}) }
+            : currentEnvConfig.metadata;
+        nextCfg.environment = {
+          ...currentEnvConfig,
+          ...(mergedMeta ? { metadata: mergedMeta } : {}),
+        };
+      } else {
+        delete nextCfg.environment;
+      }
+
+      const updated = await client.saveProjectConfig({
+        repoPath: selectedRepoRoot,
+        config: nextCfg,
+        useRootFile: rootConfigFile,
+      });
+      configSnapshot = updated;
+      hydrateEnvFields(updated.config.environment);
+      notice = `Saved environment config (${formatEnvSummary(updated.config.environment)}) to ${updated.configPath || (rootConfigFile ? 'apex.config.json' : '.apex/config.json')}`;
+      onProjectUpdated?.(workspace ?? undefined);
+      if (workspace?.id) {
+        await loadEnvStatus(workspace.id);
+      }
     } catch (err) {
       error = formatError(err);
     } finally {
@@ -660,6 +1080,586 @@
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
+
+{#snippet envEditorFields(idPrefix: string)}
+  <div class="env-header-row">
+    <span class="field-label">Target Environment</span>
+    <div class="env-discovery-meta">
+      {#if envDiscovery}
+        <span class="pill" title="Host OS">{envDiscovery.hostOs || 'host'}</span>
+        {#if envDiscovery.wslAvailable}
+          <span class="pill pill-ok">wsl</span>
+        {/if}
+        {#if envDiscovery.tartAvailable}
+          <span class="pill pill-ok">tart</span>
+        {/if}
+        {#if envDiscovery.sshAvailable}
+          <span class="pill pill-ok">ssh</span>
+        {/if}
+      {/if}
+      <button
+        type="button"
+        class="mini-btn"
+        disabled={envDiscoveryLoading}
+        onclick={() => {
+          void loadEnvDiscoveryAndCredentials();
+          if (mode === 'manage' && workspace?.id) {
+            void loadEnvStatus(workspace.id);
+          }
+        }}
+      >
+        {envDiscoveryLoading ? 'Scanning…' : '↻ Refresh'}
+      </button>
+    </div>
+  </div>
+
+  <div class="seg-group" role="radiogroup" aria-label="Target environment">
+    {#each PROJECT_ENV_OPTIONS as opt (opt.value)}
+      <button
+        type="button"
+        role="radio"
+        aria-checked={envTarget === opt.value}
+        class="seg-btn"
+        class:selected={envTarget === opt.value}
+        title={opt.detail}
+        onclick={() => (envTarget = opt.value)}
+      >
+        {opt.label}
+      </button>
+    {/each}
+  </div>
+
+  {#if envTarget === 'wsl'}
+    <div class="subcard">
+      <div class="grid-2">
+        <div class="field-group">
+          <span class="field-label">Detected WSL Distro</span>
+          <ApexSelect
+            bind:value={envDistro}
+            ariaLabel="WSL Distro"
+            compact={true}
+            fullWidth={true}
+            disabled={busy}
+            options={wslDistroOptions}
+          />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-wsl-distro`}>Distro Name (custom override)</label>
+          <input
+            id={`${idPrefix}-wsl-distro`}
+            type="text"
+            class="text-input"
+            bind:value={envDistro}
+            placeholder="Ubuntu-24.04"
+            disabled={busy}
+          />
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-wsl-user`}>Guest User (optional)</label>
+          <input
+            id={`${idPrefix}-wsl-user`}
+            type="text"
+            class="text-input"
+            bind:value={envUser}
+            placeholder="default WSL user"
+            disabled={busy}
+          />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-wsl-workdir`}>Guest WorkDir (optional)</label>
+          <input
+            id={`${idPrefix}-wsl-workdir`}
+            type="text"
+            class="text-input"
+            bind:value={envWorkDir}
+            placeholder="/home/dev/project"
+            disabled={busy}
+          />
+        </div>
+      </div>
+
+      <div class="env-toggles">
+        <label class="check-row">
+          <input type="checkbox" bind:checked={envAutoStart} disabled={busy} />
+          <span>Auto-start WSL distro when launching threads</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" bind:checked={envForwardMcp} disabled={busy} />
+          <span>Forward host MCP servers into WSL (opt-in)</span>
+        </label>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for={`${idPrefix}-wsl-allowlist`}>
+          Env Var Allowlist (comma-separated, optional)
+        </label>
+        <input
+          id={`${idPrefix}-wsl-allowlist`}
+          type="text"
+          class="text-input"
+          bind:value={envAllowlistText}
+          placeholder="GOFLAGS, RUST_LOG, NODE_ENV"
+          disabled={busy}
+        />
+        {#if envAllowlistWarnings.length > 0}
+          <div class="mount-warn">{envAllowlistWarnings[0]}</div>
+        {/if}
+      </div>
+    </div>
+  {:else if envTarget === 'tart'}
+    <div class="subcard">
+      <div class="grid-2">
+        <div class="field-group">
+          <span class="field-label">Detected Tart VM</span>
+          <ApexSelect
+            bind:value={envVmName}
+            ariaLabel="Tart VM"
+            compact={true}
+            fullWidth={true}
+            disabled={busy}
+            options={tartVmOptions}
+          />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-tart-vm`}>Tart VM Name (custom override)</label>
+          <input
+            id={`${idPrefix}-tart-vm`}
+            type="text"
+            class="text-input"
+            bind:value={envVmName}
+            placeholder="ubuntu-dev"
+            disabled={busy}
+          />
+        </div>
+      </div>
+
+      <div class="grid-3">
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-tart-user`}>SSH User</label>
+          <input
+            id={`${idPrefix}-tart-user`}
+            type="text"
+            class="text-input"
+            bind:value={envUser}
+            placeholder="admin"
+            disabled={busy}
+          />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-tart-port`}>SSH Port</label>
+          <input
+            id={`${idPrefix}-tart-port`}
+            type="text"
+            class="text-input"
+            bind:value={envPort}
+            placeholder="22"
+            disabled={busy}
+          />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-tart-workdir`}>Guest WorkDir</label>
+          <input
+            id={`${idPrefix}-tart-workdir`}
+            type="text"
+            class="text-input"
+            bind:value={envWorkDir}
+            placeholder="/Volumes/My Shared Files/workspace"
+            disabled={busy}
+          />
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field-group">
+          <span class="field-label">Vault Credential (SSH Key / Password)</span>
+          <ApexSelect
+            bind:value={envCredentialId}
+            ariaLabel="Vault credential"
+            compact={true}
+            fullWidth={true}
+            disabled={busy}
+            options={envCredentialOptions}
+          />
+          <span class="field-hint">
+            Add SSH keys or passwords in Settings → Vault (or <code>/vault</code>).
+          </span>
+        </div>
+        <div class="field-group">
+          <span class="field-label">SSH Host Key Policy</span>
+          <ApexSelect
+            bind:value={envHostKeyPolicy}
+            ariaLabel="Host key policy"
+            compact={true}
+            fullWidth={true}
+            disabled={busy}
+            options={hostKeyPolicyOptions}
+          />
+        </div>
+      </div>
+
+      {#if envHostKeyPolicy === 'pinned' || envHostFingerprint.trim()}
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-tart-fp`}>
+            Pinned Host Key Fingerprint (SHA256)
+          </label>
+          <input
+            id={`${idPrefix}-tart-fp`}
+            type="text"
+            class="text-input"
+            bind:value={envHostFingerprint}
+            placeholder="SHA256:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            disabled={busy}
+          />
+          {#if envHostFingerprint.trim() && !isValidHostFingerprint(envHostFingerprint)}
+            <div class="mount-warn">Expected format: SHA256:&lt;base64&gt; (32–64 chars).</div>
+          {/if}
+        </div>
+      {/if}
+
+      <div class="env-toggles">
+        <label class="check-row">
+          <input type="checkbox" bind:checked={envHeadless} disabled={busy} />
+          <span>Run headless (<code>--no-graphics</code>)</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" bind:checked={envAutoStart} disabled={busy} />
+          <span>Auto-start Tart VM when launching threads</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" bind:checked={envForwardMcp} disabled={busy} />
+          <span>Forward host MCP servers over localhost SSH tunnel (opt-in, default off)</span>
+        </label>
+      </div>
+
+      <!-- Explicit Mounts Builder -->
+      <div class="mounts-box">
+        <div class="mounts-head">
+          <span class="field-label">Explicit Shared Mounts (default read-only)</span>
+          <div class="mounts-actions">
+            <button
+              type="button"
+              class="mini-btn"
+              disabled={busy}
+              onclick={addProjectRootMountPreset}
+            >
+              + Mount project root (rw)
+            </button>
+            <button
+              type="button"
+              class="mini-btn"
+              disabled={busy}
+              onclick={() => addMountRow()}
+            >
+              + Add Mount
+            </button>
+          </div>
+        </div>
+
+        {#if envMounts.length === 0}
+          <div class="muted-inline">
+            No host directories shared with the VM (strictest isolation). Add explicit mounts as needed.
+          </div>
+        {:else}
+          <div class="mount-rows">
+            {#each envMounts as row, idx (idx)}
+              {@const hostWarn = checkMountBoundaryWarning(row.hostPath)}
+              {@const guestWarn = checkGuestPathWarning(row.guestPath)}
+              <div class="mount-row-wrap">
+                <div class="mount-row">
+                  <input
+                    type="text"
+                    class="text-input grow"
+                    value={row.hostPath}
+                    placeholder="Host path (e.g. . or /path/to/repo)"
+                    aria-label={`Mount ${idx + 1} host path`}
+                    disabled={busy}
+                    oninput={(e) =>
+                      updateMountRow(idx, { hostPath: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                  <button
+                    type="button"
+                    class="mini-btn"
+                    disabled={busy}
+                    title="Browse host folder"
+                    onclick={() =>
+                      void pickFolderInto('Select Host Mount Folder', (picked) => {
+                        updateMountRow(idx, { hostPath: picked });
+                      })}
+                  >
+                    …
+                  </button>
+                  <span class="mount-arrow">→</span>
+                  <input
+                    type="text"
+                    class="text-input grow"
+                    value={row.guestPath}
+                    placeholder="/workspace/project"
+                    aria-label={`Mount ${idx + 1} guest path`}
+                    disabled={busy}
+                    oninput={(e) =>
+                      updateMountRow(idx, { guestPath: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                  <button
+                    type="button"
+                    class="mini-btn mode-toggle"
+                    class:rw={!row.readOnly}
+                    disabled={busy}
+                    title={row.readOnly ? 'Read-only (click for read-write)' : 'Read-write (click for read-only)'}
+                    onclick={() => updateMountRow(idx, { readOnly: !row.readOnly })}
+                  >
+                    {row.readOnly ? 'ro' : 'rw'}
+                  </button>
+                  <button
+                    type="button"
+                    class="mini-btn danger-mini"
+                    disabled={busy}
+                    aria-label={`Remove mount ${idx + 1}`}
+                    onclick={() => removeMountRow(idx)}
+                  >
+                    ×
+                  </button>
+                </div>
+                {#if hostWarn}
+                  <div class="mount-warn">[blocked] {hostWarn}</div>
+                {/if}
+                {#if guestWarn}
+                  <div class="mount-warn">[guest path] {guestWarn}</div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for={`${idPrefix}-tart-allowlist`}>
+          Env Var Allowlist (comma-separated, optional)
+        </label>
+        <input
+          id={`${idPrefix}-tart-allowlist`}
+          type="text"
+          class="text-input"
+          bind:value={envAllowlistText}
+          placeholder="GOFLAGS, RUST_LOG, NODE_ENV"
+          disabled={busy}
+        />
+        {#if envAllowlistWarnings.length > 0}
+          <div class="mount-warn">{envAllowlistWarnings[0]}</div>
+        {/if}
+      </div>
+    </div>
+  {:else if envTarget === 'vm' || envTarget === 'remote'}
+    <div class="subcard">
+      <div class="grid-2">
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-env-host`}>Host</label>
+          <input
+            id={`${idPrefix}-env-host`}
+            type="text"
+            class="text-input"
+            bind:value={envHost}
+            placeholder="10.0.0.12 or dev.internal"
+            disabled={busy}
+          />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-env-user`}>SSH User</label>
+          <input
+            id={`${idPrefix}-env-user`}
+            type="text"
+            class="text-input"
+            bind:value={envUser}
+            placeholder="dev"
+            disabled={busy}
+          />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-env-port`}>SSH Port</label>
+          <input
+            id={`${idPrefix}-env-port`}
+            type="text"
+            class="text-input"
+            bind:value={envPort}
+            placeholder="22"
+            disabled={busy}
+          />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-env-workdir`}>Remote WorkDir</label>
+          <input
+            id={`${idPrefix}-env-workdir`}
+            type="text"
+            class="text-input"
+            bind:value={envWorkDir}
+            placeholder="/workspace/project"
+            disabled={busy}
+          />
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="field-group">
+          <span class="field-label">Vault Credential (SSH Key / Password)</span>
+          <ApexSelect
+            bind:value={envCredentialId}
+            ariaLabel="Vault credential"
+            compact={true}
+            fullWidth={true}
+            disabled={busy}
+            options={envCredentialOptions}
+          />
+          <span class="field-hint">
+            Add SSH keys or passwords in Settings → Vault (or <code>/vault</code>).
+          </span>
+        </div>
+        <div class="field-group">
+          <span class="field-label">SSH Host Key Policy</span>
+          <ApexSelect
+            bind:value={envHostKeyPolicy}
+            ariaLabel="Host key policy"
+            compact={true}
+            fullWidth={true}
+            disabled={busy}
+            options={hostKeyPolicyOptions}
+          />
+        </div>
+      </div>
+
+      {#if envHostKeyPolicy === 'pinned' || envHostFingerprint.trim()}
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-vm-fp`}>
+            Pinned Host Key Fingerprint (SHA256)
+          </label>
+          <input
+            id={`${idPrefix}-vm-fp`}
+            type="text"
+            class="text-input"
+            bind:value={envHostFingerprint}
+            placeholder="SHA256:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            disabled={busy}
+          />
+          {#if envHostFingerprint.trim() && !isValidHostFingerprint(envHostFingerprint)}
+            <div class="mount-warn">Expected format: SHA256:&lt;base64&gt; (32–64 chars).</div>
+          {/if}
+        </div>
+      {/if}
+
+      <div class="env-toggles">
+        <label class="check-row">
+          <input type="checkbox" bind:checked={envForwardMcp} disabled={busy} />
+          <span>Forward host MCP servers over localhost SSH tunnel (opt-in, default off)</span>
+        </label>
+      </div>
+
+      <!-- Path-Mapping Mounts Builder -->
+      <div class="mounts-box">
+        <div class="mounts-head">
+          <span class="field-label">Explicit Path-Mapping Mounts (default read-only)</span>
+          <div class="mounts-actions">
+            <button
+              type="button"
+              class="mini-btn"
+              disabled={busy}
+              onclick={addProjectRootMountPreset}
+            >
+              + Mount project root (rw)
+            </button>
+            <button
+              type="button"
+              class="mini-btn"
+              disabled={busy}
+              onclick={() => addMountRow()}
+            >
+              + Add Mount
+            </button>
+          </div>
+        </div>
+
+        {#if envMounts.length === 0}
+          <div class="muted-inline">
+            Optional host↔guest path mappings for synced folders.
+          </div>
+        {:else}
+          <div class="mount-rows">
+            {#each envMounts as row, idx (idx)}
+              {@const hostWarn = checkMountBoundaryWarning(row.hostPath)}
+              {@const guestWarn = checkGuestPathWarning(row.guestPath)}
+              <div class="mount-row-wrap">
+                <div class="mount-row">
+                  <input
+                    type="text"
+                    class="text-input grow"
+                    value={row.hostPath}
+                    placeholder="Host path"
+                    aria-label={`Mount ${idx + 1} host path`}
+                    disabled={busy}
+                    oninput={(e) =>
+                      updateMountRow(idx, { hostPath: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                  <span class="mount-arrow">→</span>
+                  <input
+                    type="text"
+                    class="text-input grow"
+                    value={row.guestPath}
+                    placeholder="/workspace/project"
+                    aria-label={`Mount ${idx + 1} guest path`}
+                    disabled={busy}
+                    oninput={(e) =>
+                      updateMountRow(idx, { guestPath: (e.currentTarget as HTMLInputElement).value })}
+                  />
+                  <button
+                    type="button"
+                    class="mini-btn mode-toggle"
+                    class:rw={!row.readOnly}
+                    disabled={busy}
+                    onclick={() => updateMountRow(idx, { readOnly: !row.readOnly })}
+                  >
+                    {row.readOnly ? 'ro' : 'rw'}
+                  </button>
+                  <button
+                    type="button"
+                    class="mini-btn danger-mini"
+                    disabled={busy}
+                    aria-label={`Remove mount ${idx + 1}`}
+                    onclick={() => removeMountRow(idx)}
+                  >
+                    ×
+                  </button>
+                </div>
+                {#if hostWarn}
+                  <div class="mount-warn">[blocked] {hostWarn}</div>
+                {/if}
+                {#if guestWarn}
+                  <div class="mount-warn">[guest path] {guestWarn}</div>
+                {/if}
+              </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for={`${idPrefix}-vm-allowlist`}>
+          Env Var Allowlist (comma-separated, optional)
+        </label>
+        <input
+          id={`${idPrefix}-vm-allowlist`}
+          type="text"
+          class="text-input"
+          bind:value={envAllowlistText}
+          placeholder="GOFLAGS, RUST_LOG, NODE_ENV"
+          disabled={busy}
+        />
+        {#if envAllowlistWarnings.length > 0}
+          <div class="mount-warn">{envAllowlistWarnings[0]}</div>
+        {/if}
+      </div>
+    </div>
+  {/if}
+{/snippet}
 
 {#if open}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
@@ -760,6 +1760,24 @@
                 }}
               >
                 Static Config
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === 'environment'}
+                class="tab-btn"
+                class:selected={activeTab === 'environment'}
+                onclick={() => {
+                  error = null;
+                  notice = null;
+                  activeTab = 'environment';
+                  void loadEnvDiscoveryAndCredentials();
+                  if (workspace?.id) {
+                    void loadEnvStatus(workspace.id);
+                  }
+                }}
+              >
+                Environment
               </button>
               <button
                 type="button"
@@ -1307,100 +2325,8 @@
               </div>
 
               <div class="field-group">
-                <span class="field-label">Target Environment</span>
-                <div class="seg-group" role="radiogroup" aria-label="Target environment">
-                  {#each PROJECT_ENV_OPTIONS as opt (opt.value)}
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={envTarget === opt.value}
-                      class="seg-btn"
-                      class:selected={envTarget === opt.value}
-                      title={opt.detail}
-                      onclick={() => (envTarget = opt.value)}
-                    >
-                      {opt.label}
-                    </button>
-                  {/each}
-                </div>
+                {@render envEditorFields('onboard')}
               </div>
-
-              {#if envTarget === 'wsl'}
-                <div class="subcard">
-                  <div class="field-group">
-                    <label class="field-label" for="onboard-wsl-distro">WSL Distro</label>
-                    <input
-                      id="onboard-wsl-distro"
-                      type="text"
-                      class="text-input"
-                      bind:value={envDistro}
-                      placeholder="Ubuntu-24.04"
-                      disabled={busy}
-                    />
-                  </div>
-                </div>
-              {:else if envTarget === 'tart'}
-                <div class="subcard">
-                  <div class="field-group">
-                    <label class="field-label" for="onboard-tart-vm">Tart VM Name</label>
-                    <input
-                      id="onboard-tart-vm"
-                      type="text"
-                      class="text-input"
-                      bind:value={envVmName}
-                      placeholder="macos-dev"
-                      disabled={busy}
-                    />
-                  </div>
-                </div>
-              {:else if envTarget === 'vm' || envTarget === 'remote'}
-                <div class="subcard grid-2">
-                  <div class="field-group">
-                    <label class="field-label" for="onboard-env-host">Host</label>
-                    <input
-                      id="onboard-env-host"
-                      type="text"
-                      class="text-input"
-                      bind:value={envHost}
-                      placeholder="10.0.0.12 or dev.internal"
-                      disabled={busy}
-                    />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label" for="onboard-env-user">User</label>
-                    <input
-                      id="onboard-env-user"
-                      type="text"
-                      class="text-input"
-                      bind:value={envUser}
-                      placeholder="dev"
-                      disabled={busy}
-                    />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label" for="onboard-env-port">SSH Port</label>
-                    <input
-                      id="onboard-env-port"
-                      type="text"
-                      class="text-input"
-                      bind:value={envPort}
-                      placeholder="22"
-                      disabled={busy}
-                    />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label" for="onboard-env-workdir">Remote WorkDir</label>
-                    <input
-                      id="onboard-env-workdir"
-                      type="text"
-                      class="text-input"
-                      bind:value={envWorkDir}
-                      placeholder="/workspace/project"
-                      disabled={busy}
-                    />
-                  </div>
-                </div>
-              {/if}
 
               <div class="preview-block">
                 <button
@@ -1561,72 +2487,23 @@
                 </div>
               </div>
 
-              <div class="field-group">
-                <span class="field-label">Target Environment</span>
-                <div class="seg-group" role="radiogroup" aria-label="Target environment">
-                  {#each PROJECT_ENV_OPTIONS as opt (opt.value)}
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={envTarget === opt.value}
-                      class="seg-btn"
-                      class:selected={envTarget === opt.value}
-                      onclick={() => (envTarget = opt.value)}
-                    >
-                      {opt.label}
-                    </button>
-                  {/each}
+              <div class="env-link-card">
+                <div class="env-link-info">
+                  <span class="field-label">Target Environment</span>
+                  <span class="mono">{formatEnvSummary(currentEnvConfig)}</span>
                 </div>
+                <button
+                  type="button"
+                  class="btn"
+                  onclick={() => {
+                    activeTab = 'environment';
+                    void loadEnvDiscoveryAndCredentials();
+                    if (workspace?.id) void loadEnvStatus(workspace.id);
+                  }}
+                >
+                  Configure Environment →
+                </button>
               </div>
-
-              {#if envTarget === 'wsl'}
-                <div class="subcard">
-                  <div class="field-group">
-                    <label class="field-label" for="cfg-wsl-distro">WSL Distro</label>
-                    <input
-                      id="cfg-wsl-distro"
-                      type="text"
-                      class="text-input"
-                      bind:value={envDistro}
-                      placeholder="Ubuntu-24.04"
-                      disabled={busy}
-                    />
-                  </div>
-                </div>
-              {:else if envTarget === 'tart'}
-                <div class="subcard">
-                  <div class="field-group">
-                    <label class="field-label" for="cfg-tart-vm">Tart VM Name</label>
-                    <input
-                      id="cfg-tart-vm"
-                      type="text"
-                      class="text-input"
-                      bind:value={envVmName}
-                      placeholder="macos-dev"
-                      disabled={busy}
-                    />
-                  </div>
-                </div>
-              {:else if envTarget === 'vm' || envTarget === 'remote'}
-                <div class="subcard grid-2">
-                  <div class="field-group">
-                    <label class="field-label" for="cfg-env-host">Host</label>
-                    <input id="cfg-env-host" type="text" class="text-input" bind:value={envHost} disabled={busy} />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label" for="cfg-env-user">User</label>
-                    <input id="cfg-env-user" type="text" class="text-input" bind:value={envUser} disabled={busy} />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label" for="cfg-env-port">SSH Port</label>
-                    <input id="cfg-env-port" type="text" class="text-input" bind:value={envPort} placeholder="22" disabled={busy} />
-                  </div>
-                  <div class="field-group">
-                    <label class="field-label" for="cfg-env-workdir">Remote WorkDir</label>
-                    <input id="cfg-env-workdir" type="text" class="text-input" bind:value={envWorkDir} disabled={busy} />
-                  </div>
-                </div>
-              {/if}
 
               <div class="field-group">
                 <label class="field-label" for="cfg-skills-dir">Skills Directory (optional)</label>
@@ -1663,6 +2540,195 @@
               <div class="inline-actions">
                 <button type="submit" class="btn btn-accent" disabled={busy || !selectedRepoRoot}>
                   {busy ? 'Saving…' : 'Save Static Config'}
+                </button>
+              </div>
+            </form>
+          {:else if activeTab === 'environment'}
+            <form class="section" onsubmit={submitSaveEnvironmentConfig}>
+              <!-- Live Environment Status & Lifecycle Card -->
+              <div class="inspect-card">
+                <div class="inspect-head">
+                  <div class="env-live-title">
+                    <span
+                      class="env-status-dot tone-{envStateTone(envStatus?.state)}"
+                      aria-hidden="true"
+                    ></span>
+                    <span class="inspect-name">
+                      {envStatus?.summary || formatEnvSummary(currentEnvConfig)}
+                    </span>
+                    <span class="pill pill-tone-{envStateTone(envStatus?.state)}">
+                      {envStatusLoading && !envStatus ? 'checking…' : envStateLabel(envStatus?.state)}
+                    </span>
+                  </div>
+                  <div class="pill-row">
+                    {#if envStatus?.credentialId}
+                      <span
+                        class="pill"
+                        class:pill-ok={envStatus.credentialBound}
+                        class:pill-warn={!envStatus.credentialBound}
+                      >
+                        {envStatus.credentialBound ? 'vault key bound' : 'credential missing'}
+                      </span>
+                    {/if}
+                    {#if envStatus?.hostKeyPolicy}
+                      <span class="pill">hostKey: {envStatus.hostKeyPolicy}</span>
+                    {/if}
+                    {#if envStatus?.forwardMcp}
+                      <span class="pill pill-accent">MCP forwarded</span>
+                    {/if}
+                  </div>
+                </div>
+
+                {#if envStatus}
+                  <div class="inspect-grid">
+                    {#if envStatus.guestIp}
+                      <span class="k">Guest IP</span>
+                      <span class="v mono">{envStatus.guestIp}{envStatus.port ? `:${envStatus.port}` : ''}</span>
+                    {/if}
+                    {#if envStatus.guestWorkDir}
+                      <span class="k">Guest WorkDir</span>
+                      <span class="v mono truncate" title={envStatus.guestWorkDir}>
+                        {envStatus.guestWorkDir}
+                      </span>
+                    {/if}
+                    {#if envStatus.detail}
+                      <span class="k">Detail</span>
+                      <span class="v">{envStatus.detail}</span>
+                    {/if}
+                    {#if envStatus.error}
+                      <span class="k">Error</span>
+                      <span class="v err-inline">{envStatus.error}</span>
+                    {/if}
+                  </div>
+                {/if}
+
+                <div class="lifecycle-actions">
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={Boolean(envActionBusy) || !workspace?.id || (envStatus ? !envStatus.canStart : false)}
+                    onclick={() => void handleStartEnv()}
+                  >
+                    {envActionBusy === 'start' ? 'Starting…' : '▶ Start'}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={Boolean(envActionBusy) || !workspace?.id || (envStatus ? !envStatus.canStop : false)}
+                    onclick={() => void handleStopEnv(false)}
+                  >
+                    {envActionBusy === 'stop' ? 'Stopping…' : '■ Stop'}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={Boolean(envActionBusy) || !workspace?.id}
+                    onclick={() => void handleProbeEnv()}
+                  >
+                    {envActionBusy === 'probe' ? 'Probing…' : '✓ Probe / Test Connection'}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn"
+                    disabled={Boolean(envActionBusy) || !workspace?.id || (envStatus ? !envStatus.canAttach : false)}
+                    onclick={() => void handleAttachEnv()}
+                  >
+                    {envActionBusy === 'attach' ? 'Launching…' : '⌘ Attach Terminal'}
+                  </button>
+                </div>
+
+                {#if envForceStopPending}
+                  <div class="banner warn-banner" role="alert">
+                    <span>Active threads are running in this workspace. Force-stopping will stop those threads first.</span>
+                    <div class="force-stop-btns">
+                      <button
+                        type="button"
+                        class="mini-btn danger-mini"
+                        disabled={Boolean(envActionBusy)}
+                        onclick={() => void handleStopEnv(true)}
+                      >
+                        Force Stop
+                      </button>
+                      <button
+                        type="button"
+                        class="mini-btn"
+                        onclick={() => (envForceStopPending = false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                {/if}
+              </div>
+
+              {#if envProbeResult}
+                <div class="inspect-card">
+                  <div class="inspect-head">
+                    <span class="section-title">PROBE RESULT</span>
+                    <div class="pill-row">
+                      <span
+                        class="pill"
+                        class:pill-ok={envProbeResult.reachable}
+                        class:pill-err={!envProbeResult.reachable}
+                      >
+                        {envProbeResult.reachable ? 'reachable' : 'unreachable'}
+                      </span>
+                      <span
+                        class="pill"
+                        class:pill-ok={envProbeResult.guestWorkDirOk}
+                        class:pill-warn={!envProbeResult.guestWorkDirOk}
+                      >
+                        {envProbeResult.guestWorkDirOk ? 'workDir ok' : 'workDir missing'}
+                      </span>
+                    </div>
+                  </div>
+                  <div class="inspect-grid">
+                    {#if envProbeResult.guestOs}
+                      <span class="k">Guest OS</span>
+                      <span class="v mono">{envProbeResult.guestOs}</span>
+                    {/if}
+                    {#if envProbeResult.gitBranch}
+                      <span class="k">Git Branch</span>
+                      <span class="v mono">{envProbeResult.gitBranch}</span>
+                    {/if}
+                    <span class="k">Guest Agents</span>
+                    <span class="v">
+                      {#if envProbeResult.availableAgents.length > 0}
+                        <span class="pill-row">
+                          {#each envProbeResult.availableAgents as ag (ag)}
+                            <span class="pill pill-accent">{ag}</span>
+                          {/each}
+                        </span>
+                      {:else}
+                        <span class="muted-inline">none detected on PATH</span>
+                      {/if}
+                    </span>
+                  </div>
+                  {#if envProbeResult.warnings && envProbeResult.warnings.length > 0}
+                    <div class="banner warn-banner">
+                      <span>{envProbeResult.warnings.join(' · ')}</span>
+                    </div>
+                  {/if}
+                  {#if envProbeResult.error}
+                    <div class="banner err-banner">
+                      <span>[probe err] {envProbeResult.error}</span>
+                    </div>
+                  {/if}
+                </div>
+              {/if}
+
+              <!-- Environment Configuration Editor -->
+              <div class="field-group">
+                {@render envEditorFields('manage-env')}
+              </div>
+
+              <div class="inline-actions">
+                <button
+                  type="submit"
+                  class="btn btn-accent"
+                  disabled={busy || !selectedRepoRoot}
+                >
+                  {busy ? 'Saving…' : 'Save Environment Config'}
                 </button>
               </div>
             </form>
@@ -2440,6 +3506,186 @@
   .pill-warn {
     color: var(--warn);
     border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+  }
+
+  .pill-err,
+  .pill-tone-err {
+    color: var(--err);
+    border-color: color-mix(in srgb, var(--err) 55%, transparent);
+  }
+
+  .pill-tone-ok {
+    color: var(--ok);
+    border-color: color-mix(in srgb, var(--ok) 50%, transparent);
+  }
+
+  .pill-tone-warn {
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+  }
+
+  .pill-tone-muted {
+    color: var(--fg-muted);
+    border-color: var(--border);
+  }
+
+  .env-header-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .env-discovery-meta {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+
+  .env-live-title {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .env-status-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--fg-dim);
+  }
+
+  .env-status-dot.tone-ok {
+    background: var(--ok);
+  }
+
+  .env-status-dot.tone-warn {
+    background: var(--warn);
+  }
+
+  .env-status-dot.tone-err {
+    background: var(--err);
+  }
+
+  .lifecycle-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    padding-top: 2px;
+  }
+
+  .force-stop-btns {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .env-toggles {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .field-hint {
+    font-size: 10.5px;
+    color: var(--fg-dim);
+  }
+
+  .env-link-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+
+  .env-link-info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 12px;
+  }
+
+  .mounts-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+  }
+
+  .mounts-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .mounts-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .mount-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .mount-row-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .mount-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+
+  .mount-arrow {
+    color: var(--fg-dim);
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+
+  .mode-toggle {
+    min-width: 30px;
+    text-align: center;
+    font-family: var(--font-mono);
+  }
+
+  .mode-toggle.rw {
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+  }
+
+  .danger-mini:hover:not(:disabled) {
+    color: var(--err);
+    border-color: var(--err);
+  }
+
+  .mount-warn {
+    font-size: 11px;
+    color: var(--err);
+  }
+
+  .err-inline {
+    color: var(--err);
   }
 
   .inspect-grid {

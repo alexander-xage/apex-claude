@@ -1,4 +1,5 @@
 import type {
+  HostKeyPolicy,
   ProjectConfig,
   ProjectDefaultsConfig,
   ProjectDirectoriesConfig,
@@ -9,9 +10,10 @@ import type {
   ProjectStateMode,
   ProjectWorkflowMode,
 } from './types';
+import { isValidHostFingerprint } from './env';
 
 export type ProjectModalMode = 'onboard' | 'manage';
-export type ProjectModalTab = 'config' | 'offload' | 'relocate';
+export type ProjectModalTab = 'config' | 'environment' | 'offload' | 'relocate';
 export type ProjectOnboardingStep = 1 | 2 | 3;
 
 export const PROJECT_WORKFLOW_OPTIONS: ReadonlyArray<{
@@ -205,12 +207,58 @@ export function mergeProjectConfigForManage(
   input: PreviewConfigInput,
 ): ProjectConfig {
   const existingEnv = existing?.environment;
-  const mergedEnv: ProjectEnvironmentConfig | undefined =
-    input.environment || existingEnv?.mounts?.length || (existingEnv?.metadata && Object.keys(existingEnv.metadata).length > 0)
+  const targetIsLocal = (input.environment?.target ?? '').trim().toLowerCase() === 'local';
+  const hasExistingEnvExtras = Boolean(
+    existingEnv &&
+      (existingEnv.mounts?.length ||
+        existingEnv.envAllowlist?.length ||
+        existingEnv.credentialId ||
+        existingEnv.hostKeyPolicy ||
+        existingEnv.knownHostsPath ||
+        existingEnv.hostFingerprint ||
+        existingEnv.forwardMcp !== undefined ||
+        existingEnv.autoStart !== undefined ||
+        existingEnv.headless !== undefined ||
+        (existingEnv.metadata && Object.keys(existingEnv.metadata).length > 0)),
+  );
+  const mergedEnv: ProjectEnvironmentConfig | undefined = targetIsLocal
+    ? {
+        target: 'local',
+        ...(input.environment?.metadata !== undefined
+          ? { metadata: input.environment.metadata }
+          : existingEnv?.metadata && Object.keys(existingEnv.metadata).length > 0
+            ? { metadata: { ...existingEnv.metadata } }
+            : {}),
+      }
+    : input.environment || hasExistingEnvExtras
       ? {
           ...(input.environment ?? {}),
           ...(input.environment?.mounts === undefined && existingEnv?.mounts?.length
             ? { mounts: [...existingEnv.mounts] }
+            : {}),
+          ...(input.environment?.credentialId === undefined && existingEnv?.credentialId
+            ? { credentialId: existingEnv.credentialId }
+            : {}),
+          ...(input.environment?.hostKeyPolicy === undefined && existingEnv?.hostKeyPolicy
+            ? { hostKeyPolicy: existingEnv.hostKeyPolicy }
+            : {}),
+          ...(input.environment?.knownHostsPath === undefined && existingEnv?.knownHostsPath
+            ? { knownHostsPath: existingEnv.knownHostsPath }
+            : {}),
+          ...(input.environment?.hostFingerprint === undefined && existingEnv?.hostFingerprint
+            ? { hostFingerprint: existingEnv.hostFingerprint }
+            : {}),
+          ...(input.environment?.forwardMcp === undefined && existingEnv?.forwardMcp !== undefined
+            ? { forwardMcp: existingEnv.forwardMcp }
+            : {}),
+          ...(input.environment?.autoStart === undefined && existingEnv?.autoStart !== undefined
+            ? { autoStart: existingEnv.autoStart }
+            : {}),
+          ...(input.environment?.headless === undefined && existingEnv?.headless !== undefined
+            ? { headless: existingEnv.headless }
+            : {}),
+          ...(input.environment?.envAllowlist === undefined && existingEnv?.envAllowlist?.length
+            ? { envAllowlist: [...existingEnv.envAllowlist] }
             : {}),
           ...(input.environment?.metadata === undefined &&
           existingEnv?.metadata &&
@@ -265,6 +313,10 @@ export function computeRestoreLocalOffloadTargets(
   };
 }
 
+function isValidHostKeyPolicyValue(value: unknown): value is HostKeyPolicy {
+  return value === '' || value === 'accept-new' || value === 'strict' || value === 'pinned';
+}
+
 export function normalizeEnvForPayload(
   raw?: ProjectEnvironmentConfig,
 ): ProjectEnvironmentConfig | undefined {
@@ -272,6 +324,9 @@ export function normalizeEnvForPayload(
   const target = (raw.target ?? '').trim() as ProjectEnvTarget;
   const env: ProjectEnvironmentConfig = {};
   if (target) env.target = target;
+  const isRemoteSsh = target === 'tart' || target === 'vm' || target === 'remote';
+  const isNonLocal = target !== '' && target !== 'local';
+
   if (target === 'wsl' && raw.distro?.trim()) {
     env.distro = raw.distro.trim();
   }
@@ -280,15 +335,47 @@ export function normalizeEnvForPayload(
   }
   if (target === 'vm' || target === 'remote') {
     if (raw.host?.trim()) env.host = raw.host.trim();
+  }
+  if (isNonLocal) {
     if (raw.user?.trim()) env.user = raw.user.trim();
+    if (raw.workDir?.trim()) env.workDir = raw.workDir.trim();
+  }
+  if (isRemoteSsh) {
     if (typeof raw.port === 'number' && Number.isFinite(raw.port) && raw.port > 0) {
       env.port = Math.floor(raw.port);
     }
-    if (raw.workDir?.trim()) env.workDir = raw.workDir.trim();
+    if (raw.credentialId?.trim()) env.credentialId = raw.credentialId.trim();
+    if (isValidHostKeyPolicyValue(raw.hostKeyPolicy) && raw.hostKeyPolicy) {
+      env.hostKeyPolicy = raw.hostKeyPolicy;
+    }
+    if (raw.knownHostsPath?.trim()) env.knownHostsPath = raw.knownHostsPath.trim();
+    if (raw.hostFingerprint?.trim()) env.hostFingerprint = raw.hostFingerprint.trim();
   }
-  if (Array.isArray(raw.mounts)) {
-    const mounts = raw.mounts.map((m) => m.trim()).filter(Boolean);
-    if (mounts.length > 0) env.mounts = mounts;
+  if (target === 'tart' && typeof raw.headless === 'boolean') {
+    env.headless = raw.headless;
+  }
+  if (isNonLocal) {
+    if (typeof raw.forwardMcp === 'boolean') {
+      env.forwardMcp = raw.forwardMcp;
+    }
+    if (raw.autoStart === true) {
+      env.autoStart = true;
+    }
+    if (Array.isArray(raw.envAllowlist)) {
+      const seen = new Set<string>();
+      const allow: string[] = [];
+      for (const item of raw.envAllowlist) {
+        const cleaned = item.trim();
+        if (!cleaned || seen.has(cleaned)) continue;
+        seen.add(cleaned);
+        allow.push(cleaned);
+      }
+      if (allow.length > 0) env.envAllowlist = allow;
+    }
+    if (Array.isArray(raw.mounts)) {
+      const mounts = raw.mounts.map((m) => m.trim()).filter(Boolean);
+      if (mounts.length > 0) env.mounts = mounts;
+    }
   }
   if (raw.metadata && Object.keys(raw.metadata).length > 0) {
     env.metadata = { ...raw.metadata };
@@ -310,6 +397,8 @@ export interface OnboardingStepValidationInput {
   offloadStateDir: string;
   envTarget: ProjectEnvTarget;
   envPort?: string | number;
+  envHostKeyPolicy?: HostKeyPolicy;
+  envHostFingerprint?: string;
 }
 
 export function validateOnboardingStep(
@@ -346,12 +435,22 @@ export function validateOnboardingStep(
   }
 
   if (step === 3) {
-    if (form.envTarget === 'vm' || form.envTarget === 'remote') {
+    if (form.envTarget === 'tart' || form.envTarget === 'vm' || form.envTarget === 'remote') {
       const rawPort = form.envPort;
       if (rawPort !== undefined && String(rawPort).trim() !== '') {
         const parsed = Number(rawPort);
         if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
           return 'Environment port must be an integer between 1 and 65535.';
+        }
+      }
+      if (form.envHostKeyPolicy === 'pinned') {
+        const fp = (form.envHostFingerprint ?? '').trim();
+        if (!fp || !isValidHostFingerprint(fp)) {
+          return 'Pinned host key policy requires a valid SHA256:<base64> fingerprint.';
+        }
+      } else if (form.envHostFingerprint && form.envHostFingerprint.trim() !== '') {
+        if (!isValidHostFingerprint(form.envHostFingerprint)) {
+          return 'Host key fingerprint must match SHA256:<base64>.';
         }
       }
     }

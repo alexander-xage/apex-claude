@@ -97,3 +97,18 @@ func TestWorkspaceServiceListDirectoryAndReadFilePreview(t *testing.T) {
 		t.Fatalf("binary preview = %+v", bin)
 	}
 }
+
+func TestBuildFilePreviewFromBytesTruncationAndOversize(t *testing.T) {
+	p := buildFilePreviewFromBytes("/srv/app/big.log", "big.log", maxTextPreviewBytes+100, "", []byte("hello"), true)
+	if p.Kind != "text" || !p.Truncated || p.Text != "hello" || p.Message == "" {
+		t.Fatalf("truncated text preview = %+v", p)
+	}
+	bigImg := buildFilePreviewFromBytes("/srv/app/huge.png", "huge.png", maxImagePreviewBytes+1, "", []byte{0x89, 0x50}, false)
+	if bigImg.Kind != "binary" || !bigImg.Truncated || bigImg.DataBase64 != "" {
+		t.Fatalf("oversized image preview = %+v", bigImg)
+	}
+	bigPDF := buildFilePreviewFromBytes("/srv/app/huge.pdf", "huge.pdf", maxPDFPreviewBytes+1, "", []byte("%PDF-1.4"), false)
+	if bigPDF.Kind != "binary" || !bigPDF.Truncated || bigPDF.DataBase64 != "" {
+		t.Fatalf("oversized pdf preview = %+v", bigPDF)
+	}
+}

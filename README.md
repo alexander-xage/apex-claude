@@ -44,10 +44,16 @@ Wails) for running multiple coding agents side by side over the Agent Client Pro
   **Overview**, **Board**, **Members** + worker transcript viewer, and **Graph** + replay backed by Antigravity's
   `.system_generated/swarm/` files and instant ACP tool-call nudge + `swarm:changed` watcher), `agy`-scoped
   `/swarm [task|board]` commands + live Swarm status row in `ChatCanvas`, encrypted **Credential Vault** under
-  **Settings → Vault** (`VaultPane`, `/vault`) with 3
-  credential types (`secret` env-var injection with echo scrubbing, domain-checked `password` logins, and RFC 6238
-  `auth_code` TOTP codes that never expose seeds) exposed over a togglable internal + optional external `apexcode-vault`
-  Streamable HTTP MCP server (**Settings → MCP**), built-in native in-pane Chromium **Agentic Browser** (`BrowserPane`,
+  **Settings → Vault** (`VaultPane`, `/vault`) with 4
+  credential types (`secret` env-var injection with echo scrubbing, domain-checked `password` logins, RFC 6238
+  `auth_code` TOTP codes that never expose seeds, and host-only `ssh_key` PEM credentials strictly excluded from MCP)
+  exposed over a togglable internal + optional external `apexcode-vault`
+  Streamable HTTP MCP server (**Settings → MCP**), secure **WSL, Tart, and SSH VM project environments** (`/env`,
+  **Manage → Environment**) with live distro/VM discovery, Vault-backed scoped SSH key & password transport (ephemeral
+  `0600` zero-wiped keyfiles/askpass, `ForwardAgent=no`, `IdentitiesOnly=yes`, `accept-new`/`strict`/`pinned` SHA256
+  host key verification), fail-closed `:ro`-default explicit mount boundaries, opt-in loopback-only MCP reverse tunnels,
+  transparent guest ACP/git/`@file` routing, **Host | Guest** File Browser scope toggle, sidebar/chat status badges, and
+  Start/Stop/Probe/Attach lifecycle controls, built-in native in-pane Chromium **Agentic Browser** (`BrowserPane`,
   New Tab → **Browser** or `/browser [url]`, real native Chromium embedded directly inside split panes via CEF Views
   `CefOverlayController` + in-process CDP with zero open TCP ports + 1-click native Chromium **DevTools** + Agent/Human
   mode + CAPTCHA/SSO handoff + 1-click blind Vault login/2FA autofill + collapsible DOM Refs/Network/Console & on-demand
@@ -234,9 +240,20 @@ and target environment (`local`, `wsl`, `tart`, `vm`, `remote`). All verbs accep
 | Verb | Does |
 |---|---|
 | `config show` | prints static config path (if any), resolved `state`/`workers`/`skills` dirs, `offloaded` flag, and configured metadata |
-| `config init [--state-dir d] [--workers-dir d] [--skills-dir d] [--project-dir d] [--name n] [--workflow w] [--harness h] [--model m] [--effort e] [--env t] [--root-file] [--force]` | writes `.apex/config.json` (or repo-root `apex.config.json` with `--root-file`) |
+| `config init [--state-dir d] [--workers-dir d] [--skills-dir d] [--project-dir d] [--name n] [--workflow w] [--harness h] [--model m] [--effort e] [--env t] [--env-distro d] [--env-vm v] [--env-host h] [--env-user u] [--env-port p] [--env-workdir w] [--env-credential id] [--env-host-key-policy p] [--env-fingerprint fp] [--env-mount spec] [--env-auto-start] [--env-forward-mcp] [--root-file] [--force]` | writes `.apex/config.json` (or repo-root `apex.config.json` with `--root-file`) |
 | `config check` | validates static per-repo config and all resolved directory paths |
 | `config offload --state-dir d [--workers-dir d] [--copy-only] [--root-file]` | safely copies or moves Apex state (and optional workers) to a new directory and saves the config pointer |
+
+### Environment
+
+Repo-scoped verbs for inspecting, validating, and mapping paths for configured project environments (`local`, `wsl`,
+`tart`, `vm`, `remote`). All verbs accept `--json`, and invalid or unsafe mount/host-key configs exit `4`.
+
+| Verb | Does |
+|---|---|
+| `env status` | prints resolved environment config, mounts (`ro`/`rw`), credential/host-key settings, and host runtime availability (`wsl`, `tart`, `ssh`) |
+| `env check` | validates environment identifiers, `knownHostsPath`, `envAllowlist`, and mount boundaries including symlink traversal checks |
+| `env map <path> [--to-guest\|--to-host]` | maps a path between host and guest via explicit mounts, repo `workDir`, or WSL `/mnt/<drive>` rules |
 
 ### Exit codes
 

@@ -54,12 +54,14 @@ func NormalizeDomain(raw string) (string, error) {
 		return "", fmt.Errorf("%w: wildcard only allowed as leading '*.' in %q", ErrInvalidInput, raw)
 	}
 
-	// Strip optional port from bare hostname.
 	hostOnly := s
 	if h, _, err := net.SplitHostPort(s); err == nil {
 		hostOnly = h
 	}
 	hostOnly = strings.TrimPrefix(strings.TrimSuffix(hostOnly, "]"), "[")
+	if ip := net.ParseIP(hostOnly); ip != nil {
+		return strings.ToLower(ip.String()), nil
+	}
 	if !isValidHost(hostOnly) {
 		return "", fmt.Errorf("%w: invalid domain %q", ErrInvalidInput, raw)
 	}
@@ -185,6 +187,9 @@ func extractHost(rawURL string) (string, bool) {
 	}
 
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if ip := net.ParseIP(host); ip != nil {
+		return strings.ToLower(ip.String()), true
+	}
 	if !isValidHost(host) {
 		return "", false
 	}

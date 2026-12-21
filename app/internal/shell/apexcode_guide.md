@@ -29,6 +29,7 @@ ApexCode stores persistent app state under `<stateDir>` (`~/Library/Application 
 | `vault_mcp.json` | Built-in `apexcode-vault` MCP toggle config and external localhost Bearer token (`0600`). |
 | `browser_mcp.json` | Built-in `apexcode-browser` MCP toggle config, browser engine selector (`auto`/`cef`/`chromium`/`gecko`), and external localhost Bearer token (`0600`, default port `18791`). |
 | `vault_audit.jsonl` | Bounded audit log of vault accesses (metadata only; never stores secret values). |
+| `env_known_hosts` + `tmp-env/` | Isolated SSH `known_hosts` (`0600`) and ephemeral zero-wiped credential temp dir for WSL/Tart/VM environments. |
 | `models.json` | Discovered per-harness and per-account model catalogs and enabled toggles. |
 | `APEXCODE_GUIDE.md` | This guide, auto-installed on startup for direct file reading. |
 
@@ -89,6 +90,12 @@ Open a local file (text/code, image, PDF) or directory directly in a File Browse
 - **State offloading & workspace relocation:** Users can offload or restore Apex state between `<root>/.apex` and an
   external directory (copy or move) and relocate single-root workspaces (`move`, `copy`, or `relink`). Relocation
   refuses workspaces with active threads; stopped/archived thread paths update automatically.
+- **Secure WSL, Tart & VM environments (`/env`):** Workspaces can target `local`, `wsl` (Windows Subsystem for Linux),
+  `tart` (macOS Apple Silicon Tart VMs), `vm` (SSH VMs), or `remote` via `.apex/config.json` and **Manage → Environment**
+  (`/env`). Access uses Vault-scoped `ssh_key` or `password` credentials (ephemeral `0600` zero-wiped keyfiles/askpass,
+  `ForwardAgent=no`, `IdentitiesOnly=yes`, `accept-new`/`strict`/`pinned` host key policy), fail-closed `:ro`-default
+  explicit mounts, and opt-in loopback-only MCP reverse tunnels (`forwardMcp`, default off for VMs/SSH). ACP sessions,
+  `@file` lookups, git status, and File Browser (**Host | Guest** toggle) route transparently into the guest workspace.
 
 ---
 
@@ -136,6 +143,7 @@ Never ask the user to paste API keys, passwords, or 2FA seeds into chat. Direct 
 | `secret` | API keys, tokens, and environment variables (`envVar`, optional `autoInjectShell` opt-in for workspace shells). | Raw values are **never** exposed to agents; use `vault_run` or `vault_http` for blind execution with output scrubbing. |
 | `password` | Website login credentials scoped to `domains` (`github.com`, `*.example.com`) with `username`, `password`, optional `linkedAuthCodeId`, and `allowAgentRead` (default `false`). | Fails closed unless `url` matches configured `domains` **and** `allowAgentRead` is explicitly enabled. |
 | `auth_code` | RFC 6238 TOTP 2FA authenticators (`issuer`, `account`, `domains`, `digits`, `period`, `algorithm`). | Raw Base32 seeds are **never** exposed; agents receive only short-lived time-based codes. |
+| `ssh_key` | Scoped PEM SSH private keys (optional passphrase, public key, `allowedHosts[]`) for Tart/SSH VM project environments. | Strictly host-only: excluded from all `apexcode-vault` MCP tools and shell env injection; materialized ephemerally (`0600`) and zero-wiped on close. |
 
 ### `apexcode-vault` MCP Tools
 

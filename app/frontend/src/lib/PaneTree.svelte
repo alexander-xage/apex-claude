@@ -20,6 +20,7 @@
     AgySwarmSnapshot,
     ApexChangedEvent,
     BrowserTabInfo,
+    EnvironmentStatus,
     QuickLaunchOptions,
     UIPrefs,
     Workspace,
@@ -37,6 +38,8 @@
     onSwarmSnapshot?: (snap: AgySwarmSnapshot) => void;
     workspaces: Workspace[];
     activeWorkspaceId: string;
+    envStatusByWorkspace?: Record<string, EnvironmentStatus>;
+    filesTabPrefs?: Record<string, { workspaceId?: string; initialScope?: 'host' | 'guest' }>;
     agents: AgentInfo[];
     client: BackendClient;
     apexRevision: number;
@@ -67,6 +70,7 @@
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onSelectWorkspace: (id: string) => void;
     onOpenSettings: () => void;
+    onOpenEnv?: (workspaceId?: string) => void;
     settingsTabRequest?: { tab: SettingsTab; seq: number } | null;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onOpenSwarm?: (paneId?: string, rootThreadId?: string) => void;
@@ -97,6 +101,8 @@
     onSwarmSnapshot,
     workspaces,
     activeWorkspaceId,
+    envStatusByWorkspace = {},
+    filesTabPrefs = {},
     agents,
     client,
     apexRevision,
@@ -127,6 +133,7 @@
     onOpenThreadInPane,
     onSelectWorkspace,
     onOpenSettings,
+    onOpenEnv,
     settingsTabRequest = null,
     onOpenFilesInPane,
     onOpenSwarm,
@@ -225,6 +232,8 @@
     {onSwarmSnapshot}
     {workspaces}
     {activeWorkspaceId}
+    {envStatusByWorkspace}
+    {filesTabPrefs}
     {agents}
     {client}
     {apexRevision}
@@ -254,6 +263,7 @@
     {onOpenThreadInPane}
     {onSelectWorkspace}
     {onOpenSettings}
+    {onOpenEnv}
     {settingsTabRequest}
     {onOpenFilesInPane}
     {onOpenSwarm}
@@ -281,6 +291,8 @@
     {onSwarmSnapshot}
     {workspaces}
     {activeWorkspaceId}
+    {envStatusByWorkspace}
+    {filesTabPrefs}
     {agents}
     {client}
     {apexRevision}
@@ -310,6 +322,7 @@
     {onOpenThreadInPane}
     {onSelectWorkspace}
     {onOpenSettings}
+    {onOpenEnv}
     {settingsTabRequest}
     {onOpenFilesInPane}
     {onOpenSwarm}
@@ -342,6 +355,8 @@
         {onSwarmSnapshot}
         {workspaces}
         {activeWorkspaceId}
+        {envStatusByWorkspace}
+        {filesTabPrefs}
         {agents}
         {client}
         {apexRevision}
@@ -372,6 +387,7 @@
         {onOpenThreadInPane}
         {onSelectWorkspace}
         {onOpenSettings}
+        {onOpenEnv}
         {settingsTabRequest}
         {onOpenFilesInPane}
         {onOpenSwarm}
@@ -416,6 +432,8 @@
         {onSwarmSnapshot}
         {workspaces}
         {activeWorkspaceId}
+        {envStatusByWorkspace}
+        {filesTabPrefs}
         {agents}
         {client}
         {apexRevision}
@@ -446,6 +464,7 @@
         {onOpenThreadInPane}
         {onSelectWorkspace}
         {onOpenSettings}
+        {onOpenEnv}
         {settingsTabRequest}
         {onOpenFilesInPane}
         {onOpenSwarm}

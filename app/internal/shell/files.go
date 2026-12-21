@@ -2,16 +2,21 @@ package shell
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"apex/app/internal/envexec"
+	"apex/internal/config"
 )
 
 const (
@@ -33,27 +38,31 @@ type DirEntry struct {
 	Kind    string `json:"kind"` // "dir" | "text" | "image" | "pdf" | "binary"
 }
 
-// DirListing is the response returned by WorkspaceService.ListDirectory.
+// DirListing is the response returned by WorkspaceService.ListDirectory and ListWorkspaceDirectory.
 type DirListing struct {
 	Path      string     `json:"path"`
 	Parent    string     `json:"parent,omitempty"`
 	Entries   []DirEntry `json:"entries"`
 	Truncated bool       `json:"truncated,omitempty"`
+	EnvTarget string     `json:"envTarget,omitempty"`
+	EnvScope  string     `json:"envScope,omitempty"` // "host" | "guest"
 }
 
-// FilePreview is the response returned by WorkspaceService.ReadFilePreview.
+// FilePreview is the response returned by WorkspaceService.ReadFilePreview and ReadWorkspaceFilePreview.
 type FilePreview struct {
-	Path      string `json:"path"`
-	Name      string `json:"name"`
-	Kind      string `json:"kind"` // "text" | "image" | "pdf" | "binary"
-	Mime      string `json:"mime"`
-	Lang      string `json:"lang,omitempty"`
-	Size      int64  `json:"size"`
-	ModTime   string `json:"modTime,omitempty"`
-	Text      string `json:"text,omitempty"`
+	Path       string `json:"path"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"` // "text" | "image" | "pdf" | "binary"
+	Mime       string `json:"mime"`
+	Lang       string `json:"lang,omitempty"`
+	Size       int64  `json:"size"`
+	ModTime    string `json:"modTime,omitempty"`
+	Text       string `json:"text,omitempty"`
 	DataBase64 string `json:"dataBase64,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
-	Message   string `json:"message,omitempty"`
+	Truncated  bool   `json:"truncated,omitempty"`
+	Message    string `json:"message,omitempty"`
+	EnvTarget  string `json:"envTarget,omitempty"`
+	EnvScope   string `json:"envScope,omitempty"` // "host" | "guest"
 }
 
 // ListDirectory lists entries in dirPath (defaulting to the active workspace root or user home).
@@ -422,4 +431,371 @@ func isLikelyBinary(data []byte) bool {
 		return false
 	}
 	return true
+}
+
+const remoteBrowseTimeout = 20 * time.Second
+
+// ListWorkspaceDirectory lists entries for workspaceID in either host or guest scope.
+// scope may be "" / "auto" (uses guest when workspace has a non-local env and dirPath is empty or a guest path),
+// "host", or "guest".
+func (s *WorkspaceService) ListWorkspaceDirectory(workspaceID, dirPath string, showHidden bool, scope string) (DirListing, error) {
+	sc, err := normalizeBrowseScope(scope)
+	if err != nil {
+		return DirListing{}, err
+	}
+
+	wsID := strings.TrimSpace(workspaceID)
+	var (
+		spec      envexec.WorkspaceSpec
+		hasSpec   bool
+		envTarget string
+		hostRoots []string
+	)
+	if wsID != "" && s.reg != nil {
+		spec, err = resolveWorkspaceEnvSpec(s.reg, wsID)
+		if err != nil {
+			return DirListing{}, err
+		}
+		hasSpec = true
+		envTarget = strings.ToLower(strings.TrimSpace(spec.Config.Target))
+		if envTarget == "" {
+			envTarget = config.EnvLocal
+		}
+		hostRoots, _ = s.reg.roots(wsID)
+	}
+
+	nonLocal := hasSpec && envTarget != "" && envTarget != config.EnvLocal
+	useGuest := false
+	switch sc {
+	case "guest":
+		if !nonLocal {
+			return DirListing{}, errors.New("workspace does not have a non-local guest environment")
+		}
+		if s.env == nil {
+			return DirListing{}, errors.New("environment manager unavailable")
+		}
+		useGuest = true
+	case "auto":
+		if nonLocal && s.env != nil {
+			trimmed := strings.TrimSpace(dirPath)
+			if trimmed == "" || isGuestBrowsePath(trimmed, spec, hostRoots) {
+				useGuest = true
+			}
+		}
+	}
+
+	if useGuest {
+		ctx, cancel := context.WithTimeout(context.Background(), remoteBrowseTimeout)
+		defer cancel()
+		rawEntries, resolvedPath, listErr := s.env.ListDir(ctx, spec, strings.TrimSpace(dirPath), showHidden)
+		if listErr != nil {
+			return DirListing{}, listErr
+		}
+		entries := make([]DirEntry, 0, len(rawEntries))
+		for _, re := range rawEntries {
+			name := re.Name
+			if name == "" {
+				name = path.Base(re.Path)
+			}
+			if !showHidden && strings.HasPrefix(name, ".") {
+				continue
+			}
+			ext := ""
+			kind := "dir"
+			if !re.IsDir {
+				ext = strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))
+				kind = classifyFileExt(name, ext)
+			}
+			entries = append(entries, DirEntry{
+				Name:    name,
+				Path:    re.Path,
+				IsDir:   re.IsDir,
+				Size:    re.Size,
+				ModTime: re.ModTime,
+				Ext:     ext,
+				Kind:    kind,
+			})
+		}
+		sort.Slice(entries, func(i, j int) bool {
+			if entries[i].IsDir != entries[j].IsDir {
+				return entries[i].IsDir
+			}
+			return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+		})
+		truncated := false
+		if len(entries) > maxDirectoryEntries {
+			entries = entries[:maxDirectoryEntries]
+			truncated = true
+		}
+		cleanPath := path.Clean(strings.TrimSpace(resolvedPath))
+		if cleanPath == "." {
+			cleanPath = ""
+		}
+		parent := ""
+		if cleanPath != "" {
+			p := path.Dir(cleanPath)
+			if p != cleanPath {
+				parent = p
+			}
+		}
+		return DirListing{
+			Path:      cleanPath,
+			Parent:    parent,
+			Entries:   entries,
+			Truncated: truncated,
+			EnvTarget: envTarget,
+			EnvScope:  "guest",
+		}, nil
+	}
+
+	hostPath := strings.TrimSpace(dirPath)
+	if hostPath == "" && len(hostRoots) > 0 {
+		hostPath = hostRoots[0]
+	}
+	listing, err := s.ListDirectory(hostPath, showHidden)
+	if err != nil {
+		return DirListing{}, err
+	}
+	listing.EnvScope = "host"
+	if envTarget != "" {
+		listing.EnvTarget = envTarget
+	}
+	return listing, nil
+}
+
+// ReadWorkspaceFilePreview reads a bounded file preview for workspaceID in host or guest scope.
+func (s *WorkspaceService) ReadWorkspaceFilePreview(workspaceID, filePath, scope string) (FilePreview, error) {
+	sc, err := normalizeBrowseScope(scope)
+	if err != nil {
+		return FilePreview{}, err
+	}
+	wsID := strings.TrimSpace(workspaceID)
+	var (
+		spec      envexec.WorkspaceSpec
+		hasSpec   bool
+		envTarget string
+		hostRoots []string
+	)
+	if wsID != "" && s.reg != nil {
+		spec, err = resolveWorkspaceEnvSpec(s.reg, wsID)
+		if err != nil {
+			return FilePreview{}, err
+		}
+		hasSpec = true
+		envTarget = strings.ToLower(strings.TrimSpace(spec.Config.Target))
+		if envTarget == "" {
+			envTarget = config.EnvLocal
+		}
+		hostRoots, _ = s.reg.roots(wsID)
+	}
+
+	nonLocal := hasSpec && envTarget != "" && envTarget != config.EnvLocal
+	useGuest := false
+	switch sc {
+	case "guest":
+		if !nonLocal {
+			return FilePreview{}, errors.New("workspace does not have a non-local guest environment")
+		}
+		if s.env == nil {
+			return FilePreview{}, errors.New("environment manager unavailable")
+		}
+		useGuest = true
+	case "auto":
+		if nonLocal && s.env != nil && isGuestBrowsePath(strings.TrimSpace(filePath), spec, hostRoots) {
+			useGuest = true
+		}
+	}
+
+	if useGuest {
+		cleanGuest := strings.TrimSpace(filePath)
+		if cleanGuest == "" {
+			return FilePreview{}, errors.New("path cannot be empty")
+		}
+		name := path.Base(cleanGuest)
+		ext := strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))
+		limit := int64(maxTextPreviewBytes)
+		switch classifyFileExt(name, ext) {
+		case "pdf":
+			limit = maxPDFPreviewBytes
+		case "image":
+			limit = maxImagePreviewBytes
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), remoteBrowseTimeout)
+		defer cancel()
+		rf, readErr := s.env.ReadFile(ctx, spec, cleanGuest, limit)
+		if readErr != nil {
+			return FilePreview{}, readErr
+		}
+		preview := buildFilePreviewFromBytes(rf.Path, rf.Name, rf.Size, rf.ModTime, rf.Data, rf.Truncated)
+		preview.EnvTarget = envTarget
+		preview.EnvScope = "guest"
+		return preview, nil
+	}
+
+	preview, err := s.ReadFilePreview(filePath)
+	if err != nil {
+		return FilePreview{}, err
+	}
+	preview.EnvScope = "host"
+	if envTarget != "" {
+		preview.EnvTarget = envTarget
+	}
+	return preview, nil
+}
+
+func normalizeBrowseScope(raw string) (string, error) {
+	sc := strings.ToLower(strings.TrimSpace(raw))
+	switch sc {
+	case "", "auto":
+		return "auto", nil
+	case "host", "guest":
+		return sc, nil
+	default:
+		return "", fmt.Errorf("invalid browse scope %q (expected auto, host, or guest)", raw)
+	}
+}
+
+func isGuestBrowsePath(rawPath string, spec envexec.WorkspaceSpec, hostRoots []string) bool {
+	p := strings.TrimSpace(rawPath)
+	if p == "" || !strings.HasPrefix(p, "/") {
+		return false
+	}
+	// If the path clearly lives under one of the workspace's host roots, prefer host scope in auto mode.
+	cleanHost := filepath.Clean(p)
+	for _, root := range hostRoots {
+		if rel, err := filepath.Rel(root, cleanHost); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return false
+		}
+	}
+	cleanGuest := path.Clean(p)
+	if wd := strings.TrimSpace(spec.Config.WorkDir); wd != "" {
+		cleanWD := path.Clean(wd)
+		if cleanGuest == cleanWD || strings.HasPrefix(cleanGuest, strings.TrimRight(cleanWD, "/")+"/") {
+			return true
+		}
+	}
+	if mounts, err := config.ParseMounts(spec.RepoRoot, spec.Config.Mounts); err == nil {
+		for _, m := range mounts {
+			gp := path.Clean(m.GuestPath)
+			if cleanGuest == gp || strings.HasPrefix(cleanGuest, strings.TrimRight(gp, "/")+"/") {
+				return true
+			}
+		}
+	}
+	// On macOS/Linux, a POSIX path that does not exist on the host filesystem is treated as a guest path in auto mode.
+	if _, err := os.Stat(cleanHost); err != nil {
+		return true
+	}
+	return false
+}
+
+// buildFilePreviewFromBytes classifies raw file bytes using the same rules as local ReadFilePreview.
+func buildFilePreviewFromBytes(filePath, name string, size int64, modTime string, data []byte, truncated bool) FilePreview {
+	if strings.TrimSpace(name) == "" {
+		name = path.Base(filePath)
+	}
+	if size == 0 && len(data) > 0 {
+		size = int64(len(data))
+	}
+	ext := strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))
+	preview := FilePreview{
+		Path:    filePath,
+		Name:    name,
+		Size:    size,
+		ModTime: modTime,
+	}
+
+	extKind := classifyFileExt(name, ext)
+	if extKind == "pdf" {
+		preview.Kind = "pdf"
+		preview.Mime = "application/pdf"
+		if size > maxPDFPreviewBytes || truncated {
+			preview.Kind = "binary"
+			preview.Truncated = true
+			preview.Message = fmt.Sprintf("PDF exceeds %d MB preview limit", maxPDFPreviewBytes>>20)
+			return preview
+		}
+		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
+		return preview
+	}
+	if extKind == "image" {
+		preview.Kind = "image"
+		preview.Mime = imageMimeForExt(ext)
+		if size > maxImagePreviewBytes || truncated {
+			preview.Kind = "binary"
+			preview.Truncated = true
+			preview.Message = fmt.Sprintf("Image exceeds %d MB preview limit", maxImagePreviewBytes>>20)
+			return preview
+		}
+		if preview.Mime == "" {
+			preview.Mime = http.DetectContentType(data)
+		}
+		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
+		return preview
+	}
+
+	sample := data
+	if len(sample) > binarySniffSampleSize {
+		sample = sample[:binarySniffSampleSize]
+	}
+	detectedMime := "text/plain; charset=utf-8"
+	if len(sample) > 0 {
+		detectedMime = http.DetectContentType(sample)
+	}
+
+	if strings.HasPrefix(detectedMime, "application/pdf") {
+		preview.Kind = "pdf"
+		preview.Mime = "application/pdf"
+		if size > maxPDFPreviewBytes || truncated {
+			preview.Kind = "binary"
+			preview.Truncated = true
+			preview.Message = fmt.Sprintf("PDF exceeds %d MB preview limit", maxPDFPreviewBytes>>20)
+			return preview
+		}
+		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
+		return preview
+	}
+
+	if strings.HasPrefix(detectedMime, "image/") {
+		preview.Kind = "image"
+		preview.Mime = detectedMime
+		if size > maxImagePreviewBytes || truncated {
+			preview.Kind = "binary"
+			preview.Truncated = true
+			preview.Message = fmt.Sprintf("Image exceeds %d MB preview limit", maxImagePreviewBytes>>20)
+			return preview
+		}
+		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
+		return preview
+	}
+
+	if isLikelyBinary(sample) && extKind != "text" {
+		preview.Kind = "binary"
+		preview.Mime = detectedMime
+		preview.Message = "Binary file preview is not supported"
+		return preview
+	}
+
+	buf := data
+	wasTruncated := truncated
+	if len(buf) > maxTextPreviewBytes {
+		buf = buf[:maxTextPreviewBytes]
+		wasTruncated = true
+	}
+	if isLikelyBinary(buf) {
+		preview.Kind = "binary"
+		preview.Mime = detectedMime
+		preview.Message = "Binary file preview is not supported"
+		return preview
+	}
+
+	preview.Kind = "text"
+	preview.Mime = "text/plain; charset=utf-8"
+	preview.Lang = langHintForFile(name, ext)
+	preview.Text = string(buf)
+	preview.Truncated = wasTruncated
+	if wasTruncated {
+		preview.Message = fmt.Sprintf("Showing first %d MB of file", maxTextPreviewBytes>>20)
+	}
+	return preview
 }

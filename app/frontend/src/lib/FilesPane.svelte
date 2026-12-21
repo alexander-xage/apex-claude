@@ -1,6 +1,7 @@
 <script lang="ts">
   import { formatError, type BackendClient } from './backend';
   import { copyTextToClipboard } from './clipboard';
+  import { isNonLocalTarget } from './env';
   import HighlightedCode from './HighlightedCode.svelte';
   import type { DirEntry, DirListing, FilePreview, Workspace } from './types';
 
@@ -8,6 +9,8 @@
     client: BackendClient;
     rootPath: string;
     initialFilePath?: string;
+    workspaceId?: string;
+    initialScope?: 'host' | 'guest';
     workspaces?: Workspace[];
     onLabelChange?: (label: string) => void;
   }
@@ -16,6 +19,8 @@
     client,
     rootPath,
     initialFilePath = '',
+    workspaceId = '',
+    initialScope,
     workspaces = [],
     onLabelChange,
   }: Props = $props();
@@ -28,6 +33,8 @@
   let filterText = $state('');
   let pathDraft = $state('');
   let editingPath = $state(false);
+  let selectedWorkspaceId = $state('');
+  let fileScope = $state<'host' | 'guest'>('host');
 
   let selectedFilePath = $state('');
   let preview = $state<FilePreview | null>(null);
@@ -110,15 +117,53 @@
     return nums.join('\n');
   });
 
+  function matchWorkspaceByPath(targetPath: string): Workspace | null {
+    const norm = targetPath.trim().replace(/[\\/]+$/, '');
+    if (!norm) return null;
+    for (const ws of workspaces) {
+      for (const r of ws.roots) {
+        const nr = r.replace(/[\\/]+$/, '');
+        if (norm === nr || norm.startsWith(`${nr}/`) || norm.startsWith(`${nr}\\`)) {
+          return ws;
+        }
+      }
+      for (const repo of ws.repos) {
+        const nr = repo.path.replace(/[\\/]+$/, '');
+        if (norm === nr || norm.startsWith(`${nr}/`) || norm.startsWith(`${nr}\\`)) {
+          return ws;
+        }
+      }
+    }
+    return null;
+  }
+
+  let resolvedWorkspace = $derived.by<Workspace | null>(() => {
+    const id = selectedWorkspaceId || workspaceId;
+    if (id) {
+      const byId = workspaces.find((w) => w.id === id);
+      if (byId) return byId;
+    }
+    return matchWorkspaceByPath(rootPath) ?? matchWorkspaceByPath(currentDir);
+  });
+
+  let hasGuestEnv = $derived(
+    Boolean(resolvedWorkspace && isNonLocalTarget(resolvedWorkspace.envTarget)),
+  );
+
   let dirReqSeq = 0;
   let previewReqSeq = 0;
 
-  async function loadDir(targetPath: string): Promise<void> {
+  async function loadDir(targetPath: string, scopeOverride?: 'host' | 'guest'): Promise<void> {
     const seq = ++dirReqSeq;
     dirLoading = true;
     dirError = null;
+    const ws = resolvedWorkspace;
+    const activeScope = scopeOverride ?? (hasGuestEnv ? fileScope : 'host');
     try {
-      const res = await client.listDirectory(targetPath, showHidden);
+      const res =
+        ws && (hasGuestEnv || activeScope === 'guest')
+          ? await client.listWorkspaceDirectory(ws.id, targetPath, showHidden, activeScope)
+          : await client.listDirectory(targetPath, showHidden);
       if (seq !== dirReqSeq) return;
       listing = res;
       currentDir = res.path;
@@ -126,7 +171,8 @@
       focusedIdx = res.entries.length > 0 ? 0 : -1;
       if (!selectedFilePath) {
         const dirName = res.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || res.path;
-        onLabelChange?.(`Files: ${dirName}`);
+        const suffix = res.envScope === 'guest' ? ' (guest)' : '';
+        onLabelChange?.(`Files: ${dirName}${suffix}`);
       }
     } catch (err) {
       if (seq !== dirReqSeq) return;
@@ -144,8 +190,13 @@
     previewLoading = true;
     previewError = null;
     imageZoom = 'fit';
+    const ws = resolvedWorkspace;
+    const activeScope = hasGuestEnv ? fileScope : 'host';
     try {
-      const res = await client.readFilePreview(filePath);
+      const res =
+        ws && (hasGuestEnv || activeScope === 'guest')
+          ? await client.readWorkspaceFilePreview(ws.id, filePath, activeScope)
+          : await client.readFilePreview(filePath);
       if (seq !== previewReqSeq) return;
       preview = res;
       onLabelChange?.(res.name || filePath.split(/[\\/]/).pop() || 'Files');
@@ -160,13 +211,33 @@
     }
   }
 
+  function handleSwitchScope(nextScope: 'host' | 'guest'): void {
+    if (fileScope === nextScope) return;
+    fileScope = nextScope;
+    filterText = '';
+    selectedFilePath = '';
+    preview = null;
+    previewError = null;
+    if (nextScope === 'guest') {
+      void loadDir('', 'guest');
+    } else {
+      void loadDir(resolvedWorkspace?.roots[0] || rootPath, 'host');
+    }
+  }
+
   let initialized = false;
   $effect(() => {
     const startDir = rootPath;
     const startFile = initialFilePath;
     if (initialized) return;
     initialized = true;
-    void loadDir(startDir).then(() => {
+    if (workspaceId) {
+      selectedWorkspaceId = workspaceId;
+    }
+    const startScope: 'host' | 'guest' = initialScope === 'guest' ? 'guest' : 'host';
+    fileScope = startScope;
+    const effectiveStartDir = startScope === 'guest' ? '' : startDir;
+    void loadDir(effectiveStartDir, startScope).then(() => {
       if (startFile) {
         void openFile(startFile);
       }
@@ -278,7 +349,11 @@
         title="Reset to root folder"
         onclick={() => {
           filterText = '';
-          void loadDir(rootPath);
+          if (hasGuestEnv && fileScope === 'guest') {
+            void loadDir('', 'guest');
+          } else {
+            void loadDir(resolvedWorkspace?.roots[0] || rootPath, 'host');
+          }
         }}
       >
         ⌂
@@ -313,6 +388,32 @@
       </span>
     </div>
 
+    {#if hasGuestEnv && resolvedWorkspace}
+      <div class="scope-bar" role="radiogroup" aria-label="Filesystem scope">
+        <button
+          type="button"
+          role="radio"
+          aria-checked={fileScope === 'host'}
+          class="scope-btn"
+          class:active={fileScope === 'host'}
+          onclick={() => handleSwitchScope('host')}
+        >
+          Host
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={fileScope === 'guest'}
+          class="scope-btn"
+          class:active={fileScope === 'guest'}
+          title={`Browse guest filesystem (${resolvedWorkspace.envSummary || resolvedWorkspace.envTarget})`}
+          onclick={() => handleSwitchScope('guest')}
+        >
+          Guest · {(resolvedWorkspace.envTarget ?? '').toUpperCase()}
+        </button>
+      </div>
+    {/if}
+
     {#if workspaces.length > 0}
       <div class="ws-strip" aria-label="Workspace shortcuts">
         {#each workspaces as ws (ws.id)}
@@ -320,11 +421,19 @@
             <button
               type="button"
               class="ws-chip"
-              class:active={currentDir === ws.roots[0] || currentDir.startsWith(ws.roots[0] + '/')}
+              class:active={resolvedWorkspace?.id === ws.id ||
+                currentDir === ws.roots[0] ||
+                currentDir.startsWith(ws.roots[0] + '/')}
               title={ws.roots[0]}
               onclick={() => {
                 filterText = '';
-                void loadDir(ws.roots[0]);
+                selectedWorkspaceId = ws.id;
+                if (isNonLocalTarget(ws.envTarget) && fileScope === 'guest') {
+                  void loadDir('', 'guest');
+                } else {
+                  fileScope = 'host';
+                  void loadDir(ws.roots[0], 'host');
+                }
               }}
             >
               {ws.name}
@@ -448,6 +557,11 @@
         <div class="viewer-meta">
           <span class="viewer-name">{preview.name}</span>
           <span class="viewer-badge">{preview.kind.toUpperCase()}</span>
+          {#if preview.envScope === 'guest'}
+            <span class="viewer-badge scope-guest">
+              GUEST{preview.envTarget ? ` · ${preview.envTarget.toUpperCase()}` : ''}
+            </span>
+          {/if}
           <span class="viewer-size">{formatSize(preview.size)}</span>
           <span class="viewer-path" title={preview.path}>{preview.path}</span>
         </div>
@@ -593,6 +707,47 @@
     margin-left: auto;
     font-size: 11px;
     color: var(--fg-dim);
+  }
+
+  .scope-bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    flex-shrink: 0;
+  }
+
+  .scope-btn {
+    padding: 2px 6px;
+    font-size: 10.5px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--fg-muted);
+    cursor: pointer;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .scope-btn:hover {
+    color: var(--fg);
+    border-color: var(--border-strong);
+  }
+
+  .scope-btn.active {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    font-weight: 600;
+  }
+
+  .viewer-badge.scope-guest {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
 
   .ws-strip {

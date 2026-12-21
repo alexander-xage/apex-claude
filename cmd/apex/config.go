@@ -7,12 +7,56 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"apex/internal/config"
 	"apex/internal/exit"
 	"apex/internal/repo"
 )
+
+type stringSliceFlag []string
+
+func (f *stringSliceFlag) String() string {
+	return strings.Join(*f, ",")
+}
+
+func (f *stringSliceFlag) Set(val string) error {
+	*f = append(*f, val)
+	return nil
+}
+
+type optionalBoolFlag struct {
+	set bool
+	val bool
+}
+
+func (f *optionalBoolFlag) String() string {
+	if !f.set {
+		return ""
+	}
+	return strconv.FormatBool(f.val)
+}
+
+func (f *optionalBoolFlag) Set(s string) error {
+	v, err := strconv.ParseBool(s)
+	if err != nil {
+		return err
+	}
+	f.set = true
+	f.val = v
+	return nil
+}
+
+func (f *optionalBoolFlag) IsBoolFlag() bool { return true }
+
+func (f *optionalBoolFlag) Ptr() *bool {
+	if !f.set {
+		return nil
+	}
+	v := f.val
+	return &v
+}
 
 type configView struct {
 	Root       string         `json:"root"`
@@ -39,6 +83,11 @@ func configCmd(dir string, args []string, stdout io.Writer) error {
 	asJSON := fs.Bool("json", false, "")
 
 	var stateDir, workersDir, skillsDir, projectDir, name, workflow, harness, model, effort, envTarget *string
+	var envDistro, envVM, envHost, envUser, envWorkDir, envCredential, envHostKeyPolicy, envFingerprint *string
+	var envPort *int
+	var envMounts stringSliceFlag
+	var envAutoStart *bool
+	var envForwardMCP optionalBoolFlag
 	var rootFile, force, copyOnly *bool
 
 	switch sub {
@@ -54,6 +103,18 @@ func configCmd(dir string, args []string, stdout io.Writer) error {
 		model = fs.String("model", "", "")
 		effort = fs.String("effort", "", "")
 		envTarget = fs.String("env", "", "")
+		envDistro = fs.String("env-distro", "", "")
+		envVM = fs.String("env-vm", "", "")
+		envHost = fs.String("env-host", "", "")
+		envUser = fs.String("env-user", "", "")
+		envPort = fs.Int("env-port", 0, "")
+		envWorkDir = fs.String("env-workdir", "", "")
+		envCredential = fs.String("env-credential", "", "")
+		envHostKeyPolicy = fs.String("env-host-key-policy", "", "")
+		envFingerprint = fs.String("env-fingerprint", "", "")
+		fs.Var(&envMounts, "env-mount", "")
+		envAutoStart = fs.Bool("env-auto-start", false, "")
+		fs.Var(&envForwardMCP, "env-forward-mcp", "")
 		rootFile = fs.Bool("root-file", false, "")
 		force = fs.Bool("force", false, "")
 	case "offload":
@@ -84,6 +145,31 @@ func configCmd(dir string, args []string, stdout io.Writer) error {
 		}
 		if !config.ValidEnvTarget(*envTarget) {
 			return usageErr("invalid --env %q (local, wsl, tart, vm, remote)", *envTarget)
+		}
+		if !config.ValidHostKeyPolicy(*envHostKeyPolicy) {
+			return usageErr("invalid --env-host-key-policy %q (accept-new, strict, pinned)", *envHostKeyPolicy)
+		}
+		if *envPort < 0 || *envPort > 65535 {
+			return usageErr("invalid --env-port %d (want 0..65535)", *envPort)
+		}
+		for _, id := range []struct {
+			flag string
+			val  string
+		}{
+			{"--env-distro", *envDistro},
+			{"--env-vm", *envVM},
+			{"--env-host", *envHost},
+			{"--env-user", *envUser},
+		} {
+			if err := config.ValidateEnvIdentifier(id.flag, id.val); err != nil {
+				return usageErr("%v", err)
+			}
+		}
+		if err := config.ValidateGuestWorkDir(*envWorkDir); err != nil {
+			return usageErr("%v", err)
+		}
+		if _, err := config.ParseMounts("", envMounts); err != nil {
+			return usageErr("%v", err)
 		}
 	case "offload":
 		if strings.TrimSpace(*stateDir) == "" {
@@ -188,7 +274,19 @@ func configCmd(dir string, args []string, stdout io.Writer) error {
 				Effort:  *effort,
 			},
 			Environment: config.EnvironmentConfig{
-				Target: *envTarget,
+				Target:          *envTarget,
+				Distro:          *envDistro,
+				VMName:          *envVM,
+				Host:            *envHost,
+				User:            *envUser,
+				Port:            *envPort,
+				WorkDir:         *envWorkDir,
+				Mounts:          []string(envMounts),
+				CredentialID:    *envCredential,
+				HostKeyPolicy:   *envHostKeyPolicy,
+				HostFingerprint: *envFingerprint,
+				ForwardMCP:      envForwardMCP.Ptr(),
+				AutoStart:       *envAutoStart,
 			},
 		}
 		for _, d := range []struct {
@@ -208,6 +306,9 @@ func configCmd(dir string, args []string, stdout io.Writer) error {
 			}
 		}
 		if err := cfg.Validate(); err != nil {
+			return usageErr("%v", err)
+		}
+		if _, err := config.ParseMounts(root, cfg.Environment.Mounts); err != nil {
 			return usageErr("%v", err)
 		}
 		savedPath, err := config.Save(root, cfg, *rootFile)

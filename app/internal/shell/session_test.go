@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,8 @@ import (
 
 	"apex/app/internal/acp"
 	"apex/app/internal/acp/acptest"
+	"apex/app/internal/envexec"
+	"apex/app/internal/vault"
 	"apex/internal/config"
 )
 
@@ -800,5 +803,262 @@ func TestCreateThreadUsesStaticConfigDefaults(t *testing.T) {
 	}
 	if s2.Harness != "fake" || gotModel2 != "override-model" || gotEffort2 != "low" || s2.Effort != "low" {
 		t.Fatalf("expected explicit overrides preserved, got harness=%q reqModel=%q effort=%q snapEffort=%q", s2.Harness, gotModel2, gotEffort2, s2.Effort)
+	}
+}
+
+func TestSessionManagerEnvIntegrationRemoteFilesPersistenceAndVaultIsolation(t *testing.T) {
+	stateDir := t.TempDir()
+	store := NewStateStore(stateDir)
+	t.Cleanup(store.Close)
+
+	rec := &recorder{}
+	reg := NewWorkspaceRegistry(rec)
+	reg.branch = func(string) string { return "" }
+	reg.AttachStore(store)
+
+	wsDir := realTemp(t)
+	if _, err := config.Save(wsDir, &config.Config{
+		Version: config.CurrentVersion,
+		Environment: config.EnvironmentConfig{
+			Target:  config.EnvVM,
+			Host:    "10.0.0.9",
+			User:    "dev",
+			WorkDir: "/remote/only/project",
+		},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := reg.Add(AddWorkspaceRequest{Name: "remote-vm", Roots: []string{wsDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ws.EnvTarget != config.EnvVM || ws.EnvSummary != "vm (dev@10.0.0.9)" {
+		t.Fatalf("WorkspaceEntry env metadata = target:%q summary:%q", ws.EnvTarget, ws.EnvSummary)
+	}
+
+	// Set up an in-memory vault with an auto-inject shell secret to confirm it is NOT leaked directly into
+	// host wrapper agent.Env when workspace target is non-local.
+	vStore, err := vault.NewStore(t.TempDir(), vault.NewMemoryKeyProvider())
+	if err != nil {
+		t.Fatal(err)
+	}
+	vMgr, err := NewVaultManagerWithStore("", vStore, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(vMgr.Shutdown)
+	if _, err := vMgr.SaveCredential(vault.CredentialInput{
+		Name:            "db-key",
+		Kind:            vault.KindSecret,
+		Scope:           ws.ID,
+		EnvVar:          "REMOTE_ONLY_SECRET",
+		Value:           "super-secret-value",
+		AutoInjectShell: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &stubEnvRunner{
+		bins: map[string]string{"ssh": "/usr/bin/ssh"},
+		runFn: func(ctx context.Context, name string, args []string, dir string, env []string, maxOutput int) (envexec.ExecResult, error) {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "find ") {
+				return envexec.ExecResult{Stdout: "src/server.go\nREADME.md\n"}, nil
+			}
+			return envexec.ExecResult{}, nil
+		},
+	}
+	envMgr := envexec.NewManagerWithRunner(stateDir, vMgr, rec, runner, "darwin")
+	t.Cleanup(envMgr.Shutdown)
+
+	m := NewSessionManager(rec, reg)
+	m.AttachStore(store)
+	m.lookup = fakeLookup
+	m.branch = func(string) string { return "" }
+	m.SetVaultManager(vMgr)
+	m.SetEnvManager(envMgr)
+	t.Cleanup(m.Shutdown)
+	if err := m.StartMCPBroker(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify collectHostMCPPorts gathers both broker and vault internal loopback ports.
+	ports := m.collectHostMCPPorts()
+	if len(ports) < 2 {
+		t.Fatalf("expected >=2 loopback MCP ports (broker + vault), got %v", ports)
+	}
+
+	// Verify thread lookup for a non-local workspace does NOT inject vaultShellEnv directly into agent.Env.
+	th := m.newThread("t99", ws.ID, "remote")
+	cfg, err := th.lookup("fake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range cfg.Env {
+		if strings.HasPrefix(kv, "REMOTE_ONLY_SECRET=") {
+			t.Fatalf("vaultShellEnv must NOT be injected directly into host agent.Env for non-local workspace: %v", cfg.Env)
+		}
+	}
+
+	// Verify ListFiles remote fallback when guestCwd does not map to a host directory.
+	th.mu.Lock()
+	th.cwd = wsDir
+	th.envTarget = config.EnvVM
+	th.envSummary = "vm (dev@10.0.0.9)"
+	th.guestCwd = "/remote/only/project"
+	th.mu.Unlock()
+	matches, err := th.ListFiles("server")
+	if err != nil {
+		t.Fatalf("remote ListFiles: %v", err)
+	}
+	if len(matches) != 1 || matches[0].Path != "src/server.go" || matches[0].Dir != "src" {
+		t.Fatalf("remote ListFiles matches = %+v", matches)
+	}
+
+	// Verify EnvTarget / EnvSummary / GuestCwd persist through StateStore and restore cleanly on AttachStore.
+	m.regMu.Lock()
+	m.threads[th.id] = th
+	m.order = append(m.order, th)
+	m.nextID = 99
+	m.regMu.Unlock()
+	store.MarkThreadsDirty()
+	if err := store.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	m2 := NewSessionManager(rec, reg)
+	m2.AttachStore(store)
+	t.Cleanup(m2.Shutdown)
+	restored, err := m2.Snapshot("t99")
+	if err != nil {
+		t.Fatalf("restored snapshot: %v", err)
+	}
+	if restored.EnvTarget != config.EnvVM || restored.EnvSummary != "vm (dev@10.0.0.9)" || restored.GuestCwd != "/remote/only/project" {
+		t.Fatalf("restored env metadata mismatch: %+v", restored)
+	}
+}
+
+func TestResolveAgentForNonLocalWorkspaceGuestFallbackAndEnvStrip(t *testing.T) {
+	rec := &recorder{}
+	reg := NewWorkspaceRegistry(rec)
+	reg.branch = func(string) string { return "" }
+
+	vmDir := realTemp(t)
+	if _, err := config.Save(vmDir, &config.Config{
+		Version: config.CurrentVersion,
+		Environment: config.EnvironmentConfig{
+			Target:  config.EnvVM,
+			Host:    "10.0.0.10",
+			User:    "dev",
+			WorkDir: "/srv/remote",
+		},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	vmWS, err := reg.Add(AddWorkspaceRequest{Name: "vm", Roots: []string{vmDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	localWS, err := reg.Add(AddWorkspaceRequest{Name: "local", Roots: []string{realTemp(t)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &stubEnvRunner{
+		bins: map[string]string{"ssh": "/usr/bin/ssh"},
+		runFn: func(ctx context.Context, name string, args []string, dir string, env []string, maxOutput int) (envexec.ExecResult, error) {
+			if strings.Contains(strings.Join(args, " "), "/srv/remote/src/app.go") {
+				return envexec.ExecResult{Stdout: "12\t1700000000\npackage app\n"}, nil
+			}
+			return envexec.ExecResult{}, nil
+		},
+	}
+	envMgr := envexec.NewManagerWithRunner(t.TempDir(), nil, rec, runner, "darwin")
+	t.Cleanup(envMgr.Shutdown)
+
+	// 1. Uninstalled host harness via HarnessManager: fails on local workspace, succeeds with guest fallback
+	// (including account API key, without host config dir) on non-local workspace, and still rejects unknown IDs.
+	hm := NewHarnessManager(t.TempDir(), rec)
+	acc, err := hm.AddAccount("claude", "Work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := hm.SetAccountAPIKey("claude", acc.ID, "sk-ant-guest-key"); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewSessionManager(rec, reg)
+	m.SetHarnessManager(hm)
+	m.SetEnvManager(envMgr)
+	t.Cleanup(m.Shutdown)
+
+	if _, err := m.resolveAgentForWorkspace(localWS.ID, "claude", acc.ID); !errors.Is(err, ErrHarnessNotInstalled) {
+		t.Fatalf("local workspace uninstalled harness err = %v, want ErrHarnessNotInstalled", err)
+	}
+	guestCfg, err := m.resolveAgentForWorkspace(vmWS.ID, "claude", acc.ID)
+	if err != nil {
+		t.Fatalf("non-local guest fallback failed: %v", err)
+	}
+	if guestCfg.ID != "claude" || guestCfg.Command != "claude" {
+		t.Fatalf("guestCfg = %+v", guestCfg)
+	}
+	hasAPIKey := false
+	for _, kv := range guestCfg.Env {
+		if kv == "ANTHROPIC_API_KEY=sk-ant-guest-key" {
+			hasAPIKey = true
+		}
+		if strings.HasPrefix(kv, "CLAUDE_CONFIG_DIR=") || strings.HasPrefix(kv, "CODEX_HOME=") || strings.HasPrefix(kv, "XDG_CONFIG_HOME=") {
+			t.Fatalf("host account dir leaked into guest env: %v", guestCfg.Env)
+		}
+	}
+	if !hasAPIKey {
+		t.Fatalf("expected account API key in guest env, got %v", guestCfg.Env)
+	}
+	if _, err := m.resolveAgentForWorkspace(vmWS.ID, "bogus-harness", ""); !errors.Is(err, acp.ErrUnknownAgent) && !errors.Is(err, ErrUnknownHarness) {
+		t.Fatalf("unknown harness err = %v, want ErrUnknownAgent/ErrUnknownHarness", err)
+	}
+
+	// 2. When host harness DOES resolve with host config dirs, non-local strips CLAUDE_CONFIG_DIR/CODEX_HOME/XDG_CONFIG_HOME
+	// while preserving explicit API keys; local preserves them.
+	m2 := NewSessionManager(rec, reg)
+	m2.SetEnvManager(envMgr)
+	m2.lookup = func(id string) (acp.AgentConfig, error) {
+		return acp.AgentConfig{
+			ID:      "claude",
+			Name:    "Claude",
+			Command: "/Users/host/bin/claude",
+			Env: []string{
+				"CLAUDE_CONFIG_DIR=/Users/host/.claude",
+				"CODEX_HOME=/Users/host/.codex",
+				"XDG_CONFIG_HOME=/Users/host/.config",
+				"ANTHROPIC_API_KEY=sk-keep",
+			},
+		}, nil
+	}
+	t.Cleanup(m2.Shutdown)
+
+	vmResolved, err := m2.resolveAgentForWorkspace(vmWS.ID, "claude", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vmResolved.Env) != 1 || vmResolved.Env[0] != "ANTHROPIC_API_KEY=sk-keep" {
+		t.Fatalf("non-local env should strip host config dirs only, got %v", vmResolved.Env)
+	}
+	localResolved, err := m2.resolveAgentForWorkspace(localWS.ID, "claude", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(localResolved.Env) != 4 {
+		t.Fatalf("local env should preserve host config dirs, got %v", localResolved.Env)
+	}
+
+	// 3. SessionManager-wired thread.remoteReadFile reads guest files and rejects traversal.
+	th := m2.newThread("t77", vmWS.ID, "vm-thread")
+	absPath, data, trunc, err := th.remoteReadFile(context.Background(), "/srv/remote", "src/app.go", 1024)
+	if err != nil || absPath != "/srv/remote/src/app.go" || string(data) != "package app\n" || trunc {
+		t.Fatalf("remoteReadFile = %q %q %v err=%v", absPath, string(data), trunc, err)
+	}
+	if _, _, _, err := th.remoteReadFile(context.Background(), "/srv/remote", "../etc/passwd", 1024); err == nil {
+		t.Fatal("expected remoteReadFile to reject escaping guest cwd")
 	}
 }

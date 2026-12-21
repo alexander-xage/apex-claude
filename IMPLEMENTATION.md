@@ -15,7 +15,7 @@ repository `README.md` and Apex ledger.
 ## Architecture Overview
 
 ApexCode embeds the Svelte 5 TUI frontend (`app/frontend/dist`) inside a custom Go + CEF C-API binary (`app/main.go`,
-`app/cefhost_adapter.go`, `app/internal/cefhost/`, `app/cmd/cef-helper/main.c`) and exposes all 7 typed Go services over
+`app/cefhost_adapter.go`, `app/internal/cefhost/`, `app/cmd/cef-helper/main.c`) and exposes all 8 typed Go services over
 an authenticated loopback HTTP/WebSocket RPC server (`app/internal/rpcserver/`):
 
 | Service / Package | Path | Responsibility |
@@ -26,12 +26,13 @@ an authenticated loopback HTTP/WebSocket RPC server (`app/internal/rpcserver/`):
 | Managed Harnesses & Auth | `app/internal/shell/harnesses.go` | User-approved harness installs, isolated multi-account profiles, official per-provider auth & probes |
 | Session & Thread Runtime | `app/internal/shell/session.go`, `thread.go`, `events.go` | Thread creation, ACP supervision, auto-recovery, event fan-out, `/rename`, scratch threads |
 | Model & Effort Split | `app/internal/shell/model_effort.go` | Splits combined model/effort strings into separate `model` and `effort` fields and ACP env vars |
-| Static Repo Config & CLI | `internal/config/`, `internal/layout/`, `cmd/apex/config.go` | Zero-dep stdlib static per-repo config (`.apex/config.json` / `apex.config.json`), offloaded dir resolution, safe `OffloadState`, and `apex config <show\|init\|check\|offload>` |
-| Workspaces & Onboarding | `app/internal/shell/workspaces.go`, `project_onboarding.go`, `workspaceservice.go` | Multi-root workspaces, git discovery, `CloneWorkspace`, `InspectProjectPath`, `OnboardProject`, `RelocateWorkspace`, root-filesystem pruning |
+| Static Repo Config & CLI | `internal/config/`, `internal/layout/`, `cmd/apex/config.go`, `cmd/apex/env.go` | Zero-dep stdlib static per-repo config (`.apex/config.json` / `apex.config.json`), mount boundary validation, offloaded dir resolution, safe `OffloadState`, `apex config <show\|init\|check\|offload>`, and `apex env <status\|check\|map>` |
+| Workspaces & Onboarding | `app/internal/shell/workspaces.go`, `project_onboarding.go`, `workspaceservice.go` | Multi-root workspaces, git discovery, `CloneWorkspace`, `InspectProjectPath`, `OnboardProject`, `RelocateWorkspace`, workspace host/guest file browsing, root-filesystem pruning |
+| Project Environments | `app/internal/envexec/`, `app/internal/shell/env_service.go` | Secure `local`/`wsl`/`tart`/`vm`/`remote` environment providers, discovery, hardened SSH/WSL/Tart transport, ephemeral zero-wiped Vault credential materialization, path mapping, guest FS/git, and `EnvService` lifecycle RPCs |
 | Window Management | `app/internal/shell/windows.go` | Main, secondary (`Cmd+Shift+T`), and detached thread windows (`Cmd+Shift+O`), focus & re-dock |
 | State Persistence | `app/internal/shell/state.go`, `bounds.go` | JSON state store under OS user config dir (`workspaces.json`, `threads.json`, `ui_state.json`, transcripts, window bounds) |
 | Apex Integration & MCP | `app/internal/shell/apex.go`, `apex_config.go`, `apexwatch.go`, `mcp.go` | Live `.apex/` (or offloaded) ledger/worker/skill inspection, static config RPCs, watcher fingerprinting, and local MCP broker |
-| Credential Vault & Dual MCP | `app/internal/vault/`, `app/internal/vaultmcp/`, `app/internal/shell/vault_service.go` | AES-256-GCM + OS Keychain 3-type vault (`secret`, `password`, `auth_code` TOTP), echo scrubbing, audit log, and togglable internal/external `apexcode-vault` MCP |
+| Credential Vault & Dual MCP | `app/internal/vault/`, `app/internal/vaultmcp/`, `app/internal/shell/vault_service.go` | AES-256-GCM + OS Keychain 4-type vault (`secret`, `password`, `auth_code` TOTP, host-only `ssh_key`), echo scrubbing, scoped internal `ResolveEnvCredential`, audit log, and togglable internal/external `apexcode-vault` MCP |
 | Chromium Agentic Browser & MCP | `app/internal/browser/`, `app/internal/browsermcp/`, `app/internal/shell/browser_service.go` | Pure-Go browser control plane (`ChromiumCEFDriver` in-pane via CEF Views + in-process CDP, plus optional `ChromiumCDPDriver`/`GeckoBiDiDriver` fallbacks), 5-layer zero-leak Vault autofill, CAPTCHA handoff, DevTools, and 12-tool `apexcode-browser` MCP |
 
 ---
@@ -157,10 +158,11 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
 
 ### 5. Encrypted Credential Vault & Dual MCP (`internal/vault/`, `internal/vaultmcp/`, `vault_service.go`, `VaultPane.svelte`)
 - **Encrypted Store (`<stateDir>/vault.enc`):** Pure Go stdlib AES-256-GCM envelope (fresh random 12-byte nonce per write + AAD, atomic `0600`) with master key in macOS Keychain (`dev.apex.apexcode.vault.{active|canary}`), Windows DPAPI, or Linux `secret-tool`/`0600` fallback, plus a 500-entry `vault_audit.jsonl` audit log.
-- **Three Credential Types:**
+- **Four Credential Types:**
   - `secret`: API keys/tokens injected into subprocess shells (`vault_run`) or HTTP requests (`vault_http`) with single-pass left-to-right echo scrubbing (raw, URL/path-escaped, and Base64 variants) and cloud-metadata/SSRF/redirect blocking, plus opt-in `autoInjectShell` workspace env injection.
-  - `password`: website login credentials bound to normalized allowed `domains[]`; domain-checked blind browser fill by default (`allowAgentRead` defaults `false`, fails closed on mismatch or denied read).
+  - `password`: website login credentials bound to normalized allowed `domains[]`; domain-checked blind browser fill by default (`allowAgentRead` defaults `false`, fails closed on mismatch or denied read) and also eligible for internal host-side SSH VM password auth via `ResolveEnvCredential` without exposing passwords to agents.
   - `auth_code`: RFC 6238 TOTP (`SHA1`/`SHA256`/`SHA512`, `otpauth://totp/...` URI import); Base32 seed is encrypted and never returned to agents—`vault_get_auth_code` returns only the ephemeral current code and remaining seconds while `VaultPane` shows live ticking codes.
+  - `ssh_key`: encrypted PEM private key + optional passphrase + SHA256 fingerprint + `allowedHosts[]` allowlist; strictly excluded from `vaultmcp` (all 6 tools reject/filter it) and `ShellEnvForWorkspace`, and resolved only internally by `VaultManager.ResolveEnvCredential` (enforcing workspace scope, canonical host/IPv6 matching, and metadata-only `env_credential_access` auditing) with `json:"-"` secret fields.
 - **Togglable Internal + External `apexcode-vault` MCP:** Loopback-only (`127.0.0.1`) Streamable HTTP MCP server exposing `vault_list`, `vault_run`, `vault_http`, `vault_get_auth_code`, `vault_get_password`, and `vault_describe_for_domain` with constant-time Bearer auth and isolated internal per-thread tokens vs rotatable external client token (configured under **Settings → MCP** and **Settings → Vault**; persisted in `vault_mcp.json`).
 
 ### 6. Embedded Chromium Agentic Browser & Dual MCP (`internal/browser/`, `internal/browsermcp/`, `browser_service.go`, `BrowserPane.svelte`, `internal/cefhost/`)
@@ -169,7 +171,40 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
 - **Togglable Internal + External `apexcode-browser` MCP (`browser_mcp.json`, default external port `18791`):** 12 tools (`browser_open`, `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`, `browser_scroll`, `browser_screenshot`, `browser_console`, `browser_network`, `browser_eval`, `browser_fill_login`, `browser_fill_auth_code`) with per-thread ACP session injection and live **Settings → MCP** controls (`auto`/`cef`/`chromium`/`gecko`, legacy `servo` auto-migrated to `auto`).
 - **Native In-Pane Browser UI (`BrowserPane.svelte`):** Renders a native `.native-browser-slot` synchronized in DIP coordinates via `ResizeObserver` (`SyncEmbeddedBounds`), with synchronous zero-frame `visible: false` suppression whenever modals, popovers, dropdowns, context menus, sidebar peeks, or split drags are active; compact top chrome bar (Back/Forward/Reload, live URL/security lock, `Chromium` badge, Agent/Human toggle, 1-click blind Vault login/2FA popover & origin chips, 1-click native Chromium **DevTools**, and collapsible **Inspector** drawer for **DOM Refs** / **Network** / **Console** / on-demand redacted **Snapshot**); retains the Control Center fallback when using external Chromium/Gecko.
 
-### 7. Packaging & Platform Support
+### 7. Secure WSL, Tart & VM Project Environments (`internal/config/mount.go`, `cmd/apex/env.go`, `app/internal/envexec/`, `app/internal/shell/env_service.go`)
+- **Static Config & Mount Boundaries (`internal/config` + `apex env`):** Extends v1 `EnvironmentConfig` with
+  `credentialId` (Vault reference only; raw PEM rejected), `hostKeyPolicy` (`accept-new` | `strict` | `pinned`),
+  `knownHostsPath` (`ValidateKnownHostsPath` blocks shell/git dotfiles, sensitive dirs, dangling/sensitive symlinks,
+  leading `-`, quotes, and escaping `..`), `hostFingerprint` (`SHA256:...`), `forwardMcp`, `autoStart`, `headless`,
+  and `envAllowlist` (strict blocklist against ambient API keys, `SSH_AUTH_SOCK`, `WSLENV`, `LD_PRELOAD`/`DYLD_*`, and
+  askpass/shell hooks). `ParseMountSpec` / `ParseMounts` default omitted modes to read-only (`:ro`), reject colon/comma
+  delimiter smuggling, and enforce `IsSensitiveHostPath` overlap & dangling-symlink checks blocking `/`, `C:\`,
+  `C:\Windows`, bare `$HOME`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gcloud`, `~/.config/gh`,
+  `~/Library/Keychains`, `~/.docker`, `/etc`, `/private`, `/var`, and `/var/run/docker.sock`.
+- **Execution Engine (`app/internal/envexec/`):** Pure-Go stdlib provider engine with per-workspace single-flight
+  lifecycle locks and injectable `CommandRunner` tests:
+  - **WSL (`wsl.go`):** UTF-16LE `wsl.exe --list --verbose` discovery, per-distro `wsl.exe --terminate <distro>`
+    (never `--shutdown`), `-u <user>`, scrubbed host env (`WSLENV=`, `SSH_AUTH_SOCK=`, `SSH_AGENT_PID=`), and
+    `/mnt/<drive>` + `\\wsl$\` / `\\wsl.localhost\` path mapping.
+  - **Tart (`tart.go`):** `tart list --format json` (with tabular fallback), `tart run [--no-graphics]` with explicit
+    boundary-checked `--dir=<tag>:<hostPath>[:ro]` VirtioFS shares, `tart ip --wait`, tracked process handles, and
+    graceful `tart stop`.
+  - **Hardened SSH (`ssh.go`, `security.go`):** `-T` (no PTY for ACP/exec), `-F /dev/null`, `ForwardAgent=no`,
+    `ForwardX11=no`, `IdentitiesOnly=yes`, `GlobalKnownHostsFile=/dev/null`, quoted `UserKnownHostsFile="..."` (safe on
+    macOS `Application Support` paths), constant-time `SHA256` wire-key pre-flight pinning (`pinned` mode), ephemeral
+    `0700`/`0600` Vault key & `SSH_ASKPASS` materialization with zero-wipe cleanup (`ZeroAndRemoveAll`, startup
+    `SweepStaleTempDir`, and `acp.AgentConfig.OnCleanup` wired on `Start` failure and `Client` exit), and opt-in
+    loopback-only `-R 127.0.0.1:<port>:127.0.0.1:<port>` MCP reverse tunnels.
+- **Shell & UI Integration (`env_service.go`, `session.go`, `thread.go`, `files.go`, `prompt_files.go`):** Exposes
+  `EnvService` (8th RPC service: `DiscoverEnvironments`, `GetEnvironmentStatus`, `ListEnvironmentStatuses`,
+  `StartEnvironment`, `StopEnvironment(wsID, force)`, `ProbeEnvironment`, `AttachEnvironmentShell`,
+  `MapEnvironmentPath`, `GetEnvironmentGitStatus`, plus `env:changed`), routes ACP sessions into guest `workDir` with
+  guest-only harness fallback, host account-dir env stripping (`CLAUDE_CONFIG_DIR`/`CODEX_HOME`/`XDG_CONFIG_HOME`),
+  `@file` remote attachment fallback, `WorkspaceService.ListWorkspaceDirectory` / `ReadWorkspaceFilePreview` **Host |
+  Guest** browsing, and Svelte 5 environment controls (**Manage → Environment**, `/env`, Sidebar/ChatCanvas badges,
+  Vault **SSH Keys** tab).
+
+### 8. Packaging & Platform Support
 - macOS builds target **Apple Silicon (`darwin/arm64`) only** (`Makefile`, `app/build/darwin/Taskfile.yml`,
   `.github/workflows/release-apexcode.yml`, `scripts/install.sh --with-app`).
 - Ad-hoc code-signed `.app` bundle and `.dmg` produced via `make app-package-darwin`.

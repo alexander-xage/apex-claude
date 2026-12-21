@@ -5,13 +5,14 @@ import (
 	"time"
 )
 
-// CredentialKind identifies one of the three supported vault credential types.
+// CredentialKind identifies one of the four supported vault credential types.
 type CredentialKind string
 
 const (
 	KindSecret   CredentialKind = "secret"
 	KindPassword CredentialKind = "password"
 	KindAuthCode CredentialKind = "auth_code"
+	KindSSHKey   CredentialKind = "ssh_key"
 )
 
 // Environment tags supported on credentials.
@@ -70,11 +71,19 @@ type CredentialRecord struct {
 	Digits    int    `json:"digits,omitempty"`
 	Period    int    `json:"period,omitempty"`
 	Algorithm string `json:"algorithm,omitempty"`
+
+	// SSH Key fields (KindSSHKey)
+	SSHPrivateKey     string   `json:"sshPrivateKey,omitempty"`
+	SSHPassphrase     string   `json:"sshPassphrase,omitempty"`
+	SSHPublicKey      string   `json:"sshPublicKey,omitempty"`
+	SSHKeyFingerprint string   `json:"sshKeyFingerprint,omitempty"`
+	AllowedHosts      []string `json:"allowedHosts,omitempty"`
 }
 
 // CredentialInput is accepted by Store.Upsert when creating or updating a credential.
-// When updating an existing ID, omitting or passing empty Value/Password/Seed preserves
-// the currently stored encrypted secret.
+// When updating an existing ID, omitting or passing empty Value/Password/Seed/SSHPrivateKey
+// preserves the currently stored encrypted secret. For KindSSHKey updates, when SSHPrivateKey
+// is omitted and SSHPassphrase is empty, the existing passphrase is also preserved.
 type CredentialInput struct {
 	ID     string         `json:"id,omitempty"`
 	Name   string         `json:"name"`
@@ -102,10 +111,16 @@ type CredentialInput struct {
 	Digits    int    `json:"digits,omitempty"`
 	Period    int    `json:"period,omitempty"`
 	Algorithm string `json:"algorithm,omitempty"`
+
+	// SSH Key fields
+	SSHPrivateKey string   `json:"sshPrivateKey,omitempty"`
+	SSHPassphrase string   `json:"sshPassphrase,omitempty"`
+	SSHPublicKey  string   `json:"sshPublicKey,omitempty"`
+	AllowedHosts  []string `json:"allowedHosts,omitempty"`
 }
 
 // CredentialSummary exposes non-secret metadata safe for MCP tools and list views.
-// It NEVER contains raw Value, Password, or Seed fields.
+// It NEVER contains raw Value, Password, Seed, SSHPrivateKey, or SSHPassphrase fields.
 type CredentialSummary struct {
 	ID        string         `json:"id"`
 	Name      string         `json:"name"`
@@ -133,15 +148,23 @@ type CredentialSummary struct {
 	Digits    int    `json:"digits,omitempty"`
 	Period    int    `json:"period,omitempty"`
 	Algorithm string `json:"algorithm,omitempty"`
+
+	// SSH Key metadata
+	SSHPublicKey      string   `json:"sshPublicKey,omitempty"`
+	SSHKeyFingerprint string   `json:"sshKeyFingerprint,omitempty"`
+	HasPassphrase     bool     `json:"hasPassphrase,omitempty"`
+	AllowedHosts      []string `json:"allowedHosts,omitempty"`
 }
 
 // CredentialDetail includes secret material and MUST ONLY be returned to the local Wails UI,
 // never over MCP.
 type CredentialDetail struct {
 	CredentialSummary
-	Value    string `json:"value,omitempty"`
-	Password string `json:"password,omitempty"`
-	Seed     string `json:"seed,omitempty"`
+	Value         string `json:"value,omitempty"`
+	Password      string `json:"password,omitempty"`
+	Seed          string `json:"seed,omitempty"`
+	SSHPrivateKey string `json:"sshPrivateKey,omitempty"`
+	SSHPassphrase string `json:"sshPassphrase,omitempty"`
 }
 
 // ListFilter filters Store.List results.
@@ -198,6 +221,18 @@ type AutofillLogin struct {
 	AllowedDomains   []string `json:"allowedDomains"`
 }
 
+// EnvCredentialMaterial is returned ONLY to ApexCode's trusted internal environment transport
+// (never over MCP, never to agents, never serialized to JSON).
+type EnvCredentialMaterial struct {
+	CredentialID   string         `json:"credentialId"`
+	CredentialName string         `json:"credentialName"`
+	Kind           CredentialKind `json:"kind"`
+	Username       string         `json:"username,omitempty"`
+	PrivateKey     string         `json:"-"` // KindSSHKey PEM material
+	Passphrase     string         `json:"-"` // Optional KindSSHKey passphrase
+	Password       string         `json:"-"` // KindPassword password
+}
+
 // DomainMatchResult lists metadata-only credentials matching a target URL.
 type DomainMatchResult struct {
 	Host      string              `json:"host"`
@@ -231,6 +266,7 @@ type VaultStatus struct {
 	SecretCount     int    `json:"secretCount"`
 	PasswordCount   int    `json:"passwordCount"`
 	AuthCodeCount   int    `json:"authCodeCount"`
+	SSHKeyCount     int    `json:"sshKeyCount"`
 }
 
 // RunRequest configures Store.RunWithSecrets.

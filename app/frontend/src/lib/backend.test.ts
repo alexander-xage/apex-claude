@@ -10,9 +10,12 @@ import {
   EVENT_BROWSER_CONFIG_CHANGED,
   EVENT_BROWSER_HUMAN_REQUIRED,
   EVENT_BROWSER_OPEN,
+  EVENT_ENVIRONMENT_CHANGED,
   EVENT_VAULT_CHANGED,
   EVENT_VAULT_CONFIG_CHANGED,
   EVENTS,
+  ENV_METHODS,
+  ENV_SERVICE_FQN,
   METHODS,
   SESSION_METHODS,
   SESSION_SERVICE_FQN,
@@ -22,6 +25,7 @@ import {
   WORKSPACE_SERVICE_FQN,
   createBackend,
   createLoopbackEventSubscriber,
+  createMockEnvAdapter,
   createWailsBackend,
   formatError,
   harnessBadge,
@@ -46,6 +50,9 @@ import {
   normalizeThreadRoster,
   normalizeUIPrefs,
   normalizeUIState,
+  normalizeVaultCredentialDetail,
+  normalizeVaultCredentialSummary,
+  normalizeVaultStatus,
   normalizeWindowInfo,
   normalizeWindowList,
   normalizeWorkerDiff,
@@ -2106,5 +2113,320 @@ describe('item 112 static config, guided onboarding, offloading & relocation RPC
     expect(overviewWithConfig.envTarget).toBe('wsl');
     expect(overviewWithConfig.configError).toBe('invalid JSON at line 2');
     expect(overviewWithConfig.config?.defaults?.harness).toBe('codex');
+  });
+});
+
+describe('item 113 EnvService, workspace guest FS, and Vault SSH key RPCs', () => {
+  it('exposes exact agreed Wails v3 service FQNs and event names for EnvService & WorkspaceService guest FS', () => {
+    expect(ENV_SERVICE_FQN).toBe('apex/app/internal/shell.EnvService');
+    expect(ENV_METHODS.discoverEnvironments).toBe(
+      'apex/app/internal/shell.EnvService.DiscoverEnvironments',
+    );
+    expect(ENV_METHODS.getEnvironmentStatus).toBe(
+      'apex/app/internal/shell.EnvService.GetEnvironmentStatus',
+    );
+    expect(ENV_METHODS.listEnvironmentStatuses).toBe(
+      'apex/app/internal/shell.EnvService.ListEnvironmentStatuses',
+    );
+    expect(ENV_METHODS.startEnvironment).toBe(
+      'apex/app/internal/shell.EnvService.StartEnvironment',
+    );
+    expect(ENV_METHODS.stopEnvironment).toBe(
+      'apex/app/internal/shell.EnvService.StopEnvironment',
+    );
+    expect(ENV_METHODS.probeEnvironment).toBe(
+      'apex/app/internal/shell.EnvService.ProbeEnvironment',
+    );
+    expect(ENV_METHODS.attachEnvironmentShell).toBe(
+      'apex/app/internal/shell.EnvService.AttachEnvironmentShell',
+    );
+    expect(ENV_METHODS.mapEnvironmentPath).toBe(
+      'apex/app/internal/shell.EnvService.MapEnvironmentPath',
+    );
+    expect(ENV_METHODS.getEnvironmentGitStatus).toBe(
+      'apex/app/internal/shell.EnvService.GetEnvironmentGitStatus',
+    );
+    expect(EVENT_ENVIRONMENT_CHANGED).toBe('env:changed');
+    expect(EVENTS.environmentChanged).toBe('env:changed');
+
+    expect(WORKSPACE_METHODS.listWorkspaceDirectory).toBe(
+      'apex/app/internal/shell.WorkspaceService.ListWorkspaceDirectory',
+    );
+    expect(WORKSPACE_METHODS.readWorkspaceFilePreview).toBe(
+      'apex/app/internal/shell.WorkspaceService.ReadWorkspaceFilePreview',
+    );
+  });
+
+  it('wires all EnvService RPCs, guest workspace FS RPCs, and env:changed events cleanly', async () => {
+    const { adapter, callByName, emit, listenerCount } = makeMockAdapter();
+    const client = createWailsBackend(adapter);
+
+    const statusRaw = {
+      workspaceId: 'w1',
+      repoRoot: '/work/demo',
+      target: 'tart',
+      state: 'running',
+      summary: 'tart (ubuntu-dev)',
+      hostOs: 'darwin',
+      supportedOnHost: true,
+      guestIp: '192.168.64.5',
+      guestWorkDir: '/workspace/demo',
+      vmName: 'ubuntu-dev',
+      user: 'admin',
+      port: 22,
+      credentialId: 'cred-ssh-1',
+      credentialBound: true,
+      hostKeyPolicy: 'pinned',
+      forwardMcp: false,
+      mounts: [
+        {
+          raw: '/work/demo:/workspace/demo:rw',
+          hostPath: '/work/demo',
+          guestPath: '/workspace/demo',
+          readOnly: false,
+          tag: 'demo',
+        },
+      ],
+      canStart: false,
+      canStop: true,
+      canAttach: true,
+      checkedAt: '2026-12-21T12:00:00Z',
+    };
+
+    callByName
+      .mockResolvedValueOnce({
+        hostOs: 'darwin',
+        wslAvailable: false,
+        wslDistros: null,
+        tartAvailable: true,
+        tartVms: [{ name: 'ubuntu-dev', state: 'running', ip: '192.168.64.5', diskGb: 40 }],
+        sshAvailable: true,
+      })
+      .mockResolvedValueOnce(statusRaw)
+      .mockResolvedValueOnce([statusRaw]) // 1-element list must NOT be unwrapped
+      .mockResolvedValueOnce({ ...statusRaw, state: 'running' })
+      .mockResolvedValueOnce({ ...statusRaw, state: 'stopped', canStart: true, canStop: false })
+      .mockResolvedValueOnce({
+        status: statusRaw,
+        reachable: true,
+        guestOs: 'Linux aarch64',
+        guestWorkDirOk: true,
+        gitBranch: 'feat/env',
+        availableAgents: ['agy', 'claude'],
+        warnings: ['MCP forwarding disabled'],
+      })
+      .mockResolvedValueOnce({
+        launched: true,
+        command: 'ssh admin@192.168.64.5',
+        detail: 'Launched Terminal.app',
+      })
+      .mockResolvedValueOnce({
+        inputPath: '/work/demo/main.go',
+        mappedPath: '/workspace/demo/main.go',
+        direction: 'to-guest',
+        matched: true,
+        envTarget: 'tart',
+      })
+      .mockResolvedValueOnce({
+        branch: 'feat/env',
+        guestDir: '/workspace/demo',
+        files: [{ path: 'main.go', status: 'M' }],
+        diff: '+hello',
+        truncated: false,
+      })
+      .mockResolvedValueOnce({
+        path: '/workspace/demo',
+        parent: '/workspace',
+        entries: [
+          { name: 'main.go', path: '/workspace/demo/main.go', isDir: false, size: 42, kind: 'text' },
+        ],
+        envTarget: 'tart',
+        envScope: 'guest',
+      })
+      .mockResolvedValueOnce({
+        path: '/workspace/demo/main.go',
+        name: 'main.go',
+        kind: 'text',
+        mime: 'text/plain',
+        lang: 'go',
+        size: 42,
+        text: 'package main\n',
+        envTarget: 'tart',
+        envScope: 'guest',
+      });
+
+    const disc = await client.discoverEnvironments();
+    expect(disc.tartAvailable).toBe(true);
+    expect(disc.wslDistros).toEqual([]);
+    expect(disc.tartVms[0].name).toBe('ubuntu-dev');
+
+    const st = await client.getEnvironmentStatus('w1');
+    expect(st.credentialBound).toBe(true);
+    expect(st.mounts?.[0]).toMatchObject({ guestPath: '/workspace/demo', readOnly: false });
+
+    const list = await client.listEnvironmentStatuses();
+    expect(list).toHaveLength(1);
+    expect(list[0].workspaceId).toBe('w1');
+
+    await expect(client.startEnvironment('w1')).resolves.toMatchObject({ state: 'running' });
+    await expect(client.stopEnvironment('w1', true)).resolves.toMatchObject({ state: 'stopped' });
+    expect(callByName).toHaveBeenCalledWith(ENV_METHODS.stopEnvironment, 'w1', true);
+
+    const probe = await client.probeEnvironment('w1');
+    expect(probe.reachable).toBe(true);
+    expect(probe.availableAgents).toEqual(['agy', 'claude']);
+    expect(probe.warnings).toEqual(['MCP forwarding disabled']);
+
+    await expect(client.attachEnvironmentShell('w1')).resolves.toMatchObject({ launched: true });
+    await expect(
+      client.mapEnvironmentPath('w1', '/work/demo/main.go', 'to-guest'),
+    ).resolves.toMatchObject({ mappedPath: '/workspace/demo/main.go', matched: true });
+    await expect(client.getEnvironmentGitStatus('w1')).resolves.toMatchObject({
+      branch: 'feat/env',
+      files: [{ path: 'main.go', status: 'M' }],
+    });
+
+    const dir = await client.listWorkspaceDirectory('w1', '/workspace/demo', true, 'guest');
+    expect(dir.envTarget).toBe('tart');
+    expect(dir.envScope).toBe('guest');
+    expect(callByName).toHaveBeenCalledWith(
+      WORKSPACE_METHODS.listWorkspaceDirectory,
+      'w1',
+      '/workspace/demo',
+      true,
+      'guest',
+    );
+
+    const prev = await client.readWorkspaceFilePreview('w1', '/workspace/demo/main.go', 'guest');
+    expect(prev.envTarget).toBe('tart');
+    expect(prev.envScope).toBe('guest');
+    expect(prev.text).toBe('package main\n');
+
+    const receivedStates: string[] = [];
+    const offEnv = client.onEnvironmentChanged((ev) => receivedStates.push(ev.state));
+    emit(EVENT_ENVIRONMENT_CHANGED, [statusRaw]);
+    expect(receivedStates).toEqual(['running']);
+    offEnv();
+    expect(listenerCount(EVENT_ENVIRONMENT_CHANGED)).toBe(0);
+  });
+
+  it('normalizes ssh_key vault credentials, extended ProjectEnvironmentConfig, and thread env metadata', () => {
+    const sshSummary = normalizeVaultCredentialSummary({
+      id: 'k1',
+      name: 'Tart Dev Key',
+      kind: 'ssh_key',
+      scope: 'w1',
+      hasSecret: true,
+      username: 'admin',
+      sshPublicKey: 'ssh-ed25519 AAAA...',
+      sshKeyFingerprint: 'SHA256:abcdef0123456789abcdef0123456789abcdef01234',
+      hasPassphrase: true,
+      allowedHosts: ['ubuntu-dev', '192.168.64.5'],
+      createdAt: '2026-12-21T00:00:00Z',
+      updatedAt: '2026-12-21T00:00:00Z',
+    });
+    expect(sshSummary).toMatchObject({
+      id: 'k1',
+      kind: 'ssh_key',
+      hasPassphrase: true,
+      allowedHosts: ['ubuntu-dev', '192.168.64.5'],
+    });
+
+    const sshDetail = normalizeVaultCredentialDetail({
+      ...sshSummary,
+      sshPrivateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----',
+      sshPassphrase: 'secret-pass',
+    });
+    expect(sshDetail?.sshPrivateKey).toContain('OPENSSH PRIVATE KEY');
+    expect(sshDetail?.sshPassphrase).toBe('secret-pass');
+
+    expect(
+      normalizeVaultStatus({
+        initialized: true,
+        storageBackend: 'macOS Keychain',
+        credentialCount: 4,
+        secretCount: 1,
+        passwordCount: 1,
+        authCodeCount: 1,
+        sshKeyCount: 1,
+      }).sshKeyCount,
+    ).toBe(1);
+
+    const cfg = normalizeProjectConfig({
+      version: 1,
+      environment: {
+        target: 'tart',
+        vmName: 'ubuntu-dev',
+        user: 'admin',
+        port: 22,
+        workDir: '/workspace/demo',
+        credentialId: 'k1',
+        hostKeyPolicy: 'pinned',
+        hostFingerprint: 'SHA256:abcdef0123456789abcdef0123456789abcdef01234',
+        forwardMcp: false,
+        autoStart: true,
+        headless: true,
+        envAllowlist: ['GOFLAGS'],
+        mounts: ['.:/workspace/demo:rw'],
+      },
+    });
+    expect(cfg.environment).toMatchObject({
+      target: 'tart',
+      credentialId: 'k1',
+      hostKeyPolicy: 'pinned',
+      forwardMcp: false,
+      autoStart: true,
+      headless: true,
+      envAllowlist: ['GOFLAGS'],
+    });
+
+    const snap = normalizeSessionSnapshot({
+      threadId: 't1',
+      workspaceId: 'w1',
+      title: 'Remote',
+      state: 'idle',
+      harness: 'claude',
+      cwd: '/work/demo',
+      envTarget: 'tart',
+      envSummary: 'tart (ubuntu-dev)',
+      guestCwd: '/workspace/demo',
+    });
+    expect(snap.envTarget).toBe('tart');
+    expect(snap.envSummary).toBe('tart (ubuntu-dev)');
+    expect(snap.guestCwd).toBe('/workspace/demo');
+
+    const ev = normalizeSessionEvent({
+      seq: 5,
+      threadId: 't1',
+      kind: 'state',
+      state: 'idle',
+      envTarget: 'wsl',
+      envSummary: 'wsl (Ubuntu-24.04)',
+      guestCwd: '/home/dev/demo',
+    });
+    expect(ev?.envTarget).toBe('wsl');
+    expect(ev?.guestCwd).toBe('/home/dev/demo');
+  });
+
+  it('provides a realistic mock adapter for demo/test EnvService and guest workspace browsing', async () => {
+    const client = createWailsBackend(createMockEnvAdapter());
+    const disc = await client.discoverEnvironments();
+    expect(disc.tartAvailable).toBe(true);
+    expect(disc.tartVms.length).toBeGreaterThan(0);
+
+    const events: string[] = [];
+    const off = client.onEnvironmentChanged((st) => events.push(st.state));
+    const started = await client.startEnvironment('w-demo');
+    expect(started.state).toBe('running');
+    const probe = await client.probeEnvironment('w-demo');
+    expect(probe.reachable).toBe(true);
+    const stopped = await client.stopEnvironment('w-demo', false);
+    expect(stopped.state).toBe('stopped');
+    expect(events).toEqual(['running', 'stopped']);
+    off();
+
+    const guestDir = await client.listWorkspaceDirectory('w-demo', '', false, 'guest');
+    expect(guestDir.envScope).toBe('guest');
+    expect(guestDir.entries.length).toBeGreaterThan(0);
   });
 });

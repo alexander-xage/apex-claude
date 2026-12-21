@@ -36,6 +36,15 @@ import type {
   DiffFileStat,
   DirEntry,
   DirListing,
+  EnvAttachResult,
+  EnvGitStatus,
+  EnvGitStatusEntry,
+  EnvironmentDiscovery,
+  EnvironmentMountSpec,
+  EnvironmentProbeResult,
+  EnvironmentState,
+  EnvironmentStatus,
+  EnvPathMapResult,
   FileEntryKind,
   FileMatch,
   FilePreview,
@@ -45,6 +54,7 @@ import type {
   HarnessAccount,
   HarnessHealth,
   HarnessHealthStatus,
+  HostKeyPolicy,
   ManagedHarnessStatus,
   MCPTransport,
   ModelRepositorySnapshot,
@@ -86,6 +96,7 @@ import type {
   SkillListResult,
   SkillSummary,
   SpawnWorkerRequest,
+  TartVMInfo,
   ThreadInfo,
   ThreadRoster,
   TiersDoc,
@@ -115,6 +126,7 @@ import type {
   WorkspaceInfo,
   WorkspaceKind,
   WorkspaceRepoInfo,
+  WSLDistroInfo,
 } from './types';
 import { normalizeUIPrefsValue } from './prefs';
 
@@ -125,6 +137,19 @@ export const APEX_SERVICE_FQN = 'apex/app/internal/shell.ApexService';
 export const HARNESS_SERVICE_FQN = 'apex/app/internal/shell.HarnessService';
 export const VAULT_SERVICE_FQN = 'apex/app/internal/shell.VaultService';
 export const BROWSER_SERVICE_FQN = 'apex/app/internal/shell.BrowserService';
+export const ENV_SERVICE_FQN = 'apex/app/internal/shell.EnvService';
+
+export const ENV_METHODS = {
+  discoverEnvironments: `${ENV_SERVICE_FQN}.DiscoverEnvironments`,
+  getEnvironmentStatus: `${ENV_SERVICE_FQN}.GetEnvironmentStatus`,
+  listEnvironmentStatuses: `${ENV_SERVICE_FQN}.ListEnvironmentStatuses`,
+  startEnvironment: `${ENV_SERVICE_FQN}.StartEnvironment`,
+  stopEnvironment: `${ENV_SERVICE_FQN}.StopEnvironment`,
+  probeEnvironment: `${ENV_SERVICE_FQN}.ProbeEnvironment`,
+  attachEnvironmentShell: `${ENV_SERVICE_FQN}.AttachEnvironmentShell`,
+  mapEnvironmentPath: `${ENV_SERVICE_FQN}.MapEnvironmentPath`,
+  getEnvironmentGitStatus: `${ENV_SERVICE_FQN}.GetEnvironmentGitStatus`,
+} as const;
 
 export const BROWSER_METHODS = {
   getBrowserStatus: `${BROWSER_SERVICE_FQN}.GetBrowserStatus`,
@@ -243,6 +268,8 @@ export const WORKSPACE_METHODS = {
   getActiveWorkspace: `${WORKSPACE_SERVICE_FQN}.GetActiveWorkspace`,
   listDirectory: `${WORKSPACE_SERVICE_FQN}.ListDirectory`,
   readFilePreview: `${WORKSPACE_SERVICE_FQN}.ReadFilePreview`,
+  listWorkspaceDirectory: `${WORKSPACE_SERVICE_FQN}.ListWorkspaceDirectory`,
+  readWorkspaceFilePreview: `${WORKSPACE_SERVICE_FQN}.ReadWorkspaceFilePreview`,
 } as const;
 
 export const APEX_METHODS = {
@@ -277,6 +304,7 @@ export const EVENT_BROWSER_CHANGED = 'browser:changed';
 export const EVENT_BROWSER_OPEN = 'browser:open';
 export const EVENT_BROWSER_HUMAN_REQUIRED = 'browser:human-required';
 export const EVENT_BROWSER_CONFIG_CHANGED = 'browser:config-changed';
+export const EVENT_ENVIRONMENT_CHANGED = 'env:changed';
 
 export const EVENTS = {
   windowsChanged: 'windows:changed',
@@ -297,6 +325,7 @@ export const EVENTS = {
   browserOpen: EVENT_BROWSER_OPEN,
   browserHumanRequired: EVENT_BROWSER_HUMAN_REQUIRED,
   browserConfigChanged: EVENT_BROWSER_CONFIG_CHANGED,
+  environmentChanged: EVENT_ENVIRONMENT_CHANGED,
 } as const;
 
 export interface ApexRPCConfig {
@@ -360,6 +389,17 @@ export interface BackendClient {
   relocateWorkspace(req: RelocateWorkspaceRequest): Promise<RelocateWorkspaceResult>;
   listDirectory(dirPath?: string, showHidden?: boolean): Promise<DirListing>;
   readFilePreview(filePath: string): Promise<FilePreview>;
+  listWorkspaceDirectory(
+    workspaceId: string,
+    dirPath?: string,
+    showHidden?: boolean,
+    scope?: 'auto' | 'host' | 'guest',
+  ): Promise<DirListing>;
+  readWorkspaceFilePreview(
+    workspaceId: string,
+    filePath: string,
+    scope?: 'auto' | 'host' | 'guest',
+  ): Promise<FilePreview>;
   removeWorkspace(id: string): Promise<void>;
   pinWorkspace(id: string, pinned: boolean): Promise<void>;
   renameWorkspace(id: string, name: string): Promise<void>;
@@ -514,6 +554,22 @@ export interface BackendClient {
   onBrowserOpen(handler: (event: BrowserOpenEvent) => void): () => void;
   onBrowserHumanRequired(handler: (event: BrowserHumanEvent) => void): () => void;
   onBrowserConfigChanged(handler: (status: BrowserMCPStatus) => void): () => void;
+
+  // EnvService (WSL, Tart, VM / Remote Project Environments)
+  discoverEnvironments(): Promise<EnvironmentDiscovery>;
+  getEnvironmentStatus(workspaceId: string): Promise<EnvironmentStatus>;
+  listEnvironmentStatuses(): Promise<EnvironmentStatus[]>;
+  startEnvironment(workspaceId: string): Promise<EnvironmentStatus>;
+  stopEnvironment(workspaceId: string, force?: boolean): Promise<EnvironmentStatus>;
+  probeEnvironment(workspaceId: string): Promise<EnvironmentProbeResult>;
+  attachEnvironmentShell(workspaceId: string): Promise<EnvAttachResult>;
+  mapEnvironmentPath(
+    workspaceId: string,
+    rawPath: string,
+    direction: 'to-guest' | 'to-host',
+  ): Promise<EnvPathMapResult>;
+  getEnvironmentGitStatus(workspaceId: string): Promise<EnvGitStatus>;
+  onEnvironmentChanged(handler: (status: EnvironmentStatus) => void): () => void;
 }
 
 const DEFAULT_BADGES: Record<string, string> = {
@@ -692,6 +748,9 @@ export function normalizeWorkspace(raw: unknown): Workspace | null {
   if (typeof candidate.envTarget === 'string' && candidate.envTarget.length > 0) {
     ws.envTarget = candidate.envTarget;
   }
+  if (typeof candidate.envSummary === 'string' && candidate.envSummary.length > 0) {
+    ws.envSummary = candidate.envSummary;
+  }
   if (candidate.hasApex === true) {
     ws.hasApex = true;
   }
@@ -770,6 +829,15 @@ export function normalizeThreadInfo(raw: unknown): ThreadInfo | null {
     candidate.crashCount > 0
   ) {
     info.crashCount = Math.floor(candidate.crashCount);
+  }
+  if (typeof candidate.envTarget === 'string' && candidate.envTarget.length > 0) {
+    info.envTarget = candidate.envTarget;
+  }
+  if (typeof candidate.envSummary === 'string' && candidate.envSummary.length > 0) {
+    info.envSummary = candidate.envSummary;
+  }
+  if (typeof candidate.guestCwd === 'string' && candidate.guestCwd.length > 0) {
+    info.guestCwd = candidate.guestCwd;
   }
   return info;
 }
@@ -855,6 +923,21 @@ export function normalizeSessionEvent(raw: unknown): SessionEvent | null {
       ev.crashCount = Math.floor(candidate.crashCount);
     } else {
       delete ev.crashCount;
+    }
+    if (typeof candidate.envTarget === 'string' && candidate.envTarget.length > 0) {
+      ev.envTarget = candidate.envTarget;
+    } else {
+      delete ev.envTarget;
+    }
+    if (typeof candidate.envSummary === 'string' && candidate.envSummary.length > 0) {
+      ev.envSummary = candidate.envSummary;
+    } else {
+      delete ev.envSummary;
+    }
+    if (typeof candidate.guestCwd === 'string' && candidate.guestCwd.length > 0) {
+      ev.guestCwd = candidate.guestCwd;
+    } else {
+      delete ev.guestCwd;
     }
     return ev;
   }
@@ -945,6 +1028,15 @@ export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
   }
   if (typeof src.crashCount === 'number' && Number.isFinite(src.crashCount) && src.crashCount > 0) {
     snap.crashCount = Math.floor(src.crashCount);
+  }
+  if (typeof src.envTarget === 'string' && src.envTarget.length > 0) {
+    snap.envTarget = src.envTarget;
+  }
+  if (typeof src.envSummary === 'string' && src.envSummary.length > 0) {
+    snap.envSummary = src.envSummary;
+  }
+  if (typeof src.guestCwd === 'string' && src.guestCwd.length > 0) {
+    snap.guestCwd = src.guestCwd;
   }
   return snap;
 }
@@ -1121,6 +1213,10 @@ function isProjectEnvTarget(value: unknown): value is ProjectEnvTarget {
   );
 }
 
+function isHostKeyPolicy(value: unknown): value is HostKeyPolicy {
+  return value === '' || value === 'accept-new' || value === 'strict' || value === 'pinned';
+}
+
 function isRelocateMode(value: unknown): value is RelocateMode {
   return value === 'move' || value === 'copy' || value === 'relink';
 }
@@ -1215,6 +1311,29 @@ export function normalizeProjectConfig(raw: unknown): ProjectConfig {
     }
     const mounts = asStringArray(src.environment.mounts);
     if (mounts.length > 0) env.mounts = mounts;
+    if (typeof src.environment.credentialId === 'string' && src.environment.credentialId.length > 0) {
+      env.credentialId = src.environment.credentialId;
+    }
+    if (isHostKeyPolicy(src.environment.hostKeyPolicy) && src.environment.hostKeyPolicy.length > 0) {
+      env.hostKeyPolicy = src.environment.hostKeyPolicy;
+    }
+    if (typeof src.environment.knownHostsPath === 'string' && src.environment.knownHostsPath.length > 0) {
+      env.knownHostsPath = src.environment.knownHostsPath;
+    }
+    if (typeof src.environment.hostFingerprint === 'string' && src.environment.hostFingerprint.length > 0) {
+      env.hostFingerprint = src.environment.hostFingerprint;
+    }
+    if (typeof src.environment.forwardMcp === 'boolean') {
+      env.forwardMcp = src.environment.forwardMcp;
+    }
+    if (src.environment.autoStart === true) {
+      env.autoStart = true;
+    }
+    if (typeof src.environment.headless === 'boolean') {
+      env.headless = src.environment.headless;
+    }
+    const envAllowlist = asStringArray(src.environment.envAllowlist);
+    if (envAllowlist.length > 0) env.envAllowlist = envAllowlist;
     const metadata = asStringMap(src.environment.metadata);
     if (metadata) env.metadata = metadata;
     if (Object.keys(env).length > 0) cfg.environment = env;
@@ -1936,7 +2055,7 @@ export function normalizeAgySwarmLogEntryList(raw: unknown): AgySwarmLogEntry[] 
 // --- VaultService normalizers ---
 
 function isVaultCredentialKind(value: unknown): value is VaultCredentialKind {
-  return value === 'secret' || value === 'password' || value === 'auth_code';
+  return value === 'secret' || value === 'password' || value === 'auth_code' || value === 'ssh_key';
 }
 
 export function normalizeVaultCredentialSummary(raw: unknown): VaultCredentialSummary | null {
@@ -1974,6 +2093,18 @@ export function normalizeVaultCredentialSummary(raw: unknown): VaultCredentialSu
     summary.period = Math.floor(src.period);
   }
   if (typeof src.algorithm === 'string' && src.algorithm) summary.algorithm = src.algorithm;
+  if (typeof src.sshPublicKey === 'string' && src.sshPublicKey) {
+    summary.sshPublicKey = src.sshPublicKey;
+  }
+  if (typeof src.sshKeyFingerprint === 'string' && src.sshKeyFingerprint) {
+    summary.sshKeyFingerprint = src.sshKeyFingerprint;
+  }
+  if (src.hasPassphrase === true) summary.hasPassphrase = true;
+  if (Array.isArray(src.allowedHosts)) {
+    summary.allowedHosts = src.allowedHosts.filter(
+      (h): h is string => typeof h === 'string' && h.length > 0,
+    );
+  }
   return summary;
 }
 
@@ -1993,6 +2124,12 @@ export function normalizeVaultCredentialDetail(raw: unknown): VaultCredentialDet
   if (typeof src.value === 'string' && src.value.length > 0) detail.value = src.value;
   if (typeof src.password === 'string' && src.password.length > 0) detail.password = src.password;
   if (typeof src.seed === 'string' && src.seed.length > 0) detail.seed = src.seed;
+  if (typeof src.sshPrivateKey === 'string' && src.sshPrivateKey.length > 0) {
+    detail.sshPrivateKey = src.sshPrivateKey;
+  }
+  if (typeof src.sshPassphrase === 'string' && src.sshPassphrase.length > 0) {
+    detail.sshPassphrase = src.sshPassphrase;
+  }
   return detail;
 }
 
@@ -2063,7 +2200,7 @@ export function normalizeVaultAuditList(raw: unknown): VaultAuditEntry[] {
 export function normalizeVaultStatus(raw: unknown): VaultStatus {
   const src = unwrapEventData(raw);
   const rec = isRecord(src) ? src : {};
-  return {
+  const status: VaultStatus = {
     initialized: Boolean(rec.initialized),
     storageBackend: asString(rec.storageBackend),
     credentialCount: asNumber(rec.credentialCount, 0),
@@ -2071,6 +2208,10 @@ export function normalizeVaultStatus(raw: unknown): VaultStatus {
     passwordCount: asNumber(rec.passwordCount, 0),
     authCodeCount: asNumber(rec.authCodeCount, 0),
   };
+  if (typeof rec.sshKeyCount === 'number' && Number.isFinite(rec.sshKeyCount)) {
+    status.sshKeyCount = Math.max(0, Math.floor(rec.sshKeyCount));
+  }
+  return status;
 }
 
 export function normalizeVaultMCPStatus(raw: unknown): VaultMCPStatus {
@@ -2475,6 +2616,263 @@ export function normalizeBrowserHumanEvent(raw: unknown): BrowserHumanEvent | nu
   };
 }
 
+// --- EnvService & Workspace FS normalizers ---
+
+function isEnvironmentState(value: unknown): value is EnvironmentState {
+  return (
+    value === 'unknown' ||
+    value === 'stopped' ||
+    value === 'starting' ||
+    value === 'running' ||
+    value === 'stopping' ||
+    value === 'ready' ||
+    value === 'error' ||
+    value === 'unavailable'
+  );
+}
+
+export function normalizeEnvironmentMountSpec(raw: unknown): EnvironmentMountSpec | null {
+  if (!isRecord(raw)) return null;
+  const hostPath = asString(raw.hostPath);
+  const guestPath = asString(raw.guestPath);
+  const rawSpec = asString(raw.raw);
+  if (!hostPath && !guestPath && !rawSpec) return null;
+  const spec: EnvironmentMountSpec = {
+    raw: rawSpec,
+    hostPath,
+    guestPath,
+    readOnly: raw.readOnly !== false,
+  };
+  if (typeof raw.tag === 'string' && raw.tag) spec.tag = raw.tag;
+  return spec;
+}
+
+export function normalizeEnvironmentStatus(raw: unknown): EnvironmentStatus {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const status: EnvironmentStatus = {
+    repoRoot: asString(rec.repoRoot),
+    target: asString(rec.target) || 'local',
+    state: isEnvironmentState(rec.state) ? rec.state : 'unknown',
+    summary: asString(rec.summary),
+    hostOs: asString(rec.hostOs),
+    supportedOnHost: Boolean(rec.supportedOnHost),
+    forwardMcp: Boolean(rec.forwardMcp),
+    canStart: Boolean(rec.canStart),
+    canStop: Boolean(rec.canStop),
+    canAttach: Boolean(rec.canAttach),
+    checkedAt: asString(rec.checkedAt),
+  };
+  if (typeof rec.workspaceId === 'string' && rec.workspaceId) status.workspaceId = rec.workspaceId;
+  if (typeof rec.detail === 'string' && rec.detail) status.detail = rec.detail;
+  if (typeof rec.error === 'string' && rec.error) status.error = rec.error;
+  if (typeof rec.guestIp === 'string' && rec.guestIp) status.guestIp = rec.guestIp;
+  if (typeof rec.guestWorkDir === 'string' && rec.guestWorkDir) {
+    status.guestWorkDir = rec.guestWorkDir;
+  }
+  if (typeof rec.distro === 'string' && rec.distro) status.distro = rec.distro;
+  if (typeof rec.vmName === 'string' && rec.vmName) status.vmName = rec.vmName;
+  if (typeof rec.host === 'string' && rec.host) status.host = rec.host;
+  if (typeof rec.user === 'string' && rec.user) status.user = rec.user;
+  if (typeof rec.port === 'number' && Number.isFinite(rec.port) && rec.port > 0) {
+    status.port = Math.floor(rec.port);
+  }
+  if (typeof rec.credentialId === 'string' && rec.credentialId) {
+    status.credentialId = rec.credentialId;
+  }
+  if (typeof rec.credentialBound === 'boolean') {
+    status.credentialBound = rec.credentialBound;
+  }
+  if (typeof rec.hostKeyPolicy === 'string' && rec.hostKeyPolicy) {
+    status.hostKeyPolicy = rec.hostKeyPolicy;
+  }
+  if (Array.isArray(rec.mounts)) {
+    const mounts = rec.mounts
+      .map(normalizeEnvironmentMountSpec)
+      .filter((m): m is EnvironmentMountSpec => m !== null);
+    if (mounts.length > 0) status.mounts = mounts;
+  }
+  return status;
+}
+
+export function normalizeEnvironmentStatusList(raw: unknown): EnvironmentStatus[] {
+  if (!Array.isArray(raw)) return [];
+  const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
+  return candidate
+    .filter((item): item is Record<string, unknown> => isRecord(item))
+    .map((item) => normalizeEnvironmentStatus(item));
+}
+
+function normalizeWSLDistroInfo(raw: unknown): WSLDistroInfo | null {
+  if (!isRecord(raw)) return null;
+  const name = asString(raw.name);
+  if (!name) return null;
+  return {
+    name,
+    state: asString(raw.state),
+    version: asString(raw.version),
+    default: Boolean(raw.default),
+  };
+}
+
+function normalizeTartVMInfo(raw: unknown): TartVMInfo | null {
+  if (!isRecord(raw)) return null;
+  const name = asString(raw.name);
+  if (!name) return null;
+  const info: TartVMInfo = {
+    name,
+    state: asString(raw.state),
+  };
+  if (typeof raw.source === 'string' && raw.source) info.source = raw.source;
+  if (typeof raw.ip === 'string' && raw.ip) info.ip = raw.ip;
+  if (typeof raw.diskGb === 'number' && Number.isFinite(raw.diskGb) && raw.diskGb > 0) {
+    info.diskGb = raw.diskGb;
+  }
+  return info;
+}
+
+export function normalizeEnvironmentDiscovery(raw: unknown): EnvironmentDiscovery {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const wslDistros = Array.isArray(rec.wslDistros)
+    ? rec.wslDistros.map(normalizeWSLDistroInfo).filter((d): d is WSLDistroInfo => d !== null)
+    : [];
+  const tartVms = Array.isArray(rec.tartVms)
+    ? rec.tartVms.map(normalizeTartVMInfo).filter((v): v is TartVMInfo => v !== null)
+    : [];
+  return {
+    hostOs: asString(rec.hostOs),
+    wslAvailable: Boolean(rec.wslAvailable),
+    wslDistros,
+    tartAvailable: Boolean(rec.tartAvailable),
+    tartVms,
+    sshAvailable: Boolean(rec.sshAvailable),
+  };
+}
+
+export function normalizeEnvironmentProbeResult(raw: unknown): EnvironmentProbeResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const res: EnvironmentProbeResult = {
+    status: normalizeEnvironmentStatus(rec.status),
+    reachable: Boolean(rec.reachable),
+    guestWorkDirOk: Boolean(rec.guestWorkDirOk),
+    availableAgents: asStringArray(rec.availableAgents),
+  };
+  if (typeof rec.guestOs === 'string' && rec.guestOs) res.guestOs = rec.guestOs;
+  if (typeof rec.gitBranch === 'string' && rec.gitBranch) res.gitBranch = rec.gitBranch;
+  const warnings = asStringArray(rec.warnings);
+  if (warnings.length > 0) res.warnings = warnings;
+  if (typeof rec.error === 'string' && rec.error) res.error = rec.error;
+  return res;
+}
+
+export function normalizeEnvAttachResult(raw: unknown): EnvAttachResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  return {
+    launched: Boolean(rec.launched),
+    command: asString(rec.command),
+    detail: asString(rec.detail),
+  };
+}
+
+export function normalizeEnvPathMapResult(raw: unknown): EnvPathMapResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  return {
+    inputPath: asString(rec.inputPath),
+    mappedPath: asString(rec.mappedPath),
+    direction: asString(rec.direction),
+    matched: Boolean(rec.matched),
+    envTarget: asString(rec.envTarget),
+  };
+}
+
+export function normalizeEnvGitStatus(raw: unknown): EnvGitStatus {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const files: EnvGitStatusEntry[] = Array.isArray(rec.files)
+    ? rec.files
+        .filter((f): f is Record<string, unknown> => isRecord(f) && typeof f.path === 'string')
+        .map((f) => ({ path: asString(f.path), status: asString(f.status) }))
+    : [];
+  return {
+    branch: asString(rec.branch),
+    guestDir: asString(rec.guestDir),
+    files,
+    diff: asString(rec.diff),
+    truncated: Boolean(rec.truncated),
+  };
+}
+
+export function normalizeDirListing(raw: unknown): DirListing {
+  const unwrapped = unwrapEventData(raw);
+  const rec = isRecord(unwrapped) ? unwrapped : {};
+  const rawEntries = Array.isArray(rec.entries) ? rec.entries : [];
+  const entries: DirEntry[] = rawEntries
+    .filter((e): e is Record<string, unknown> => isRecord(e))
+    .map((e) => {
+      const k = asString(e.kind);
+      const kind: FileEntryKind =
+        k === 'dir' || k === 'text' || k === 'image' || k === 'pdf' || k === 'binary'
+          ? k
+          : e.isDir
+            ? 'dir'
+            : 'text';
+      return {
+        name: asString(e.name),
+        path: asString(e.path),
+        isDir: Boolean(e.isDir),
+        size: typeof e.size === 'number' && Number.isFinite(e.size) ? e.size : 0,
+        modTime: asString(e.modTime) || undefined,
+        ext: asString(e.ext) || undefined,
+        kind,
+      };
+    });
+  const listing: DirListing = {
+    path: asString(rec.path),
+    parent: asString(rec.parent) || undefined,
+    entries,
+    truncated: Boolean(rec.truncated) || undefined,
+  };
+  if (typeof rec.envTarget === 'string' && rec.envTarget) {
+    listing.envTarget = rec.envTarget;
+  }
+  if (rec.envScope === 'host' || rec.envScope === 'guest') {
+    listing.envScope = rec.envScope;
+  }
+  return listing;
+}
+
+export function normalizeFilePreview(raw: unknown): FilePreview {
+  const unwrapped = unwrapEventData(raw);
+  const rec = isRecord(unwrapped) ? unwrapped : {};
+  const k = asString(rec.kind);
+  const kind: FilePreview['kind'] =
+    k === 'text' || k === 'image' || k === 'pdf' || k === 'binary' ? k : 'binary';
+  const preview: FilePreview = {
+    path: asString(rec.path),
+    name: asString(rec.name),
+    kind,
+    mime: asString(rec.mime),
+    lang: asString(rec.lang) || undefined,
+    size: typeof rec.size === 'number' && Number.isFinite(rec.size) ? rec.size : 0,
+    modTime: asString(rec.modTime) || undefined,
+    text: typeof rec.text === 'string' ? rec.text : undefined,
+    dataBase64: asString(rec.dataBase64) || undefined,
+    truncated: Boolean(rec.truncated) || undefined,
+    message: asString(rec.message) || undefined,
+  };
+  if (typeof rec.envTarget === 'string' && rec.envTarget) {
+    preview.envTarget = rec.envTarget;
+  }
+  if (rec.envScope === 'host' || rec.envScope === 'guest') {
+    preview.envScope = rec.envScope;
+  }
+  return preview;
+}
+
 function readApexRPCConfig(): Readonly<ApexRPCConfig> | null {
   if (typeof window === 'undefined') {
     return null;
@@ -2852,60 +3250,43 @@ export function createWailsBackend(input?: BackendAdapterInput): BackendClient {
     },
 
     async listDirectory(dirPath = '', showHidden = false): Promise<DirListing> {
-      const raw = unwrapEventData(
-        await adapter.callByName(WORKSPACE_METHODS.listDirectory, dirPath, showHidden),
-      );
-      const rec = isRecord(raw) ? raw : {};
-      const rawEntries = Array.isArray(rec.entries) ? rec.entries : [];
-      const entries: DirEntry[] = rawEntries
-        .filter((e): e is Record<string, unknown> => isRecord(e))
-        .map((e) => {
-          const k = asString(e.kind);
-          const kind: FileEntryKind =
-            k === 'dir' || k === 'text' || k === 'image' || k === 'pdf' || k === 'binary'
-              ? k
-              : e.isDir
-                ? 'dir'
-                : 'text';
-          return {
-            name: asString(e.name),
-            path: asString(e.path),
-            isDir: Boolean(e.isDir),
-            size: typeof e.size === 'number' && Number.isFinite(e.size) ? e.size : 0,
-            modTime: asString(e.modTime) || undefined,
-            ext: asString(e.ext) || undefined,
-            kind,
-          };
-        });
-      return {
-        path: asString(rec.path),
-        parent: asString(rec.parent) || undefined,
-        entries,
-        truncated: Boolean(rec.truncated) || undefined,
-      };
+      const raw = await adapter.callByName(WORKSPACE_METHODS.listDirectory, dirPath, showHidden);
+      return normalizeDirListing(raw);
     },
 
     async readFilePreview(filePath: string): Promise<FilePreview> {
-      const raw = unwrapEventData(
-        await adapter.callByName(WORKSPACE_METHODS.readFilePreview, filePath),
+      const raw = await adapter.callByName(WORKSPACE_METHODS.readFilePreview, filePath);
+      return normalizeFilePreview(raw);
+    },
+
+    async listWorkspaceDirectory(
+      workspaceId: string,
+      dirPath = '',
+      showHidden = false,
+      scope: 'auto' | 'host' | 'guest' = 'auto',
+    ): Promise<DirListing> {
+      const raw = await adapter.callByName(
+        WORKSPACE_METHODS.listWorkspaceDirectory,
+        workspaceId,
+        dirPath,
+        showHidden,
+        scope,
       );
-      const rec = isRecord(raw) ? raw : {};
-      const k = asString(rec.kind);
-      const kind: FilePreview['kind'] =
-        k === 'text' || k === 'image' || k === 'pdf' || k === 'binary' ? k : 'binary';
-      return {
-        path: asString(rec.path),
-        name: asString(rec.name),
-        kind,
-        mime: asString(rec.mime),
-        lang: asString(rec.lang) || undefined,
-        size: typeof rec.size === 'number' && Number.isFinite(rec.size) ? rec.size : 0,
-        modTime: asString(rec.modTime) || undefined,
-        text: typeof rec.text === 'string' ? rec.text : undefined,
-        dataBase64: asString(rec.dataBase64) || undefined,
-        truncated: Boolean(rec.truncated) || undefined,
-        message: asString(rec.message) || undefined,
-      };
+      return normalizeDirListing(raw);
+    },
+
+    async readWorkspaceFilePreview(
+      workspaceId: string,
+      filePath: string,
+      scope: 'auto' | 'host' | 'guest' = 'auto',
+    ): Promise<FilePreview> {
+      const raw = await adapter.callByName(
+        WORKSPACE_METHODS.readWorkspaceFilePreview,
+        workspaceId,
+        filePath,
+        scope,
+      );
+      return normalizeFilePreview(raw);
     },
 
     async removeWorkspace(id: string): Promise<void> {
@@ -3661,6 +4042,237 @@ export function createWailsBackend(input?: BackendAdapterInput): BackendClient {
       return adapter.onEvent(EVENT_BROWSER_CONFIG_CHANGED, (event) => {
         handler(normalizeBrowserMCPStatus(event.data));
       });
+    },
+
+    // --- EnvService ---
+
+    async discoverEnvironments(): Promise<EnvironmentDiscovery> {
+      const result = await adapter.callByName(ENV_METHODS.discoverEnvironments);
+      return normalizeEnvironmentDiscovery(result);
+    },
+
+    async getEnvironmentStatus(workspaceId: string): Promise<EnvironmentStatus> {
+      const result = await adapter.callByName(ENV_METHODS.getEnvironmentStatus, workspaceId);
+      return normalizeEnvironmentStatus(result);
+    },
+
+    async listEnvironmentStatuses(): Promise<EnvironmentStatus[]> {
+      const result = await adapter.callByName(ENV_METHODS.listEnvironmentStatuses);
+      return normalizeEnvironmentStatusList(result);
+    },
+
+    async startEnvironment(workspaceId: string): Promise<EnvironmentStatus> {
+      const result = await adapter.callByName(ENV_METHODS.startEnvironment, workspaceId);
+      return normalizeEnvironmentStatus(result);
+    },
+
+    async stopEnvironment(workspaceId: string, force = false): Promise<EnvironmentStatus> {
+      const result = await adapter.callByName(ENV_METHODS.stopEnvironment, workspaceId, force);
+      return normalizeEnvironmentStatus(result);
+    },
+
+    async probeEnvironment(workspaceId: string): Promise<EnvironmentProbeResult> {
+      const result = await adapter.callByName(ENV_METHODS.probeEnvironment, workspaceId);
+      return normalizeEnvironmentProbeResult(result);
+    },
+
+    async attachEnvironmentShell(workspaceId: string): Promise<EnvAttachResult> {
+      const result = await adapter.callByName(ENV_METHODS.attachEnvironmentShell, workspaceId);
+      return normalizeEnvAttachResult(result);
+    },
+
+    async mapEnvironmentPath(
+      workspaceId: string,
+      rawPath: string,
+      direction: 'to-guest' | 'to-host',
+    ): Promise<EnvPathMapResult> {
+      const result = await adapter.callByName(
+        ENV_METHODS.mapEnvironmentPath,
+        workspaceId,
+        rawPath,
+        direction,
+      );
+      return normalizeEnvPathMapResult(result);
+    },
+
+    async getEnvironmentGitStatus(workspaceId: string): Promise<EnvGitStatus> {
+      const result = await adapter.callByName(ENV_METHODS.getEnvironmentGitStatus, workspaceId);
+      return normalizeEnvGitStatus(result);
+    },
+
+    onEnvironmentChanged(handler: (status: EnvironmentStatus) => void): () => void {
+      return adapter.onEvent(EVENT_ENVIRONMENT_CHANGED, (event) => {
+        handler(normalizeEnvironmentStatus(event.data));
+      });
+    },
+  };
+}
+
+/**
+ * Creates a realistic in-memory demo/test RPC adapter for `EnvService` and workspace guest FS calls.
+ */
+export function createMockEnvAdapter(initialStatuses: EnvironmentStatus[] = []): WailsAdapter {
+  const listeners = new Map<string, Set<(event: { data: unknown }) => void>>();
+  const statuses = new Map<string, EnvironmentStatus>();
+  for (const st of initialStatuses) {
+    const key = st.workspaceId || st.repoRoot;
+    if (key) statuses.set(key, { ...st });
+  }
+  const emit = (eventName: string, data: unknown): void => {
+    for (const cb of listeners.get(eventName) ?? []) {
+      cb({ data });
+    }
+  };
+  const getOrDefault = (workspaceId: string): EnvironmentStatus => {
+    const existing = statuses.get(workspaceId);
+    if (existing) return existing;
+    return {
+      workspaceId,
+      repoRoot: `/work/${workspaceId}`,
+      target: 'tart',
+      state: 'stopped',
+      summary: 'tart (ubuntu-dev)',
+      hostOs: 'darwin',
+      supportedOnHost: true,
+      vmName: 'ubuntu-dev',
+      user: 'admin',
+      port: 22,
+      guestWorkDir: '/workspace/project',
+      hostKeyPolicy: 'accept-new',
+      forwardMcp: false,
+      canStart: true,
+      canStop: false,
+      canAttach: true,
+      checkedAt: new Date().toISOString(),
+    };
+  };
+
+  return {
+    async callByName(methodName: string, ...args: unknown[]): Promise<unknown> {
+      switch (methodName) {
+        case ENV_METHODS.discoverEnvironments:
+          return {
+            hostOs: 'darwin',
+            wslAvailable: false,
+            wslDistros: [],
+            tartAvailable: true,
+            tartVms: [
+              { name: 'ubuntu-dev', source: 'local', state: 'running', ip: '192.168.64.4', diskGb: 40 },
+              { name: 'macos-ci', source: 'local', state: 'stopped', diskGb: 60 },
+            ],
+            sshAvailable: true,
+          } satisfies EnvironmentDiscovery;
+        case ENV_METHODS.listEnvironmentStatuses:
+          return [...statuses.values()];
+        case ENV_METHODS.getEnvironmentStatus:
+          return getOrDefault(String(args[0] ?? ''));
+        case ENV_METHODS.startEnvironment: {
+          const wsId = String(args[0] ?? '');
+          const next: EnvironmentStatus = {
+            ...getOrDefault(wsId),
+            state: 'running',
+            guestIp: '192.168.64.4',
+            canStart: false,
+            canStop: true,
+            checkedAt: new Date().toISOString(),
+          };
+          statuses.set(wsId, next);
+          emit(EVENT_ENVIRONMENT_CHANGED, next);
+          return next;
+        }
+        case ENV_METHODS.stopEnvironment: {
+          const wsId = String(args[0] ?? '');
+          const next: EnvironmentStatus = {
+            ...getOrDefault(wsId),
+            state: 'stopped',
+            guestIp: undefined,
+            canStart: true,
+            canStop: false,
+            checkedAt: new Date().toISOString(),
+          };
+          statuses.set(wsId, next);
+          emit(EVENT_ENVIRONMENT_CHANGED, next);
+          return next;
+        }
+        case ENV_METHODS.probeEnvironment: {
+          const wsId = String(args[0] ?? '');
+          const st = getOrDefault(wsId);
+          return {
+            status: st,
+            reachable: st.state === 'running' || st.state === 'ready',
+            guestOs: 'Linux aarch64',
+            guestWorkDirOk: true,
+            gitBranch: 'main',
+            availableAgents: ['agy', 'claude', 'codex'],
+          } satisfies EnvironmentProbeResult;
+        }
+        case ENV_METHODS.attachEnvironmentShell:
+          return {
+            launched: true,
+            command: 'ssh -i <vault-key> admin@192.168.64.4',
+            detail: 'Launched interactive terminal',
+          } satisfies EnvAttachResult;
+        case ENV_METHODS.mapEnvironmentPath: {
+          const rawPath = String(args[1] ?? '');
+          const direction = String(args[2] ?? 'to-guest');
+          return {
+            inputPath: rawPath,
+            mappedPath: direction === 'to-guest' ? '/workspace/project' : '/work/project',
+            direction,
+            matched: true,
+            envTarget: 'tart',
+          } satisfies EnvPathMapResult;
+        }
+        case ENV_METHODS.getEnvironmentGitStatus:
+          return {
+            branch: 'main',
+            guestDir: '/workspace/project',
+            files: [],
+            diff: '',
+            truncated: false,
+          } satisfies EnvGitStatus;
+        case WORKSPACE_METHODS.listWorkspaceDirectory: {
+          const dirPath = String(args[1] ?? '/workspace/project');
+          const scope = args[3] === 'host' ? 'host' : 'guest';
+          return {
+            path: dirPath || '/workspace/project',
+            parent: '/workspace',
+            entries: [
+              { name: 'README.md', path: `${dirPath || '/workspace/project'}/README.md`, isDir: false, size: 128, kind: 'text', ext: 'md' },
+            ],
+            envTarget: 'tart',
+            envScope: scope,
+          } satisfies DirListing;
+        }
+        case WORKSPACE_METHODS.readWorkspaceFilePreview: {
+          const filePath = String(args[1] ?? '/workspace/project/README.md');
+          const scope = args[2] === 'host' ? 'host' : 'guest';
+          return {
+            path: filePath,
+            name: filePath.split('/').pop() || 'README.md',
+            kind: 'text',
+            mime: 'text/markdown',
+            lang: 'markdown',
+            size: 18,
+            text: '# Guest Workspace\n',
+            envTarget: 'tart',
+            envScope: scope,
+          } satisfies FilePreview;
+        }
+        default:
+          throw new Error(`Mock adapter: unhandled method ${methodName}`);
+      }
+    },
+    onEvent(eventName, callback) {
+      let set = listeners.get(eventName);
+      if (!set) {
+        set = new Set();
+        listeners.set(eventName, set);
+      }
+      set.add(callback);
+      return () => {
+        set.delete(callback);
+      };
     },
   };
 }

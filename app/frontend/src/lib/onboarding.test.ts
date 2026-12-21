@@ -158,6 +158,118 @@ describe('onboarding helpers', () => {
       /65535/,
     );
     expect(validateOnboardingStep(3, { ...base, envTarget: 'remote', envPort: '2222' })).toBeNull();
+    expect(validateOnboardingStep(3, { ...base, envTarget: 'tart', envPort: '99999' })).toMatch(
+      /65535/,
+    );
+    expect(
+      validateOnboardingStep(3, {
+        ...base,
+        envTarget: 'tart',
+        envHostKeyPolicy: 'pinned',
+        envHostFingerprint: '',
+      }),
+    ).toMatch(/SHA256/);
+    expect(
+      validateOnboardingStep(3, {
+        ...base,
+        envTarget: 'tart',
+        envHostKeyPolicy: 'pinned',
+        envHostFingerprint: 'SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
+      }),
+    ).toBeNull();
+  });
+
+  it('normalizes and preserves extended item 113 environment config fields', () => {
+    const cfg = buildPreviewConfig({
+      name: 'tart-demo',
+      environment: {
+        target: 'tart',
+        vmName: 'ubuntu-dev',
+        user: 'admin',
+        port: 22,
+        workDir: '/workspace/demo',
+        credentialId: 'cred-1',
+        hostKeyPolicy: 'pinned',
+        hostFingerprint: 'SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
+        forwardMcp: false,
+        autoStart: true,
+        headless: true,
+        envAllowlist: ['GOFLAGS', 'GOFLAGS', 'RUST_LOG'],
+        mounts: ['.:/workspace/demo:rw'],
+      },
+    });
+    expect(cfg.environment).toEqual({
+      target: 'tart',
+      vmName: 'ubuntu-dev',
+      user: 'admin',
+      port: 22,
+      workDir: '/workspace/demo',
+      credentialId: 'cred-1',
+      hostKeyPolicy: 'pinned',
+      hostFingerprint: 'SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
+      forwardMcp: false,
+      autoStart: true,
+      headless: true,
+      envAllowlist: ['GOFLAGS', 'RUST_LOG'],
+      mounts: ['.:/workspace/demo:rw'],
+    });
+
+    const merged = mergeProjectConfigForManage(cfg, {
+      name: 'tart-demo-renamed',
+      environment: { target: 'tart', vmName: 'ubuntu-dev' },
+    });
+    expect(merged.environment?.credentialId).toBe('cred-1');
+    expect(merged.environment?.hostKeyPolicy).toBe('pinned');
+    expect(merged.environment?.autoStart).toBe(true);
+    expect(merged.environment?.headless).toBe(true);
+    expect(merged.environment?.envAllowlist).toEqual(['GOFLAGS', 'RUST_LOG']);
+    expect(merged.environment?.mounts).toEqual(['.:/workspace/demo:rw']);
+
+    // Explicitly clearing fields in Manage mode must NOT resurrect prior values
+    const cleared = mergeProjectConfigForManage(cfg, {
+      name: 'tart-demo',
+      environment: {
+        target: 'tart',
+        vmName: 'ubuntu-dev',
+        mounts: [],
+        credentialId: '',
+        hostKeyPolicy: '',
+        knownHostsPath: '',
+        hostFingerprint: '',
+        autoStart: false,
+        forwardMcp: false,
+        headless: true,
+        envAllowlist: [],
+      },
+    });
+    expect(cleared.environment).toEqual({
+      target: 'tart',
+      vmName: 'ubuntu-dev',
+      forwardMcp: false,
+      headless: true,
+    });
+    expect(cleared.environment?.mounts).toBeUndefined();
+    expect(cleared.environment?.credentialId).toBeUndefined();
+    expect(cleared.environment?.autoStart).toBeUndefined();
+    expect(cleared.environment?.envAllowlist).toBeUndefined();
+    expect(cleared.environment?.hostFingerprint).toBeUndefined();
+    expect(cleared.environment?.hostKeyPolicy).toBeUndefined();
+
+    // Switching a tart/vm environment back to 'local' must drop all non-local fields cleanly
+    const resetLocal = mergeProjectConfigForManage(cfg, {
+      name: 'tart-demo',
+      environment: {
+        target: 'local',
+        mounts: [],
+        credentialId: '',
+        hostKeyPolicy: '',
+        knownHostsPath: '',
+        hostFingerprint: '',
+        autoStart: false,
+        envAllowlist: [],
+      },
+    });
+    expect(resetLocal.environment).toEqual({ target: 'local' });
   });
 
   it('preserves defaultProjectsDir and defaultOffloadRoot in normalizeUIPrefsValue', () => {

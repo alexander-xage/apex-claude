@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"apex/app/internal/acp"
+	"apex/app/internal/envexec"
 	"apex/app/internal/mcpbroker"
 	"apex/internal/config"
 )
@@ -76,10 +80,11 @@ type SessionManager struct {
 
 	observer          ThreadObserver  // guarded by regMu; nil for none
 	relocating        map[string]bool // guarded by regMu; workspaces undergoing relocation
-	harnesses         *HarnessManager // guarded by regMu; nil in unit tests using lookup directly
-	vault             *VaultManager   // guarded by regMu; nil when vault unavailable
-	browser           *BrowserManager // guarded by regMu; nil when browser unavailable
-	store             *StateStore     // guarded by regMu; nil for memory-only
+	harnesses         *HarnessManager  // guarded by regMu; nil in unit tests using lookup directly
+	vault             *VaultManager    // guarded by regMu; nil when vault unavailable
+	browser           *BrowserManager  // guarded by regMu; nil when browser unavailable
+	env               *envexec.Manager // guarded by regMu; nil when env manager unavailable
+	store             *StateStore      // guarded by regMu; nil for memory-only
 	mcpStore          *MCPStore       // guarded by regMu; global MCP servers injected into all ACP sessions
 	broker            *mcpbroker.Broker
 	apex              *ApexService
@@ -237,6 +242,9 @@ func (m *SessionManager) AttachStore(s *StateStore) {
 			t.archivedAt = strings.TrimSpace(lt.Meta.ArchivedAt)
 			t.cwd = lt.Meta.Cwd
 			t.dir = lt.Meta.Cwd
+			t.envTarget = strings.TrimSpace(lt.Meta.EnvTarget)
+			t.envSummary = strings.TrimSpace(lt.Meta.EnvSummary)
+			t.guestCwd = strings.TrimSpace(lt.Meta.GuestCwd)
 			if lt.Meta.Cwd != "" {
 				t.branchName = m.branch(lt.Meta.Cwd)
 			}
@@ -380,6 +388,245 @@ func (m *SessionManager) SetBrowserManager(b *BrowserManager) {
 	m.regMu.Unlock()
 }
 
+// SetEnvManager attaches the workspace environment execution manager for WSL/Tart/VM ACP routing.
+func (m *SessionManager) SetEnvManager(e *envexec.Manager) {
+	m.regMu.Lock()
+	m.env = e
+	m.regMu.Unlock()
+}
+
+func (m *SessionManager) envManager() *envexec.Manager {
+	m.regMu.RLock()
+	e := m.env
+	m.regMu.RUnlock()
+	return e
+}
+
+func (m *SessionManager) isNonLocalWorkspace(workspaceID string) bool {
+	if strings.TrimSpace(workspaceID) == "" || m.envManager() == nil || m.workspaces == nil {
+		return false
+	}
+	spec, err := resolveWorkspaceEnvSpec(m.workspaces, workspaceID)
+	if err != nil {
+		return false
+	}
+	target := strings.ToLower(strings.TrimSpace(spec.Config.Target))
+	return target != "" && target != config.EnvLocal
+}
+
+// shouldInjectHostVaultEnv reports whether workspaceID is a validated local workspace where
+// vault shell secrets may be appended directly to host agent.Env. Fails closed on config errors.
+func (m *SessionManager) shouldInjectHostVaultEnv(workspaceID string) bool {
+	if strings.TrimSpace(workspaceID) == "" || m.envManager() == nil || m.workspaces == nil {
+		return true
+	}
+	spec, err := resolveWorkspaceEnvSpec(m.workspaces, workspaceID)
+	if err != nil {
+		return false
+	}
+	target := strings.ToLower(strings.TrimSpace(spec.Config.Target))
+	return target == "" || target == config.EnvLocal
+}
+
+// stripHostAccountEnvDirs removes host-filesystem harness config dir variables so they never
+// leak macOS/Windows paths into a remote Linux guest environment.
+func stripHostAccountEnvDirs(env []string) []string {
+	if len(env) == 0 {
+		return env
+	}
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok {
+			switch strings.ToUpper(strings.TrimSpace(k)) {
+			case "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME":
+				continue
+			}
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+// resolveAgentForWorkspace resolves a harness launch config for workspaceID.
+// On non-local environments, it strips host-filesystem account dir env vars and falls back to
+// a guest-side AgentConfig for known registry harnesses if the binary is not installed on the host.
+func (m *SessionManager) resolveAgentForWorkspace(workspaceID, harnessID, accountID string) (acp.AgentConfig, error) {
+	if !m.isNonLocalWorkspace(workspaceID) {
+		return m.resolveAgent(harnessID, accountID)
+	}
+	cfg, err := m.resolveAgent(harnessID, accountID)
+	if err == nil {
+		cfg.Env = stripHostAccountEnvDirs(cfg.Env)
+		return cfg, nil
+	}
+	if errors.Is(err, acp.ErrUnknownAgent) || errors.Is(err, ErrUnknownHarness) {
+		return acp.AgentConfig{}, err
+	}
+	spec, ok := specByID(strings.TrimSpace(harnessID))
+	if !ok {
+		return acp.AgentConfig{}, err
+	}
+	guestCfg := acp.AgentConfig{
+		ID:      spec.id,
+		Name:    spec.name,
+		Badge:   spec.badge,
+		Command: spec.id,
+		Args:    slices.Clone(spec.defaultArgs),
+	}
+	m.regMu.RLock()
+	h := m.harnesses
+	m.regMu.RUnlock()
+	if h != nil {
+		if accDir := h.resolveAccountDir(spec.id, accountID); accDir != "" {
+			if accEnv := readAccountEnvFile(accDir); len(accEnv) > 0 {
+				guestCfg.Env = append(guestCfg.Env, "APEXCODE_EXPLICIT_API_KEY=1")
+				for k, v := range accEnv {
+					guestCfg.Env = append(guestCfg.Env, k+"="+v)
+				}
+				if spec.id == "agy" {
+					if v := strings.TrimSpace(accEnv["ANTIGRAVITY_API_KEY"]); v != "" && strings.TrimSpace(accEnv["GEMINI_API_KEY"]) == "" {
+						guestCfg.Env = append(guestCfg.Env, "GEMINI_API_KEY="+v)
+					}
+				}
+			}
+		}
+	}
+	return guestCfg, nil
+}
+
+// collectHostMCPPorts gathers listening loopback MCP server ports from the ApexCode broker,
+// Vault internal MCP, and Browser internal MCP for safe SSH -R forwarding when ForwardMCP is enabled.
+func (m *SessionManager) collectHostMCPPorts() []int {
+	urls := []string{m.MCPBrokerURL()}
+	m.regMu.RLock()
+	v := m.vault
+	b := m.browser
+	m.regMu.RUnlock()
+	if v != nil {
+		if st := v.GetVaultMCPStatus(); st.InternalEnabled && st.InternalURL != "" {
+			urls = append(urls, st.InternalURL)
+		}
+	}
+	if b != nil {
+		if st := b.GetBrowserMCPStatus(); st.InternalEnabled && st.InternalURL != "" {
+			urls = append(urls, st.InternalURL)
+		}
+	}
+	seen := make(map[int]bool, len(urls))
+	ports := make([]int, 0, len(urls))
+	for _, raw := range urls {
+		p, ok := extractLoopbackPort(raw)
+		if ok && !seen[p] {
+			seen[p] = true
+			ports = append(ports, p)
+		}
+	}
+	slices.Sort(ports)
+	return ports
+}
+
+// isGuestDirHostBacked reports whether guestCwd is backed by a shared host filesystem
+// (WSL /mnt/<drive> or an explicit configured mount matching guestCwd).
+func isGuestDirHostBacked(spec envexec.WorkspaceSpec, guestCwd string) bool {
+	cleanGuest := path.Clean(strings.TrimSpace(guestCwd))
+	if cleanGuest == "" || cleanGuest == "." {
+		return false
+	}
+	if mounts, err := config.ParseMounts(spec.RepoRoot, spec.Config.Mounts); err == nil {
+		for _, m := range mounts {
+			gp := path.Clean(m.GuestPath)
+			if cleanGuest == gp || strings.HasPrefix(cleanGuest, strings.TrimRight(gp, "/")+"/") {
+				return true
+			}
+		}
+	}
+	target := strings.ToLower(strings.TrimSpace(spec.Config.Target))
+	if target == config.EnvWSL && strings.HasPrefix(cleanGuest, "/mnt/") && len(cleanGuest) >= 7 {
+		return true
+	}
+	return false
+}
+
+func extractLoopbackPort(rawURL string) (int, bool) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return 0, false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return 0, false
+	}
+	host, portStr, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		return 0, false
+	}
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h != "127.0.0.1" && h != "localhost" && h != "::1" {
+		return 0, false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1024 || port > 65535 {
+		return 0, false
+	}
+	return port, true
+}
+
+// ActiveThreadsForWorkspace returns all non-archived threads in workspaceID whose ACP process is active.
+func (m *SessionManager) ActiveThreadsForWorkspace(workspaceID string) []ThreadInfo {
+	wsID := strings.TrimSpace(workspaceID)
+	if wsID == "" {
+		return nil
+	}
+	m.regMu.RLock()
+	candidates := slices.Clone(m.order)
+	m.regMu.RUnlock()
+	var active []ThreadInfo
+	for _, t := range candidates {
+		if t.workspaceID != wsID || t.isArchived() {
+			continue
+		}
+		info := t.info()
+		switch info.State {
+		case StateStarting, StateIdle, StateRunning, StateWaitingPermission:
+			active = append(active, info)
+		}
+	}
+	return active
+}
+
+// StopWorkspaceThreads stops all non-archived active threads belonging to workspaceID in parallel.
+func (m *SessionManager) StopWorkspaceThreads(workspaceID string) int {
+	wsID := strings.TrimSpace(workspaceID)
+	if wsID == "" {
+		return 0
+	}
+	m.regMu.RLock()
+	candidates := slices.Clone(m.order)
+	m.regMu.RUnlock()
+	var toStop []*thread
+	for _, t := range candidates {
+		if t.workspaceID != wsID || t.isArchived() {
+			continue
+		}
+		info := t.info()
+		switch info.State {
+		case StateStarting, StateIdle, StateRunning, StateWaitingPermission:
+			toStop = append(toStop, t)
+		}
+	}
+	var wg sync.WaitGroup
+	for _, t := range toStop {
+		wg.Add(1)
+		go func(th *thread) {
+			defer wg.Done()
+			th.Stop()
+		}(t)
+	}
+	wg.Wait()
+	return len(toStop)
+}
+
 func (m *SessionManager) issueBrowserMCPServer(threadID string) (acp.McpServer, bool) {
 	m.regMu.RLock()
 	b := m.browser
@@ -461,7 +708,15 @@ func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, erro
 	} else {
 		wsID = ""
 	}
-	cfg, err := m.resolveAgent(req.Harness, req.AccountID)
+	var (
+		cfg acp.AgentConfig
+		err error
+	)
+	if req.Scratch {
+		cfg, err = m.resolveAgent(req.Harness, req.AccountID)
+	} else {
+		cfg, err = m.resolveAgentForWorkspace(wsID, req.Harness, req.AccountID)
+	}
 	if err != nil {
 		return ThreadInfo{}, err
 	}
@@ -1108,7 +1363,15 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 	t.createdAt = now.Format(time.RFC3339)
 	t.lastActiveAt = now
 	t.lookup = func(harnessID string) (acp.AgentConfig, error) {
-		cfg, err := m.resolveAgent(harnessID, t.getAccountID())
+		var (
+			cfg acp.AgentConfig
+			err error
+		)
+		if t.workspaceID == "" {
+			cfg, err = m.resolveAgent(harnessID, t.getAccountID())
+		} else {
+			cfg, err = m.resolveAgentForWorkspace(t.workspaceID, harnessID, t.getAccountID())
+		}
 		if err != nil {
 			return cfg, err
 		}
@@ -1117,10 +1380,118 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 		if t.getUltracode() && cfg.ID == "claude" {
 			cfg.Env = append(slices.Clone(cfg.Env), "APEXCODE_CLAUDE_ULTRACODE=1")
 		}
-		if vaultEnv := m.vaultShellEnv(t.workspaceID); len(vaultEnv) > 0 {
-			cfg.Env = append(slices.Clone(cfg.Env), vaultEnv...)
+		// Only inject host vault shell env directly for local workspaces.
+		// Non-local environments receive vaultShellEnv via envexec.PrepareACPLaunch for safe guest forwarding.
+		if m.shouldInjectHostVaultEnv(t.workspaceID) {
+			if vaultEnv := m.vaultShellEnv(t.workspaceID); len(vaultEnv) > 0 {
+				cfg.Env = append(slices.Clone(cfg.Env), vaultEnv...)
+			}
 		}
 		return cfg, nil
+	}
+	if workspaceID != "" {
+		t.prepareLaunch = func(ctx context.Context, agent acp.AgentConfig, hostCwd string) (envexec.LaunchSpec, error) {
+			t.mu.Lock()
+			isScratch := t.scratch
+			t.mu.Unlock()
+			envMgr := m.envManager()
+			if isScratch || envMgr == nil || m.workspaces == nil {
+				return envexec.LaunchSpec{
+					AgentConfig:  agent,
+					HostDir:      hostCwd,
+					EnvTarget:    config.EnvLocal,
+					MCPForwarded: true,
+				}, nil
+			}
+			spec, err := resolveWorkspaceEnvSpec(m.workspaces, workspaceID)
+			if err != nil {
+				return envexec.LaunchSpec{}, err
+			}
+			target := strings.ToLower(strings.TrimSpace(spec.Config.Target))
+			if target == "" || target == config.EnvLocal {
+				return envexec.LaunchSpec{
+					AgentConfig:  agent,
+					HostDir:      hostCwd,
+					EnvTarget:    config.EnvLocal,
+					MCPForwarded: true,
+				}, nil
+			}
+			if spec.Config.AutoStart {
+				st := envMgr.Status(ctx, spec)
+				if st.State == envexec.StateStopped {
+					if _, startErr := envMgr.Start(ctx, spec); startErr != nil {
+						return envexec.LaunchSpec{}, fmt.Errorf("auto-start %s environment: %w", target, startErr)
+					}
+				}
+			}
+			mcpPorts := m.collectHostMCPPorts()
+			vaultEnv := m.vaultShellEnv(workspaceID)
+			return envMgr.PrepareACPLaunch(ctx, spec, agent, hostCwd, mcpPorts, vaultEnv)
+		}
+		t.remoteBranch = func(ctx context.Context, guestCwd string) string {
+			envMgr := m.envManager()
+			if envMgr == nil || m.workspaces == nil {
+				return ""
+			}
+			spec, err := resolveWorkspaceEnvSpec(m.workspaces, workspaceID)
+			if err != nil {
+				return ""
+			}
+			return envMgr.GitBranch(ctx, spec, guestCwd)
+		}
+		t.remoteFiles = func(ctx context.Context, guestCwd, query string, limit int) ([]FileMatch, bool, error) {
+			envMgr := m.envManager()
+			if envMgr == nil || m.workspaces == nil {
+				return nil, false, nil
+			}
+			spec, err := resolveWorkspaceEnvSpec(m.workspaces, workspaceID)
+			if err != nil {
+				return nil, false, nil
+			}
+			target := strings.ToLower(strings.TrimSpace(spec.Config.Target))
+			if target == "" || target == config.EnvLocal {
+				return nil, false, nil
+			}
+			// Prefer fast host search only when guestCwd is backed by a shared host filesystem
+			// (WSL or an explicit mount) and maps to an existing host directory; otherwise query guest directly.
+			if guestCwd != "" && isGuestDirHostBacked(spec, guestCwd) {
+				if hostMapped, ok := envMgr.MapGuestToHost(spec, guestCwd); ok && hostMapped != "" {
+					if fi, statErr := os.Stat(hostMapped); statErr == nil && fi.IsDir() {
+						matches, lErr := listWorkspaceFiles(hostMapped, query, limit)
+						return matches, true, lErr
+					}
+				}
+			}
+			paths, listErr := envMgr.ListFiles(ctx, spec, guestCwd, query, limit)
+			if listErr != nil {
+				return nil, true, listErr
+			}
+			return fileMatchesFromRemotePaths(paths, query, limit), true, nil
+		}
+		t.remoteReadFile = func(ctx context.Context, guestCwd, cleanRel string, maxBytes int64) (string, []byte, bool, error) {
+			envMgr := m.envManager()
+			if envMgr == nil || m.workspaces == nil {
+				return "", nil, false, errors.New("environment manager unavailable")
+			}
+			spec, err := resolveWorkspaceEnvSpec(m.workspaces, workspaceID)
+			if err != nil {
+				return "", nil, false, err
+			}
+			baseDir := path.Clean(strings.TrimSpace(guestCwd))
+			if !strings.HasPrefix(baseDir, "/") {
+				return "", nil, false, fmt.Errorf("invalid guest cwd %q", guestCwd)
+			}
+			guestAbs := path.Clean(path.Join(baseDir, cleanRel))
+			prefix := strings.TrimRight(baseDir, "/") + "/"
+			if !strings.HasPrefix(guestAbs, prefix) {
+				return "", nil, false, fmt.Errorf("file %q escapes guest workspace", cleanRel)
+			}
+			rf, readErr := envMgr.ReadFile(ctx, spec, guestAbs, maxBytes)
+			if readErr != nil {
+				return "", nil, false, readErr
+			}
+			return rf.Path, rf.Data, rf.Truncated, nil
+		}
 	}
 	t.branch, t.now = m.branch, m.now
 	t.backoff, t.after = m.backoff, m.after

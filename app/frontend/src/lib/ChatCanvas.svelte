@@ -10,6 +10,7 @@
     resolvePermissionKey,
     shouldSubmitPrompt,
   } from './commands';
+  import { envStateTone, formatThreadEnvBadge } from './env';
   import HighlightedCode from './HighlightedCode.svelte';
   import HighlightedText from './HighlightedText.svelte';
   import { parseMessageSegments, type MessageSegment } from './markdown';
@@ -31,6 +32,7 @@
   import type {
     AgentInfo,
     AgySwarmSnapshot,
+    EnvironmentStatus,
     FileMatch,
     PermissionResponse,
     SkillSummary,
@@ -51,6 +53,9 @@
     threadId: string;
     thread: ThreadRecord;
     agySwarm?: AgySwarmSnapshot | null;
+    envStatus?: EnvironmentStatus | null;
+    workspaceEnvTarget?: string;
+    workspaceEnvSummary?: string;
     agents: AgentInfo[];
     focused: boolean;
     showSystemLogs?: boolean;
@@ -64,6 +69,7 @@
     onDetachThread?: () => void;
     onRedockThread?: () => void;
     onOpenSettings?: () => void;
+    onOpenEnv?: (workspaceId?: string) => void;
     onOpenSwarm?: (rootThreadId?: string) => void;
     onOpenVault?: () => void;
     onOpenBrowser?: (url?: string) => void;
@@ -75,6 +81,9 @@
     threadId,
     thread,
     agySwarm = null,
+    envStatus = null,
+    workspaceEnvTarget = '',
+    workspaceEnvSummary = '',
     agents,
     focused,
     showSystemLogs = false,
@@ -88,6 +97,7 @@
     onDetachThread,
     onRedockThread,
     onOpenSettings,
+    onOpenEnv,
     onOpenSwarm,
     onOpenVault,
     onOpenBrowser,
@@ -126,6 +136,7 @@
     { cmd: '/detach', description: 'Pop out thread into floating window', source: 'builtin', submitImmediately: true },
     { cmd: '/redock', description: 'Re-dock floating window into main window', source: 'builtin', submitImmediately: true },
     { cmd: '/settings', description: 'Open ApexCode Settings', source: 'builtin', submitImmediately: true },
+    { cmd: '/env', description: 'Open Project Environment controls (WSL / Tart / VM)', source: 'builtin', submitImmediately: true },
     { cmd: '/browser', usage: '/browser [url]', description: 'Open Mozilla Agentic Browser tab', source: 'builtin' },
     { cmd: '/vault', description: 'Open Credential Vault tab', source: 'builtin', submitImmediately: true },
     { cmd: '/help', description: 'Show commands and shortcuts', source: 'builtin', submitImmediately: true },
@@ -347,6 +358,19 @@
   let displayStateClass = $derived(session.recovering ? 'recovering' : session.runState);
   let threadHarness = $derived(session.harness || thread.info.harness || 'agy');
   let badge = $derived(harnessBadge(threadHarness, agents));
+  let effectiveEnvTarget = $derived(
+    thread.info.envTarget ||
+      (thread.info.scratch ? '' : envStatus?.target || workspaceEnvTarget || ''),
+  );
+  let effectiveEnvSummary = $derived(
+    thread.info.envSummary ||
+      (thread.info.scratch ? '' : envStatus?.summary || workspaceEnvSummary || ''),
+  );
+  let effectiveGuestCwd = $derived(
+    thread.info.guestCwd || (thread.info.scratch ? '' : envStatus?.guestWorkDir || ''),
+  );
+  let envBadgeLabel = $derived(formatThreadEnvBadge(effectiveEnvTarget, effectiveEnvSummary));
+  let envTone = $derived(envStateTone(envStatus?.state));
   let swarmActiveCount = $derived(
     threadHarness === 'agy' && agySwarm?.exists ? agySwarm.workingCount : 0,
   );
@@ -1065,6 +1089,13 @@
         case 'settings':
           onOpenSettings?.();
           return;
+        case 'env':
+          if (onOpenEnv) {
+            onOpenEnv(thread.info.workspaceId || undefined);
+          } else {
+            localNotice = 'Environment controls are available in the main workspace window.';
+          }
+          return;
         case 'vault':
           onOpenVault?.();
           return;
@@ -1319,6 +1350,19 @@
       <div class="head-left">
         <span class="dot state-{displayStateClass}" aria-hidden="true"></span>
         <span class="pill">{badge}</span>
+        {#if envBadgeLabel}
+          <button
+            type="button"
+            class="env-pill tone-{envTone}"
+            title={`Environment: ${effectiveEnvSummary || effectiveEnvTarget}${effectiveGuestCwd ? `\nGuest CWD: ${effectiveGuestCwd}` : ''}${onOpenEnv ? '\nClick to open Environment controls' : ''}`}
+            onclick={() => onOpenEnv?.(thread.info.workspaceId || undefined)}
+          >
+            {#if envStatus}
+              <span class="env-dot tone-{envTone}" aria-hidden="true"></span>
+            {/if}
+            <span class="truncate">{envBadgeLabel}</span>
+          </button>
+        {/if}
         <span class="head-title truncate" title={thread.info.title}>{thread.info.title}</span>
         {#if session.branch}
           <span class="meta truncate" title={session.branch}>({session.branch})</span>
@@ -1917,6 +1961,64 @@
     background: var(--bg);
     flex-shrink: 0;
     letter-spacing: 0.04em;
+  }
+
+  .env-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 190px;
+    font-size: 10px;
+    padding: 0 5px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+    color: var(--accent);
+    cursor: pointer;
+    flex-shrink: 0;
+    line-height: 1.5;
+  }
+
+  .env-pill:hover {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 18%, var(--bg));
+  }
+
+  .env-pill.tone-ok {
+    border-color: color-mix(in srgb, var(--ok) 50%, transparent);
+    color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 10%, var(--bg));
+  }
+
+  .env-pill.tone-warn {
+    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+    color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 10%, var(--bg));
+  }
+
+  .env-pill.tone-err {
+    border-color: color-mix(in srgb, var(--err) 55%, transparent);
+    color: var(--err);
+    background: color-mix(in srgb, var(--err) 10%, var(--bg));
+  }
+
+  .env-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--fg-dim);
+  }
+
+  .env-dot.tone-ok {
+    background: var(--ok);
+  }
+
+  .env-dot.tone-warn {
+    background: var(--warn);
+  }
+
+  .env-dot.tone-err {
+    background: var(--err);
   }
 
   .state-label {

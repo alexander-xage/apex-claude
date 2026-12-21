@@ -46,6 +46,19 @@ type Client struct {
 // Start spawns the agent in dir and connects to its stdio. The process is the agent's to end: it exits on its own,
 // or Close ends it.
 func Start(cfg AgentConfig, dir string, h Handler) (*Client, error) {
+	var cleanupOnce sync.Once
+	cleanup := func() {
+		if cfg.OnCleanup != nil {
+			cleanupOnce.Do(cfg.OnCleanup)
+		}
+	}
+	started := false
+	defer func() {
+		if !started {
+			cleanup()
+		}
+	}()
+
 	if cfg.Command == "" {
 		return nil, errors.New("acp: agent has no command")
 	}
@@ -81,6 +94,7 @@ func Start(cfg AgentConfig, dir string, h Handler) (*Client, error) {
 	go func() { _, _ = io.Copy(c.stderr, stderrR); _ = stderrR.Close() }()
 	c.conn = NewConn(stdoutR, stdinW, &rpcAdapter{h: h})
 
+	started = true
 	go func() {
 		c.waitErr = cmd.Wait()
 		select {
@@ -90,6 +104,7 @@ func Start(cfg AgentConfig, dir string, h Handler) (*Client, error) {
 			<-c.conn.Done()
 		}
 		_ = stdoutR.Close()
+		cleanup()
 		close(c.done)
 	}()
 	return c, nil

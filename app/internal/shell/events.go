@@ -3,6 +3,8 @@ package shell
 import (
 	"encoding/json"
 	"strings"
+
+	"apex/app/internal/envexec"
 )
 
 // Event names.
@@ -17,6 +19,8 @@ const (
 	EventWorkspacesChanged = "workspaces:changed"
 	// EventOpenFile asks the main window to open a file or directory in a File Browser tab.
 	EventOpenFile = "ui:open-file"
+	// EventEnvironmentChanged broadcasts updated envexec.Status after environment lifecycle transitions.
+	EventEnvironmentChanged = envexec.EventEnvironmentChanged
 )
 
 // OpenFileEvent instructs the frontend to open a local file or directory inside a File Browser tab.
@@ -157,6 +161,9 @@ type SessionEvent struct {
 	Ultracode         bool               `json:"ultracode,omitempty"`
 	Branch            string             `json:"branch,omitempty"`
 	Cwd               string             `json:"cwd,omitempty"`
+	EnvTarget         string             `json:"envTarget,omitempty"`
+	EnvSummary        string             `json:"envSummary,omitempty"`
+	GuestCwd          string             `json:"guestCwd,omitempty"`
 	PermissionMode    string             `json:"permissionMode,omitempty"`
 	AvailableModes    []SessionMode      `json:"availableModes,omitempty"`
 	ConfigOptions     []ConfigOption     `json:"configOptions,omitempty"`
@@ -237,6 +244,9 @@ type SessionSnapshot struct {
 	Ultracode          bool                `json:"ultracode,omitempty"`
 	Branch             string              `json:"branch"`
 	Cwd                string              `json:"cwd"`
+	EnvTarget          string              `json:"envTarget,omitempty"`
+	EnvSummary         string              `json:"envSummary,omitempty"`
+	GuestCwd           string              `json:"guestCwd,omitempty"`
 	PermissionMode     string              `json:"permissionMode"`
 	AvailableModes     []SessionMode       `json:"availableModes,omitempty"`
 	ConfigOptions      []ConfigOption      `json:"configOptions,omitempty"`
@@ -291,6 +301,9 @@ type ThreadInfo struct {
 	Harness        string      `json:"harness"`
 	AccountID      string      `json:"accountId,omitempty"`
 	Cwd            string      `json:"cwd"`
+	EnvTarget      string      `json:"envTarget,omitempty"`
+	EnvSummary     string      `json:"envSummary,omitempty"`
+	GuestCwd       string      `json:"guestCwd,omitempty"`
 	Branch         string      `json:"branch"`
 	State          RunState    `json:"state"`
 	Archived       bool        `json:"archived,omitempty"`
@@ -506,6 +519,7 @@ func eventBytes(ev SessionEvent) int {
 	n := eventBaseOverhead +
 		len(ev.ThreadID) + len(ev.Timestamp) + len(ev.SessionID) + len(ev.Kind) +
 		len(ev.Harness) + len(ev.Model) + len(ev.Branch) + len(ev.Cwd) +
+		len(ev.EnvTarget) + len(ev.EnvSummary) + len(ev.GuestCwd) +
 		len(ev.PermissionMode) + len(ev.Error) + len(ev.Text) +
 		len(ev.ToolCallID) + len(ev.Title) + len(ev.ToolKind) + len(ev.Status) +
 		len(ev.RawInput) + len(ev.RawOutput) +

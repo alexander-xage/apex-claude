@@ -100,6 +100,7 @@
     BrowserHostContext,
     BrowserTabInfo,
     CreateThreadRequest,
+    EnvironmentStatus,
     ModelRepositorySnapshot,
     OnboardProjectResult,
     QuickLaunchOptions,
@@ -139,6 +140,10 @@
   let workspaces = $state<Workspace[]>([]);
   let activeWorkspaceId = $state('');
   let workspaceError = $state<string | null>(null);
+  let envStatusByWorkspace = $state<Record<string, EnvironmentStatus>>({});
+  let filesTabPrefs = $state<
+    Record<string, { workspaceId?: string; initialScope?: 'host' | 'guest' }>
+  >({});
   let agents = $state<AgentInfo[]>([]);
   let modelRepo = $state<ModelRepositorySnapshot | null>(null);
   let windows = $state<WindowInfo[]>([]);
@@ -189,6 +194,73 @@
     projectModalOpen = true;
   }
 
+  function refreshEnvironmentStatuses(): void {
+    void client
+      .listEnvironmentStatuses()
+      .then((statuses) => {
+        const next: Record<string, EnvironmentStatus> = {};
+        for (const st of statuses) {
+          if (st.workspaceId) {
+            next[st.workspaceId] = st;
+          }
+        }
+        envStatusByWorkspace = next;
+      })
+      .catch(() => {});
+  }
+
+  function handleOpenEnv(workspaceId?: string): void {
+    const targetId = workspaceId || activeWorkspaceId || workspaces[0]?.id || '';
+    const ws = workspaces.find((w) => w.id === targetId);
+    if (!ws) {
+      globalError = 'No workspace selected to configure environment.';
+      return;
+    }
+    handleManageProject(ws, 'environment');
+  }
+
+  async function handleStartEnvironment(ws: Workspace): Promise<void> {
+    globalError = null;
+    try {
+      const status = await client.startEnvironment(ws.id);
+      envStatusByWorkspace = { ...envStatusByWorkspace, [ws.id]: status };
+    } catch (err) {
+      globalError = formatError(err);
+    }
+  }
+
+  async function handleStopEnvironment(ws: Workspace): Promise<void> {
+    globalError = null;
+    try {
+      const status = await client.stopEnvironment(ws.id, false);
+      envStatusByWorkspace = { ...envStatusByWorkspace, [ws.id]: status };
+    } catch (err) {
+      const msg = formatError(err);
+      globalError = msg;
+      if (/active thread/i.test(msg)) {
+        handleManageProject(ws, 'environment');
+      }
+    }
+  }
+
+  async function handleAttachEnvironment(ws: Workspace): Promise<void> {
+    globalError = null;
+    try {
+      await client.attachEnvironmentShell(ws.id);
+    } catch (err) {
+      globalError = formatError(err);
+    }
+  }
+
+  function handleBrowseGuestFiles(ws: Workspace): void {
+    const tab = filesTab(ws.roots[0] || '', `Files: ${ws.name} (guest)`);
+    filesTabPrefs = {
+      ...filesTabPrefs,
+      [tab.id]: { workspaceId: ws.id, initialScope: 'guest' },
+    };
+    updateLayout((l) => openTabInPane(l, l.activePaneId, tab));
+  }
+
   async function handleCompleteOnboarding(
     result: OnboardProjectResult,
     options: { runInit: boolean; harness?: string; model?: string; effort?: string },
@@ -210,6 +282,7 @@
         syncActiveWorkspace(list);
       })
       .catch(() => {});
+    refreshEnvironmentStatuses();
 
     if (options.runInit) {
       const harness =
@@ -262,6 +335,7 @@
         syncActiveWorkspace(list);
       })
       .catch(() => {});
+    refreshEnvironmentStatuses();
   }
 
   setContext<BrowserHostContext>('apexcode:browser-host-context', {
@@ -648,7 +722,7 @@
     globalError = null;
     try {
       const isInitialHydration = !layoutHydrated;
-      const [wsList, agentList, roster, winList, uiState, modelsSnap, swarmList] = await Promise.all([
+      const [wsList, agentList, roster, winList, uiState, modelsSnap, swarmList, envStatuses] = await Promise.all([
         client.listWorkspaces(),
         client.listAgents().catch(() => [] as AgentInfo[]),
         client.listThreads(),
@@ -664,7 +738,17 @@
           : Promise.resolve(null),
         client.listModels().catch(() => null),
         client.listAgySwarms().catch(() => [] as AgySwarmSnapshot[]),
+        client.listEnvironmentStatuses().catch(() => [] as EnvironmentStatus[]),
       ]);
+      if (envStatuses.length > 0) {
+        const nextEnvs: Record<string, EnvironmentStatus> = {};
+        for (const st of envStatuses) {
+          if (st.workspaceId) {
+            nextEnvs[st.workspaceId] = st;
+          }
+        }
+        envStatusByWorkspace = nextEnvs;
+      }
       if (modelsSnap) {
         modelRepo = modelsSnap;
       }
@@ -788,6 +872,12 @@
     const offWorkspaces = client.onWorkspacesChanged((wsList) => {
       workspaces = wsList;
       syncActiveWorkspace(wsList);
+      refreshEnvironmentStatuses();
+    });
+    const offEnvChanged = client.onEnvironmentChanged((status) => {
+      if (status.workspaceId) {
+        envStatusByWorkspace = { ...envStatusByWorkspace, [status.workspaceId]: status };
+      }
     });
     const offWindows = client.onWindowsChanged((winList) => {
       windows = winList;
@@ -891,6 +981,7 @@
       offSession();
       offThreads();
       offWorkspaces();
+      offEnvChanged();
       offWindows();
       offRedocked();
       offApex();
@@ -1780,6 +1871,7 @@
       {workspaces}
       {activeWorkspaceId}
       {workspaceError}
+      {envStatusByWorkspace}
       {threads}
       {visibleThreadIds}
       {detachedWindows}
@@ -1809,6 +1901,10 @@
       onOpenWorkerDiff={handleOpenWorkerDiff}
       onOpenOnboarding={handleOpenOnboarding}
       onManageProject={handleManageProject}
+      onStartEnvironment={handleStartEnvironment}
+      onStopEnvironment={handleStopEnvironment}
+      onAttachEnvironment={handleAttachEnvironment}
+      onBrowseGuestFiles={handleBrowseGuestFiles}
     />
     {/if}
 
@@ -1835,6 +1931,8 @@
           }}
           {workspaces}
           {activeWorkspaceId}
+          {envStatusByWorkspace}
+          {filesTabPrefs}
           {agents}
           {client}
           {apexRevision}
@@ -1865,6 +1963,7 @@
           onOpenThreadInPane={handleOpenThreadInPane}
           onSelectWorkspace={handleSelectWorkspace}
           onOpenSettings={handleOpenSettings}
+          onOpenEnv={handleOpenEnv}
           {settingsTabRequest}
           onOpenFilesInPane={handleOpenFilesInPane}
           onOpenSwarm={handleOpenSwarm}
@@ -1901,6 +2000,7 @@
       {workspaces}
       {activeWorkspaceId}
       {workspaceError}
+      {envStatusByWorkspace}
       {threads}
       {visibleThreadIds}
       {detachedWindows}
@@ -1930,6 +2030,10 @@
       onOpenWorkerDiff={handleOpenWorkerDiff}
       onOpenOnboarding={handleOpenOnboarding}
       onManageProject={handleManageProject}
+      onStartEnvironment={handleStartEnvironment}
+      onStopEnvironment={handleStopEnvironment}
+      onAttachEnvironment={handleAttachEnvironment}
+      onBrowseGuestFiles={handleBrowseGuestFiles}
     />
     {/if}
   </div>

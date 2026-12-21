@@ -485,12 +485,22 @@ func (m *VaultManager) RevokeThread(threadID string) {
 }
 
 // ShellEnvForWorkspace returns EnvVar=Value entries for secret credentials with AutoInjectShell == true
-// scoped to "global" or workspaceID. Never includes passwords or auth codes.
+// scoped to "global" or workspaceID. Never includes passwords, auth codes, or SSH keys.
 func (m *VaultManager) ShellEnvForWorkspace(workspaceID string) []string {
 	if m == nil || m.store == nil {
 		return nil
 	}
 	return m.store.ShellEnvForWorkspace(workspaceID)
+}
+
+// ResolveEnvCredential resolves a KindSSHKey or KindPassword credential for ApexCode's
+// trusted internal environment transport ONLY. It is intentionally NOT bound on VaultService
+// (frontend Wails RPC) or exposed over vaultmcp.
+func (m *VaultManager) ResolveEnvCredential(idOrName, workspaceID, targetHost, caller string) (vault.EnvCredentialMaterial, error) {
+	if m == nil || m.store == nil {
+		return vault.EnvCredentialMaterial{}, errors.New("vault is unavailable")
+	}
+	return m.store.ResolveEnvCredential(idOrName, workspaceID, targetHost, caller)
 }
 
 // Shutdown revokes all issued tokens and stops both internal and external vault MCP listeners.

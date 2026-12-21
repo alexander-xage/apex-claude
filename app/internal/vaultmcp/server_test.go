@@ -578,3 +578,132 @@ func TestServerLifecycleAndExternalRotation(t *testing.T) {
 		t.Fatalf("IssueThreadToken after Close = %v, want ErrServerClosed", err)
 	}
 }
+
+func TestSSHKeyBlockedOverMCP(t *testing.T) {
+	store, err := vault.NewStore("", vault.NewMemoryKeyProvider())
+	if err != nil {
+		t.Fatalf("vault.NewStore: %v", err)
+	}
+	const privKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n-----END OPENSSH PRIVATE KEY-----"
+	const passphrase = "ssh-mcp-never-leak-passphrase!"
+	sshSum, err := store.Upsert(vault.CredentialInput{
+		Name:          "prod-ssh",
+		Kind:          vault.KindSSHKey,
+		Scope:         "ws-1",
+		Username:      "deploy",
+		SSHPrivateKey: privKey,
+		SSHPassphrase: passphrase,
+		SSHPublicKey:  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMCPTEST deploy@prod",
+		AllowedHosts:  []string{"prod.internal"},
+	})
+	if err != nil {
+		t.Fatalf("Upsert ssh_key: %v", err)
+	}
+	if _, err := store.Upsert(vault.CredentialInput{
+		Name:   "visible-secret",
+		Kind:   vault.KindSecret,
+		Scope:  "ws-1",
+		EnvVar: "VISIBLE_SECRET",
+		Value:  "top-secret-value-not-in-list",
+	}); err != nil {
+		t.Fatalf("Upsert secret: %v", err)
+	}
+
+	srv, err := Start(store, Options{
+		InternalEnabled: true,
+		WorkspaceResolver: func(string) string {
+			return "ws-1"
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	endpoint, tok, err := srv.IssueThreadToken("thread-ssh")
+	if err != nil {
+		t.Fatalf("IssueThreadToken: %v", err)
+	}
+
+	// 1. vault_list with kind="ssh_key" is rejected as invalid params.
+	_, data := postRPC(t, endpoint, tok, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": ToolVaultList, "arguments": map[string]any{"kind": "ssh_key"}},
+	})
+	_, rpcErr := decodeCallResult(t, data)
+	if rpcErr == nil || rpcErr.Code != codeInvalidParams {
+		t.Fatalf("expected invalid params for vault_list kind=ssh_key, got %+v", rpcErr)
+	}
+
+	// 2. vault_list with no filter completely excludes KindSSHKey records (including metadata).
+	_, data = postRPC(t, endpoint, tok, map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": ToolVaultList, "arguments": map[string]any{}},
+	})
+	res, rpcErr := decodeCallResult(t, data)
+	if rpcErr != nil || res.IsError {
+		t.Fatalf("vault_list failed: rpcErr=%v res=%+v", rpcErr, res)
+	}
+	if !strings.Contains(string(data), "visible-secret") {
+		t.Fatalf("vault_list did not return non-SSH credential: %s", string(data))
+	}
+	for _, needle := range []string{
+		sshSum.ID,
+		"prod-ssh",
+		"prod.internal",
+		"ssh-ed25519",
+		"deploy",
+		sshSum.SSHKeyFingerprint,
+		privKey,
+		passphrase,
+		"BEGIN OPENSSH",
+		"sshPrivateKey",
+		"sshPassphrase",
+	} {
+		if strings.Contains(string(data), needle) {
+			t.Fatalf("vault_list leaked SSH credential data %q: %s", needle, string(data))
+		}
+	}
+
+	// 3. vault_run, vault_http, vault_get_password, vault_get_auth_code MUST reject ssh_key by ID and name.
+	deniedCalls := []map[string]any{
+		{"name": ToolVaultRun, "arguments": map[string]any{"command": "echo", "args": []string{"hi"}, "secrets": []string{sshSum.ID}}},
+		{"name": ToolVaultRun, "arguments": map[string]any{"command": "echo", "args": []string{"hi"}, "secrets": []string{"prod-ssh"}}},
+		{"name": ToolVaultHTTP, "arguments": map[string]any{"method": "GET", "url": "https://example.com", "headers": map[string]string{"Authorization": "Bearer {{vault:prod-ssh}}"}, "secrets": []string{"prod-ssh"}}},
+		{"name": ToolVaultHTTP, "arguments": map[string]any{"method": "GET", "url": "https://example.com", "secrets": []string{sshSum.ID}}},
+		{"name": ToolVaultGetPassword, "arguments": map[string]any{"credential": sshSum.ID, "url": "https://prod.internal"}},
+		{"name": ToolVaultGetPassword, "arguments": map[string]any{"credential": "prod-ssh", "url": "https://prod.internal"}},
+		{"name": ToolVaultGetAuthCode, "arguments": map[string]any{"credential": sshSum.ID}},
+		{"name": ToolVaultGetAuthCode, "arguments": map[string]any{"credential": "prod-ssh", "url": "https://prod.internal"}},
+	}
+	for i, params := range deniedCalls {
+		_, data = postRPC(t, endpoint, tok, map[string]any{
+			"jsonrpc": "2.0", "id": 10 + i, "method": "tools/call", "params": params,
+		})
+		res, rpcErr = decodeCallResult(t, data)
+		if rpcErr != nil || !res.IsError {
+			t.Fatalf("call %d (%v) expected isError=true, got rpcErr=%v res=%+v", i, params["name"], rpcErr, res)
+		}
+		if !strings.Contains(res.Content[0].Text, vault.ErrWrongKind.Error()) {
+			t.Fatalf("call %d (%v) expected ErrWrongKind, got %q", i, params["name"], res.Content[0].Text)
+		}
+		for _, needle := range []string{privKey, passphrase, "BEGIN OPENSSH"} {
+			if strings.Contains(string(data), needle) {
+				t.Fatalf("call %d leaked %q: %s", i, needle, string(data))
+			}
+		}
+	}
+
+	// 4. vault_describe_for_domain never returns ssh_key credentials.
+	_, data = postRPC(t, endpoint, tok, map[string]any{
+		"jsonrpc": "2.0", "id": 99, "method": "tools/call",
+		"params": map[string]any{"name": ToolVaultDescribeForDomain, "arguments": map[string]any{"url": "https://prod.internal"}},
+	})
+	res, rpcErr = decodeCallResult(t, data)
+	if rpcErr != nil || res.IsError {
+		t.Fatalf("vault_describe_for_domain failed: rpcErr=%v res=%+v", rpcErr, res)
+	}
+	if strings.Contains(string(data), "prod-ssh") || strings.Contains(string(data), privKey) || strings.Contains(string(data), passphrase) {
+		t.Fatalf("vault_describe_for_domain unexpectedly included ssh_key: %s", string(data))
+	}
+}

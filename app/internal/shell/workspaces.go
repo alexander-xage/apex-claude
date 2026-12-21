@@ -54,6 +54,7 @@ type WorkspaceEntry struct {
 	StateDir   string              `json:"stateDir,omitempty"`
 	Offloaded  bool                `json:"offloaded,omitempty"`
 	EnvTarget  string              `json:"envTarget,omitempty"`
+	EnvSummary string              `json:"envSummary,omitempty"`
 	HasApex    bool                `json:"hasApex,omitempty"`
 }
 
@@ -425,6 +426,24 @@ func (r *WorkspaceRegistry) matchWorkspaceForCwd(dir string) string {
 	return ""
 }
 
+// primaryRoot returns the workspace's primary root directory (first discovered repo, else first root).
+func (r *WorkspaceRegistry) primaryRoot(id string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	i := r.indexLocked(id)
+	if i < 0 {
+		return "", fmt.Errorf("%w: %q", ErrUnknownWorkspace, id)
+	}
+	w := r.list[i]
+	if len(w.repos) > 0 && strings.TrimSpace(w.repos[0]) != "" {
+		return w.repos[0], nil
+	}
+	if len(w.roots) > 0 && strings.TrimSpace(w.roots[0]) != "" {
+		return w.roots[0], nil
+	}
+	return "", ErrNoRoots
+}
+
 // roots returns a workspace's roots.
 func (r *WorkspaceRegistry) roots(id string) ([]string, error) {
 	r.mu.Lock()
@@ -617,6 +636,7 @@ func (r *WorkspaceRegistry) entry(w *workspace) WorkspaceEntry {
 			e.Offloaded = lay.Offloaded
 			if cfg != nil {
 				e.EnvTarget = cfg.Environment.Target
+				e.EnvSummary = formatEnvSummary(cfg.Environment)
 			}
 			if fi, serr := os.Stat(e.StateDir); serr == nil && fi.IsDir() {
 				e.HasApex = true
@@ -777,6 +797,39 @@ func sameSet(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// formatEnvSummary builds a concise human-readable environment label (e.g. "wsl (Ubuntu-24.04)",
+// "tart (dev-vm)", "vm (dev@10.0.0.5)"). Returns "" for local/unset targets.
+func formatEnvSummary(env config.EnvironmentConfig) string {
+	target := strings.ToLower(strings.TrimSpace(env.Target))
+	if target == "" || target == config.EnvLocal {
+		return ""
+	}
+	switch target {
+	case config.EnvWSL:
+		if d := strings.TrimSpace(env.Distro); d != "" {
+			return fmt.Sprintf("wsl (%s)", d)
+		}
+		return config.EnvWSL
+	case config.EnvTart:
+		if vm := strings.TrimSpace(env.VMName); vm != "" {
+			return fmt.Sprintf("tart (%s)", vm)
+		}
+		return config.EnvTart
+	case config.EnvVM, config.EnvRemote:
+		host := strings.TrimSpace(env.Host)
+		user := strings.TrimSpace(env.User)
+		if user != "" && host != "" {
+			return fmt.Sprintf("%s (%s@%s)", target, user, host)
+		}
+		if host != "" {
+			return fmt.Sprintf("%s (%s)", target, host)
+		}
+		return target
+	default:
+		return target
+	}
 }
 
 // gitToplevel is the top level of the git checkout containing dir, symlinks resolved.

@@ -38,6 +38,7 @@
     ApexChangedEvent,
     BrowserHostContext,
     BrowserTabInfo,
+    EnvironmentStatus,
     QuickLaunchOptions,
     UIPrefs,
     Workspace,
@@ -59,6 +60,8 @@
     onSwarmSnapshot?: (snap: AgySwarmSnapshot) => void;
     workspaces: Workspace[];
     activeWorkspaceId: string;
+    envStatusByWorkspace?: Record<string, EnvironmentStatus>;
+    filesTabPrefs?: Record<string, { workspaceId?: string; initialScope?: 'host' | 'guest' }>;
     agents: AgentInfo[];
     client: BackendClient;
     apexRevision: number;
@@ -88,6 +91,7 @@
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onSelectWorkspace: (id: string) => void;
     onOpenSettings: () => void;
+    onOpenEnv?: (workspaceId?: string) => void;
     settingsTabRequest?: { tab: SettingsTab; seq: number } | null;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onOpenSwarm?: (paneId?: string, rootThreadId?: string) => void;
@@ -122,6 +126,8 @@
     onSwarmSnapshot,
     workspaces,
     activeWorkspaceId,
+    envStatusByWorkspace = {},
+    filesTabPrefs = {},
     agents,
     client,
     apexRevision,
@@ -151,6 +157,7 @@
     onOpenThreadInPane,
     onSelectWorkspace,
     onOpenSettings,
+    onOpenEnv,
     settingsTabRequest = null,
     onOpenFilesInPane,
     onOpenSwarm,
@@ -752,11 +759,20 @@
     {#if activeTab?.kind === 'thread' && activeThread}
       {@const threadHarness = activeThread.session.harness || activeThread.info.harness || 'agy'}
       {@const harnessPref = acpPrefs?.[threadHarness]}
+      {@const threadWs = activeThread.info.workspaceId
+        ? workspaces.find((w) => w.id === activeThread.info.workspaceId)
+        : undefined}
+      {@const threadEnvStatus = activeThread.info.workspaceId
+        ? envStatusByWorkspace[activeThread.info.workspaceId] ?? null
+        : null}
       <ChatCanvas
         {client}
         threadId={activeTab.threadId}
         thread={activeThread}
         agySwarm={agySwarms[activeTab.threadId] ?? null}
+        envStatus={threadEnvStatus}
+        workspaceEnvTarget={threadWs?.envTarget ?? ''}
+        workspaceEnvSummary={threadWs?.envSummary ?? ''}
         {agents}
         focused={isActive && hotkeysEnabled}
         {showSystemLogs}
@@ -768,6 +784,7 @@
         {onArchiveThread}
         onDetachThread={() => onDetachThread(activeTab.threadId)}
         {onOpenSettings}
+        {onOpenEnv}
         onOpenSwarm={onOpenSwarm ? (rootId) => onOpenSwarm(pane.id, rootId) : undefined}
         onOpenVault={onOpenVault ? () => onOpenVault(pane.id) : undefined}
         onOpenBrowser={onOpenBrowser ? (url) => onOpenBrowser(pane.id, url) : undefined}
@@ -808,10 +825,13 @@
         onClose={() => onCloseTab(pane.id, activeTab.id)}
       />
     {:else if activeTab?.kind === 'files'}
+      {@const fPref = filesTabPrefs[activeTab.id]}
       <FilesPane
         {client}
         rootPath={activeTab.rootPath}
         initialFilePath={activeTab.filePath}
+        workspaceId={fPref?.workspaceId}
+        initialScope={fPref?.initialScope}
         {workspaces}
         onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
       />

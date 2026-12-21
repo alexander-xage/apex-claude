@@ -20,7 +20,7 @@
     Workspace,
   } from './types';
 
-  type VaultFilterTab = 'all' | 'secret' | 'password' | 'auth_code' | 'audit';
+  type VaultFilterTab = 'all' | 'secret' | 'password' | 'auth_code' | 'ssh_key' | 'audit';
 
   interface LiveCodeEntry {
     code: string;
@@ -56,6 +56,7 @@
     secretCount: 0,
     passwordCount: 0,
     authCodeCount: 0,
+    sshKeyCount: 0,
   });
   let mcpStatus = $state<VaultMCPStatus>({
     internalEnabled: true,
@@ -135,6 +136,14 @@
   let formPeriod = $state('30');
   let formAlgorithm = $state('SHA1');
 
+  // SSH Key form fields
+  let formSshPrivateKey = $state('');
+  let formShowSshPrivateKey = $state(false);
+  let formSshPassphrase = $state('');
+  let formShowSshPassphrase = $state(false);
+  let formSshPublicKey = $state('');
+  let formAllowedHostsText = $state('');
+
   let formBusy = $state(false);
   let formError = $state<string | null>(null);
 
@@ -162,16 +171,19 @@
     let secrets = 0;
     let passwords = 0;
     let authCodes = 0;
+    let sshKeys = 0;
     for (const c of credentials) {
       if (c.kind === 'secret') secrets += 1;
       else if (c.kind === 'password') passwords += 1;
       else if (c.kind === 'auth_code') authCodes += 1;
+      else if (c.kind === 'ssh_key') sshKeys += 1;
     }
     return {
       total: credentials.length,
       secrets: vaultStatus.secretCount || secrets,
       passwords: vaultStatus.passwordCount || passwords,
       authCodes: vaultStatus.authCodeCount || authCodes,
+      sshKeys: vaultStatus.sshKeyCount || sshKeys,
     };
   });
 
@@ -188,11 +200,13 @@
         c.username ?? '',
         c.issuer ?? '',
         c.account ?? '',
+        c.sshKeyFingerprint ?? '',
         c.scope,
         workspaceNameById[c.scope] ?? '',
         c.envTag ?? '',
         c.notes ?? '',
         ...(c.domains ?? []),
+        ...(c.allowedHosts ?? []),
       ];
       return fields.some((f) => f.toLowerCase().includes(q));
     });
@@ -480,13 +494,22 @@
     formDigits = '6';
     formPeriod = '30';
     formAlgorithm = 'SHA1';
+    formSshPrivateKey = '';
+    formShowSshPrivateKey = false;
+    formSshPassphrase = '';
+    formShowSshPassphrase = false;
+    formSshPublicKey = '';
+    formAllowedHostsText = '';
     formError = null;
   }
 
   function openAddForm(kind?: VaultCredentialKind): void {
     const initialKind: VaultCredentialKind =
       kind ??
-      (activeTab === 'secret' || activeTab === 'password' || activeTab === 'auth_code'
+      (activeTab === 'secret' ||
+      activeTab === 'password' ||
+      activeTab === 'auth_code' ||
+      activeTab === 'ssh_key'
         ? activeTab
         : 'secret');
     resetForm(initialKind);
@@ -511,6 +534,8 @@
     formDigits = String(cred.digits || 6);
     formPeriod = String(cred.period || 30);
     formAlgorithm = cred.algorithm || 'SHA1';
+    formSshPublicKey = cred.sshPublicKey ?? '';
+    formAllowedHostsText = (cred.allowedHosts ?? []).join(', ');
     formOpen = true;
   }
 
@@ -574,6 +599,18 @@
         payload.allowAgentRead = formAllowAgentRead;
         if (formPassword.length > 0) {
           payload.password = formPassword;
+        }
+      } else if (formKind === 'ssh_key') {
+        payload.username = formUsername.trim() || undefined;
+        payload.allowedHosts = parseDomainInput(formAllowedHostsText);
+        if (formSshPublicKey.trim().length > 0) {
+          payload.sshPublicKey = formSshPublicKey.trim();
+        }
+        if (formSshPrivateKey.trim().length > 0) {
+          payload.sshPrivateKey = formSshPrivateKey.trim();
+        }
+        if (formSshPassphrase.length > 0) {
+          payload.sshPassphrase = formSshPassphrase;
         }
       } else {
         payload.issuer = formIssuer.trim();
@@ -643,7 +680,9 @@
           ? (detail.value ?? '')
           : cred.kind === 'password'
             ? (detail.password ?? '')
-            : (detail.seed ?? '');
+            : cred.kind === 'ssh_key'
+              ? (detail.sshPrivateKey ?? '')
+              : (detail.seed ?? '');
       if (!secretText) {
         paneError = 'No secret material stored on this credential.';
         return;
@@ -653,7 +692,9 @@
           ? `Copied ${cred.envVar || cred.name}`
           : cred.kind === 'password'
             ? `Copied password for ${cred.name}`
-            : `Copied TOTP seed for ${cred.name}`;
+            : cred.kind === 'ssh_key'
+              ? `Copied SSH private key for ${cred.name}`
+              : `Copied TOTP seed for ${cred.name}`;
       await copyValue(`secret:${cred.id}`, secretText, label);
     } catch (err) {
       paneError = formatError(err);
@@ -695,7 +736,7 @@
     <div class="vault-head-left">
       <span class="vault-title">[VAULT]</span>
       <span class="vault-counts">
-        {counts.secrets} {counts.secrets === 1 ? 'secret' : 'secrets'} · {counts.passwords} {counts.passwords === 1 ? 'password' : 'passwords'} · {counts.authCodes} {counts.authCodes === 1 ? 'auth code' : 'auth codes'}
+        {counts.secrets} {counts.secrets === 1 ? 'secret' : 'secrets'} · {counts.passwords} {counts.passwords === 1 ? 'password' : 'passwords'} · {counts.authCodes} {counts.authCodes === 1 ? 'auth code' : 'auth codes'} · {counts.sshKeys} {counts.sshKeys === 1 ? 'SSH key' : 'SSH keys'}
       </span>
       {#if vaultStatus.storageBackend}
         <span class="pill pill-backend" title="Master key storage backend">
@@ -815,6 +856,16 @@
       <button
         type="button"
         role="tab"
+        aria-selected={activeTab === 'ssh_key'}
+        class="filter-tab"
+        class:selected={activeTab === 'ssh_key'}
+        onclick={() => (activeTab = 'ssh_key')}
+      >
+        SSH Keys ({counts.sshKeys})
+      </button>
+      <button
+        type="button"
+        role="tab"
         aria-selected={activeTab === 'audit'}
         class="filter-tab"
         class:selected={activeTab === 'audit'}
@@ -829,7 +880,7 @@
         type="search"
         class="search-input"
         bind:value={searchQuery}
-        placeholder="Filter by name, env var, domain, issuer…"
+        placeholder="Filter by name, env var, domain, host, issuer…"
         aria-label="Filter credentials"
       />
     {/if}
@@ -891,6 +942,17 @@
             >
               Auth Code (2FA)
             </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={formKind === 'ssh_key'}
+              class="kind-btn"
+              class:selected={formKind === 'ssh_key'}
+              disabled={Boolean(editingId)}
+              onclick={() => (formKind = 'ssh_key')}
+            >
+              SSH Key
+            </button>
           </div>
         </div>
 
@@ -942,7 +1004,9 @@
                 ? 'e.g. Stripe Staging Key'
                 : formKind === 'password'
                   ? 'e.g. GitHub Work'
-                  : 'e.g. GitHub 2FA'}
+                  : formKind === 'ssh_key'
+                    ? 'e.g. Tart Ubuntu Dev Key'
+                    : 'e.g. GitHub 2FA'}
               required
             />
           </label>
@@ -1064,6 +1128,84 @@
               <span class="check-hint">Default OFF: domain-checked blind browser fill only.</span>
             </span>
           </label>
+        {:else if formKind === 'ssh_key'}
+          <div class="form-grid-2">
+            <label class="field">
+              <span>SSH Username (optional)</span>
+              <input
+                type="text"
+                bind:value={formUsername}
+                placeholder="e.g. admin, ubuntu, dev"
+                autocomplete="off"
+              />
+            </label>
+            <label class="field">
+              <span>Allowed Hosts / VMs (comma-separated, optional)</span>
+              <input
+                type="text"
+                bind:value={formAllowedHostsText}
+                placeholder="ubuntu-dev, 10.0.0.5, *.internal"
+              />
+            </label>
+          </div>
+
+          <label class="field">
+            <span class="field-head-inline">
+              <span>Private Key PEM {editingId ? '(blank keeps existing)' : '*'}</span>
+              <button
+                type="button"
+                class="tiny-btn"
+                onclick={() => (formShowSshPrivateKey = !formShowSshPrivateKey)}
+              >
+                {formShowSshPrivateKey ? 'Mask PEM' : 'Show PEM'}
+              </button>
+            </span>
+            <textarea
+              rows="5"
+              class="pem-textarea"
+              class:masked-pem={!formShowSshPrivateKey}
+              bind:value={formSshPrivateKey}
+              placeholder={editingId
+                ? '•••••••• (leave blank to keep existing private key)'
+                : '-----BEGIN OPENSSH PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----'}
+              required={!editingId}
+              spellcheck="false"
+              autocomplete="off"
+            ></textarea>
+          </label>
+
+          <div class="form-grid-2">
+            <label class="field">
+              <span>Passphrase (optional)</span>
+              <div class="input-with-btn">
+                <input
+                  type={formShowSshPassphrase ? 'text' : 'password'}
+                  bind:value={formSshPassphrase}
+                  placeholder={editingId ? '•••••••• (unchanged if blank)' : 'Optional key passphrase'}
+                  autocomplete="new-password"
+                />
+                <button
+                  type="button"
+                  onclick={() => (formShowSshPassphrase = !formShowSshPassphrase)}
+                >
+                  {formShowSshPassphrase ? 'Hide' : 'Show'}
+                </button>
+              </div>
+            </label>
+            <label class="field">
+              <span>Public Key (optional)</span>
+              <input
+                type="text"
+                bind:value={formSshPublicKey}
+                placeholder="ssh-ed25519 AAAA... user@host"
+                spellcheck="false"
+              />
+            </label>
+          </div>
+
+          <div class="ssh-isolation-note">
+            <strong>Host-Only Isolation:</strong> SSH keys are used exclusively by ApexCode's host-side environment transport (Tart / VM / Remote) and are never readable or executable by agents via MCP.
+          </div>
         {:else}
           <div class="form-grid-2">
             <label class="field">
@@ -1241,6 +1383,9 @@
               <button type="button" onclick={() => openAddForm('auth_code')}>
                 + Add Auth Code (2FA)
               </button>
+              <button type="button" onclick={() => openAddForm('ssh_key')}>
+                + Add SSH Key
+              </button>
             </div>
           {:else}
             <div class="empty-title">No matching credentials</div>
@@ -1257,7 +1402,13 @@
               <div class="cred-card-top">
                 <div class="cred-title-row">
                   <span class="kind-tag kind-{cred.kind}">
-                    {cred.kind === 'secret' ? 'SECRET' : cred.kind === 'password' ? 'PASSWORD' : '2FA'}
+                    {cred.kind === 'secret'
+                      ? 'SECRET'
+                      : cred.kind === 'password'
+                        ? 'PASSWORD'
+                        : cred.kind === 'ssh_key'
+                          ? 'SSH KEY'
+                          : '2FA'}
                   </span>
                   <span class="cred-name">{cred.name}</span>
 
@@ -1270,6 +1421,14 @@
                   {/if}
                   {#if cred.kind === 'secret' && cred.autoInjectShell}
                     <span class="pill pill-ok" title="Auto-injected into workspace shells">auto-shell</span>
+                  {/if}
+                  {#if cred.kind === 'ssh_key'}
+                    <span class="pill pill-ok" title="Host-side environment auth only; blocked from agent MCP">
+                      Host-Only
+                    </span>
+                    {#if cred.hasPassphrase}
+                      <span class="pill pill-warn" title="Encrypted with passphrase">passphrase</span>
+                    {/if}
                   {/if}
                   {#if cred.kind === 'password'}
                     {#if cred.allowAgentRead}
@@ -1302,6 +1461,31 @@
                       onclick={() => void handleToggleReveal(cred)}
                     >
                       {revealed ? 'Hide Seed' : isRevealing ? '…' : 'Reveal Seed'}
+                    </button>
+                  {:else if cred.kind === 'ssh_key'}
+                    {#if cred.sshPublicKey}
+                      <button
+                        type="button"
+                        class="small-btn btn-primary"
+                        onclick={() => void copyValue(`pub:${cred.id}`, cred.sshPublicKey!, `Copied public key for ${cred.name}`)}
+                      >
+                        {copiedKey === `pub:${cred.id}` ? 'Copied ✓' : 'Copy Public Key'}
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      class="small-btn"
+                      disabled={isRevealing}
+                      onclick={() => void handleToggleReveal(cred)}
+                    >
+                      {revealed ? 'Hide Key' : isRevealing ? '…' : 'Reveal Key'}
+                    </button>
+                    <button
+                      type="button"
+                      class="small-btn"
+                      onclick={() => void handleCopyCredentialSecret(cred)}
+                    >
+                      {copiedKey === `secret:${cred.id}` ? 'Copied ✓' : 'Copy Private'}
                     </button>
                   {:else}
                     <button
@@ -1399,6 +1583,60 @@
                       <span class="pill pill-accent">
                         {authCodeNameById[cred.linkedAuthCodeId] ?? cred.linkedAuthCodeId}
                       </span>
+                    </div>
+                  {/if}
+                {:else if cred.kind === 'ssh_key'}
+                  {#if cred.sshKeyFingerprint}
+                    <div class="meta-row">
+                      <span class="meta-label">Fingerprint</span>
+                      <code class="secret-display">{cred.sshKeyFingerprint}</code>
+                      <button
+                        type="button"
+                        class="tiny-btn"
+                        onclick={() => void copyValue(`fp:${cred.id}`, cred.sshKeyFingerprint!, 'Copied SSH key fingerprint')}
+                      >
+                        {copiedKey === `fp:${cred.id}` ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  {/if}
+                  {#if cred.username}
+                    <div class="meta-row">
+                      <span class="meta-label">Username</span>
+                      <span class="meta-val">{cred.username}</span>
+                    </div>
+                  {/if}
+                  {#if cred.allowedHosts && cred.allowedHosts.length > 0}
+                    <div class="meta-row">
+                      <span class="meta-label">Allowed Hosts</span>
+                      <div class="domain-pills">
+                        {#each cred.allowedHosts as host (host)}
+                          <span class="pill pill-domain">{host}</span>
+                        {/each}
+                      </div>
+                    </div>
+                  {/if}
+                  {#if cred.sshPublicKey}
+                    <div class="meta-row">
+                      <span class="meta-label">Public Key</span>
+                      <code class="secret-display truncate-key" title={cred.sshPublicKey}>
+                        {cred.sshPublicKey}
+                      </code>
+                    </div>
+                  {/if}
+                  <div class="meta-row">
+                    <span class="meta-label">Private Key</span>
+                    {#if revealed?.sshPrivateKey}
+                      <pre class="pem-reveal"><code>{revealed.sshPrivateKey}</code></pre>
+                    {:else}
+                      <code class="secret-display">•••••••••••• (encrypted PEM)</code>
+                    {/if}
+                  </div>
+                  {#if cred.hasPassphrase}
+                    <div class="meta-row">
+                      <span class="meta-label">Passphrase</span>
+                      <code class="secret-display" class:revealed={Boolean(revealed?.sshPassphrase)}>
+                        {revealed?.sshPassphrase ?? '••••••••••••'}
+                      </code>
                     </div>
                   {/if}
                 {:else}
@@ -1974,6 +2212,60 @@
   .kind-tag.kind-auth_code {
     color: var(--ok);
     border-color: var(--ok);
+  }
+
+  .kind-tag.kind-ssh_key {
+    color: var(--accent);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--bg-code));
+  }
+
+  .field-head-inline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .pem-textarea {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.4;
+    resize: vertical;
+  }
+
+  .pem-textarea.masked-pem {
+    -webkit-text-security: disc;
+  }
+
+  .ssh-isolation-note {
+    font-size: 0.82em;
+    color: var(--fg-muted);
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-code);
+    line-height: 1.4;
+  }
+
+  .truncate-key {
+    max-width: 420px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pem-reveal {
+    margin: 0;
+    padding: 6px 8px;
+    background: var(--bg-code);
+    border: 1px solid var(--border-strong);
+    color: var(--fg);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    max-height: 160px;
+    overflow: auto;
+    white-space: pre;
+    width: 100%;
   }
 
   .cred-name {

@@ -326,6 +326,9 @@ type persistedThread struct {
 	Harness        string      `json:"harness"`
 	AccountID      string      `json:"accountId,omitempty"`
 	Cwd            string      `json:"cwd"`
+	EnvTarget      string      `json:"envTarget,omitempty"`
+	EnvSummary     string      `json:"envSummary,omitempty"`
+	GuestCwd       string      `json:"guestCwd,omitempty"`
 	SessionID      string      `json:"sessionId,omitempty"`
 	Model          string      `json:"model,omitempty"`
 	RequestedModel string      `json:"requestedModel,omitempty"`

@@ -407,3 +407,23 @@ func TestWorkspaceRegistryMetadataFindAndReplaceRoot(t *testing.T) {
 		t.Fatalf("EmitChanged did not emit")
 	}
 }
+
+func TestFormatEnvSummary(t *testing.T) {
+	cases := []struct {
+		cfg  config.EnvironmentConfig
+		want string
+	}{
+		{config.EnvironmentConfig{}, ""},
+		{config.EnvironmentConfig{Target: config.EnvLocal}, ""},
+		{config.EnvironmentConfig{Target: config.EnvWSL, Distro: "Ubuntu-24.04"}, "wsl (Ubuntu-24.04)"},
+		{config.EnvironmentConfig{Target: config.EnvWSL}, "wsl"},
+		{config.EnvironmentConfig{Target: config.EnvTart, VMName: "dev-vm"}, "tart (dev-vm)"},
+		{config.EnvironmentConfig{Target: config.EnvVM, User: "dev", Host: "10.0.0.5"}, "vm (dev@10.0.0.5)"},
+		{config.EnvironmentConfig{Target: config.EnvRemote, Host: "build.internal"}, "remote (build.internal)"},
+	}
+	for _, tc := range cases {
+		if got := formatEnvSummary(tc.cfg); got != tc.want {
+			t.Errorf("formatEnvSummary(%+v) = %q, want %q", tc.cfg, got, tc.want)
+		}
+	}
+}

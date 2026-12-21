@@ -4,6 +4,7 @@
   import { harnessBadge, type BackendClient } from './backend';
   import { copyText, openContextMenu, type ContextMenuItem } from './contextMenu';
   import { THREAD_DRAG_MIME } from './layout';
+  import { envStateLabel, envStateTone, isNonLocalTarget } from './env';
   import { formatEnvBadge, type ProjectModalTab } from './onboarding';
   import {
     buildThreadTree,
@@ -15,6 +16,7 @@
     AgentInfo,
     ApexChangedEvent,
     CreateThreadRequest,
+    EnvironmentStatus,
     SidebarPlacement,
     SidebarSectionId,
     SidebarSide,
@@ -35,6 +37,7 @@
     workspaces: Workspace[];
     activeWorkspaceId: string;
     workspaceError: string | null;
+    envStatusByWorkspace?: Record<string, EnvironmentStatus>;
     threads: ThreadsState;
     visibleThreadIds: ReadonlySet<string>;
     detachedWindows: ReadonlyMap<string, WindowInfo>;
@@ -75,6 +78,10 @@
     ) => void;
     onOpenOnboarding?: () => void;
     onManageProject?: (ws: Workspace, tab?: ProjectModalTab) => void;
+    onStartEnvironment?: (ws: Workspace) => Promise<void>;
+    onStopEnvironment?: (ws: Workspace) => Promise<void>;
+    onAttachEnvironment?: (ws: Workspace) => Promise<void>;
+    onBrowseGuestFiles?: (ws: Workspace) => void;
   }
 
   let {
@@ -90,6 +97,7 @@
     workspaces,
     activeWorkspaceId,
     workspaceError,
+    envStatusByWorkspace = {},
     threads,
     visibleThreadIds,
     detachedWindows,
@@ -119,6 +127,10 @@
     onOpenWorkerDiff,
     onOpenOnboarding,
     onManageProject,
+    onStartEnvironment,
+    onStopEnvironment,
+    onAttachEnvironment,
+    onBrowseGuestFiles,
   }: Props = $props();
 
   // Auto-collapse (self-hide) hover peek state when sidebar is unpinned (collapsed === true).
@@ -233,10 +245,10 @@
     workspaces.find((w) => w.id === activeWorkspaceId) ?? workspaces[0] ?? null,
   );
 
-  let workspaceNameById = $derived.by(() => {
-    const map = new Map<string, string>();
+  let workspaceById = $derived.by(() => {
+    const map = new Map<string, Workspace>();
     for (const ws of workspaces) {
-      map.set(ws.id, ws.name);
+      map.set(ws.id, ws);
     }
     return map;
   });
@@ -457,10 +469,47 @@
           action: () => onManageProject(ws, 'config'),
         },
         {
+          label: 'Environment…',
+          action: () => onManageProject(ws, 'environment'),
+        },
+        {
           label: 'Relocate Directory…',
           action: () => onManageProject(ws, 'relocate'),
         },
       );
+    }
+    if (isNonLocalTarget(ws.envTarget)) {
+      const envSt = envStatusByWorkspace[ws.id];
+      const envItems: ContextMenuItem[] = [];
+      if (onStartEnvironment) {
+        envItems.push({
+          label: 'Start Environment',
+          disabled: envSt?.state === 'running' || envSt?.state === 'ready' || envSt?.state === 'starting',
+          action: () => void onStartEnvironment(ws),
+        });
+      }
+      if (onStopEnvironment) {
+        envItems.push({
+          label: 'Stop Environment',
+          disabled: envSt?.state === 'stopped' || envSt?.state === 'stopping',
+          action: () => void onStopEnvironment(ws),
+        });
+      }
+      if (onAttachEnvironment) {
+        envItems.push({
+          label: 'Attach Terminal',
+          action: () => void onAttachEnvironment(ws),
+        });
+      }
+      if (onBrowseGuestFiles) {
+        envItems.push({
+          label: 'Browse Guest Files',
+          action: () => onBrowseGuestFiles(ws),
+        });
+      }
+      if (envItems.length > 0) {
+        items.push({ kind: 'separator' }, ...envItems);
+      }
     }
     items.push(
       { kind: 'separator' },
@@ -835,6 +884,9 @@
         {#each workspaces as ws (ws.id)}
           {@const active = ws.id === activeWorkspaceId}
           {@const envBadge = formatEnvBadge(ws.envTarget)}
+          {@const envSt = envStatusByWorkspace[ws.id]}
+          {@const envTone = envStateTone(envSt?.state)}
+          {@const envRunning = envSt?.state === 'running' || envSt?.state === 'ready'}
           <li class="ws-item" class:active oncontextmenu={(e) => handleWorkspaceContextMenu(e, ws)}>
             <button
               type="button"
@@ -851,13 +903,22 @@
                   offload
                 </span>
               {/if}
-              {#if envBadge}
-                <span class="ws-meta-badge env-badge" title={`Target environment: ${envBadge}`}>
-                  {envBadge}
-                </span>
-              {/if}
               <span class="kind-badge kind-{ws.kind}">{workspaceKindBadge(ws)}</span>
             </button>
+            {#if envBadge}
+              <button
+                type="button"
+                class="ws-meta-badge env-badge env-btn tone-{envTone}"
+                title={`${ws.envSummary || envSt?.summary || envBadge} (${envStateLabel(envSt?.state)}) — click for Environment controls`}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onManageProject?.(ws, 'environment');
+                }}
+              >
+                <span class="env-state-glyph" aria-hidden="true">{envRunning ? '●' : '○'}</span>
+                <span>{envBadge}</span>
+              </button>
+            {/if}
             <div class="row-actions">
               <button
                 type="button"
@@ -1075,7 +1136,11 @@
           {@const isActive = activeThreadId === tid}
           {@const detachedWin = detachedWindows.get(tid) ?? null}
           {@const isDetached = detachedWin !== null}
-          {@const wsName = workspaceNameById.get(rec.info.workspaceId)}
+          {@const wsObj = workspaceById.get(rec.info.workspaceId)}
+          {@const wsName = wsObj?.name}
+          {@const threadEnvBadge = formatEnvBadge(
+            rec.info.envTarget || (rec.info.scratch ? '' : wsObj?.envTarget),
+          )}
           {@const workerId = rec.info.workerId}
           {@const branch = rec.session.branch || rec.info.branch}
           {@const workerRepoRoot = workerId ? resolveWorkerRepoRoot(rec.info, workspaces) : null}
@@ -1120,10 +1185,18 @@
               <span class="thread-badge">{harnessBadge(rec.info.harness, agents)}</span>
               <span class="thread-meta">
                 <span class="thread-title truncate">{rec.info.title}</span>
-                {#if workerId || row.isOrphan || rec.info.scratch || (threadFilter === 'all' && wsName)}
+                {#if workerId || row.isOrphan || rec.info.scratch || threadEnvBadge || (threadFilter === 'all' && wsName)}
                   <span class="thread-sub-row">
                     {#if rec.info.scratch}
                       <span class="scratch-chip" title="Scratch thread (no workspace)">scratch</span>
+                    {/if}
+                    {#if threadEnvBadge}
+                      <span
+                        class="thread-env-chip"
+                        title={`Environment: ${rec.info.envSummary || wsObj?.envSummary || threadEnvBadge}`}
+                      >
+                        {threadEnvBadge}
+                      </span>
                     {/if}
                     {#if workerId}
                       <span class="worker-chip" title={`Worker ${workerId}`}>w{workerId}</span>
@@ -1977,6 +2050,56 @@
   .ws-meta-badge.env-badge {
     color: var(--accent);
     border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+
+  .ws-meta-badge.env-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    background: var(--bg);
+    cursor: pointer;
+    padding: 0 4px;
+  }
+
+  .ws-meta-badge.env-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--accent);
+  }
+
+  .ws-meta-badge.env-btn.tone-ok {
+    color: var(--ok);
+    border-color: color-mix(in srgb, var(--ok) 50%, transparent);
+  }
+
+  .ws-meta-badge.env-btn.tone-warn {
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+  }
+
+  .ws-meta-badge.env-btn.tone-err {
+    color: var(--err);
+    border-color: color-mix(in srgb, var(--err) 55%, transparent);
+  }
+
+  .ws-meta-badge.env-btn.tone-muted {
+    color: var(--fg-muted);
+    border-color: var(--border-strong);
+  }
+
+  .env-state-glyph {
+    font-size: 8px;
+    line-height: 1;
+  }
+
+  .thread-env-chip {
+    font-size: 9px;
+    line-height: 1;
+    padding: 1px 4px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    border-radius: 2px;
+    color: var(--accent);
+    text-transform: lowercase;
+    flex-shrink: 0;
   }
 
   .onboard-head-btn {

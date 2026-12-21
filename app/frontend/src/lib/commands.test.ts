@@ -39,6 +39,8 @@ describe('parseSlashCommand', () => {
     expect(parseSlashCommand('/swarm fix auth')).toEqual({ kind: 'swarm', goal: 'fix auth' });
     expect(parseSlashCommand('/vault')).toEqual({ kind: 'vault' });
     expect(parseSlashCommand('  /VAULT  ')).toEqual({ kind: 'vault' });
+    expect(parseSlashCommand('/env')).toEqual({ kind: 'env' });
+    expect(parseSlashCommand('  /ENV  ')).toEqual({ kind: 'env' });
     expect(parseSlashCommand('/browser')).toEqual({ kind: 'browser' });
     expect(parseSlashCommand('  /BROWSER  ')).toEqual({ kind: 'browser' });
     expect(parseSlashCommand('/browser https://example.com/login')).toEqual({
@@ -47,6 +49,7 @@ describe('parseSlashCommand', () => {
     });
     expect(parseSlashCommand('/help')).toEqual({ kind: 'help' });
     expect(HELP_TEXT).toContain('/vault');
+    expect(HELP_TEXT).toContain('/env');
     expect(HELP_TEXT).toContain('/browser');
   });
 

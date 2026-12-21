@@ -834,10 +834,14 @@ func (s *Server) callTool(ctx context.Context, callerID, name string, rawArgs js
 			Domain: strings.TrimSpace(args.Domain),
 			Query:  strings.TrimSpace(args.Query),
 		})
-		if items == nil {
-			items = []vault.CredentialSummary{}
+		filtered := make([]vault.CredentialSummary, 0, len(items))
+		for _, item := range items {
+			if item.Kind == vault.KindSSHKey {
+				continue
+			}
+			filtered = append(filtered, item)
 		}
-		return toolOutcome(items, nil), nil
+		return toolOutcome(filtered, nil), nil
 
 	case ToolVaultRun:
 		var args VaultRunArgs

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const (
@@ -249,32 +250,42 @@ func toSummary(rec CredentialRecord) CredentialSummary {
 		hasSecret = rec.Password != ""
 	case KindAuthCode:
 		hasSecret = rec.Seed != ""
+	case KindSSHKey:
+		hasSecret = rec.SSHPrivateKey != ""
 	}
 	var domains []string
 	if len(rec.Domains) > 0 {
 		domains = append([]string(nil), rec.Domains...)
 	}
+	var allowedHosts []string
+	if len(rec.AllowedHosts) > 0 {
+		allowedHosts = append([]string(nil), rec.AllowedHosts...)
+	}
 	return CredentialSummary{
-		ID:               rec.ID,
-		Name:             rec.Name,
-		Kind:             rec.Kind,
-		Scope:            rec.Scope,
-		EnvTag:           rec.EnvTag,
-		Notes:            rec.Notes,
-		HasSecret:        hasSecret,
-		CreatedAt:        rec.CreatedAt,
-		UpdatedAt:        rec.UpdatedAt,
-		EnvVar:           rec.EnvVar,
-		AutoInjectShell:  rec.AutoInjectShell,
-		Domains:          domains,
-		Username:         rec.Username,
-		LinkedAuthCodeID: rec.LinkedAuthCodeID,
-		AllowAgentRead:   rec.AllowAgentRead,
-		Issuer:           rec.Issuer,
-		Account:          rec.Account,
-		Digits:           rec.Digits,
-		Period:           rec.Period,
-		Algorithm:        rec.Algorithm,
+		ID:                rec.ID,
+		Name:              rec.Name,
+		Kind:              rec.Kind,
+		Scope:             rec.Scope,
+		EnvTag:            rec.EnvTag,
+		Notes:             rec.Notes,
+		HasSecret:         hasSecret,
+		CreatedAt:         rec.CreatedAt,
+		UpdatedAt:         rec.UpdatedAt,
+		EnvVar:            rec.EnvVar,
+		AutoInjectShell:   rec.AutoInjectShell,
+		Domains:           domains,
+		Username:          rec.Username,
+		LinkedAuthCodeID:  rec.LinkedAuthCodeID,
+		AllowAgentRead:    rec.AllowAgentRead,
+		Issuer:            rec.Issuer,
+		Account:           rec.Account,
+		Digits:            rec.Digits,
+		Period:            rec.Period,
+		Algorithm:         rec.Algorithm,
+		SSHPublicKey:      rec.SSHPublicKey,
+		SSHKeyFingerprint: rec.SSHKeyFingerprint,
+		HasPassphrase:     rec.SSHPassphrase != "",
+		AllowedHosts:      allowedHosts,
 	}
 }
 
@@ -296,6 +307,8 @@ func (s *Store) Status() VaultStatus {
 			st.PasswordCount++
 		case KindAuthCode:
 			st.AuthCodeCount++
+		case KindSSHKey:
+			st.SSHKeyCount++
 		}
 	}
 	return st
@@ -348,11 +361,18 @@ func matchesQuery(rec CredentialRecord, q string) bool {
 		strings.Contains(strings.ToLower(rec.Username), q) ||
 		strings.Contains(strings.ToLower(rec.Issuer), q) ||
 		strings.Contains(strings.ToLower(rec.Account), q) ||
-		strings.Contains(strings.ToLower(rec.EnvTag), q) {
+		strings.Contains(strings.ToLower(rec.EnvTag), q) ||
+		strings.Contains(strings.ToLower(rec.SSHKeyFingerprint), q) ||
+		strings.Contains(strings.ToLower(rec.SSHPublicKey), q) {
 		return true
 	}
 	for _, d := range rec.Domains {
 		if strings.Contains(strings.ToLower(d), q) {
+			return true
+		}
+	}
+	for _, h := range rec.AllowedHosts {
+		if strings.Contains(strings.ToLower(h), q) {
 			return true
 		}
 	}
@@ -395,12 +415,17 @@ func (s *Store) RevealForUI(id string) (CredentialDetail, error) {
 		Value:             rec.Value,
 		Password:          rec.Password,
 		Seed:              rec.Seed,
+		SSHPrivateKey:     rec.SSHPrivateKey,
+		SSHPassphrase:     rec.SSHPassphrase,
 	}, nil
 }
 
 // Upsert validates and creates or updates a credential.
 // When updating an existing credential (in.ID matches a stored record), omitting or passing
-// empty Value/Password/Seed preserves the existing encrypted secret.
+// empty Value/Password/Seed/SSHPrivateKey preserves the existing encrypted secret.
+// For KindSSHKey updates, when SSHPrivateKey is empty and SSHPassphrase is empty, the
+// existing passphrase is preserved; when SSHPrivateKey is provided, SSHPassphrase is set
+// to in.SSHPassphrase (allowing replacement or clearing).
 func (s *Store) Upsert(in CredentialInput) (CredentialSummary, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
@@ -499,8 +524,12 @@ func (s *Store) Upsert(in CredentialInput) (CredentialSummary, error) {
 		if pw == "" {
 			return CredentialSummary{}, fmt.Errorf("%w: password is required", ErrInvalidInput)
 		}
+		username, err := validateUsername(in.Username, false)
+		if err != nil {
+			return CredentialSummary{}, err
+		}
 		rec.Domains = domains
-		rec.Username = strings.TrimSpace(in.Username)
+		rec.Username = username
 		rec.Password = pw
 		rec.LinkedAuthCodeID = strings.TrimSpace(in.LinkedAuthCodeID)
 		rec.AllowAgentRead = in.AllowAgentRead
@@ -543,6 +572,45 @@ func (s *Store) Upsert(in CredentialInput) (CredentialSummary, error) {
 		rec.Digits = digits
 		rec.Period = period
 		rec.Algorithm = alg
+
+	case KindSSHKey:
+		allowedHosts, err := normalizeAllowedHosts(in.AllowedHosts)
+		if err != nil {
+			return CredentialSummary{}, err
+		}
+		var (
+			privKey    string
+			passphrase string
+		)
+		if strings.TrimSpace(in.SSHPrivateKey) == "" && isUpdate {
+			privKey = existing.SSHPrivateKey
+			if in.SSHPassphrase == "" {
+				passphrase = existing.SSHPassphrase
+			} else {
+				passphrase = in.SSHPassphrase
+			}
+		} else {
+			normKey, err := normalizeSSHPrivateKey(in.SSHPrivateKey)
+			if err != nil {
+				return CredentialSummary{}, err
+			}
+			privKey = normKey
+			passphrase = in.SSHPassphrase
+		}
+		if privKey == "" {
+			return CredentialSummary{}, fmt.Errorf("%w: SSH private key is required", ErrInvalidInput)
+		}
+		username, err := validateUsername(in.Username, true)
+		if err != nil {
+			return CredentialSummary{}, err
+		}
+		pubKey := strings.TrimSpace(in.SSHPublicKey)
+		rec.Username = username
+		rec.SSHPrivateKey = privKey
+		rec.SSHPassphrase = passphrase
+		rec.SSHPublicKey = pubKey
+		rec.SSHKeyFingerprint = computeSSHKeyFingerprint(privKey, pubKey)
+		rec.AllowedHosts = allowedHosts
 
 	default:
 		return CredentialSummary{}, fmt.Errorf("%w: unknown credential kind %q", ErrInvalidInput, kind)
@@ -1131,4 +1199,25 @@ func nonEmpty(a, b string) string {
 		return a
 	}
 	return b
+}
+
+func validateUsername(raw string, strictSSH bool) (string, error) {
+	for _, r := range raw {
+		if unicode.IsControl(r) {
+			return "", fmt.Errorf("%w: username must not contain control characters", ErrInvalidInput)
+		}
+	}
+	username := strings.TrimSpace(raw)
+	if !strictSSH || username == "" {
+		return username, nil
+	}
+	if strings.HasPrefix(username, "-") {
+		return "", fmt.Errorf("%w: SSH username must not start with '-'", ErrInvalidInput)
+	}
+	for _, r := range username {
+		if unicode.IsSpace(r) {
+			return "", fmt.Errorf("%w: SSH username must not contain whitespace", ErrInvalidInput)
+		}
+	}
+	return username, nil
 }

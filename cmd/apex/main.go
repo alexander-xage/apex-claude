@@ -57,11 +57,19 @@ usage: apex channel <verb> [args]      message other Claude Code sessions and ag
 usage: apex config <verb> [args] [--json]
   show                                                  print static config (.apex/config.json or apex.config.json) and resolved paths
   init [--state-dir d] [--workers-dir d] [--skills-dir d] [--project-dir d] [--name n] [--workflow w]
-       [--harness h] [--model m] [--effort e] [--env t] [--root-file] [--force]
+       [--harness h] [--model m] [--effort e] [--env t] [--env-distro d] [--env-vm v] [--env-host h]
+       [--env-user u] [--env-port p] [--env-workdir w] [--env-credential id] [--env-host-key-policy p]
+       [--env-fingerprint fp] [--env-mount h:g[:ro|:rw]] [--env-auto-start] [--env-forward-mcp]
+       [--root-file] [--force]
                                                         write static per-repo config
   check                                                 validate static per-repo config and resolved paths
   offload --state-dir d [--workers-dir d] [--copy-only] [--root-file]
                                                         copy or move state (and optional workers) to a new directory and save pointer
+
+usage: apex env <verb> [args] [--json]
+  status                                                show target, mounts, host-key policy, and local tool availability
+  check                                                 validate environment config and mount boundaries
+  map <path> [--to-guest|--to-host]                     map a host or guest path via mounts, workDir, or WSL drive rules
 
 exit: 0 ok, 1 not found, 2 environment, 3 illegal transition, 4 corrupt state, 5 merge conflict, 64 usage
 `
@@ -122,6 +130,8 @@ func dispatch(dir, verb string, args []string, stdout, stderr io.Writer) error {
 		return channelCmd(dir, args, stdout)
 	case "config":
 		return configCmd(dir, args, stdout)
+	case "env":
+		return envCmd(dir, args, stdout)
 	}
 	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)

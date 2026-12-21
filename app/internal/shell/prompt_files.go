@@ -7,9 +7,11 @@ import (
 	"mime"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"apex/app/internal/acp"
@@ -141,6 +143,69 @@ func listWorkspaceFiles(root, query string, limit int) ([]FileMatch, error) {
 	return out, nil
 }
 
+// fileMatchesFromRemotePaths scores, sorts, and converts relative POSIX paths returned from a remote/guest
+// environment into FileMatch suggestions using the same ranking as listWorkspaceFiles.
+func fileMatchesFromRemotePaths(paths []string, query string, limit int) []FileMatch {
+	if len(paths) == 0 {
+		return []FileMatch{}
+	}
+	if limit <= 0 {
+		limit = defaultFileLimit
+	}
+	q := strings.ToLower(strings.TrimSpace(strings.ReplaceAll(query, "\\", "/")))
+
+	seen := make(map[string]bool, len(paths))
+	matches := make([]scoredFileMatch, 0, len(paths))
+	for _, raw := range paths {
+		clean := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+		clean = strings.TrimPrefix(clean, "./")
+		clean = strings.TrimPrefix(clean, "/")
+		if clean == "" {
+			continue
+		}
+		clean = path.Clean(clean)
+		if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
+			continue
+		}
+		key := strings.ToLower(clean)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		name := path.Base(clean)
+		score, ok := scoreFilePath(clean, name, q)
+		if !ok {
+			continue
+		}
+		dir := path.Dir(clean)
+		if dir == "." {
+			dir = ""
+		}
+		matches = append(matches, scoredFileMatch{
+			match: FileMatch{Path: clean, Name: name, Dir: dir},
+			score: score,
+		})
+	}
+
+	slices.SortFunc(matches, func(a, b scoredFileMatch) int {
+		if a.score != b.score {
+			return a.score - b.score
+		}
+		if len(a.match.Path) != len(b.match.Path) {
+			return len(a.match.Path) - len(b.match.Path)
+		}
+		return strings.Compare(a.match.Path, b.match.Path)
+	})
+	if len(matches) > limit {
+		matches = matches[:limit]
+	}
+	out := make([]FileMatch, len(matches))
+	for i, m := range matches {
+		out[i] = m.match
+	}
+	return out
+}
+
 func scoreFilePath(relSlash, name, q string) (int, bool) {
 	if q == "" {
 		// Prefer shallower files when query is empty.
@@ -247,25 +312,88 @@ func detectFileMimeType(path string) string {
 	return "text/plain"
 }
 
+// remoteFileReader reads a validated guest-relative file path for non-local environment threads.
+type remoteFileReader func(cleanRel string) (guestAbsPath string, data []byte, truncated bool, err error)
+
+// cleanSafeRelativeGuestFile validates a guest-relative file path for @file prompt attachment,
+// rejecting empty strings, control characters, leading slashes, and any ".." traversal segment.
+func cleanSafeRelativeGuestFile(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", fmt.Errorf("empty file path")
+	}
+	if strings.ContainsFunc(trimmed, unicode.IsControl) {
+		return "", fmt.Errorf("file %q contains control characters", raw)
+	}
+	slashed := strings.ReplaceAll(trimmed, "\\", "/")
+	if strings.HasPrefix(slashed, "/") {
+		return "", fmt.Errorf("file %q must be relative to workspace", raw)
+	}
+	for _, seg := range strings.Split(slashed, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("file %q is outside thread workspace", raw)
+		}
+	}
+	cleaned := path.Clean(slashed)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", fmt.Errorf("file %q is outside thread workspace", raw)
+	}
+	return cleaned, nil
+}
+
 // buildPromptBlocks constructs ACP prompt ContentBlocks for text plus attached/mentioned files.
 // When supportsEmbeddedContext is true, text files become ACP "resource" blocks (and binary/oversized files become
 // "resource_link" blocks). Otherwise, file contents are appended inline to the text block as a clean fallback.
 func buildPromptBlocks(cwd, text string, files []string, supportsEmbeddedContext bool) ([]acp.ContentBlock, error) {
+	return buildPromptBlocksWithRemote(cwd, text, files, supportsEmbeddedContext, nil)
+}
+
+func buildPromptBlocksWithRemote(cwd, text string, files []string, supportsEmbeddedContext bool, readRemote remoteFileReader) ([]acp.ContentBlock, error) {
 	combined := make([]string, 0, len(files)+4)
 	combined = append(combined, files...)
 	combined = append(combined, extractInlineFileMentions(cwd, text)...)
 
 	seen := make(map[string]bool, len(combined))
 	type resolvedFile struct {
-		absPath  string
-		relSlash string
+		absPath   string
+		relSlash  string
+		isRemote  bool
+		data      []byte
+		truncated bool
 	}
 	var resolved []resolvedFile
 	for _, f := range combined {
+		explicit := slices.Contains(files, f)
 		absPath, relSlash, err := resolveSafePromptFile(cwd, f)
 		if err != nil {
+			if readRemote != nil && explicit {
+				cleanRel, relErr := cleanSafeRelativeGuestFile(f)
+				if relErr != nil {
+					return nil, relErr
+				}
+				key := strings.ToLower(cleanRel)
+				if seen[key] {
+					continue
+				}
+				guestAbs, data, truncated, rErr := readRemote(cleanRel)
+				if rErr != nil {
+					return nil, fmt.Errorf("file %q: %w", f, rErr)
+				}
+				seen[key] = true
+				resolved = append(resolved, resolvedFile{
+					absPath:   guestAbs,
+					relSlash:  cleanRel,
+					isRemote:  true,
+					data:      data,
+					truncated: truncated,
+				})
+				if len(resolved) >= maxPromptFiles {
+					break
+				}
+				continue
+			}
 			// Explicit files must exist; inline mentions were already pre-validated.
-			if slices.Contains(files, f) {
+			if explicit {
 				return nil, err
 			}
 			continue
@@ -285,12 +413,20 @@ func buildPromptBlocks(cwd, text string, files []string, supportsEmbeddedContext
 		return []acp.ContentBlock{acp.TextBlock(text)}, nil
 	}
 
+	readData := func(rf resolvedFile) ([]byte, bool, error) {
+		if rf.isRemote {
+			return rf.data, rf.truncated, nil
+		}
+		data, err := os.ReadFile(rf.absPath)
+		return data, false, err
+	}
+
 	if !supportsEmbeddedContext {
 		var sb strings.Builder
 		sb.WriteString(text)
 		for _, rf := range resolved {
-			data, err := os.ReadFile(rf.absPath)
-			if err != nil || len(data) > maxEmbeddedFileBytes || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+			data, truncated, err := readData(rf)
+			if err != nil || truncated || len(data) > maxEmbeddedFileBytes || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 				sb.WriteString(fmt.Sprintf("\n\n[file: %s]", rf.relSlash))
 				continue
 			}
@@ -303,9 +439,9 @@ func buildPromptBlocks(cwd, text string, files []string, supportsEmbeddedContext
 	blocks = append(blocks, acp.TextBlock(text))
 	for _, rf := range resolved {
 		uri := pathToFileURI(rf.absPath)
-		mt := detectFileMimeType(rf.absPath)
-		data, err := os.ReadFile(rf.absPath)
-		if err != nil || len(data) > maxEmbeddedFileBytes || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		mt := detectFileMimeType(rf.relSlash)
+		data, truncated, err := readData(rf)
+		if err != nil || truncated || len(data) > maxEmbeddedFileBytes || bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
 			blocks = append(blocks, acp.ResourceLinkBlock(uri, rf.relSlash, mt))
 			continue
 		}

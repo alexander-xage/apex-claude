@@ -328,6 +328,116 @@ func TestStartFailsForMissingBinary(t *testing.T) {
 	}
 }
 
+func TestStartOnCleanupRunsOnce(t *testing.T) {
+	t.Run("empty command", func(t *testing.T) {
+		var mu sync.Mutex
+		calls := 0
+		cfg := acp.AgentConfig{
+			OnCleanup: func() {
+				mu.Lock()
+				calls++
+				mu.Unlock()
+			},
+		}
+		if _, err := acp.Start(cfg, t.TempDir(), &handler{}); err == nil {
+			t.Fatal("expected error for empty command")
+		}
+		mu.Lock()
+		got := calls
+		mu.Unlock()
+		if got != 1 {
+			t.Fatalf("OnCleanup calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("missing binary", func(t *testing.T) {
+		var mu sync.Mutex
+		calls := 0
+		cfg := acp.AgentConfig{
+			Command: "/nonexistent/agent-cleanup-test",
+			OnCleanup: func() {
+				mu.Lock()
+				calls++
+				mu.Unlock()
+			},
+		}
+		if _, err := acp.Start(cfg, t.TempDir(), &handler{}); err == nil {
+			t.Fatal("expected error for missing binary")
+		}
+		mu.Lock()
+		got := calls
+		mu.Unlock()
+		if got != 1 {
+			t.Fatalf("OnCleanup calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("graceful close completes cleanup before return", func(t *testing.T) {
+		var mu sync.Mutex
+		calls := 0
+		done := make(chan struct{}, 1)
+		cfg := fakeAgent()
+		cfg.OnCleanup = func() {
+			time.Sleep(20 * time.Millisecond)
+			mu.Lock()
+			calls++
+			mu.Unlock()
+			done <- struct{}{}
+		}
+		c, err := acp.Start(cfg, t.TempDir(), &handler{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+		c.Close()
+		select {
+		case <-done:
+		default:
+			t.Fatal("OnCleanup had not completed when Close returned")
+		}
+		mu.Lock()
+		got := calls
+		mu.Unlock()
+		if got != 1 {
+			t.Fatalf("OnCleanup calls = %d, want 1", got)
+		}
+	})
+
+	t.Run("crash exit completes cleanup before Done closes", func(t *testing.T) {
+		var mu sync.Mutex
+		calls := 0
+		cfg := fakeAgent()
+		cfg.OnCleanup = func() {
+			time.Sleep(20 * time.Millisecond)
+			mu.Lock()
+			calls++
+			mu.Unlock()
+		}
+		c, err := acp.Start(cfg, t.TempDir(), &handler{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if _, err := c.Initialize(ctx, acp.Implementation{Name: "test"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.NewSession(ctx, t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Prompt(ctx, acptest.SessionID, []acp.ContentBlock{acp.TextBlock(acptest.PromptCrash)}); !errors.Is(err, acp.ErrClosed) {
+			t.Fatalf("err = %v, want ErrClosed", err)
+		}
+		<-c.Done()
+		mu.Lock()
+		got := calls
+		mu.Unlock()
+		if got != 1 {
+			t.Fatalf("OnCleanup calls = %d, want 1", got)
+		}
+	})
+}
+
 func TestNewSessionMCPWireFormatAndCapabilities(t *testing.T) {
 	t.Run("advertises http mcp and serializes exact wire keys without null", func(t *testing.T) {
 		h := &handler{}

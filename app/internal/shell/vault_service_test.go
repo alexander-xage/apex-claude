@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -416,4 +417,54 @@ func TestVaultMCPThreadScopingAndScrubbing(t *testing.T) {
 		t.Fatalf("nil VaultManager ShellEnvForWorkspace = %v", got)
 	}
 	nilVM.Shutdown()
+}
+
+func TestVaultManagerResolveEnvCredentialInternalOnly(t *testing.T) {
+	// Ensure VaultService (frontend Wails RPC) does NOT expose ResolveEnvCredential.
+	svcType := reflect.TypeOf(&VaultService{})
+	if _, exposed := svcType.MethodByName("ResolveEnvCredential"); exposed {
+		t.Fatal("VaultService must NOT expose ResolveEnvCredential to frontend RPC")
+	}
+
+	// Nil receiver safety.
+	var nilVM *VaultManager
+	if _, err := nilVM.ResolveEnvCredential("x", "ws-1", "vm.internal", "envexec"); err == nil {
+		t.Fatal("expected error from nil VaultManager.ResolveEnvCredential")
+	}
+
+	dir := t.TempDir()
+	vm, _ := newTestVaultManager(t, dir, nil)
+	const privKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmU=\n-----END OPENSSH PRIVATE KEY-----"
+	sshSum, err := vm.SaveCredential(vault.CredentialInput{
+		Name:          "env-ssh",
+		Kind:          vault.KindSSHKey,
+		Scope:         "ws-env",
+		Username:      "deploy",
+		SSHPrivateKey: privKey,
+		SSHPassphrase: "env-passphrase-secret",
+		AllowedHosts:  []string{"*.env.internal"},
+	})
+	if err != nil {
+		t.Fatalf("SaveCredential ssh_key: %v", err)
+	}
+
+	mat, err := vm.ResolveEnvCredential(sshSum.ID, "ws-env", "node1.env.internal", "envexec")
+	if err != nil {
+		t.Fatalf("ResolveEnvCredential failed: %v", err)
+	}
+	if mat.Kind != vault.KindSSHKey || mat.Username != "deploy" || mat.PrivateKey != privKey || mat.Passphrase != "env-passphrase-secret" {
+		t.Fatalf("unexpected EnvCredentialMaterial: %+v", mat)
+	}
+	raw, _ := json.Marshal(mat)
+	if strings.Contains(string(raw), privKey) || strings.Contains(string(raw), "env-passphrase-secret") {
+		t.Fatalf("EnvCredentialMaterial JSON leaked secret: %s", string(raw))
+	}
+
+	// Scope mismatch and host mismatch fail closed.
+	if _, err := vm.ResolveEnvCredential("env-ssh", "ws-other", "node1.env.internal", "envexec"); err == nil {
+		t.Fatal("expected scope denial")
+	}
+	if _, err := vm.ResolveEnvCredential("env-ssh", "ws-env", "evil.example.com", "envexec"); err == nil {
+		t.Fatal("expected host mismatch denial")
+	}
 }

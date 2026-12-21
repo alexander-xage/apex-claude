@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"apex/app/internal/envexec"
 )
 
 // FolderPicker opens a native OS directory selection dialog.
@@ -30,6 +32,7 @@ type WorkspaceService struct {
 	reg      *WorkspaceRegistry
 	sessions *SessionManager
 	picker   FolderPicker
+	env      *envexec.Manager
 }
 
 func NewWorkspaceService(reg *WorkspaceRegistry, sessions *SessionManager) *WorkspaceService {
@@ -38,6 +41,11 @@ func NewWorkspaceService(reg *WorkspaceRegistry, sessions *SessionManager) *Work
 
 func (s *WorkspaceService) SetFolderPicker(picker FolderPicker) {
 	s.picker = picker
+}
+
+// SetEnvManager attaches the environment manager for guest filesystem browsing.
+func (s *WorkspaceService) SetEnvManager(env *envexec.Manager) {
+	s.env = env
 }
 
 // PickFolder opens the native OS folder chooser and returns the selected path (or "" if cancelled).

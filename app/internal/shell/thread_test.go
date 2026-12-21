@@ -3,17 +3,20 @@ package shell
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"apex/app/internal/acp"
 	"apex/app/internal/acp/acptest"
+	"apex/app/internal/envexec"
 )
 
 func TestMain(m *testing.M) {
@@ -794,10 +797,13 @@ func runCustomTestAgent() {
 		_, _ = os.Stdout.Write(append(b, '\n'))
 	}
 	var rpcSeq []string
+	var sessionCwd string
+	var sessionMCPNames []string
 	curModel := "m1"
 	curMode := "default"
 	curUltracode := "off"
 	includeUltracode := os.Getenv("APEX_TEST_CUSTOM_ULTRACODE") == "1"
+	includeHTTPMCP := os.Getenv("APEX_TEST_CUSTOM_HTTP_MCP") == "1"
 	configOpts := func(modelVal, modeVal string) []map[string]any {
 		opts := []map[string]any{
 			{
@@ -835,12 +841,28 @@ func runCustomTestAgent() {
 			if json.Unmarshal(line, &m) == nil {
 				switch m.Method {
 				case "initialize":
+					caps := map[string]any{"promptCapabilities": map[string]any{"embeddedContext": true}}
+					if includeHTTPMCP {
+						caps["mcpCapabilities"] = map[string]any{"http": true}
+					}
 					reply(m.ID, map[string]any{
 						"protocolVersion":   1,
-						"agentCapabilities": map[string]any{"promptCapabilities": map[string]any{"embeddedContext": true}},
+						"agentCapabilities": caps,
 						"agentInfo":         map[string]any{"name": "Custom Test Agent", "version": "1"},
 					})
 				case "session/new":
+					var p struct {
+						Cwd        string `json:"cwd"`
+						McpServers []struct {
+							Name string `json:"name"`
+						} `json:"mcpServers"`
+					}
+					_ = json.Unmarshal(m.Params, &p)
+					sessionCwd = p.Cwd
+					sessionMCPNames = nil
+					for _, s := range p.McpServers {
+						sessionMCPNames = append(sessionMCPNames, s.Name)
+					}
 					reply(m.ID, map[string]any{
 						"sessionId": "custom-s1",
 						"modes": map[string]any{
@@ -882,8 +904,10 @@ func runCustomTestAgent() {
 					}
 					_ = json.Unmarshal(m.Params, &p)
 					payload, _ := json.Marshal(map[string]any{
-						"rpcSeq": rpcSeq,
-						"prompt": json.RawMessage(p.Prompt),
+						"rpcSeq":     rpcSeq,
+						"prompt":     json.RawMessage(p.Prompt),
+						"cwd":        sessionCwd,
+						"mcpServers": sessionMCPNames,
 					})
 					sendChunk(p.SessionID, string(payload))
 					reply(m.ID, map[string]any{"stopReason": "end_turn"})
@@ -1033,5 +1057,155 @@ func TestCommsPreambleWithContentBlocks(t *testing.T) {
 	_, got3 := lastTurnPayload(t, snap2)
 	if len(got3) != 2 || got3[0].Type != "text" || got3[0].Text != "PREAMBLE" || got3[1].Type != "resource" {
 		t.Fatalf("non-text first block result = %+v", got3)
+	}
+}
+
+func TestThreadPrepareLaunchGuestCwdMCPAndCleanup(t *testing.T) {
+	// 1. ForwardMCP == false: passes GuestWorkDir to session/new, withholds host localhost MCP servers,
+	// emits MCPNotice, sets EnvTarget/EnvSummary/GuestCwd + remoteBranch, and triggers OnCleanup on Stop.
+	th, log := newCustomTestThread(t)
+	th.branch = func(string) string { return "" }
+	var cleaned atomic.Int32
+	th.mcpServer = func(threadID string) (*acp.McpServer, error) {
+		return &acp.McpServer{Type: "http", Name: "apexcode", URL: "http://127.0.0.1:41234/mcp"}, nil
+	}
+	th.vaultMCP = func(threadID string) (acp.McpServer, bool) {
+		return acp.McpServer{Type: "http", Name: "apexcode-vault", URL: "http://127.0.0.1:41235/mcp"}, true
+	}
+	th.globalMCP = func(supportsHTTP, supportsSSE bool) []acp.McpServer {
+		return []acp.McpServer{
+			{Type: "http", Name: "local-mcp", URL: "http://127.0.0.1:9999/mcp"},
+			{Type: "http", Name: "remote-mcp", URL: "https://mcp.example.com/v1"},
+		}
+	}
+	th.prepareLaunch = func(ctx context.Context, agent acp.AgentConfig, hostCwd string) (envexec.LaunchSpec, error) {
+		agent.Env = append(agent.Env, "APEX_TEST_CUSTOM_HTTP_MCP=1")
+		agent.OnCleanup = func() { cleaned.Add(1) }
+		return envexec.LaunchSpec{
+			AgentConfig:  agent,
+			HostDir:      hostCwd,
+			GuestWorkDir: "/workspace/guest-repo",
+			EnvTarget:    "tart",
+			EnvSummary:   "tart (dev-vm)",
+			MCPForwarded: false,
+			MCPNotice:    "MCP forwarding disabled for tart (dev-vm)",
+		}, nil
+	}
+	th.remoteBranch = func(ctx context.Context, guestCwd string) string {
+		if guestCwd == "/workspace/guest-repo" {
+			return "feat/guest-branch"
+		}
+		return ""
+	}
+
+	snap := startTest(t, th)
+	if snap.EnvTarget != "tart" || snap.EnvSummary != "tart (dev-vm)" || snap.GuestCwd != "/workspace/guest-repo" {
+		t.Fatalf("snapshot env fields = target:%q summary:%q guestCwd:%q", snap.EnvTarget, snap.EnvSummary, snap.GuestCwd)
+	}
+	if snap.Branch != "feat/guest-branch" {
+		t.Fatalf("remote branch fallback not applied: %q", snap.Branch)
+	}
+	info := th.info()
+	if info.EnvTarget != "tart" || info.EnvSummary != "tart (dev-vm)" || info.GuestCwd != "/workspace/guest-repo" {
+		t.Fatalf("info env fields = %+v", info)
+	}
+	// Verify MCPNotice was emitted as EvSystem.
+	foundNotice := false
+	for _, ev := range log.all() {
+		if ev.Kind == EvSystem && strings.Contains(ev.Message, "MCP forwarding disabled") {
+			foundNotice = true
+		}
+	}
+	if !foundNotice {
+		t.Fatalf("expected EvSystem MCPNotice, events = %+v", log.all())
+	}
+
+	if err := th.SendPrompt("inspect"); err != nil {
+		t.Fatal(err)
+	}
+	snap = waitState(t, th, StateIdle)
+	var wire struct {
+		Cwd        string   `json:"cwd"`
+		MCPServers []string `json:"mcpServers"`
+	}
+	for i := len(snap.Events) - 1; i >= 0; i-- {
+		if snap.Events[i].Kind == EvAgentChunk {
+			if err := json.Unmarshal([]byte(snap.Events[i].Text), &wire); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if wire.Cwd != "/workspace/guest-repo" {
+		t.Fatalf("session/new cwd = %q, want /workspace/guest-repo", wire.Cwd)
+	}
+	if len(wire.MCPServers) != 1 || wire.MCPServers[0] != "remote-mcp" {
+		t.Fatalf("with ForwardMCP=false, expected only non-localhost remote-mcp, got %v", wire.MCPServers)
+	}
+
+	// Stopping the thread must trigger OnCleanup exactly once.
+	th.Stop()
+	if cleaned.Load() != 1 {
+		t.Fatalf("OnCleanup count after Stop = %d, want 1", cleaned.Load())
+	}
+
+	// 2. ForwardMCP == true: host localhost MCP servers ARE injected into session/new.
+	th2, _ := newCustomTestThread(t)
+	th2.mcpServer = func(threadID string) (*acp.McpServer, error) {
+		return &acp.McpServer{Type: "http", Name: "apexcode", URL: "http://127.0.0.1:41234/mcp"}, nil
+	}
+	th2.vaultMCP = func(threadID string) (acp.McpServer, bool) {
+		return acp.McpServer{Type: "http", Name: "apexcode-vault", URL: "http://127.0.0.1:41235/mcp"}, true
+	}
+	th2.prepareLaunch = func(ctx context.Context, agent acp.AgentConfig, hostCwd string) (envexec.LaunchSpec, error) {
+		agent.Env = append(agent.Env, "APEX_TEST_CUSTOM_HTTP_MCP=1")
+		return envexec.LaunchSpec{
+			AgentConfig:  agent,
+			HostDir:      hostCwd,
+			GuestWorkDir: "/home/dev/proj",
+			EnvTarget:    "wsl",
+			EnvSummary:   "wsl (Ubuntu-24.04)",
+			MCPForwarded: true,
+		}, nil
+	}
+	startTest(t, th2)
+	if err := th2.SendPrompt("inspect"); err != nil {
+		t.Fatal(err)
+	}
+	snap2 := waitState(t, th2, StateIdle)
+	wire = struct {
+		Cwd        string   `json:"cwd"`
+		MCPServers []string `json:"mcpServers"`
+	}{}
+	for i := len(snap2.Events) - 1; i >= 0; i-- {
+		if snap2.Events[i].Kind == EvAgentChunk {
+			if err := json.Unmarshal([]byte(snap2.Events[i].Text), &wire); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if wire.Cwd != "/home/dev/proj" {
+		t.Fatalf("session/new cwd = %q, want /home/dev/proj", wire.Cwd)
+	}
+	if len(wire.MCPServers) != 2 || wire.MCPServers[0] != "apexcode" || wire.MCPServers[1] != "apexcode-vault" {
+		t.Fatalf("with ForwardMCP=true, expected [apexcode apexcode-vault], got %v", wire.MCPServers)
+	}
+
+	// 3. SendPromptWithFiles on a non-local thread attaches a guest-only file via remoteReadFile.
+	th2.remoteReadFile = func(ctx context.Context, guestCwd, cleanRel string, maxBytes int64) (string, []byte, bool, error) {
+		if guestCwd != "/home/dev/proj" || cleanRel != "src/only_in_guest.go" {
+			return "", nil, false, os.ErrNotExist
+		}
+		return "/home/dev/proj/src/only_in_guest.go", []byte("package guestonly\n"), false, nil
+	}
+	if err := th2.SendPromptWithFiles("read guest file", []string{"src/only_in_guest.go"}); err != nil {
+		t.Fatalf("SendPromptWithFiles guest fallback: %v", err)
+	}
+	snap3 := waitState(t, th2, StateIdle)
+	_, promptBlocks := lastTurnPayload(t, snap3)
+	if len(promptBlocks) != 2 || promptBlocks[1].Type != "resource" || promptBlocks[1].Resource == nil ||
+		promptBlocks[1].Resource.URI != "file:///home/dev/proj/src/only_in_guest.go" || promptBlocks[1].Resource.Text != "package guestonly\n" {
+		t.Fatalf("guest prompt blocks = %+v", promptBlocks)
 	}
 }

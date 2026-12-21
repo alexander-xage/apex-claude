@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"apex/app/internal/acp"
+	"apex/app/internal/envexec"
+	"apex/internal/config"
 )
 
 // Session errors; the frontend sees their messages as promise rejections.
@@ -103,6 +106,10 @@ type thread struct {
 	revokeBrowserMCP func(threadID string)                         // revokes thread's browser MCP bearer token; nil for none
 	onTurnDone     func(t *thread, outcome turnOutcome)          // called after an active turn completes; nil for none
 	onSwarmHint    func()                                        // called when an agy tool call hints at swarm activity; nil for none
+	prepareLaunch  func(ctx context.Context, agent acp.AgentConfig, hostCwd string) (envexec.LaunchSpec, error)
+	remoteBranch   func(ctx context.Context, guestCwd string) string
+	remoteFiles    func(ctx context.Context, guestCwd, query string, limit int) ([]FileMatch, bool, error)
+	remoteReadFile func(ctx context.Context, guestCwd, cleanRel string, maxBytes int64) (guestAbsPath string, data []byte, truncated bool, err error)
 
 	emitMu sync.Mutex
 	mu     sync.Mutex
@@ -131,6 +138,9 @@ type thread struct {
 	state        RunState
 	harness      string
 	cwd          string
+	envTarget    string
+	envSummary   string
+	guestCwd     string
 	branchName   string
 	sessionID      string
 	lastSessionID  string // retained across Stop/crash/restart so ResumeThread can call session/load
@@ -248,6 +258,7 @@ func (t *thread) stateEventLocked() SessionEvent {
 	return SessionEvent{
 		Kind: EvState, State: t.state, Harness: t.harness, Model: t.model, Effort: t.effort, Ultracode: t.ultracode,
 		Branch: t.branchName, Cwd: t.cwd,
+		EnvTarget: t.envTarget, EnvSummary: t.envSummary, GuestCwd: t.guestCwd,
 		PermissionMode: t.mode,
 		AvailableModes: cloneSessionModes(t.availableModes), ConfigOptions: cloneConfigOptions(t.configOptions),
 		AvailableCommands: cloneAvailableCommands(t.availableCommands),
@@ -273,6 +284,7 @@ func (t *thread) Snapshot() SessionSnapshot {
 		ThreadID: t.id, WorkspaceID: t.workspaceID, Scratch: t.scratch, Title: t.title, TitleSource: t.titleSource,
 		SessionID: t.sessionID, State: t.state, Archived: t.archived, Harness: t.harness, AccountID: t.accountID,
 		Model: t.model, Effort: t.effort, Ultracode: t.ultracode, Branch: t.branchName, Cwd: t.cwd,
+		EnvTarget: t.envTarget, EnvSummary: t.envSummary, GuestCwd: t.guestCwd,
 		PermissionMode: t.mode,
 		AvailableModes: cloneSessionModes(t.availableModes), ConfigOptions: cloneConfigOptions(t.configOptions),
 		AvailableCommands: cloneAvailableCommands(t.availableCommands),
@@ -296,6 +308,7 @@ func (t *thread) info() ThreadInfo {
 	return ThreadInfo{
 		ThreadID: t.id, Title: t.title, TitleSource: t.titleSource, WorkspaceID: t.workspaceID, Scratch: t.scratch,
 		Harness: t.harness, AccountID: t.accountID, Cwd: t.cwd,
+		EnvTarget: t.envTarget, EnvSummary: t.envSummary, GuestCwd: t.guestCwd,
 		Branch: t.branchName, State: t.state, Archived: t.archived, ArchivedAt: t.archivedAt,
 		SessionID: t.sessionID, Model: t.model, Effort: t.effort, Ultracode: t.ultracode, Error: t.errMsg,
 		Recovering: t.recovering, CrashCount: t.crashCount,
@@ -653,7 +666,48 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		t.mu.Unlock()
 	}()
 
-	client, err := acp.Start(p.cfg, cwd, &sessionHandler{t: t, gen: gen})
+	launchCfg := p.cfg
+	launchHostDir := cwd
+	acpCwd := cwd
+	mcpForwarded := true
+	var envTarget, envSummary, guestCwd, envMCPNotice string
+	if t.prepareLaunch != nil {
+		launch, prepErr := t.prepareLaunch(ctx, p.cfg, cwd)
+		if prepErr != nil {
+			return SessionSnapshot{}, t.failStart(p, nil, prepErr)
+		}
+		launchCfg = launch.AgentConfig
+		if strings.TrimSpace(launch.HostDir) != "" {
+			launchHostDir = launch.HostDir
+		}
+		envTarget = strings.ToLower(strings.TrimSpace(launch.EnvTarget))
+		if envTarget == config.EnvLocal {
+			envTarget = ""
+		}
+		if envTarget != "" {
+			envSummary = strings.TrimSpace(launch.EnvSummary)
+			if strings.TrimSpace(launch.GuestWorkDir) != "" {
+				guestCwd = strings.TrimSpace(launch.GuestWorkDir)
+				acpCwd = guestCwd
+			}
+			mcpForwarded = launch.MCPForwarded
+			envMCPNotice = strings.TrimSpace(launch.MCPNotice)
+		} else {
+			mcpForwarded = true
+		}
+	}
+
+	t.mu.Lock()
+	abortedBeforeStart := t.gen != gen
+	t.mu.Unlock()
+	if abortedBeforeStart {
+		if launchCfg.OnCleanup != nil {
+			launchCfg.OnCleanup()
+		}
+		return SessionSnapshot{}, ErrStartAborted
+	}
+
+	client, err := acp.Start(launchCfg, launchHostDir, &sessionHandler{t: t, gen: gen})
 	if err != nil {
 		return SessionSnapshot{}, t.failStart(p, nil, err)
 	}
@@ -675,46 +729,58 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 
 	var mcpServers []acp.McpServer
 	var mcpNotice string
-	if t.mcpServer != nil {
-		if init.SupportsHTTPMCP() {
-			srv, tokErr := t.mcpServer(t.id)
-			if tokErr != nil {
-				return SessionSnapshot{}, t.failStart(p, client, tokErr)
+	if !mcpForwarded {
+		t.revokeAllMCP()
+		if t.globalMCP != nil {
+			for _, gs := range t.globalMCP(init.SupportsHTTPMCP(), init.SupportsSSEMCP()) {
+				if isReservedMCPServerName(gs.Name) || gs.Type == "stdio" || isLocalhostURL(gs.URL) {
+					continue
+				}
+				mcpServers = append(mcpServers, gs)
 			}
-			if srv != nil {
-				mcpServers = []acp.McpServer{*srv}
-			}
-		} else {
-			if t.revokeMCP != nil {
-				t.revokeMCP(t.id)
-			}
-			mcpNotice = "mcp broker not injected: agent did not advertise mcpCapabilities.http"
 		}
-	}
-	if t.vaultMCP != nil {
-		if init.SupportsHTTPMCP() {
-			if srv, ok := t.vaultMCP(t.id); ok {
-				mcpServers = append(mcpServers, srv)
+	} else {
+		if t.mcpServer != nil {
+			if init.SupportsHTTPMCP() {
+				srv, tokErr := t.mcpServer(t.id)
+				if tokErr != nil {
+					return SessionSnapshot{}, t.failStart(p, client, tokErr)
+				}
+				if srv != nil {
+					mcpServers = []acp.McpServer{*srv}
+				}
+			} else {
+				if t.revokeMCP != nil {
+					t.revokeMCP(t.id)
+				}
+				mcpNotice = "mcp broker not injected: agent did not advertise mcpCapabilities.http"
 			}
-		} else if t.revokeVaultMCP != nil {
-			t.revokeVaultMCP(t.id)
 		}
-	}
-	if t.browserMCP != nil {
-		if init.SupportsHTTPMCP() {
-			if srv, ok := t.browserMCP(t.id); ok {
-				mcpServers = append(mcpServers, srv)
+		if t.vaultMCP != nil {
+			if init.SupportsHTTPMCP() {
+				if srv, ok := t.vaultMCP(t.id); ok {
+					mcpServers = append(mcpServers, srv)
+				}
+			} else if t.revokeVaultMCP != nil {
+				t.revokeVaultMCP(t.id)
 			}
-		} else if t.revokeBrowserMCP != nil {
-			t.revokeBrowserMCP(t.id)
 		}
-	}
-	if t.globalMCP != nil {
-		for _, gs := range t.globalMCP(init.SupportsHTTPMCP(), init.SupportsSSEMCP()) {
-			if isReservedMCPServerName(gs.Name) {
-				continue
+		if t.browserMCP != nil {
+			if init.SupportsHTTPMCP() {
+				if srv, ok := t.browserMCP(t.id); ok {
+					mcpServers = append(mcpServers, srv)
+				}
+			} else if t.revokeBrowserMCP != nil {
+				t.revokeBrowserMCP(t.id)
 			}
-			mcpServers = append(mcpServers, gs)
+		}
+		if t.globalMCP != nil {
+			for _, gs := range t.globalMCP(init.SupportsHTTPMCP(), init.SupportsSSEMCP()) {
+				if isReservedMCPServerName(gs.Name) {
+					continue
+				}
+				mcpServers = append(mcpServers, gs)
+			}
 		}
 	}
 
@@ -724,21 +790,21 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 	}
 
 	var (
-		sessID        string
-		sessModes     *acp.SessionModeState
-		sessModels    *acp.SessionModelState
-		sessConfig    []acp.ConfigOption
-		startMsg      string
+		sessID     string
+		sessModes  *acp.SessionModeState
+		sessModels *acp.SessionModelState
+		sessConfig []acp.ConfigOption
+		startMsg   string
 	)
 	if p.resume {
 		if p.priorSessionID != "" && init.SupportsLoadSession() {
-			loaded, loadErr := client.LoadSession(ctx, p.priorSessionID, cwd, mcpServers...)
+			loaded, loadErr := client.LoadSession(ctx, p.priorSessionID, acpCwd, mcpServers...)
 			if loadErr == nil {
 				sessID, sessModes, sessModels, sessConfig = loaded.SessionID, loaded.Modes, loaded.Models, loaded.ConfigOptions
 				if p.autoRecover {
-					startMsg = fmt.Sprintf("session recovered via session/load: %s in %s", agent, cwd)
+					startMsg = fmt.Sprintf("session recovered via session/load: %s in %s", agent, acpCwd)
 				} else {
-					startMsg = fmt.Sprintf("session resumed: %s in %s", agent, cwd)
+					startMsg = fmt.Sprintf("session resumed: %s in %s", agent, acpCwd)
 				}
 			} else if isFatalHandshakeError(ctx, loadErr) {
 				return SessionSnapshot{}, t.failStart(p, client, loadErr)
@@ -749,33 +815,43 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 					t.mode = ""
 				}
 				t.mu.Unlock()
-				sess, newErr := client.NewSession(ctx, cwd, mcpServers...)
+				sess, newErr := client.NewSession(ctx, acpCwd, mcpServers...)
 				if newErr != nil {
 					return SessionSnapshot{}, t.failStart(p, client, newErr)
 				}
 				sessID, sessModes, sessModels, sessConfig = sess.SessionID, sess.Modes, sess.Models, sess.ConfigOptions
 				startMsg = fmt.Sprintf("prior session %s could not be loaded (%v); started new session in %s with scrollback preserved",
-					p.priorSessionID, loadErr, cwd)
+					p.priorSessionID, loadErr, acpCwd)
 			}
 		} else {
-			sess, newErr := client.NewSession(ctx, cwd, mcpServers...)
+			sess, newErr := client.NewSession(ctx, acpCwd, mcpServers...)
 			if newErr != nil {
 				return SessionSnapshot{}, t.failStart(p, client, newErr)
 			}
 			sessID, sessModes, sessModels, sessConfig = sess.SessionID, sess.Modes, sess.Models, sess.ConfigOptions
 			if p.priorSessionID == "" {
-				startMsg = fmt.Sprintf("session resumed as new session (no prior sessionId): %s in %s", agent, cwd)
+				startMsg = fmt.Sprintf("session resumed as new session (no prior sessionId): %s in %s", agent, acpCwd)
 			} else {
 				startMsg = fmt.Sprintf("session resumed as new session (%s does not support session/load); prior scrollback preserved", agent)
 			}
 		}
 	} else {
-		sess, newErr := client.NewSession(ctx, cwd, mcpServers...)
+		sess, newErr := client.NewSession(ctx, acpCwd, mcpServers...)
 		if newErr != nil {
 			return SessionSnapshot{}, t.failStart(p, client, newErr)
 		}
 		sessID, sessModes, sessModels, sessConfig = sess.SessionID, sess.Modes, sess.Models, sess.ConfigOptions
-		startMsg = fmt.Sprintf("session started: %s in %s", agent, cwd)
+		startMsg = fmt.Sprintf("session started: %s in %s", agent, acpCwd)
+	}
+
+	var remoteBr string
+	if envTarget != "" && t.remoteBranch != nil {
+		t.mu.Lock()
+		curBranch := t.branchName
+		t.mu.Unlock()
+		if curBranch == "" {
+			remoteBr = strings.TrimSpace(t.remoteBranch(ctx, acpCwd))
+		}
 	}
 
 	reqModel, reqEffort := t.getModelAndEffort()
@@ -826,6 +902,12 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		t.recoverCancel = nil
 		t.sessionID = sessID
 		t.lastSessionID = sessID
+		t.envTarget = envTarget
+		t.envSummary = envSummary
+		t.guestCwd = guestCwd
+		if remoteBr != "" && t.branchName == "" {
+			t.branchName = remoteBr
+		}
 		t.supportsSessionClose = init.SupportsSessionClose()
 		t.supportsEmbeddedContext = init.SupportsEmbeddedContext()
 		sid = sessID
@@ -852,7 +934,10 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		evs := []SessionEvent{
 			{Kind: EvSystem, Message: startMsg},
 		}
-		if mcpNotice != "" {
+		if envMCPNotice != "" {
+			evs = append(evs, SessionEvent{Kind: EvSystem, Message: envMCPNotice})
+		}
+		if mcpNotice != "" && mcpNotice != envMCPNotice {
 			evs = append(evs, SessionEvent{Kind: EvSystem, Message: mcpNotice})
 		}
 		if len(t.inbox) > 0 {
@@ -1209,14 +1294,34 @@ func (t *thread) resetTurnTrackingLocked() {
 }
 
 // ListFiles searches workspace files rooted at this thread's cwd for @file autocomplete.
+// For non-local environment threads whose guestCwd is not mapped locally, it falls back to the environment runner.
 func (t *thread) ListFiles(query string) ([]FileMatch, error) {
 	t.mu.Lock()
 	cwd := t.cwd
 	if cwd == "" {
 		cwd = t.dir
 	}
+	envTarget := t.envTarget
+	guestCwd := t.guestCwd
+	remoteFn := t.remoteFiles
 	t.mu.Unlock()
+	if envTarget != "" && envTarget != config.EnvLocal && remoteFn != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), remoteBrowseTimeout)
+		defer cancel()
+		if matches, handled, err := remoteFn(ctx, guestCwd, query, defaultFileLimit); handled {
+			return matches, err
+		}
+	}
 	return listWorkspaceFiles(cwd, query, defaultFileLimit)
+}
+
+func isLocalhostURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	return host == "127.0.0.1" || host == "localhost" || host == "::1"
 }
 
 // SendPrompt starts a turn with text and returns once it is accepted; inline @file mentions in text are automatically
@@ -1237,9 +1342,21 @@ func (t *thread) SendPromptWithFiles(text string, files []string) error {
 		cwd = t.dir
 	}
 	embedded := t.supportsEmbeddedContext
+	envTarget := t.envTarget
+	guestCwd := t.guestCwd
+	readFn := t.remoteReadFile
 	t.mu.Unlock()
 
-	blocks, buildErr := buildPromptBlocks(cwd, text, files, embedded)
+	var reader remoteFileReader
+	if envTarget != "" && envTarget != config.EnvLocal && guestCwd != "" && readFn != nil {
+		reader = func(cleanRel string) (string, []byte, bool, error) {
+			ctx, cancel := context.WithTimeout(context.Background(), remoteBrowseTimeout)
+			defer cancel()
+			return readFn(ctx, guestCwd, cleanRel, maxEmbeddedFileBytes+1)
+		}
+	}
+
+	blocks, buildErr := buildPromptBlocksWithRemote(cwd, text, files, embedded, reader)
 	if buildErr != nil {
 		return buildErr
 	}
@@ -1897,6 +2014,9 @@ func (t *thread) persistedMeta() persistedThread {
 		Harness:        t.harness,
 		AccountID:      t.accountID,
 		Cwd:            t.cwd,
+		EnvTarget:      t.envTarget,
+		EnvSummary:     t.envSummary,
+		GuestCwd:       t.guestCwd,
 		SessionID:      sid,
 		Model:          t.model,
 		RequestedModel: t.requestedModel,

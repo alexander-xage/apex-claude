@@ -16,6 +16,7 @@ import (
 
 	"apex/app/internal/acp"
 	"apex/app/internal/cefhost"
+	"apex/app/internal/envexec"
 	"apex/app/internal/rpcserver"
 	"apex/app/internal/shell"
 	"apex/app/internal/vault"
@@ -122,6 +123,12 @@ func main() {
 		defer browserManager.Shutdown()
 	}
 
+	var envCreds envexec.CredentialResolver
+	if vaultManager != nil {
+		envCreds = vaultManager
+	}
+	envMgr := envexec.NewManager(stateDir, envCreds, host)
+
 	sessions := shell.NewSessionManager(host, workspaces)
 	sessions.AttachStore(stateStore)
 	sessions.SetApex(apex)
@@ -129,6 +136,7 @@ func main() {
 	sessions.SetMCPStore(mcpStore)
 	sessions.SetVaultManager(vaultManager)
 	sessions.SetBrowserManager(browserManager)
+	sessions.SetEnvManager(envMgr)
 	shell.InstallCommsSkill()
 	shell.InstallAppGuide(stateDir)
 	sessions.SetCommsInstructions(shell.CommsSessionPreamble())
@@ -154,13 +162,15 @@ func main() {
 	sessions.SetAppService(appService)
 	wsService := shell.NewWorkspaceService(workspaces, sessions)
 	wsService.SetFolderPicker(host)
+	wsService.SetEnvManager(envMgr)
 
 	vaultService := shell.NewVaultService(vaultManager)
 	browserService := shell.NewBrowserService(browserManager)
 	sessionService := shell.NewSessionService(sessions)
 	harnessService := shell.NewHarnessService(harnesses)
+	envService := shell.NewEnvService(envMgr, workspaces, sessions)
 
-	// Register all 7 shell services on the authenticated loopback RPC server.
+	// Register all 8 shell services on the authenticated loopback RPC server.
 	services := []struct {
 		fqn string
 		svc any
@@ -172,6 +182,7 @@ func main() {
 		{"apex/app/internal/shell.WorkspaceService", wsService},
 		{"apex/app/internal/shell.ApexService", apex},
 		{"apex/app/internal/shell.HarnessService", harnessService},
+		{"apex/app/internal/shell.EnvService", envService},
 	}
 	for _, entry := range services {
 		if err := rpcSrv.RegisterService(entry.fqn, entry.svc); err != nil {
@@ -186,6 +197,7 @@ func main() {
 		_ = browserService.ServiceShutdown()
 		_ = vaultService.ServiceShutdown()
 		_ = sessionService.ServiceShutdown()
+		_ = envService.ServiceShutdown()
 		_ = wsService.ServiceShutdown()
 		_ = apex.ServiceShutdown()
 		_ = harnessService.ServiceShutdown()

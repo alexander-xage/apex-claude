@@ -594,6 +594,114 @@ func TestOffloadStateSecondHopMovesFromPreviousOffload(t *testing.T) {
 	}
 }
 
+func TestEnvironmentSecurityValidation(t *testing.T) {
+	validFP := "SHA256:47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU"
+	forward := true
+	headless := false
+
+	okCfg := &Config{
+		Version: CurrentVersion,
+		Environment: EnvironmentConfig{
+			Target:          EnvRemote,
+			Distro:          "Ubuntu-24.04",
+			VMName:          "apex-dev_1",
+			Host:            "[::1]",
+			User:            "dev",
+			Port:            2222,
+			WorkDir:         "/workspace/apex",
+			Mounts:          []string{"./sub:/workspace/sub:rw"},
+			CredentialID:    "cred_ssh_01",
+			HostKeyPolicy:   HostKeyPinned,
+			KnownHostsPath:  "~/.ssh/known_hosts",
+			HostFingerprint: validFP,
+			ForwardMCP:      &forward,
+			AutoStart:       true,
+			Headless:        &headless,
+			EnvAllowlist:    []string{"GOFLAGS", "APEX_MODE", "NODE_ENV"},
+		},
+	}
+	if _, err := Parse(mustJSON(t, okCfg)); err != nil {
+		t.Fatalf("valid extended env config rejected: %v", err)
+	}
+
+	// Helpers directly.
+	if !ValidHostKeyPolicy("") || !ValidHostKeyPolicy(HostKeyAcceptNew) ||
+		!ValidHostKeyPolicy(HostKeyStrict) || !ValidHostKeyPolicy(HostKeyPinned) ||
+		ValidHostKeyPolicy("ignore") {
+		t.Fatal("ValidHostKeyPolicy mismatch")
+	}
+	for _, bad := range []string{"-oProxyCommand=id", "foo;id", "a|b", "a&b", "$(id)", "`id`", "a b", "a\nb", "a\"b", "a'b", "a\\b", "a<b", "a>b", "a(b)", "a..b", "foo@bar"} {
+		if err := ValidateEnvIdentifier("environment.distro", bad); !errors.Is(err, exit.Corrupt) {
+			t.Errorf("ValidateEnvIdentifier(distro, %q) err = %v, want exit.Corrupt", bad, err)
+		}
+	}
+	if err := ValidateEnvIdentifier("environment.vmName", "vm@evil"); !errors.Is(err, exit.Corrupt) {
+		t.Errorf("vmName with '@' should be rejected, got err = %v", err)
+	}
+	if err := ValidateEnvIdentifier("environment.distro", "[::1]"); !errors.Is(err, exit.Corrupt) {
+		t.Errorf("brackets should only be allowed on host fields, got err = %v", err)
+	}
+	if err := ValidateEnvIdentifier("environment.host", "[2001:db8::1]"); err != nil {
+		t.Errorf("IPv6 host rejected: %v", err)
+	}
+	for _, badHost := range []string{"user@host", "host/path", "host~1", "host+1", "[not-ipv6]", "[127.0.0.1]", "a[b]", "[[::1]]", "host..local"} {
+		if err := ValidateEnvIdentifier("environment.host", badHost); !errors.Is(err, exit.Corrupt) {
+			t.Errorf("ValidateEnvIdentifier(host, %q) err = %v, want exit.Corrupt", badHost, err)
+		}
+	}
+	for _, bad := range []string{"relative", "/", "///", "/a/../b", "/a\nb"} {
+		if err := ValidateGuestWorkDir(bad); !errors.Is(err, exit.Corrupt) {
+			t.Errorf("ValidateGuestWorkDir(%q) err = %v, want exit.Corrupt", bad, err)
+		}
+	}
+	for _, blocked := range []string{
+		"ANTHROPIC_API_KEY", "anthropic_api_key", "ANTHROPIC_AUTH_TOKEN",
+		"OPENAI_API_KEY", "CODEX_API_KEY", "GEMINI_API_KEY",
+		"GOOGLE_API_KEY", "GOOGLE_GENAI_API_KEY", "CLAUDE_API_KEY",
+		"ANTIGRAVITY_API_KEY", "XAI_API_KEY", "OPENROUTER_API_KEY",
+		"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+		"GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN",
+		"SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE",
+		"GIT_ASKPASS", "GIT_SSH_COMMAND",
+		"BASH_ENV", "ENV", "PROMPT_COMMAND",
+		"LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES",
+		"DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH", "WSLENV",
+		"1BAD", "FOO-BAR", "",
+	} {
+		if err := ValidateEnvVarAllowlistEntry(blocked); !errors.Is(err, exit.Corrupt) {
+			t.Errorf("ValidateEnvVarAllowlistEntry(%q) err = %v, want exit.Corrupt", blocked, err)
+		}
+	}
+
+	// Config.Validate checks.
+	badConfigs := []struct {
+		name string
+		env  EnvironmentConfig
+	}{
+		{"bad host key policy", EnvironmentConfig{HostKeyPolicy: "no"}},
+		{"pinned missing fp", EnvironmentConfig{HostKeyPolicy: HostKeyPinned}},
+		{"bad fp format", EnvironmentConfig{HostKeyPolicy: HostKeyPinned, HostFingerprint: "MD5:abc"}},
+		{"bad fp with strict", EnvironmentConfig{HostKeyPolicy: HostKeyStrict, HostFingerprint: "bad"}},
+		{"raw pem in cred id", EnvironmentConfig{CredentialID: "-----BEGINOPENSSHPRIVATEKEY-----"}},
+		{"space in cred id", EnvironmentConfig{CredentialID: "cred id"}},
+		{"bad distro flag", EnvironmentConfig{Distro: "--exec"}},
+		{"bad vm shell", EnvironmentConfig{VMName: "vm;reboot"}},
+		{"bad user", EnvironmentConfig{User: "root$(id)"}},
+		{"bad workdir", EnvironmentConfig{WorkDir: "/work/../etc"}},
+		{"root known hosts", EnvironmentConfig{KnownHostsPath: "/"}},
+		{"blocked env var", EnvironmentConfig{EnvAllowlist: []string{"ANTHROPIC_API_KEY"}}},
+		{"sensitive mount", EnvironmentConfig{Mounts: []string{"/etc:/etc-copy"}}},
+	}
+	for _, tc := range badConfigs {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{Version: CurrentVersion, Environment: tc.env}
+			if _, err := Parse(mustJSON(t, cfg)); !errors.Is(err, exit.Corrupt) {
+				t.Fatalf("Parse(%s) err = %v, want exit.Corrupt", tc.name, err)
+			}
+		})
+	}
+}
+
 func writeFile(t *testing.T, p, content string, perm os.FileMode) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

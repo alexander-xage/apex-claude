@@ -60,6 +60,7 @@ export interface Workspace {
   stateDir?: string;
   offloaded?: boolean;
   envTarget?: string;
+  envSummary?: string;
   hasApex?: boolean;
 }
 
@@ -67,6 +68,7 @@ export interface Workspace {
 
 export type ProjectWorkflowMode = '' | 'mono-harness' | 'multi-harness' | 'multi-agent';
 export type ProjectEnvTarget = '' | 'local' | 'wsl' | 'tart' | 'vm' | 'remote';
+export type HostKeyPolicy = '' | 'accept-new' | 'strict' | 'pinned';
 export type ProjectSourceMode = 'existing' | 'clone' | 'new';
 export type ProjectStateMode = 'local' | 'offloaded' | 'keep';
 export type RelocateMode = 'move' | 'copy' | 'relink';
@@ -101,7 +103,125 @@ export interface ProjectEnvironmentConfig {
   port?: number;
   workDir?: string;
   mounts?: string[];
+  credentialId?: string;
+  hostKeyPolicy?: HostKeyPolicy;
+  knownHostsPath?: string;
+  hostFingerprint?: string;
+  forwardMcp?: boolean;
+  autoStart?: boolean;
+  headless?: boolean;
+  envAllowlist?: string[];
   metadata?: Record<string, string>;
+}
+
+// --- Project Environments: WSL, Tart, VM / Remote (Item 113) ---
+
+export type EnvironmentState =
+  | 'unknown'
+  | 'stopped'
+  | 'starting'
+  | 'running'
+  | 'stopping'
+  | 'ready'
+  | 'error'
+  | 'unavailable';
+
+export interface EnvironmentMountSpec {
+  raw: string;
+  hostPath: string;
+  guestPath: string;
+  readOnly: boolean;
+  tag?: string;
+}
+
+export interface EnvironmentStatus {
+  workspaceId?: string;
+  repoRoot: string;
+  target: ProjectEnvTarget | string;
+  state: EnvironmentState;
+  summary: string;
+  detail?: string;
+  error?: string;
+  hostOs: string;
+  supportedOnHost: boolean;
+  guestIp?: string;
+  guestWorkDir?: string;
+  distro?: string;
+  vmName?: string;
+  host?: string;
+  user?: string;
+  port?: number;
+  credentialId?: string;
+  credentialBound?: boolean;
+  hostKeyPolicy?: string;
+  forwardMcp: boolean;
+  mounts?: EnvironmentMountSpec[];
+  canStart: boolean;
+  canStop: boolean;
+  canAttach: boolean;
+  checkedAt: string;
+}
+
+export interface WSLDistroInfo {
+  name: string;
+  state: string;
+  version: string;
+  default: boolean;
+}
+
+export interface TartVMInfo {
+  name: string;
+  source?: string;
+  state: string;
+  ip?: string;
+  diskGb?: number;
+}
+
+export interface EnvironmentDiscovery {
+  hostOs: string;
+  wslAvailable: boolean;
+  wslDistros: WSLDistroInfo[];
+  tartAvailable: boolean;
+  tartVms: TartVMInfo[];
+  sshAvailable: boolean;
+}
+
+export interface EnvironmentProbeResult {
+  status: EnvironmentStatus;
+  reachable: boolean;
+  guestOs?: string;
+  guestWorkDirOk: boolean;
+  gitBranch?: string;
+  availableAgents: string[];
+  warnings?: string[];
+  error?: string;
+}
+
+export interface EnvAttachResult {
+  launched: boolean;
+  command: string;
+  detail: string;
+}
+
+export interface EnvPathMapResult {
+  inputPath: string;
+  mappedPath: string;
+  direction: string;
+  matched: boolean;
+  envTarget: string;
+}
+
+export interface EnvGitStatusEntry {
+  path: string;
+  status: string;
+}
+
+export interface EnvGitStatus {
+  branch: string;
+  guestDir: string;
+  files: EnvGitStatusEntry[];
+  diff: string;
+  truncated: boolean;
 }
 
 export interface ProjectConfig {
@@ -326,6 +446,9 @@ export interface ThreadInfo {
   role?: ThreadRole;
   recovering?: boolean;
   crashCount?: number;
+  envTarget?: string;
+  envSummary?: string;
+  guestCwd?: string;
 }
 
 export interface ThreadRoster {
@@ -458,6 +581,9 @@ export interface SessionEvent {
   ultracode?: boolean;
   recovering?: boolean;
   crashCount?: number;
+  envTarget?: string;
+  envSummary?: string;
+  guestCwd?: string;
 
   // user_message | agent_chunk | thought_chunk
   text?: string;
@@ -533,6 +659,9 @@ export interface SessionSnapshot {
   role?: ThreadRole;
   recovering?: boolean;
   crashCount?: number;
+  envTarget?: string;
+  envSummary?: string;
+  guestCwd?: string;
 }
 
 // --- CP4: Inherent Apex Environment (ApexService) ---
@@ -956,6 +1085,8 @@ export interface DirListing {
   parent?: string;
   entries: DirEntry[];
   truncated?: boolean;
+  envTarget?: string;
+  envScope?: 'host' | 'guest';
 }
 
 export interface FilePreview {
@@ -970,6 +1101,8 @@ export interface FilePreview {
   dataBase64?: string;
   truncated?: boolean;
   message?: string;
+  envTarget?: string;
+  envScope?: 'host' | 'guest';
 }
 
 export interface OpenFileEvent {
@@ -1075,7 +1208,7 @@ export interface AgySwarmLogEntry {
 
 // --- Credential Vault & Built-in MCP ---
 
-export type VaultCredentialKind = 'secret' | 'password' | 'auth_code';
+export type VaultCredentialKind = 'secret' | 'password' | 'auth_code' | 'ssh_key';
 
 export type VaultEnvTag = '' | 'dev' | 'staging' | 'prod';
 
@@ -1106,12 +1239,20 @@ export interface VaultCredentialSummary {
   digits?: number;
   period?: number;
   algorithm?: string;
+
+  // SSH Key metadata
+  sshPublicKey?: string;
+  sshKeyFingerprint?: string;
+  hasPassphrase?: boolean;
+  allowedHosts?: string[];
 }
 
 export interface VaultCredentialDetail extends VaultCredentialSummary {
   value?: string;
   password?: string;
   seed?: string;
+  sshPrivateKey?: string;
+  sshPassphrase?: string;
 }
 
 export interface VaultCredentialInput {
@@ -1141,6 +1282,12 @@ export interface VaultCredentialInput {
   digits?: number;
   period?: number;
   algorithm?: string;
+
+  // SSH Key fields
+  sshPrivateKey?: string;
+  sshPassphrase?: string;
+  sshPublicKey?: string;
+  allowedHosts?: string[];
 }
 
 export interface VaultOTPAuthParams {
@@ -1185,6 +1332,7 @@ export interface VaultStatus {
   secretCount: number;
   passwordCount: number;
   authCodeCount: number;
+  sshKeyCount?: number;
 }
 
 export interface VaultMCPConfig {
