@@ -115,7 +115,7 @@ type EngineStatus struct {
 	ConfiguredEngine string   `json:"configuredEngine"`
 	ActiveEngine     string   `json:"activeEngine"`
 	AvailableEngines []string `json:"availableEngines"`
-	ServoBinary      string   `json:"servoBinary,omitempty"`
+	ChromiumBinary   string   `json:"chromiumBinary,omitempty"`
 	GeckoBinary      string   `json:"geckoBinary,omitempty"`
 	WorkerRunning    bool     `json:"workerRunning"`
 	OpenTabs         int      `json:"openTabs"`
@@ -377,6 +377,7 @@ type ScreenshotResult struct {
 	TabID       string `json:"tabId"`
 	MIMEType    string `json:"mimeType"`
 	PNG         []byte `json:"-"`
+	DataBase64  string `json:"dataBase64,omitempty"`
 	Width       int    `json:"width"`
 	Height      int    `json:"height"`
 	MaskedRects int    `json:"maskedRects"`
@@ -449,16 +450,9 @@ type FillAuthCodeResult struct {
 	Submitted        bool   `json:"submitted"`
 }
 
-// StreamEndpointInfo describes the authenticated loopback WebSocket stream for a tab.
-type StreamEndpointInfo struct {
-	URL   string `json:"url"`
-	Token string `json:"token"`
-	TabID string `json:"tabId"`
-}
-
 // EngineEvent is an asynchronous event emitted by an EngineDriver.
 type EngineEvent struct {
-	Kind          string            `json:"kind"` // "navigation" | "console" | "network_request" | "network_response" | "human_challenge" | "frame" | "crash"
+	Kind          string            `json:"kind"` // "navigated" | "navigation" | "console" | "network_request" | "network_response" | "human_challenge" | "frame" | "closed" | "crash"
 	TabID         string            `json:"tabId"`
 	URL           string            `json:"url,omitempty"`
 	Title         string            `json:"title,omitempty"`

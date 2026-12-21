@@ -404,9 +404,14 @@ func TestServerProtocolAndGuards(t *testing.T) {
 		if out.Result.ServerInfo.Name != ServerName || out.Result.ServerInfo.Version != ServerVersion {
 			t.Fatalf("serverInfo = %+v, want %s/%s", out.Result.ServerInfo, ServerName, ServerVersion)
 		}
-		for _, word := range []string{"@eN", "snapshotEpoch", "browser_fill_login", "browser_fill_auth_code", "human_required", "Resume Agent", "CAPTCHA"} {
+		for _, word := range []string{"Chromium", "@eN", "snapshotEpoch", "browser_fill_login", "browser_fill_auth_code", "human_required", "Resume Agent", "CAPTCHA"} {
 			if !strings.Contains(out.Result.Instructions, word) {
 				t.Fatalf("instructions missing %q", word)
+			}
+		}
+		for _, legacy := range []string{"Mozilla", "Servo", "SpiderMonkey"} {
+			if strings.Contains(out.Result.Instructions, legacy) {
+				t.Fatalf("instructions should not mention legacy engine term %q", legacy)
 			}
 		}
 	}

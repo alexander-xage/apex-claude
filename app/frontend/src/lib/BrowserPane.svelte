@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { formatError, normalizeBrowserDOMRef, type BackendClient } from './backend';
+  import { formatError, type BackendClient } from './backend';
   import type {
     BrowserConsoleEntry,
     BrowserDOMRef,
-    BrowserInputEvent,
     BrowserInputMode,
     BrowserNetworkEntry,
+    BrowserScreenshotResult,
     BrowserTabInfo,
   } from './types';
 
@@ -25,10 +25,18 @@
     onReopenTab,
   }: Props = $props();
 
-  type DrawerTab = 'refs' | 'network' | 'console';
-  type StreamStatus = 'connecting' | 'live' | 'disconnected' | 'error';
+  type InspectorTab = 'refs' | 'network' | 'console' | 'snapshot';
+
+  interface LiveCodeEntry {
+    code: string;
+    expiresInSeconds: number;
+    period: number;
+    fetchedAtMs: number;
+    error?: string;
+  }
 
   let tab = $state<BrowserTabInfo | null>(null);
+  let hasHydratedTab = $state(false);
   let urlDraft = $state('');
   let urlFocused = $state(false);
   let navigating = $state(false);
@@ -40,16 +48,17 @@
 
   // Human handoff state (kept in sync with tab.state + onBrowserHumanRequired)
   let humanBannerReason = $state('');
-  let agentModePromptVisible = $state(false);
 
-  // Overlays & controls
-  let showRefsOverlay = $state(false);
-  let hoveredRefId = $state<string | null>(null);
+  // Vault autofill popover & live TOTP state (fetched ONLY while popover is open)
   let vaultPopoverOpen = $state(false);
   let vaultPopoverEl = $state<HTMLDivElement | null>(null);
-  let drawerOpen = $state(false);
-  let drawerTab = $state<DrawerTab>('refs');
-  let drawerLoading = $state(false);
+  let liveCodes = $state<Record<string, LiveCodeEntry>>({});
+  let nowMs = $state(Date.now());
+  const fetchingCodeIds = new Set<string>();
+
+  // Full-pane inspector tabs
+  let activeTab = $state<InspectorTab>('refs');
+  let inspectorLoading = $state(false);
   let refSearch = $state('');
 
   // Inspector data
@@ -58,16 +67,10 @@
   let networkEntries = $state<BrowserNetworkEntry[]>([]);
   let consoleEntries = $state<BrowserConsoleEntry[]>([]);
 
-  // Viewport canvas & WebSocket state
-  let stageEl = $state<HTMLDivElement | null>(null);
-  let canvasEl = $state<HTMLCanvasElement | null>(null);
-  let streamStatus = $state<StreamStatus>('connecting');
-  let streamError = $state<string | null>(null);
-  let hasFrame = $state(false);
-  let logicalWidth = $state(1280);
-  let logicalHeight = $state(800);
-  let activeWs: WebSocket | null = null;
-  let lastPointerMoveMs = 0;
+  // On-demand static redacted page snapshot (NEVER polled or auto-captured)
+  let capturedSnapshot = $state<BrowserScreenshotResult | null>(null);
+  let capturedAt = $state<string>('');
+  let capturingSnapshot = $state(false);
 
   let effectiveUrl = $derived(tab?.committedUrl || tab?.url || '');
   let inputMode = $derived<BrowserInputMode>(tab?.inputMode ?? 'agent');
@@ -78,48 +81,86 @@
   let vaultMatches = $derived(tab?.vaultMatches ?? []);
   let passwordMatches = $derived(vaultMatches.filter((m) => m.kind === 'password'));
   let authCodeMatches = $derived(vaultMatches.filter((m) => m.kind === 'auth_code'));
-  let nativeOpen = $derived(Boolean(tab?.nativeWindowOpen));
 
   let engineLabel = $derived.by(() => {
     const raw = (tab?.engine || '').toLowerCase();
-    if (raw.includes('servo')) return 'Servo';
     if (raw.includes('gecko') || raw.includes('firefox')) return 'Gecko';
     if (raw.includes('mock')) return 'Mock';
-    return tab?.engine ? tab.engine : 'Mozilla';
+    if (raw.includes('chromium') || raw.includes('chrome')) return 'Chromium';
+    return tab?.engine ? tab.engine : 'Chromium';
   });
 
-  let urlSecurity = $derived.by((): { glyph: string; kind: 'https' | 'local' | 'http' | 'blank'; title: string } => {
-    const u = effectiveUrl.trim().toLowerCase();
-    if (!u || u === 'about:blank') {
-      return { glyph: '○', kind: 'blank', title: 'Empty page' };
-    }
-    if (u.startsWith('https://')) {
-      return { glyph: '🔒', kind: 'https', title: 'HTTPS secure origin' };
-    }
-    if (
-      u.startsWith('http://127.0.0.1') ||
-      u.startsWith('http://localhost') ||
-      u.startsWith('http://[::1]')
-    ) {
-      return { glyph: '⌂', kind: 'local', title: 'Local loopback origin' };
-    }
-    return { glyph: '⚠', kind: 'http', title: 'Insecure HTTP origin (Vault autofill disabled)' };
-  });
+  let browserWindowLabel = $derived(engineLabel === 'Gecko' ? 'Gecko' : 'Chromium');
+  let focusButtonLabel = $derived(`Focus ${browserWindowLabel}`);
+
+  let urlSecurity = $derived.by(
+    (): { glyph: string; kind: 'https' | 'local' | 'http' | 'blank'; title: string } => {
+      const u = effectiveUrl.trim().toLowerCase();
+      if (!u || u === 'about:blank') {
+        return { glyph: '○', kind: 'blank', title: 'Empty page' };
+      }
+      if (u.startsWith('https://')) {
+        return { glyph: '🔒', kind: 'https', title: 'HTTPS secure origin' };
+      }
+      if (
+        u.startsWith('http://127.0.0.1') ||
+        u.startsWith('http://localhost') ||
+        u.startsWith('http://[::1]')
+      ) {
+        return { glyph: '⌂', kind: 'local', title: 'Local loopback origin' };
+      }
+      return {
+        glyph: '⚠',
+        kind: 'http',
+        title: 'Insecure HTTP origin (Vault autofill disabled)',
+      };
+    },
+  );
 
   let filteredRefs = $derived.by(() => {
     const q = refSearch.trim().toLowerCase();
     if (!q) return refs;
     return refs.filter((r) => {
-      const hay = [r.ref, r.role, r.tag, r.name ?? '', r.label ?? '', r.text ?? '', r.placeholder ?? '']
+      const hay = [
+        r.ref,
+        r.role,
+        r.tag,
+        r.inputType ?? '',
+        r.name ?? '',
+        r.label ?? '',
+        r.text ?? '',
+        r.placeholder ?? '',
+      ]
         .join(' ')
         .toLowerCase();
       return hay.includes(q);
     });
   });
 
-  let visibleOverlayRefs = $derived(
-    refs.filter((r) => r.rect && r.rect.width > 0 && r.rect.height > 0),
+  let blockedNetworkCount = $derived(networkEntries.filter((n) => n.blocked).length);
+  let errorConsoleCount = $derived(
+    consoleEntries.filter((c) => c.level.toLowerCase() === 'error').length,
   );
+
+  let snapshotImageSrc = $derived.by(() => {
+    if (!capturedSnapshot?.dataBase64) return '';
+    const rawMime = (capturedSnapshot.mimeType || 'image/png').toLowerCase().trim();
+    const safeMime =
+      rawMime === 'image/png' || rawMime === 'image/jpeg' || rawMime === 'image/webp'
+        ? rawMime
+        : 'image/png';
+    return `data:${safeMime};base64,${capturedSnapshot.dataBase64}`;
+  });
+
+  let sessionStatus = $derived.by((): { kind: 'live' | 'closed' | 'crashed'; label: string } => {
+    if (tabNotFound || tab?.state === 'closed') {
+      return { kind: 'closed', label: 'Closed' };
+    }
+    if (tab?.state === 'crashed') {
+      return { kind: 'crashed', label: 'Crashed' };
+    }
+    return { kind: 'live', label: `Live in ${browserWindowLabel} window` };
+  });
 
   function showNotice(msg: string): void {
     notice = msg;
@@ -143,13 +184,77 @@
     return `https://${trimmed}`;
   }
 
-  function applyTabInfo(next: BrowserTabInfo): void {
-    tab = next;
-    tabNotFound = false;
-    if (next.width > 0 && next.height > 0) {
-      logicalWidth = next.width;
-      logicalHeight = next.height;
+  function formatTimestamp(raw: string): string {
+    if (!raw) return '—';
+    const d = new Date(raw);
+    if (Number.isNaN(d.getTime())) return raw;
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    const ss = String(d.getSeconds()).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  }
+
+  function formatTotpCode(code: string): string {
+    const clean = code.replace(/\s+/g, '');
+    if (clean.length === 6) return `${clean.slice(0, 3)} ${clean.slice(3)}`;
+    if (clean.length === 8) return `${clean.slice(0, 4)} ${clean.slice(4)}`;
+    return clean;
+  }
+
+  function extractHost(entry: BrowserNetworkEntry): string {
+    if (entry.host) return entry.host;
+    try {
+      return new URL(entry.url).host;
+    } catch {
+      return '';
     }
+  }
+
+  function remainingSecondsFor(entry: LiveCodeEntry | undefined, currentMs: number): number {
+    if (!entry || !entry.code) return 0;
+    const elapsedSec = Math.max(0, (currentMs - entry.fetchedAtMs) / 1000);
+    return Math.max(0, Math.ceil(entry.expiresInSeconds - elapsedSec));
+  }
+
+  async function fetchLiveCode(id: string): Promise<void> {
+    if (!id || !vaultPopoverOpen || fetchingCodeIds.has(id)) return;
+    fetchingCodeIds.add(id);
+    try {
+      const res = await client.getLiveAuthCode(id);
+      if (!vaultPopoverOpen) return;
+      liveCodes = {
+        ...liveCodes,
+        [id]: {
+          code: res.code,
+          expiresInSeconds: res.expiresInSeconds,
+          period: res.period > 0 ? res.period : 30,
+          fetchedAtMs: Date.now(),
+        },
+      };
+    } catch (err) {
+      if (!vaultPopoverOpen) return;
+      liveCodes = {
+        ...liveCodes,
+        [id]: {
+          code: '',
+          expiresInSeconds: 0,
+          period: 30,
+          fetchedAtMs: Date.now(),
+          error: formatError(err),
+        },
+      };
+    } finally {
+      fetchingCodeIds.delete(id);
+    }
+  }
+
+  function applyTabInfo(next: BrowserTabInfo): void {
+    const wasHydrated = hasHydratedTab;
+    const prevUrl = tab?.committedUrl || tab?.url || '';
+    const prevEpoch = tab?.snapshotEpoch ?? 0;
+    tab = next;
+    hasHydratedTab = true;
+    tabNotFound = next.state === 'closed';
     if (next.snapshotEpoch > 0) {
       snapshotEpoch = next.snapshotEpoch;
     }
@@ -163,104 +268,151 @@
     }
     const label = next.title || next.committedUrl || next.url || 'Browser';
     onLabelChange?.(label);
+
+    const nextUrl = next.committedUrl || next.url || '';
+    const changed =
+      (nextUrl && nextUrl !== prevUrl) ||
+      (next.snapshotEpoch > 0 && next.snapshotEpoch !== prevEpoch);
+    // Refresh live metadata tab on navigation/epoch change — NEVER auto-capture screenshots.
+    if (wasHydrated && changed && activeTab !== 'snapshot' && !tabNotFound) {
+      void refreshInspectorTab(activeTab);
+    }
   }
 
-  async function refreshTabMeta(): Promise<void> {
+  async function refreshTabMeta(expectedTabId = tabId): Promise<boolean> {
     try {
       const list = await client.listTabs();
-      const found = list.find((t) => t.tabId === tabId);
+      if (expectedTabId !== tabId) return false;
+      const found = list.find((t) => t.tabId === expectedTabId);
       if (found) {
         applyTabInfo(found);
-      } else {
-        tabNotFound = true;
+        return true;
       }
+      tabNotFound = true;
+      return false;
     } catch (err) {
-      paneError = formatError(err);
+      if (expectedTabId === tabId) {
+        paneError = formatError(err);
+      }
+      return false;
     }
   }
 
-  async function refreshSnapshot(): Promise<void> {
-    if (!tabId || tabNotFound) return;
-    drawerLoading = true;
+  async function refreshInspectorTab(
+    target: Exclude<InspectorTab, 'snapshot'>,
+    expectedTabId = tabId,
+  ): Promise<void> {
+    if (!expectedTabId || tabNotFound) return;
+    inspectorLoading = true;
     try {
-      const snap = await client.getSnapshot(tabId, 'interactive');
-      refs = snap.refs;
-      if (snap.snapshotEpoch > 0) snapshotEpoch = snap.snapshotEpoch;
-      if (snap.humanRequired) {
-        humanBannerReason = snap.humanReason || 'Human verification required';
-      }
-    } catch (err) {
-      paneError = formatError(err);
-    } finally {
-      drawerLoading = false;
-    }
-  }
-
-  async function refreshDrawerData(targetTab: DrawerTab = drawerTab): Promise<void> {
-    if (!tabId || tabNotFound) return;
-    drawerLoading = true;
-    try {
-      if (targetTab === 'refs') {
-        const snap = await client.getSnapshot(tabId, 'interactive');
+      if (target === 'refs') {
+        const snap = await client.getSnapshot(expectedTabId, 'interactive');
+        if (expectedTabId !== tabId) return;
         refs = snap.refs;
         if (snap.snapshotEpoch > 0) snapshotEpoch = snap.snapshotEpoch;
-      } else if (targetTab === 'network') {
-        networkEntries = await client.getNetwork(tabId, 200);
+        if (snap.humanRequired) {
+          humanBannerReason = snap.humanReason || 'Human verification required';
+        }
+      } else if (target === 'network') {
+        const entries = await client.getNetwork(expectedTabId, 200);
+        if (expectedTabId !== tabId) return;
+        networkEntries = entries;
       } else {
-        consoleEntries = await client.getConsole(tabId, 200);
+        const entries = await client.getConsole(expectedTabId, 200);
+        if (expectedTabId !== tabId) return;
+        consoleEntries = entries;
       }
     } catch (err) {
-      paneError = formatError(err);
+      if (expectedTabId === tabId) {
+        paneError = formatError(err);
+      }
     } finally {
-      drawerLoading = false;
+      if (expectedTabId === tabId) {
+        inspectorLoading = false;
+      }
     }
   }
 
   // Subscribe to backend browser events + hydrate tab info for this tabId.
   $effect(() => {
     const currentTabId = tabId;
+    let disposed = false;
     tab = null;
+    hasHydratedTab = false;
     tabNotFound = false;
     paneError = null;
     humanBannerReason = '';
     refs = [];
+    snapshotEpoch = 0;
     networkEntries = [];
     consoleEntries = [];
-    hasFrame = false;
+    capturedSnapshot = null;
+    capturedAt = '';
+    liveCodes = {};
 
     const offChanged = client.onBrowserChanged((tabs) => {
+      if (disposed) return;
       const match = tabs.find((t) => t.tabId === currentTabId);
       if (match) {
         applyTabInfo(match);
+      } else if (hasHydratedTab) {
+        tabNotFound = true;
       }
     });
     const offHuman = client.onBrowserHumanRequired((ev) => {
-      if (ev.tabId !== currentTabId) return;
+      if (disposed || ev.tabId !== currentTabId) return;
       humanBannerReason = ev.reason || 'Human verification required';
       if (tab) {
-        tab = { ...tab, state: 'awaiting_human', inputMode: 'human', humanReason: humanBannerReason };
+        tab = {
+          ...tab,
+          state: 'awaiting_human',
+          inputMode: 'human',
+          humanReason: humanBannerReason,
+        };
       }
     });
 
-    void refreshTabMeta();
+    void refreshTabMeta(currentTabId).then((found) => {
+      if (!disposed && found && !tabNotFound && activeTab !== 'snapshot') {
+        void refreshInspectorTab(activeTab, currentTabId);
+      }
+    });
 
     return () => {
+      disposed = true;
       offChanged();
       offHuman();
     };
   });
 
-  // Refresh drawer data when opened or switched.
+  // Live TOTP countdown & fetch ONLY while the Vault Autofill dropdown is open.
   $effect(() => {
-    if (!drawerOpen || tabNotFound) return;
-    void refreshDrawerData(drawerTab);
-  });
-
-  // Fetch refs automatically when toggling Refs overlay ON.
-  $effect(() => {
-    if (showRefsOverlay && refs.length === 0 && !tabNotFound) {
-      void refreshSnapshot();
+    if (!vaultPopoverOpen) {
+      liveCodes = {};
+      return;
     }
+    const ids = authCodeMatches.map((m) => m.id);
+    if (ids.length === 0) return;
+
+    nowMs = Date.now();
+    for (const id of ids) {
+      void fetchLiveCode(id);
+    }
+
+    const timer = setInterval(() => {
+      const ts = Date.now();
+      nowMs = ts;
+      for (const id of ids) {
+        const entry = liveCodes[id];
+        if (!entry || (entry.code && remainingSecondsFor(entry, ts) <= 0)) {
+          void fetchLiveCode(id);
+        }
+      }
+    }, 1000);
+
+    return () => {
+      clearInterval(timer);
+    };
   });
 
   // Close Vault popover on outside click / Escape.
@@ -293,309 +445,12 @@
     };
   });
 
-  // Decode PNG/JPEG payload onto DPR-scaled canvas and immediately close ImageBitmap.
-  function extractFrameBytes(
-    buf: ArrayBuffer,
-  ): { bytes: Uint8Array; mime: 'image/png' | 'image/jpeg'; width?: number; height?: number } | null {
-    const bytes = new Uint8Array(buf);
-    if (bytes.length < 8) return null;
-    // Direct PNG magic header
-    if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
-      return { bytes, mime: 'image/png' };
-    }
-    // Direct JPEG magic header
-    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-      return { bytes, mime: 'image/jpeg' };
-    }
-    // stream.go 13-byte binary packet: [1B kind=1|2][4B seq][2B x][2B y][2B w][2B h][payload...]
-    if (bytes.length > 13 && (bytes[0] === 1 || bytes[0] === 2)) {
-      const view = new DataView(buf);
-      const w = view.getUint16(9, false);
-      const h = view.getUint16(11, false);
-      const payload = bytes.subarray(13);
-      if (bytes[0] === 1 && payload.length >= 8 && payload[0] === 0x89 && payload[1] === 0x50) {
-        return { bytes: payload, mime: 'image/png', width: w > 0 ? w : undefined, height: h > 0 ? h : undefined };
-      }
-      if (bytes[0] === 2 && payload.length >= 3 && payload[0] === 0xff && payload[1] === 0xd8 && payload[2] === 0xff) {
-        return { bytes: payload, mime: 'image/jpeg', width: w > 0 ? w : undefined, height: h > 0 ? h : undefined };
-      }
-    }
-    return null;
-  }
-
-  function buildWsUrl(baseUrl: string, targetTabId: string, token: string): string {
-    try {
-      const u = new URL(baseUrl);
-      if (!u.searchParams.has('tab')) u.searchParams.set('tab', targetTabId);
-      if (token && !u.searchParams.has('token')) u.searchParams.set('token', token);
-      return u.toString();
-    } catch {
-      const sep = baseUrl.includes('?') ? '&' : '?';
-      return `${baseUrl}${sep}tab=${encodeURIComponent(targetTabId)}&token=${encodeURIComponent(token)}`;
-    }
-  }
-
-  // Authenticated loopback WebSocket frame & input stream with strict lifecycle cleanup.
-  $effect(() => {
-    const currentTabId = tabId;
-    if (!currentTabId) return;
-
-    let disposed = false;
-    let reconnectAttempt = 0;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-    let ws: WebSocket | null = null;
-    let decoding = false;
-    let pendingBuf: ArrayBuffer | null = null;
-
-    const drawBuffer = async (buf: ArrayBuffer): Promise<void> => {
-      if (disposed) return;
-      const extracted = extractFrameBytes(buf);
-      if (!extracted) return;
-
-      let bitmap: ImageBitmap | null = null;
-      try {
-        const copy = new Uint8Array(extracted.bytes.byteLength);
-        copy.set(extracted.bytes);
-        const blob = new Blob([copy], { type: extracted.mime });
-        bitmap = await createImageBitmap(blob);
-        if (disposed) return;
-
-        const targetW = extracted.width || bitmap.width || logicalWidth;
-        const targetH = extracted.height || bitmap.height || logicalHeight;
-        if (targetW > 0 && targetH > 0) {
-          logicalWidth = targetW;
-          logicalHeight = targetH;
-        }
-
-        const canvas = canvasEl;
-        if (canvas) {
-          const dpr = Math.min(window.devicePixelRatio || 1, 3);
-          const cssW = Math.max(1, Math.round(canvas.clientWidth || targetW));
-          const cssH = Math.max(1, Math.round(canvas.clientHeight || targetH));
-          const backingW = Math.max(1, Math.round(cssW * dpr));
-          const backingH = Math.max(1, Math.round(cssH * dpr));
-          if (canvas.width !== backingW || canvas.height !== backingH) {
-            canvas.width = backingW;
-            canvas.height = backingH;
-          }
-          const ctx = canvas.getContext('2d');
-          if (ctx) {
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            ctx.clearRect(0, 0, backingW, backingH);
-            ctx.imageSmoothingEnabled = true;
-            ctx.imageSmoothingQuality = 'high';
-            ctx.drawImage(bitmap, 0, 0, backingW, backingH);
-          }
-          hasFrame = true;
-        }
-      } catch {
-        // Ignore transient malformed frames
-      } finally {
-        if (bitmap) {
-          bitmap.close();
-        }
-      }
-    };
-
-    const enqueueFrame = (buf: ArrayBuffer): void => {
-      if (disposed) return;
-      if (decoding) {
-        // Drop older queued frame so latency never accumulates.
-        pendingBuf = buf;
-        return;
-      }
-      decoding = true;
-      void drawBuffer(buf).finally(() => {
-        decoding = false;
-        const next = pendingBuf;
-        pendingBuf = null;
-        if (next && !disposed) {
-          enqueueFrame(next);
-        }
-      });
-    };
-
-    const scheduleReconnect = (): void => {
-      if (disposed || tabNotFound) return;
-      const delay = Math.min(5000, 500 * Math.pow(2, reconnectAttempt));
-      reconnectAttempt += 1;
-      reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        void connect();
-      }, delay);
-    };
-
-    const connect = async (): Promise<void> => {
-      if (disposed) return;
-      streamStatus = 'connecting';
-      streamError = null;
-      try {
-        const ep = await client.getStreamEndpoint(currentTabId);
-        if (disposed) return;
-        if (!ep.url) {
-          streamStatus = 'error';
-          streamError = 'Stream endpoint unavailable.';
-          scheduleReconnect();
-          return;
-        }
-        const wsUrl = buildWsUrl(ep.url, ep.tabId || currentTabId, ep.token);
-        const socket = new WebSocket(wsUrl);
-        socket.binaryType = 'arraybuffer';
-        ws = socket;
-        activeWs = socket;
-
-        socket.onopen = () => {
-          if (disposed) {
-            socket.close();
-            return;
-          }
-          reconnectAttempt = 0;
-          streamStatus = 'live';
-          streamError = null;
-        };
-
-        socket.onmessage = (event: MessageEvent) => {
-          if (disposed) return;
-          if (event.data instanceof ArrayBuffer) {
-            enqueueFrame(event.data);
-            return;
-          }
-          if (event.data instanceof Blob) {
-            void event.data.arrayBuffer().then(enqueueFrame).catch(() => {});
-            return;
-          }
-          if (typeof event.data === 'string') {
-            try {
-              const msg = JSON.parse(event.data) as Record<string, unknown>;
-              if (msg.type === 'refs') {
-                if (Array.isArray(msg.refs)) {
-                  refs = msg.refs
-                    .map(normalizeBrowserDOMRef)
-                    .filter((r): r is BrowserDOMRef => r !== null);
-                }
-                if (typeof msg.width === 'number' && msg.width > 0) logicalWidth = msg.width;
-                if (typeof msg.height === 'number' && msg.height > 0) logicalHeight = msg.height;
-                if (typeof msg.state === 'string' && tab) {
-                  const nextState = msg.state;
-                  const nextMode: BrowserInputMode = msg.inputMode === 'human' ? 'human' : 'agent';
-                  const nextReason =
-                    typeof msg.humanReason === 'string' ? msg.humanReason : tab.humanReason;
-                  if (
-                    tab.state !== nextState ||
-                    tab.inputMode !== nextMode ||
-                    tab.humanReason !== nextReason
-                  ) {
-                    tab = {
-                      ...tab,
-                      state: nextState,
-                      inputMode: nextMode,
-                      humanReason: nextReason,
-                    };
-                  }
-                  if (nextState === 'awaiting_human') {
-                    humanBannerReason = nextReason || 'Human verification required';
-                  }
-                }
-              }
-            } catch {
-              // Ignore non-JSON text payloads
-            }
-          }
-        };
-
-        socket.onerror = () => {
-          if (disposed) return;
-          streamError = 'Frame stream interrupted.';
-        };
-
-        socket.onclose = () => {
-          if (activeWs === socket) {
-            activeWs = null;
-          }
-          if (disposed) return;
-          streamStatus = 'disconnected';
-          scheduleReconnect();
-        };
-      } catch (err) {
-        if (disposed) return;
-        const msg = formatError(err);
-        if (/not found/i.test(msg)) {
-          tabNotFound = true;
-          streamStatus = 'disconnected';
-          streamError = msg;
-          return;
-        }
-        streamStatus = 'error';
-        streamError = msg;
-        scheduleReconnect();
-      }
-    };
-
-    void connect();
-
-    return () => {
-      disposed = true;
-      pendingBuf = null;
-      if (reconnectTimer) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-      }
-      if (ws) {
-        ws.onopen = null;
-        ws.onmessage = null;
-        ws.onerror = null;
-        ws.onclose = null;
-        try {
-          ws.close();
-        } catch {
-          // Ignore close errors
-        }
-        if (activeWs === ws) {
-          activeWs = null;
-        }
-        ws = null;
-      }
-    };
-  });
-
-  // Notify backend when pane viewport container changes significantly (debounced).
-  $effect(() => {
-    const el = stageEl;
-    const currentTabId = tabId;
-    if (!el || !currentTabId || typeof ResizeObserver === 'undefined') return;
-    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
-    let lastW = 0;
-    let lastH = 0;
-
-    const ro = new ResizeObserver((entries) => {
-      const rect = entries[0]?.contentRect;
-      if (!rect || rect.width < 120 || rect.height < 120) return;
-      const w = Math.max(320, Math.min(2560, Math.round(rect.width)));
-      const h = Math.max(240, Math.min(1600, Math.round(rect.height)));
-      if (Math.abs(w - lastW) < 24 && Math.abs(h - lastH) < 24) return;
-      if (resizeTimer) clearTimeout(resizeTimer);
-      resizeTimer = setTimeout(() => {
-        resizeTimer = null;
-        if (tabNotFound) return;
-        lastW = w;
-        lastH = h;
-        void client.resizeTab(currentTabId, w, h).catch(() => {});
-      }, 280);
-    });
-    ro.observe(el);
-
-    return () => {
-      ro.disconnect();
-      if (resizeTimer) {
-        clearTimeout(resizeTimer);
-        resizeTimer = null;
-      }
-    };
-  });
-
   // --- Navigation & Controls ---
 
-  async function handleNavigate(action: 'goto' | 'back' | 'forward' | 'reload', targetUrl = ''): Promise<void> {
+  async function handleNavigate(
+    action: 'goto' | 'back' | 'forward' | 'reload',
+    targetUrl = '',
+  ): Promise<void> {
     if (navigating || tabNotFound) return;
     const cleanUrl = action === 'goto' ? normalizeUserUrl(targetUrl || urlDraft) : '';
     if (action === 'goto' && !cleanUrl) return;
@@ -618,7 +473,8 @@
           title: res.title || tab.title,
           snapshotEpoch: res.snapshotEpoch || tab.snapshotEpoch,
           vaultMatches: res.vaultMatches,
-          state: res.status === 'human_required' || res.humanChallenge ? 'awaiting_human' : 'active',
+          state:
+            res.status === 'human_required' || res.humanChallenge ? 'awaiting_human' : 'active',
           humanReason: res.humanChallenge || undefined,
         };
       }
@@ -628,10 +484,8 @@
         humanBannerReason = '';
       }
       onLabelChange?.(res.title || res.committedUrl || 'Browser');
-      if (showRefsOverlay || (drawerOpen && drawerTab === 'refs')) {
-        void refreshSnapshot();
-      } else if (drawerOpen) {
-        void refreshDrawerData(drawerTab);
+      if (activeTab !== 'snapshot') {
+        void refreshInspectorTab(activeTab);
       }
     } catch (err) {
       paneError = formatError(err);
@@ -640,18 +494,32 @@
     }
   }
 
+  async function handleFocusBrowserWindow(): Promise<void> {
+    if (actionBusy || tabNotFound) return;
+    actionBusy = true;
+    paneError = null;
+    try {
+      await client.setNativeWindowVisible(tabId, true);
+      if (tab) {
+        tab = { ...tab, nativeWindowOpen: true };
+      }
+      showNotice(`Focused ${browserWindowLabel} window`);
+    } catch (err) {
+      paneError = formatError(err);
+    } finally {
+      actionBusy = false;
+    }
+  }
+
   async function handleToggleInputMode(nextMode?: BrowserInputMode): Promise<void> {
     if (actionBusy || tabNotFound) return;
     const target: BrowserInputMode = nextMode ?? (inputMode === 'human' ? 'agent' : 'human');
     actionBusy = true;
     paneError = null;
-    agentModePromptVisible = false;
     try {
       const updated = await client.setInputMode(tabId, target);
       applyTabInfo(updated);
-      if (target === 'human') {
-        canvasEl?.focus();
-      }
+      showNotice(target === 'human' ? 'Switched to Human control' : 'Switched to Agent control');
     } catch (err) {
       paneError = formatError(err);
     } finally {
@@ -675,24 +543,6 @@
     }
   }
 
-  async function handleToggleNativeWindow(): Promise<void> {
-    if (actionBusy || tabNotFound) return;
-    const next = !nativeOpen;
-    actionBusy = true;
-    paneError = null;
-    try {
-      await client.setNativeWindowVisible(tabId, next);
-      if (tab) {
-        tab = { ...tab, nativeWindowOpen: next };
-      }
-      showNotice(next ? 'Opened native engine window' : 'Returned to embedded viewport');
-    } catch (err) {
-      paneError = formatError(err);
-    } finally {
-      actionBusy = false;
-    }
-  }
-
   async function handleFillVaultLogin(credentialId: string): Promise<void> {
     if (actionBusy || tabNotFound) return;
     actionBusy = true;
@@ -705,6 +555,9 @@
           ? `Blind-filled login for ${res.matchedDomain || 'origin'}`
           : 'No matching login fields found on page',
       );
+      if (activeTab === 'refs') {
+        void refreshInspectorTab('refs');
+      }
     } catch (err) {
       paneError = formatError(err);
     } finally {
@@ -724,11 +577,38 @@
           ? `Blind-filled 2FA code (${res.expiresInSeconds}s remaining)`
           : 'No 2FA input field found on page',
       );
+      if (activeTab === 'refs') {
+        void refreshInspectorTab('refs');
+      }
     } catch (err) {
       paneError = formatError(err);
     } finally {
       actionBusy = false;
     }
+  }
+
+  // Strictly on-demand Vault-redacted screenshot capture — ONLY invoked on explicit button click.
+  async function handleCaptureSnapshot(): Promise<void> {
+    if (capturingSnapshot || tabNotFound) return;
+    capturingSnapshot = true;
+    paneError = null;
+    try {
+      const res = await client.captureScreenshot(tabId);
+      capturedSnapshot = res;
+      capturedAt = formatTimestamp(new Date().toISOString());
+      if (res.snapshotEpoch && res.snapshotEpoch > 0) {
+        snapshotEpoch = res.snapshotEpoch;
+      }
+    } catch (err) {
+      paneError = formatError(err);
+    } finally {
+      capturingSnapshot = false;
+    }
+  }
+
+  function handleClearSnapshot(): void {
+    capturedSnapshot = null;
+    capturedAt = '';
   }
 
   async function handleReopenFreshTab(): Promise<void> {
@@ -745,137 +625,10 @@
     }
   }
 
-  // --- Human Input Forwarding (WS primary, RPC fallback) ---
-
-  function sendInput(ev: BrowserInputEvent): void {
-    if (tabNotFound) return;
-    if (activeWs && activeWs.readyState === WebSocket.OPEN) {
-      try {
-        activeWs.send(JSON.stringify(ev));
-        return;
-      } catch {
-        // Fall through to RPC
-      }
-    }
-    void client.sendHumanInput(tabId, ev).catch(() => {});
-  }
-
-  function pointerButtonName(button: number): 'left' | 'right' | 'middle' {
-    if (button === 2) return 'right';
-    if (button === 1) return 'middle';
-    return 'left';
-  }
-
-  function collectModifiers(e: MouseEvent | KeyboardEvent): string[] {
-    const mods: string[] = [];
-    if (e.altKey) mods.push('Alt');
-    if (e.ctrlKey) mods.push('Control');
-    if (e.metaKey) mods.push('Meta');
-    if (e.shiftKey) mods.push('Shift');
-    return mods;
-  }
-
-  function mapCanvasCoords(e: PointerEvent | WheelEvent): { x: number; y: number } | null {
-    const canvas = canvasEl;
-    if (!canvas) return null;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-    const x = Math.max(0, Math.min(logicalWidth, ((e.clientX - rect.left) / rect.width) * logicalWidth));
-    const y = Math.max(0, Math.min(logicalHeight, ((e.clientY - rect.top) / rect.height) * logicalHeight));
-    return { x: Math.round(x), y: Math.round(y) };
-  }
-
-  function handleCanvasPointerDown(e: PointerEvent): void {
-    canvasEl?.focus();
-    if (inputMode !== 'human') {
-      agentModePromptVisible = true;
-      return;
-    }
-    agentModePromptVisible = false;
-    const pt = mapCanvasCoords(e);
-    if (!pt) return;
-    sendInput({
-      kind: 'down',
-      x: pt.x,
-      y: pt.y,
-      button: pointerButtonName(e.button),
-      clickCount: Math.max(1, e.detail || 1),
-      modifiers: collectModifiers(e),
-    });
-  }
-
-  function handleCanvasPointerMove(e: PointerEvent): void {
-    if (inputMode !== 'human') return;
-    const canvas = canvasEl;
-    if (!canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    if (
-      rect.width <= 0 ||
-      rect.height <= 0 ||
-      e.clientX < rect.left ||
-      e.clientX > rect.right ||
-      e.clientY < rect.top ||
-      e.clientY > rect.bottom
-    ) {
-      return;
-    }
-    const now = performance.now();
-    if (now - lastPointerMoveMs < 50) return;
-    lastPointerMoveMs = now;
-    const pt = mapCanvasCoords(e);
-    if (!pt) return;
-    sendInput({
-      kind: 'move',
-      x: pt.x,
-      y: pt.y,
-      modifiers: collectModifiers(e),
-    });
-  }
-
-  function handleCanvasPointerUp(e: PointerEvent): void {
-    if (inputMode !== 'human') return;
-    const pt = mapCanvasCoords(e);
-    if (!pt) return;
-    sendInput({
-      kind: 'up',
-      x: pt.x,
-      y: pt.y,
-      button: pointerButtonName(e.button),
-      clickCount: Math.max(1, e.detail || 1),
-      modifiers: collectModifiers(e),
-    });
-  }
-
-  function handleCanvasWheel(e: WheelEvent): void {
-    if (inputMode !== 'human') return;
-    e.preventDefault();
-    const pt = mapCanvasCoords(e);
-    if (!pt) return;
-    sendInput({
-      kind: 'wheel',
-      x: pt.x,
-      y: pt.y,
-      deltaX: Math.round(e.deltaX),
-      deltaY: Math.round(e.deltaY),
-    });
-  }
-
-  function handleCanvasKeydown(e: KeyboardEvent): void {
-    if (inputMode !== 'human') return;
-    // Allow shell-level shortcuts (Cmd/Ctrl + T/W/D/B/K/,/1-9) to bubble untouched.
-    if ((e.metaKey || e.ctrlKey) && !e.altKey) {
-      const k = e.key.toLowerCase();
-      if (['t', 'w', 'd', 'b', 'k', ',', '=', '-', '0', '[', ']'].includes(k)) {
-        return;
-      }
-    }
-    e.preventDefault();
-    e.stopPropagation();
-    const modifiers = collectModifiers(e);
-    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      sendInput({ kind: 'type', text: e.key, modifiers });
-    } else {
-      sendInput({ kind: 'key', key: e.key, modifiers });
+  function selectInspectorTab(next: InspectorTab): void {
+    activeTab = next;
+    if (next !== 'snapshot' && !tabNotFound) {
+      void refreshInspectorTab(next);
     }
   }
 
@@ -931,7 +684,11 @@
         void handleNavigate('goto', urlDraft);
       }}
     >
-      <span class="url-scheme scheme-{urlSecurity.kind}" title={urlSecurity.title} aria-label={urlSecurity.title}>
+      <span
+        class="url-scheme scheme-{urlSecurity.kind}"
+        title={urlSecurity.title}
+        aria-label={urlSecurity.title}
+      >
         {urlSecurity.glyph}
       </span>
       <input
@@ -947,32 +704,66 @@
     </form>
 
     <div class="chrome-tools">
-      <span class="engine-pill" title={`Mozilla engine: ${tab?.engine || 'auto'}`}>
+      <span class="engine-pill" title={`Browser engine: ${tab?.engine || 'chromium'}`}>
         {engineLabel}
       </span>
 
-      {#if vaultMatches.length > 0}
-        <div class="vault-wrap" bind:this={vaultPopoverEl}>
-          <button
-            type="button"
-            class="chrome-btn vault-btn"
-            class:active={vaultPopoverOpen}
-            title="Blind Vault autofill for this origin"
-            onclick={() => (vaultPopoverOpen = !vaultPopoverOpen)}
-          >
-            🔑 Vault ({vaultMatches.length})
-          </button>
+      <button
+        type="button"
+        class="chrome-btn focus-browser-btn"
+        title={`Raise and activate this tab in the real ${browserWindowLabel} window`}
+        disabled={actionBusy || tabNotFound}
+        onclick={() => void handleFocusBrowserWindow()}
+      >
+        ↗ {focusButtonLabel}
+      </button>
 
-          {#if vaultPopoverOpen}
-            <div class="vault-popover" role="dialog" aria-label="Vault autofill matches">
-              <div class="vault-pop-head">
-                <span>VAULT MATCHES · {tab?.origin || 'origin'}</span>
-                <span class="vault-pop-note">Blind fill · zero secrets shown</span>
+      <button
+        type="button"
+        class="chrome-btn mode-pill"
+        class:mode-agent={inputMode === 'agent'}
+        class:mode-human={inputMode === 'human'}
+        title={inputMode === 'agent'
+          ? 'Agent controls session — click to switch to Human mode'
+          : 'Human controls session — click to switch back to Agent mode'}
+        disabled={actionBusy || tabNotFound}
+        onclick={() => void handleToggleInputMode()}
+      >
+        {inputMode === 'agent' ? '● Agent' : '○ Human'}
+      </button>
+
+      <div class="vault-wrap" bind:this={vaultPopoverEl}>
+        <button
+          type="button"
+          class="chrome-btn vault-btn"
+          class:has-matches={vaultMatches.length > 0}
+          class:active={vaultPopoverOpen}
+          title="Blind Vault autofill for the committed origin"
+          disabled={tabNotFound}
+          onclick={() => (vaultPopoverOpen = !vaultPopoverOpen)}
+        >
+          🔑 Vault{vaultMatches.length > 0 ? ` (${vaultMatches.length})` : ''}
+        </button>
+
+        {#if vaultPopoverOpen}
+          <div class="vault-popover" role="dialog" aria-label="Vault autofill matches">
+            <div class="vault-pop-head">
+              <span class="truncate">VAULT AUTOFILL · {tab?.origin || 'no origin'}</span>
+              <span class="vault-pop-note">Domain-verified blind fill · passwords never revealed</span>
+            </div>
+
+            {#if vaultMatches.length === 0}
+              <div class="vault-pop-empty">
+                {#if urlSecurity.kind === 'http'}
+                  Vault autofill is disabled on insecure HTTP origins.
+                {:else}
+                  No saved Vault credentials match the committed origin.
+                {/if}
               </div>
-
+            {:else}
               {#if passwordMatches.length > 0}
                 <div class="vault-pop-group">
-                  <div class="vault-pop-label">LOGINS</div>
+                  <div class="vault-pop-label">PASSWORDS</div>
                   {#each passwordMatches as m (m.id)}
                     <div class="vault-pop-row">
                       <div class="vault-pop-meta">
@@ -996,8 +787,10 @@
 
               {#if authCodeMatches.length > 0}
                 <div class="vault-pop-group">
-                  <div class="vault-pop-label">2FA / TOTP</div>
+                  <div class="vault-pop-label">LIVE 2FA / TOTP</div>
                   {#each authCodeMatches as m (m.id)}
+                    {@const entry = liveCodes[m.id]}
+                    {@const rem = remainingSecondsFor(entry, nowMs)}
                     <div class="vault-pop-row">
                       <div class="vault-pop-meta">
                         <span class="vault-pop-name truncate">{m.name}</span>
@@ -1005,6 +798,14 @@
                           <span class="vault-pop-sub truncate">
                             {[m.issuer, m.account].filter(Boolean).join(' · ')}
                           </span>
+                        {/if}
+                        {#if entry?.code}
+                          <span class="totp-live">
+                            <code class="totp-code">{formatTotpCode(entry.code)}</code>
+                            <span class="totp-rem" class:expiring={rem <= 5}>{rem}s</span>
+                          </span>
+                        {:else if entry?.error}
+                          <span class="vault-pop-sub err-text truncate">{entry.error}</span>
                         {/if}
                       </div>
                       <button
@@ -1019,374 +820,519 @@
                   {/each}
                 </div>
               {/if}
-            </div>
-          {/if}
-        </div>
-      {/if}
-
-      <button
-        type="button"
-        class="chrome-btn mode-pill"
-        class:mode-agent={inputMode === 'agent'}
-        class:mode-human={inputMode === 'human'}
-        title={inputMode === 'agent' ? 'Agent controls input — click to take over (Human Mode)' : 'Human controls input — click to hand back to Agent'}
-        disabled={actionBusy || tabNotFound}
-        onclick={() => void handleToggleInputMode()}
-      >
-        {inputMode === 'agent' ? '● Agent' : '○ Human'}
-      </button>
-
-      <button
-        type="button"
-        class="chrome-btn"
-        class:active={showRefsOverlay}
-        title="Toggle @eN DOM/AX bounding-box overlay"
-        disabled={tabNotFound}
-        onclick={() => {
-          showRefsOverlay = !showRefsOverlay;
-          if (showRefsOverlay) void refreshSnapshot();
-        }}
-      >
-        @e Refs
-      </button>
-
-      <button
-        type="button"
-        class="chrome-btn"
-        class:active={drawerOpen}
-        title="Toggle Refs / Network / Console inspector drawer"
-        disabled={tabNotFound}
-        onclick={() => (drawerOpen = !drawerOpen)}
-      >
-        Drawer
-      </button>
-
-      <button
-        type="button"
-        class="chrome-btn"
-        class:active={nativeOpen}
-        title="Toggle native Mozilla engine window"
-        disabled={actionBusy || tabNotFound}
-        onclick={() => void handleToggleNativeWindow()}
-      >
-        ⊞ Native
-      </button>
+            {/if}
+          </div>
+        {/if}
+      </div>
     </div>
   </header>
 
-  <!-- Human Handoff Banner -->
+  <!-- Status & Handoff Header -->
   {#if isAwaitingHuman}
     <div class="human-banner" role="alert">
       <div class="human-banner-text">
-        <span class="human-tag">[HUMAN ACTION REQUIRED]</span>
+        <span class="human-tag">HUMAN ACTION REQUIRED:</span>
         <span>
-          {activeHumanReason} — Complete verification/SSO below, then click Resume Agent
+          {activeHumanReason} — Complete verification/SSO in the {browserWindowLabel} window, then click Resume Agent
         </span>
       </div>
       <div class="human-banner-actions">
-        {#if inputMode !== 'human'}
-          <button
-            type="button"
-            class="chrome-btn"
-            disabled={actionBusy}
-            onclick={() => void handleToggleInputMode('human')}
-          >
-            Take Control
-          </button>
-        {/if}
+        <button
+          type="button"
+          class="chrome-btn focus-browser-btn"
+          disabled={actionBusy || tabNotFound}
+          onclick={() => void handleFocusBrowserWindow()}
+        >
+          ↗ {focusButtonLabel}
+        </button>
         <button
           type="button"
           class="chrome-btn resume-btn"
-          disabled={actionBusy}
+          disabled={actionBusy || tabNotFound}
           onclick={() => void handleResumeAgent()}
         >
           Resume Agent
         </button>
       </div>
     </div>
-  {/if}
+  {:else}
+    <div class="session-strip">
+      <div class="session-meta">
+        <span class="session-pill status-{sessionStatus.kind}">
+          <span class="session-dot" aria-hidden="true"></span>
+          {sessionStatus.label}
+        </span>
 
-  {#if paneError}
-    <div class="status-strip err" role="alert">
-      <span class="truncate">[err] {paneError}</span>
-      <button type="button" class="strip-dismiss" onclick={() => (paneError = null)}>×</button>
-    </div>
-  {:else if notice}
-    <div class="status-strip ok" role="status">
-      <span class="truncate">{notice}</span>
-      <button type="button" class="strip-dismiss" onclick={() => (notice = null)}>×</button>
-    </div>
-  {/if}
+        {#if tab?.title}
+          <span class="session-title truncate" title={tab.title}>{tab.title}</span>
+        {/if}
 
-  <!-- Interactive Viewport -->
-  <div class="viewport-stage" bind:this={stageEl}>
-    {#if tabNotFound}
-      <div class="viewport-fallback">
-        <div class="fallback-title">Browser session closed</div>
-        <div class="fallback-sub">
-          Tab <code>{tabId}</code> is no longer running in the Mozilla browser worker.
-        </div>
-        {#if onReopenTab}
+        <span class="session-origin truncate" title={tab?.origin || effectiveUrl || 'about:blank'}>
+          {tab?.origin || effectiveUrl || 'about:blank'}
+        </span>
+
+        {#if tab?.hasTaintedFields}
+          <span class="badge-tainted" title="Page contains Vault-tainted secret fields; agent JS reads are blocked/redacted">
+            🔒 Vault-tainted
+          </span>
+        {/if}
+      </div>
+
+      <div class="session-actions">
+        {#if sessionStatus.kind === 'crashed'}
           <button
             type="button"
             class="chrome-btn primary"
-            disabled={actionBusy}
-            onclick={() => void handleReopenFreshTab()}
+            disabled={navigating}
+            onclick={() => void handleNavigate('reload')}
           >
-            Reopen Browser Tab
+            ↻ Reload
           </button>
-        {/if}
-      </div>
-    {:else if tab?.state === 'crashed'}
-      <div class="viewport-fallback">
-        <div class="fallback-title err-text">Renderer crashed</div>
-        <div class="fallback-sub">
-          {tab.error || 'The browser worker exited unexpectedly.'} Click Reload to recover.
-        </div>
-        <button
-          type="button"
-          class="chrome-btn primary"
-          disabled={navigating}
-          onclick={() => void handleNavigate('reload')}
-        >
-          ↻ Reload Tab
-        </button>
-      </div>
-    {:else}
-      <div
-        class="viewport-frame"
-        style="aspect-ratio: {logicalWidth} / {logicalHeight};"
-      >
-        <canvas
-          bind:this={canvasEl}
-          class="viewport-canvas"
-          class:human-cursor={inputMode === 'human'}
-          tabindex="0"
-          aria-label="Mozilla Agentic Browser viewport"
-          onpointerdown={handleCanvasPointerDown}
-          onpointermove={handleCanvasPointerMove}
-          onpointerup={handleCanvasPointerUp}
-          onwheel={handleCanvasWheel}
-          onkeydown={handleCanvasKeydown}
-          oncontextmenu={(e) => {
-            if (inputMode === 'human') e.preventDefault();
-          }}
-        ></canvas>
-
-        {#if showRefsOverlay && visibleOverlayRefs.length > 0}
-          <div class="refs-overlay" aria-hidden="true">
-            {#each visibleOverlayRefs as r (r.ref)}
-              {@const rect = r.rect!}
-              {@const leftPct = Math.max(0, Math.min(100, (rect.x / logicalWidth) * 100))}
-              {@const topPct = Math.max(0, Math.min(100, (rect.y / logicalHeight) * 100))}
-              {@const widthPct = Math.max(0.5, Math.min(100 - leftPct, (rect.width / logicalWidth) * 100))}
-              {@const heightPct = Math.max(0.5, Math.min(100 - topPct, (rect.height / logicalHeight) * 100))}
-              <div
-                class="ref-box"
-                class:tainted={r.tainted}
-                class:highlighted={hoveredRefId === r.ref}
-                style="left:{leftPct}%;top:{topPct}%;width:{widthPct}%;height:{heightPct}%;"
-              >
-                <span class="ref-tag">{r.ref}</span>
-              </div>
-            {/each}
-          </div>
-        {/if}
-
-        {#if !hasFrame}
-          <div class="viewport-empty-overlay">
-            {#if streamStatus === 'connecting'}
-              <span class="fallback-title">Connecting to {engineLabel} engine…</span>
-              <span class="fallback-sub">
-                {effectiveUrl || 'Enter a URL above or let an agent navigate via apexcode-browser.'}
-              </span>
-            {:else if streamStatus === 'error'}
-              <span class="fallback-title err-text">Stream unavailable</span>
-              <span class="fallback-sub">{streamError || 'Retrying connection…'}</span>
-            {:else}
-              <span class="fallback-title">{engineLabel} ready</span>
-              <span class="fallback-sub">Enter a URL above to start browsing.</span>
-            {/if}
-          </div>
-        {/if}
-
-        {#if agentModePromptVisible && inputMode === 'agent'}
-          <div class="agent-mode-toast">
-            <span>Agent mode active</span>
+          {#if onReopenTab}
+            <button
+              type="button"
+              class="chrome-btn"
+              disabled={actionBusy}
+              onclick={() => void handleReopenFreshTab()}
+            >
+              Reopen Tab
+            </button>
+          {/if}
+        {:else if sessionStatus.kind === 'closed'}
+          {#if onReopenTab}
             <button
               type="button"
               class="chrome-btn primary"
               disabled={actionBusy}
-              onclick={() => void handleToggleInputMode('human')}
+              onclick={() => void handleReopenFreshTab()}
             >
-              Switch to Human Mode
+              Reopen Tab
             </button>
-            <button
-              type="button"
-              class="strip-dismiss"
-              aria-label="Dismiss"
-              onclick={() => (agentModePromptVisible = false)}
-            >
-              ×
-            </button>
+          {/if}
+        {:else if vaultMatches.length > 0}
+          <div class="quick-vault-chips" aria-label="Quick Vault autofill">
+            {#each passwordMatches.slice(0, 2) as m (m.id)}
+              <button
+                type="button"
+                class="vault-chip"
+                title={`1-click blind login autofill: ${m.name}${m.username ? ` (${m.username})` : ''}`}
+                disabled={actionBusy}
+                onclick={() => void handleFillVaultLogin(m.id)}
+              >
+                🔑 Fill {m.name}
+              </button>
+            {/each}
+            {#each authCodeMatches.slice(0, 2) as m (m.id)}
+              <button
+                type="button"
+                class="vault-chip totp-chip"
+                title={`1-click blind 2FA autofill: ${m.name}`}
+                disabled={actionBusy}
+                onclick={() => void handleFillVaultAuthCode(m.id)}
+              >
+                ⏱ 2FA {m.name}
+              </button>
+            {/each}
           </div>
         {/if}
       </div>
-    {/if}
-  </div>
+    </div>
+  {/if}
 
-  <!-- Collapsible Bottom Inspector Drawer -->
-  {#if drawerOpen}
-    <section class="drawer" aria-label="Browser inspector drawer">
-      <div class="drawer-bar">
-        <div class="drawer-tabs" role="tablist">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={drawerTab === 'refs'}
-            class="drawer-tab"
-            class:selected={drawerTab === 'refs'}
-            onclick={() => {
-              drawerTab = 'refs';
-              void refreshDrawerData('refs');
-            }}
-          >
-            Refs ({refs.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={drawerTab === 'network'}
-            class="drawer-tab"
-            class:selected={drawerTab === 'network'}
-            onclick={() => {
-              drawerTab = 'network';
-              void refreshDrawerData('network');
-            }}
-          >
-            Network ({networkEntries.length})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={drawerTab === 'console'}
-            class="drawer-tab"
-            class:selected={drawerTab === 'console'}
-            onclick={() => {
-              drawerTab = 'console';
-              void refreshDrawerData('console');
-            }}
-          >
-            Console ({consoleEntries.length})
-          </button>
-        </div>
+  {#if paneError}
+    <div class="notice-strip err" role="alert">
+      <span class="truncate">[err] {paneError}</span>
+      <button type="button" class="strip-dismiss" aria-label="Dismiss error" onclick={() => (paneError = null)}>
+        ×
+      </button>
+    </div>
+  {:else if notice}
+    <div class="notice-strip ok" role="status">
+      <span class="truncate">{notice}</span>
+      <button type="button" class="strip-dismiss" aria-label="Dismiss notice" onclick={() => (notice = null)}>
+        ×
+      </button>
+    </div>
+  {/if}
 
-        <div class="drawer-controls">
-          {#if drawerTab === 'refs'}
-            <input
-              type="text"
-              class="drawer-search"
-              bind:value={refSearch}
-              placeholder="Filter @e refs…"
-              aria-label="Filter DOM refs"
-            />
-            <span class="epoch-badge" title="Current snapshot epoch">epoch:{snapshotEpoch}</span>
+  <!-- Full-Pane Inspector -->
+  <section class="inspector" aria-label="Browser Control Center Inspector">
+    <div class="inspector-bar">
+      <div class="inspector-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'refs'}
+          class="inspector-tab"
+          class:selected={activeTab === 'refs'}
+          onclick={() => selectInspectorTab('refs')}
+        >
+          DOM Refs
+          <span class="tab-count">{refs.length}</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'network'}
+          class="inspector-tab"
+          class:selected={activeTab === 'network'}
+          onclick={() => selectInspectorTab('network')}
+        >
+          Network
+          <span class="tab-count">{networkEntries.length}</span>
+          {#if blockedNetworkCount > 0}
+            <span class="tab-alert" title={`${blockedNetworkCount} blocked request(s)`}>
+              {blockedNetworkCount} blk
+            </span>
           {/if}
-          <button
-            type="button"
-            class="chrome-btn"
-            disabled={drawerLoading}
-            onclick={() => void refreshDrawerData(drawerTab)}
-          >
-            {drawerLoading ? '…' : '↻'}
-          </button>
-          <button
-            type="button"
-            class="chrome-btn"
-            aria-label="Close drawer"
-            onclick={() => (drawerOpen = false)}
-          >
-            ×
-          </button>
-        </div>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'console'}
+          class="inspector-tab"
+          class:selected={activeTab === 'console'}
+          onclick={() => selectInspectorTab('console')}
+        >
+          Console
+          <span class="tab-count">{consoleEntries.length}</span>
+          {#if errorConsoleCount > 0}
+            <span class="tab-alert" title={`${errorConsoleCount} console error(s)`}>
+              {errorConsoleCount} err
+            </span>
+          {/if}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'snapshot'}
+          class="inspector-tab"
+          class:selected={activeTab === 'snapshot'}
+          onclick={() => selectInspectorTab('snapshot')}
+        >
+          Snapshot
+          {#if capturedSnapshot}
+            <span class="tab-count">PNG</span>
+          {/if}
+        </button>
       </div>
 
-      <div class="drawer-body">
-        {#if drawerTab === 'refs'}
-          {#if filteredRefs.length === 0}
-            <div class="drawer-empty">No interactive DOM/AX refs captured yet.</div>
-          {:else}
-            <ul class="drawer-list">
-              {#each filteredRefs as r (r.ref)}
-                <li
-                  class="drawer-row ref-row"
-                  onmouseenter={() => (hoveredRefId = r.ref)}
-                  onmouseleave={() => {
-                    if (hoveredRefId === r.ref) hoveredRefId = null;
-                  }}
-                >
-                  <code class="ref-id">{r.ref}</code>
-                  <span class="ref-role">{r.role}{r.inputType ? `[${r.inputType}]` : ''}</span>
-                  <span class="ref-label truncate">
-                    {r.label || r.name || r.text || r.placeholder || r.tag}
-                  </span>
-                  {#if r.tainted || r.inputType === 'password'}
-                    <span class="badge-tainted">[REDACTED:vault]</span>
-                  {:else if r.value}
-                    <span class="ref-val truncate">="{r.value}"</span>
-                  {/if}
-                  {#if r.disabled}
-                    <span class="badge-muted">disabled</span>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        {:else if drawerTab === 'network'}
-          {#if networkEntries.length === 0}
-            <div class="drawer-empty">No network requests recorded.</div>
-          {:else}
-            <ul class="drawer-list">
-              {#each networkEntries as n (n.requestId)}
-                <li class="drawer-row net-row">
-                  <span class="net-method">{n.method}</span>
-                  <span class="net-status {formatStatusClass(n.status, n.blocked)}">
-                    {n.blocked ? 'BLK' : n.status || '—'}
-                  </span>
-                  <span class="net-url truncate" title={n.url}>{n.url}</span>
-                  {#if n.blocked}
-                    <span class="badge-blocked" title={n.blockReason || 'Blocked by policy'}>
-                      BLOCKED{n.blockReason ? ` · ${n.blockReason}` : ''}
-                    </span>
-                  {:else if n.contentType}
-                    <span class="badge-muted truncate">{n.contentType}</span>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-          {/if}
-        {:else}
-          {#if consoleEntries.length === 0}
-            <div class="drawer-empty">No console output recorded.</div>
-          {:else}
-            <ul class="drawer-list">
-              {#each consoleEntries as c (`${c.seq}-${c.timestamp}`)}
-                <li class="drawer-row console-row">
-                  <span class="con-level level-{c.level.toLowerCase()}">{c.level}</span>
-                  <span class="con-text">{c.text}</span>
-                  {#if c.sourceUrl}
-                    <span class="con-source truncate" title={c.sourceUrl}>
-                      {c.sourceUrl}{c.line ? `:${c.line}` : ''}
-                    </span>
-                  {/if}
-                </li>
-              {/each}
-            </ul>
-          {/if}
+      <div class="inspector-controls">
+        {#if activeTab === 'refs'}
+          <input
+            type="text"
+            class="filter-input"
+            bind:value={refSearch}
+            placeholder="Filter @e refs…"
+            aria-label="Filter DOM refs"
+            disabled={tabNotFound}
+          />
+          <span class="epoch-badge" title="Current snapshot epoch">epoch:{snapshotEpoch}</span>
+          <button
+            type="button"
+            class="chrome-btn"
+            disabled={inspectorLoading || tabNotFound}
+            onclick={() => void refreshInspectorTab('refs')}
+          >
+            {inspectorLoading ? 'Refreshing…' : '↻ Refresh Snapshot'}
+          </button>
+        {:else if activeTab === 'network'}
+          <button
+            type="button"
+            class="chrome-btn"
+            disabled={inspectorLoading || tabNotFound}
+            onclick={() => void refreshInspectorTab('network')}
+          >
+            {inspectorLoading ? 'Refreshing…' : '↻ Refresh'}
+          </button>
+        {:else if activeTab === 'console'}
+          <button
+            type="button"
+            class="chrome-btn"
+            disabled={inspectorLoading || tabNotFound}
+            onclick={() => void refreshInspectorTab('console')}
+          >
+            {inspectorLoading ? 'Refreshing…' : '↻ Refresh'}
+          </button>
+        {:else if capturedSnapshot}
+          <button
+            type="button"
+            class="chrome-btn primary"
+            disabled={capturingSnapshot || tabNotFound}
+            onclick={() => void handleCaptureSnapshot()}
+          >
+            {capturingSnapshot ? 'Capturing…' : '↻ Recapture'}
+          </button>
+          <button
+            type="button"
+            class="chrome-btn"
+            disabled={capturingSnapshot}
+            onclick={handleClearSnapshot}
+          >
+            Clear
+          </button>
         {/if}
       </div>
-    </section>
-  {/if}
+    </div>
+
+    <div class="inspector-body" role="tabpanel">
+      {#if tabNotFound}
+        <div class="empty-state">
+          <div class="empty-title">Browser tab closed</div>
+          <div class="empty-sub">
+            Tab <code>{tabId}</code> is no longer open in the {browserWindowLabel} browser session.
+          </div>
+          {#if onReopenTab}
+            <button
+              type="button"
+              class="chrome-btn primary"
+              disabled={actionBusy}
+              onclick={() => void handleReopenFreshTab()}
+            >
+              Reopen Browser Tab
+            </button>
+          {/if}
+        </div>
+      {:else if tab?.state === 'crashed'}
+        <div class="empty-state">
+          <div class="empty-title err-text">Browser process crashed</div>
+          <div class="empty-sub">
+            {tab.error || `The ${browserWindowLabel} session exited unexpectedly.`} Reload or reopen a fresh tab to recover.
+          </div>
+          <div class="empty-actions">
+            <button
+              type="button"
+              class="chrome-btn primary"
+              disabled={navigating}
+              onclick={() => void handleNavigate('reload')}
+            >
+              ↻ Reload Tab
+            </button>
+            {#if onReopenTab}
+              <button
+                type="button"
+                class="chrome-btn"
+                disabled={actionBusy}
+                onclick={() => void handleReopenFreshTab()}
+              >
+                Reopen Tab
+              </button>
+            {/if}
+          </div>
+        </div>
+      {:else if activeTab === 'refs'}
+        {#if filteredRefs.length === 0}
+          <div class="empty-state">
+            <div class="empty-title">
+              {refs.length === 0 ? 'No interactive DOM refs captured yet' : 'No DOM refs match filter'}
+            </div>
+            <div class="empty-sub">
+              {#if refs.length === 0}
+                Navigate in the URL bar or click Refresh Snapshot to index interactive elements (@e1..@eN).
+              {:else}
+                Clear or broaden your filter query to see all {refs.length} interactive refs.
+              {/if}
+            </div>
+            {#if refs.length === 0}
+              <button
+                type="button"
+                class="chrome-btn primary"
+                disabled={inspectorLoading}
+                onclick={() => void refreshInspectorTab('refs')}
+              >
+                {inspectorLoading ? 'Refreshing…' : '↻ Refresh Snapshot'}
+              </button>
+            {/if}
+          </div>
+        {:else}
+          <ul class="inspector-list">
+            {#each filteredRefs as r (r.ref)}
+              {@const isSensitive = Boolean(r.tainted || r.inputType === 'password')}
+              <li class="inspector-row ref-row" class:row-tainted={r.tainted}>
+                <code class="ref-badge">{r.ref}</code>
+                <span class="ref-role" title={`tag: <${r.tag}>`}>
+                  {r.role}{#if r.tag && r.tag !== r.role}<span class="ref-tag-dim">·{r.tag}</span>{/if}{#if r.inputType}[{r.inputType}]{/if}
+                </span>
+                <span
+                  class="ref-label truncate"
+                  title={r.label || r.name || r.text || r.placeholder || r.tag}
+                >
+                  {r.label || r.name || r.text || r.placeholder || `<${r.tag}>`}
+                </span>
+                {#if r.tainted}
+                  <span class="badge-tainted" title="Vault-filled secret field protected by isolated-world WeakSet taint">
+                    🔒 TAINTED
+                  </span>
+                {/if}
+                {#if isSensitive}
+                  <span class="badge-redacted">[REDACTED:vault]</span>
+                {:else if r.value}
+                  <span class="ref-val truncate" title={r.value}>="{r.value}"</span>
+                {/if}
+                {#if r.focused}
+                  <span class="badge-accent">focused</span>
+                {/if}
+                {#if r.checked}
+                  <span class="badge-muted">checked</span>
+                {/if}
+                {#if r.disabled}
+                  <span class="badge-muted">disabled</span>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {:else if activeTab === 'network'}
+        {#if networkEntries.length === 0}
+          <div class="empty-state">
+            <div class="empty-title">No network requests recorded</div>
+            <div class="empty-sub">
+              Requests intercepted by the Chromium Fetch security layer appear here with SSRF and exfiltration status.
+            </div>
+            <button
+              type="button"
+              class="chrome-btn primary"
+              disabled={inspectorLoading}
+              onclick={() => void refreshInspectorTab('network')}
+            >
+              {inspectorLoading ? 'Refreshing…' : '↻ Refresh Network'}
+            </button>
+          </div>
+        {:else}
+          <div class="net-table-wrap">
+            <table class="net-table">
+              <thead>
+                <tr>
+                  <th class="col-method">Method</th>
+                  <th class="col-status">Status</th>
+                  <th class="col-host">Host</th>
+                  <th class="col-url">URL</th>
+                  <th class="col-policy">Policy / Type</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each networkEntries as n (n.requestId)}
+                  {@const host = extractHost(n)}
+                  <tr class:row-blocked={n.blocked}>
+                    <td class="col-method"><span class="net-method">{n.method}</span></td>
+                    <td class="col-status">
+                      <span class="net-status {formatStatusClass(n.status, n.blocked)}">
+                        {n.blocked ? 'BLK' : n.status || '—'}
+                      </span>
+                    </td>
+                    <td class="col-host truncate" title={host}>{host || '—'}</td>
+                    <td class="col-url truncate" title={n.url}>{n.url}</td>
+                    <td class="col-policy">
+                      {#if n.blocked}
+                        <span
+                          class="badge-blocked"
+                          title={n.blockReason || 'Blocked by SSRF/exfiltration policy'}
+                        >
+                          ⚠ BLOCKED{n.blockReason ? ` · ${n.blockReason}` : ''}
+                        </span>
+                      {:else if n.contentType}
+                        <span class="badge-muted truncate" title={n.contentType}>
+                          {n.contentType}
+                        </span>
+                      {:else}
+                        <span class="dim">—</span>
+                      {/if}
+                    </td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      {:else if activeTab === 'console'}
+        {#if consoleEntries.length === 0}
+          <div class="empty-state">
+            <div class="empty-title">No console output recorded</div>
+            <div class="empty-sub">
+              Scrubbed browser console messages and runtime exceptions appear here.
+            </div>
+            <button
+              type="button"
+              class="chrome-btn primary"
+              disabled={inspectorLoading}
+              onclick={() => void refreshInspectorTab('console')}
+            >
+              {inspectorLoading ? 'Refreshing…' : '↻ Refresh Console'}
+            </button>
+          </div>
+        {:else}
+          <ul class="inspector-list">
+            {#each consoleEntries as c (`${c.seq}-${c.timestamp}`)}
+              <li class="inspector-row console-row">
+                <span class="con-level level-{c.level.toLowerCase()}">{c.level}</span>
+                <span class="con-time" title={c.timestamp}>{formatTimestamp(c.timestamp)}</span>
+                <span class="con-text">{c.text}</span>
+                {#if c.sourceUrl}
+                  <span class="con-source truncate" title={c.sourceUrl}>
+                    {c.sourceUrl}{c.line ? `:${c.line}` : ''}
+                  </span>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {:else}
+        <!-- On-Demand Snapshot Tab -->
+        {#if !capturedSnapshot || !snapshotImageSrc}
+          <div class="empty-state">
+            <div class="empty-title">On-Demand Page Snapshot</div>
+            <div class="empty-sub">
+              The live interactive session renders directly in the real {browserWindowLabel} window.
+              Capture a static Vault-redacted PNG snapshot on demand whenever you need to inspect layout here.
+            </div>
+            <div class="empty-actions">
+              <button
+                type="button"
+                class="chrome-btn primary capture-btn"
+                disabled={capturingSnapshot}
+                onclick={() => void handleCaptureSnapshot()}
+              >
+                {capturingSnapshot ? 'Capturing Snapshot…' : 'Capture Page Snapshot'}
+              </button>
+              <button
+                type="button"
+                class="chrome-btn"
+                disabled={actionBusy}
+                onclick={() => void handleFocusBrowserWindow()}
+              >
+                ↗ {focusButtonLabel}
+              </button>
+            </div>
+          </div>
+        {:else}
+          <div class="snapshot-view">
+            <div class="snapshot-meta">
+              <span class="badge-muted">
+                {capturedSnapshot.width}×{capturedSnapshot.height} · {capturedSnapshot.mimeType}
+              </span>
+              {#if (capturedSnapshot.redactedCount ?? 0) > 0}
+                <span class="badge-tainted">
+                  🔒 {capturedSnapshot.redactedCount} sensitive {capturedSnapshot.redactedCount === 1 ? 'field' : 'fields'} redacted
+                </span>
+              {:else}
+                <span class="badge-ok">🔒 Vault redaction verified (0 sensitive fields)</span>
+              {/if}
+              {#if capturedAt}
+                <span class="dim">Captured {capturedAt}</span>
+              {/if}
+            </div>
+            <div class="snapshot-stage">
+              <img
+                class="snapshot-img"
+                src={snapshotImageSrc}
+                alt={`On-demand redacted snapshot of ${effectiveUrl || 'browser tab'}`}
+              />
+            </div>
+          </div>
+        {/if}
+      {/if}
+    </div>
+  </section>
 </div>
 
 <style>
@@ -1403,11 +1349,13 @@
     font-size: 12px;
   }
 
+  /* Top Chrome Bar */
+
   .chrome-bar {
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 8px;
+    padding: 5px 8px;
     background: var(--bg-elevated);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
@@ -1489,8 +1437,8 @@
     color: var(--fg-muted);
     font-family: var(--font-mono);
     font-size: 11px;
-    padding: 2px 7px;
-    line-height: 1.35;
+    padding: 2px 8px;
+    line-height: 1.4;
     cursor: pointer;
     white-space: nowrap;
   }
@@ -1510,7 +1458,19 @@
   .chrome-btn.primary {
     border-color: var(--accent);
     color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+  }
+
+  .chrome-btn.focus-browser-btn {
+    border-color: var(--accent);
+    color: var(--fg);
+    background: color-mix(in srgb, var(--accent) 18%, var(--bg));
+    font-weight: 600;
+  }
+
+  .chrome-btn.focus-browser-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 28%, var(--bg));
+    border-color: var(--accent);
   }
 
   .chrome-btn.mode-agent {
@@ -1523,10 +1483,13 @@
     color: var(--warn);
   }
 
-  .chrome-btn.vault-btn {
+  .chrome-btn.vault-btn.has-matches {
     border-color: var(--accent);
     color: var(--fg);
+    background: color-mix(in srgb, var(--accent) 10%, var(--bg));
   }
+
+  /* Vault Autofill Dropdown */
 
   .vault-wrap {
     position: relative;
@@ -1537,7 +1500,7 @@
     top: calc(100% + 4px);
     right: 0;
     z-index: 40;
-    width: 300px;
+    width: 320px;
     max-width: 85vw;
     background: var(--bg-elevated);
     border: 1px solid var(--border-strong);
@@ -1545,7 +1508,7 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
   }
 
   .vault-pop-head {
@@ -1560,6 +1523,12 @@
 
   .vault-pop-note {
     color: var(--fg-dim);
+  }
+
+  .vault-pop-empty {
+    font-size: 11px;
+    color: var(--fg-muted);
+    padding: 6px 2px;
   }
 
   .vault-pop-group {
@@ -1579,7 +1548,7 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 4px 6px;
+    padding: 5px 6px;
     border: 1px solid var(--border);
     background: var(--bg);
   }
@@ -1587,6 +1556,7 @@
   .vault-pop-meta {
     display: flex;
     flex-direction: column;
+    gap: 2px;
     min-width: 0;
   }
 
@@ -1601,12 +1571,40 @@
     font-size: 10px;
   }
 
+  .totp-live {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+  }
+
+  .totp-code {
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+  }
+
+  .totp-rem {
+    font-size: 10px;
+    color: var(--fg-muted);
+    padding: 0 4px;
+    border: 1px solid var(--border);
+  }
+
+  .totp-rem.expiring {
+    color: var(--warn);
+    border-color: var(--warn);
+  }
+
+  /* Status & Handoff Header */
+
   .human-banner {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 6px 10px;
+    padding: 7px 10px;
     background: color-mix(in srgb, var(--warn) 16%, var(--bg-elevated));
     border-bottom: 1px solid var(--warn);
     color: var(--fg);
@@ -1621,6 +1619,7 @@
     gap: 6px;
     min-width: 0;
     flex: 1;
+    flex-wrap: wrap;
   }
 
   .human-tag {
@@ -1639,10 +1638,133 @@
   .resume-btn {
     border-color: var(--ok);
     color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 12%, var(--bg));
     font-weight: 600;
   }
 
-  .status-strip {
+  .session-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 5px 10px;
+    background: var(--bg-code);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+
+  .session-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 240px;
+  }
+
+  .session-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10.5px;
+    padding: 1px 7px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .session-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--fg-dim);
+  }
+
+  .session-pill.status-live {
+    color: var(--ok);
+    border-color: color-mix(in srgb, var(--ok) 55%, var(--border));
+  }
+
+  .session-pill.status-live .session-dot {
+    background: var(--ok);
+  }
+
+  .session-pill.status-crashed {
+    color: var(--err);
+    border-color: color-mix(in srgb, var(--err) 55%, var(--border));
+  }
+
+  .session-pill.status-crashed .session-dot {
+    background: var(--err);
+  }
+
+  .session-pill.status-closed {
+    color: var(--fg-muted);
+  }
+
+  .session-title {
+    color: var(--fg);
+    font-weight: 600;
+    font-size: 11.5px;
+    max-width: 240px;
+  }
+
+  .session-origin {
+    color: var(--fg-dim);
+    font-size: 11px;
+    min-width: 0;
+  }
+
+  .session-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .quick-vault-chips {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .vault-chip {
+    border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+    background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+    color: var(--fg);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    padding: 1px 7px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .vault-chip:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 20%, var(--bg));
+  }
+
+  .vault-chip.totp-chip {
+    border-color: color-mix(in srgb, var(--ok) 55%, var(--border));
+    background: color-mix(in srgb, var(--ok) 10%, var(--bg));
+  }
+
+  .vault-chip.totp-chip:hover:not(:disabled) {
+    border-color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 20%, var(--bg));
+  }
+
+  .vault-chip:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  /* Inline Notice / Error Strip */
+
+  .notice-strip {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1653,12 +1775,12 @@
     flex-shrink: 0;
   }
 
-  .status-strip.err {
+  .notice-strip.err {
     color: var(--err);
     background: color-mix(in srgb, var(--err) 10%, var(--bg));
   }
 
-  .status-strip.ok {
+  .notice-strip.ok {
     color: var(--ok);
     background: color-mix(in srgb, var(--ok) 10%, var(--bg));
   }
@@ -1672,195 +1794,82 @@
     padding: 0 4px;
   }
 
-  .viewport-stage {
-    position: relative;
+  /* Full-Pane Inspector */
+
+  .inspector {
+    display: flex;
+    flex-direction: column;
     flex: 1;
     min-height: 0;
     min-width: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: var(--bg-code);
-    overflow: hidden;
-    padding: 4px;
-  }
-
-  .viewport-frame {
-    position: relative;
-    max-width: 100%;
-    max-height: 100%;
-    width: 100%;
-    height: auto;
-    border: 1px solid var(--border);
     background: var(--bg);
-    overflow: hidden;
   }
 
-  .viewport-canvas {
-    display: block;
-    width: 100%;
-    height: 100%;
-    outline: none;
-    cursor: default;
-  }
-
-  .viewport-canvas.human-cursor {
-    cursor: crosshair;
-  }
-
-  .viewport-canvas:focus-visible {
-    outline: 1px solid var(--accent);
-    outline-offset: -1px;
-  }
-
-  .refs-overlay {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    overflow: hidden;
-  }
-
-  .ref-box {
-    position: absolute;
-    border: 1px solid var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-    box-sizing: border-box;
-  }
-
-  .ref-box.tainted {
-    border-color: var(--err);
-    background: color-mix(in srgb, var(--err) 14%, transparent);
-  }
-
-  .ref-box.highlighted {
-    border-width: 2px;
-    border-color: var(--warn);
-    background: color-mix(in srgb, var(--warn) 18%, transparent);
-    z-index: 2;
-  }
-
-  .ref-tag {
-    position: absolute;
-    top: -1px;
-    left: -1px;
-    font-size: 9.5px;
-    line-height: 1.2;
-    padding: 0 3px;
-    background: var(--bg-elevated);
-    color: var(--accent);
-    border: 1px solid var(--accent);
-    white-space: nowrap;
-  }
-
-  .ref-box.tainted .ref-tag {
-    color: var(--err);
-    border-color: var(--err);
-  }
-
-  .viewport-empty-overlay,
-  .viewport-fallback {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    padding: 20px;
-    text-align: center;
-  }
-
-  .viewport-empty-overlay {
-    position: absolute;
-    inset: 0;
-    background: color-mix(in srgb, var(--bg) 88%, transparent);
-    pointer-events: none;
-  }
-
-  .fallback-title {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--fg);
-  }
-
-  .fallback-sub {
-    font-size: 11px;
-    color: var(--fg-muted);
-    max-width: 440px;
-  }
-
-  .err-text {
-    color: var(--err);
-  }
-
-  .agent-mode-toast {
-    position: absolute;
-    bottom: 10px;
-    right: 10px;
-    z-index: 20;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 5px 8px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-    color: var(--fg);
-    font-size: 11px;
-    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.4);
-  }
-
-  /* Bottom Collapsible Inspector Drawer */
-
-  .drawer {
-    display: flex;
-    flex-direction: column;
-    height: 210px;
-    min-height: 120px;
-    max-height: 45%;
-    border-top: 1px solid var(--border-strong);
-    background: var(--bg-elevated);
-    flex-shrink: 0;
-  }
-
-  .drawer-bar {
+  .inspector-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 3px 8px;
+    padding: 4px 8px;
     border-bottom: 1px solid var(--border);
-    background: var(--bg);
+    background: var(--bg-elevated);
     flex-shrink: 0;
+    flex-wrap: wrap;
   }
 
-  .drawer-tabs,
-  .drawer-controls {
+  .inspector-tabs,
+  .inspector-controls {
     display: flex;
     align-items: center;
     gap: 4px;
+    flex-wrap: wrap;
   }
 
-  .drawer-tab {
+  .inspector-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     border: 1px solid transparent;
     background: transparent;
     color: var(--fg-muted);
     font-family: var(--font-mono);
     font-size: 11px;
-    padding: 2px 7px;
+    padding: 3px 9px;
     cursor: pointer;
   }
 
-  .drawer-tab:hover {
+  .inspector-tab:hover {
     color: var(--fg);
+    background: var(--bg-hover);
   }
 
-  .drawer-tab.selected {
+  .inspector-tab.selected {
     color: var(--accent);
     border-color: var(--border-strong);
-    background: var(--bg-elevated);
+    background: var(--bg);
+    font-weight: 600;
   }
 
-  .drawer-search {
-    width: 140px;
-    padding: 2px 6px;
+  .tab-count {
+    font-size: 10px;
+    color: var(--fg-dim);
+  }
+
+  .inspector-tab.selected .tab-count {
+    color: var(--fg-muted);
+  }
+
+  .tab-alert {
+    font-size: 9.5px;
+    padding: 0 4px;
+    border: 1px solid var(--err);
+    color: var(--err);
+    background: color-mix(in srgb, var(--err) 10%, transparent);
+  }
+
+  .filter-input {
+    width: 170px;
+    padding: 2px 7px;
     border: 1px solid var(--border);
     background: var(--bg-code);
     color: var(--fg);
@@ -1869,7 +1878,7 @@
     outline: none;
   }
 
-  .drawer-search:focus {
+  .filter-input:focus {
     border-color: var(--accent);
   }
 
@@ -1879,52 +1888,111 @@
     padding: 0 4px;
   }
 
-  .drawer-body {
+  .inspector-body {
     flex: 1;
     min-height: 0;
-    overflow-y: auto;
-    padding: 4px 8px;
-  }
-
-  .drawer-empty {
-    padding: 14px 4px;
-    color: var(--fg-dim);
-    font-size: 11px;
-  }
-
-  .drawer-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
+    min-width: 0;
+    overflow: auto;
     display: flex;
     flex-direction: column;
-    gap: 2px;
   }
 
-  .drawer-row {
+  /* Empty / Error / Closed States */
+
+  .empty-state {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 28px 20px;
+    text-align: center;
+  }
+
+  .empty-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+
+  .empty-sub {
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    max-width: 480px;
+    line-height: 1.5;
+  }
+
+  .empty-actions {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 2px 4px;
-    font-size: 11px;
+    margin-top: 2px;
+  }
+
+  .capture-btn {
+    padding: 5px 14px;
+    font-weight: 600;
+  }
+
+  .err-text {
+    color: var(--err);
+  }
+
+  .dim {
+    color: var(--fg-dim);
+    font-size: 10.5px;
+  }
+
+  /* DOM Refs & Console Lists */
+
+  .inspector-list {
+    list-style: none;
+    margin: 0;
+    padding: 4px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .inspector-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 6px;
+    font-size: 11.5px;
     border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
     min-width: 0;
   }
 
-  .drawer-row:hover {
+  .inspector-row:hover {
     background: var(--bg-hover);
   }
 
-  .ref-id {
+  .inspector-row.row-tainted {
+    background: color-mix(in srgb, var(--err) 6%, transparent);
+  }
+
+  .ref-badge {
     color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--bg-elevated));
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+    padding: 0 5px;
+    font-size: 10.5px;
     font-weight: 600;
     flex-shrink: 0;
-    min-width: 38px;
+    min-width: 40px;
+    text-align: center;
   }
 
   .ref-role {
     color: var(--fg-muted);
     flex-shrink: 0;
+    font-size: 11px;
+  }
+
+  .ref-tag-dim {
+    color: var(--fg-dim);
   }
 
   .ref-label {
@@ -1935,38 +2003,131 @@
 
   .ref-val {
     color: var(--fg-dim);
-    max-width: 160px;
+    max-width: 180px;
+    font-size: 10.5px;
   }
 
   .badge-tainted,
   .badge-blocked {
     font-size: 9.5px;
-    padding: 0 4px;
+    padding: 0 5px;
     border: 1px solid var(--err);
     color: var(--err);
+    background: color-mix(in srgb, var(--err) 10%, transparent);
     flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .badge-redacted {
+    font-size: 9.5px;
+    padding: 0 5px;
+    border: 1px solid var(--warn);
+    color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 10%, transparent);
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .badge-ok {
+    font-size: 9.5px;
+    padding: 0 5px;
+    border: 1px solid var(--ok);
+    color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 10%, transparent);
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  .badge-accent {
+    font-size: 9.5px;
+    padding: 0 5px;
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 
   .badge-muted {
     font-size: 9.5px;
-    padding: 0 4px;
+    padding: 0 5px;
     border: 1px solid var(--border);
     color: var(--fg-dim);
     flex-shrink: 0;
-    max-width: 140px;
+    max-width: 160px;
+    white-space: nowrap;
+  }
+
+  /* Network Table */
+
+  .net-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+  }
+
+  .net-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: 11px;
+  }
+
+  .net-table th {
+    text-align: left;
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--fg-dim);
+    padding: 5px 8px;
+    background: var(--bg-code);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 1;
+  }
+
+  .net-table td {
+    padding: 4px 8px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+    vertical-align: middle;
+  }
+
+  .net-table tbody tr:hover {
+    background: var(--bg-hover);
+  }
+
+  .net-table tbody tr.row-blocked {
+    background: color-mix(in srgb, var(--err) 9%, transparent);
+  }
+
+  .col-method {
+    width: 66px;
+  }
+
+  .col-status {
+    width: 58px;
+  }
+
+  .col-host {
+    width: 170px;
+    color: var(--fg-muted);
+  }
+
+  .col-url {
+    color: var(--fg);
+  }
+
+  .col-policy {
+    width: 190px;
   }
 
   .net-method {
     color: var(--accent);
     font-weight: 600;
-    min-width: 44px;
-    flex-shrink: 0;
   }
 
   .net-status {
-    min-width: 32px;
     font-weight: 600;
-    flex-shrink: 0;
   }
 
   .net-status.status-ok {
@@ -1985,32 +2146,42 @@
     color: var(--fg-dim);
   }
 
-  .net-url {
-    flex: 1;
-    min-width: 0;
-    color: var(--fg);
-  }
+  /* Console Stream */
 
   .con-level {
-    min-width: 46px;
+    min-width: 48px;
     text-transform: uppercase;
-    font-size: 10px;
-    font-weight: 600;
+    font-size: 9.5px;
+    font-weight: 700;
     flex-shrink: 0;
+    padding: 0 4px;
+    border: 1px solid var(--border);
+    text-align: center;
     color: var(--fg-muted);
   }
 
   .con-level.level-error {
     color: var(--err);
+    border-color: color-mix(in srgb, var(--err) 60%, var(--border));
+    background: color-mix(in srgb, var(--err) 10%, transparent);
   }
 
   .con-level.level-warn,
   .con-level.level-warning {
     color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 60%, var(--border));
+    background: color-mix(in srgb, var(--warn) 10%, transparent);
   }
 
   .con-level.level-info {
     color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+  }
+
+  .con-time {
+    color: var(--fg-dim);
+    font-size: 10.5px;
+    flex-shrink: 0;
   }
 
   .con-text {
@@ -2024,6 +2195,45 @@
     color: var(--fg-dim);
     max-width: 180px;
     flex-shrink: 0;
+    font-size: 10.5px;
+  }
+
+  /* On-Demand Snapshot View */
+
+  .snapshot-view {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px;
+  }
+
+  .snapshot-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+
+  .snapshot-stage {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    overflow: auto;
+    padding: 8px;
+    background: var(--bg-code);
+    border: 1px solid var(--border);
+  }
+
+  .snapshot-img {
+    max-width: 100%;
+    height: auto;
+    display: block;
+    border: 1px solid var(--border);
   }
 
   .truncate {

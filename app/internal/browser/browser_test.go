@@ -4,25 +4,20 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
-	"net"
-	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"apex/app/internal/vault"
-	"github.com/coder/websocket"
 )
 
 func newTestVault(t *testing.T) *vault.Store {
@@ -580,189 +575,6 @@ func TestManagerUIAutofill(t *testing.T) {
 	}
 }
 
-func TestServoDriverUnixSocketRoundTrip(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "apx-sv-*")
-	if err != nil {
-		t.Fatalf("mkdtemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sockPath := filepath.Join(dir, "s.sock")
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("listen unix: %v", err)
-	}
-	defer ln.Close()
-	_ = os.Chmod(sockPath, 0o600)
-
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer conn.Close()
-		// Emit an async notification first!
-		notif, _ := json.Marshal(map[string]any{
-			"jsonrpc": "2.0",
-			"method":  "ConsoleEntry",
-			"params":  map[string]any{"tabId": "s1", "level": "info", "text": "hello from servo"},
-		})
-		_ = writeLengthPrefixedFrame(conn, notif)
-
-		for {
-			raw, err := readLengthPrefixedFrame(conn)
-			if err != nil {
-				return
-			}
-			var req jsonRPCRequest
-			if err := json.Unmarshal(raw, &req); err != nil {
-				return
-			}
-			var result any
-			switch req.Method {
-			case "tab.create":
-				result = TabHandle{ID: "s1", Context: "s1"}
-			case "tab.navigate":
-				result = CommittedNav{URL: "https://servo.org/", Origin: "https://servo.org", Title: "Servo", Status: 200}
-			case "tab.committedState":
-				result = FrameOriginState{TopURL: "https://servo.org/", TopOrigin: "https://servo.org", TargetFrameOrigin: "https://servo.org", Title: "Servo"}
-			case "tab.captureDOMAndAX":
-				result = RawDOMSnapshot{URL: "https://servo.org/", Origin: "https://servo.org", Title: "Servo"}
-			case "tab.evalJS":
-				result = EvalOutcome{Value: float64(42), Type: "number", IsolatedWorld: true}
-			case "tab.readFrame":
-				result = map[string]any{"pngBase64": base64.StdEncoding.EncodeToString([]byte("fakepng")), "width": 800, "height": 600, "dpr": 2, "seq": 1}
-			default:
-				result = nil
-			}
-			resBytes, _ := json.Marshal(result)
-			resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": json.RawMessage(resBytes)})
-			if err := writeLengthPrefixedFrame(conn, resp); err != nil {
-				return
-			}
-		}
-	}()
-
-	drv, err := NewServoDriver(ServoDriverConfig{SocketPath: sockPath})
-	if err != nil {
-		t.Fatalf("NewServoDriver: %v", err)
-	}
-	defer drv.Close()
-
-	if drv.EngineName() != "servo" {
-		t.Fatalf("EngineName = %q", drv.EngineName())
-	}
-	ctx := context.Background()
-	h, err := drv.CreateTab(ctx, TabOptions{TabID: "s1", Width: 800, Height: 600})
-	if err != nil || h.ID != "s1" {
-		t.Fatalf("CreateTab: %+v %v", h, err)
-	}
-	nav, err := drv.Navigate(ctx, h, NavGoto, "https://servo.org/", WaitDOMContentLoaded)
-	if err != nil || nav.Title != "Servo" {
-		t.Fatalf("Navigate: %+v %v", nav, err)
-	}
-	st, err := drv.CommittedState(ctx, h)
-	if err != nil || st.TopOrigin != "https://servo.org" {
-		t.Fatalf("CommittedState: %+v %v", st, err)
-	}
-	ev, err := drv.EvalJS(ctx, h, "21*2", true)
-	if err != nil || ev.Value != float64(42) {
-		t.Fatalf("EvalJS: %+v %v", ev, err)
-	}
-	if err := drv.FillSecretField(ctx, h, 7, "pw", false); err != nil {
-		t.Fatalf("FillSecretField: %v", err)
-	}
-	fr, err := drv.ReadFrame(ctx, h)
-	if err != nil || string(fr.PNG) != "fakepng" || fr.DPR != 2 {
-		t.Fatalf("ReadFrame: %+v %v", fr, err)
-	}
-	select {
-	case note := <-drv.Events():
-		if note.Kind != "console" || note.Text != "hello from servo" {
-			t.Fatalf("unexpected notification: %+v", note)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for servo notification")
-	}
-}
-
-func TestStreamServerAuthAndInput(t *testing.T) {
-	mock := NewMockEngineDriver()
-	mock.RegisterPage(MockPage{
-		URL: "http://127.0.0.1:8888/",
-		Nodes: []RawDOMNode{
-			{BackendNodeID: 1, Tag: "input", InputType: "password", Visible: true, Rect: Rect{X: 10, Y: 10, Width: 80, Height: 20}},
-		},
-	})
-	mgr := NewManager(ManagerConfig{Driver: mock})
-	defer mgr.Close()
-
-	ctx := context.Background()
-	tab, err := mgr.Open(ctx, OpenTabOptions{URL: "http://127.0.0.1:8888/"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ep, err := mgr.GetStreamEndpoint(tab.TabID)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Reject missing token with 401.
-	resp, err := http.Get(strings.Replace(ep.URL, "ws://", "http://", 1) + "?tab=" + tab.TabID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for missing token, got %d", resp.StatusCode)
-	}
-
-	// Reject wrong token with 401.
-	resp2, err := http.Get(strings.Replace(ep.URL, "ws://", "http://", 1) + "?tab=" + tab.TabID + "&token=bad")
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp2.Body.Close()
-	if resp2.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for bad token, got %d", resp2.StatusCode)
-	}
-
-	// Valid token upgrades and receives binary PNG frame + JSON refs metadata.
-	wsURL := ep.URL + "?tab=" + tab.TabID + "&token=" + ep.Token
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
-	if err != nil {
-		t.Fatalf("websocket.Dial: %v", err)
-	}
-	defer conn.Close(websocket.StatusNormalClosure, "done")
-
-	readCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	gotBinary := false
-	gotRefs := false
-	for i := 0; i < 4 && (!gotBinary || !gotRefs); i++ {
-		mt, data, err := conn.Read(readCtx)
-		if err != nil {
-			t.Fatalf("ws Read: %v", err)
-		}
-		if mt == websocket.MessageBinary && len(data) > streamHeaderLen && data[0] == streamFrameKindPNG {
-			seq := binary.BigEndian.Uint32(data[1:5])
-			if seq >= 1 && bytes.HasPrefix(data[streamHeaderLen:], []byte("\x89PNG")) {
-				gotBinary = true
-			}
-		} else if mt == websocket.MessageText && strings.Contains(string(data), `"type":"refs"`) {
-			gotRefs = true
-		}
-	}
-	if !gotBinary || !gotRefs {
-		t.Fatalf("gotBinary=%v gotRefs=%v", gotBinary, gotRefs)
-	}
-
-	// Send Human Mode input packet.
-	inputJSON, _ := json.Marshal(TrustedInputEvent{Kind: "wheel", DeltaY: 120})
-	if err := conn.Write(readCtx, websocket.MessageText, inputJSON); err != nil {
-		t.Fatalf("ws Write input: %v", err)
-	}
-}
-
 func TestValidateOutboundRequestURL(t *testing.T) {
 	allowed := []string{
 		"",
@@ -966,388 +778,227 @@ func TestManagerHumanRequiredBlocksAgentFillAndEvalForcesIsolated(t *testing.T) 
 
 func TestDiscoverEngines(t *testing.T) {
 	disc := DiscoverEngines("", "")
-	t.Logf("discovered: servo=%q gecko=%q avail=%v", disc.ServoBinary, disc.GeckoBinary, disc.Available)
-	// No assertion on host installs in unit test, just ensure non-panicking discovery.
+	t.Logf("discovered: chromium=%q gecko=%q avail=%v", disc.ChromiumBinary, disc.GeckoBinary, disc.Available)
+	if disc.ChromiumBinary != "" && (len(disc.Available) == 0 || disc.Available[0] != "chromium") {
+		t.Errorf("expected chromium to be first in Available when discovered, got %v", disc.Available)
+	}
 }
 
-func TestServoDriverReadLiveFrameAndResize(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "apx-sv-live-*")
-	if err != nil {
-		t.Fatalf("mkdtemp: %v", err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sockPath := filepath.Join(dir, "live.sock")
-	ln, err := net.Listen("unix", sockPath)
-	if err != nil {
-		t.Fatalf("listen unix: %v", err)
-	}
-	defer ln.Close()
-	_ = os.Chmod(sockPath, 0o600)
-
-	var mu sync.Mutex
-	var lastReadParams map[string]any
-	var lastResizeParams map[string]any
-	fakeJPEG := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F'}
-	fakePNG := []byte("\x89PNG\r\n\x1a\nfake")
-
-	go func() {
-		conn, err := ln.Accept()
-		if err != nil {
-			return
+func TestDiscoverEnginesCustomBinaryClassification(t *testing.T) {
+	tmp := t.TempDir()
+	writeExec := func(name string) string {
+		p := tmp + "/" + name
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatalf("create exec %s: %v", name, err)
 		}
-		defer conn.Close()
-		for {
-			raw, err := readLengthPrefixedFrame(conn)
-			if err != nil {
-				return
-			}
-			var req struct {
-				JSONRPC string         `json:"jsonrpc"`
-				ID      uint64         `json:"id"`
-				Method  string         `json:"method"`
-				Params  map[string]any `json:"params"`
-			}
-			if err := json.Unmarshal(raw, &req); err != nil {
-				return
-			}
-			var result any
-			switch req.Method {
-			case "tab.create":
-				result = TabHandle{ID: "sv1", Context: "sv1"}
-			case "tab.readFrame":
-				mu.Lock()
-				lastReadParams = req.Params
-				mu.Unlock()
-				lastSeq, _ := req.Params["lastSeq"].(float64)
-				if lastSeq == 7 {
-					result = map[string]any{
-						"unchanged": true,
-						"format":    "jpeg",
-						"width":     1024,
-						"height":    768,
-						"dpr":       2,
-						"seq":       7,
-					}
-				} else if lastSeq == 99 {
-					result = map[string]any{
-						"unchanged": false,
-						"format":    "png",
-						"pngBase64": base64.StdEncoding.EncodeToString(fakePNG),
-						"width":     1024,
-						"height":    768,
-						"dpr":       1,
-						"seq":       100,
-					}
-				} else {
-					result = map[string]any{
-						"unchanged":  false,
-						"format":     "jpeg",
-						"jpegBase64": base64.StdEncoding.EncodeToString(fakeJPEG),
-						"width":      1024,
-						"height":     768,
-						"dpr":        2,
-						"seq":        7,
-					}
-				}
-			case "tab.resize":
-				mu.Lock()
-				lastResizeParams = req.Params
-				mu.Unlock()
-				result = map[string]any{"ok": true}
-			default:
-				result = nil
-			}
-			resBytes, _ := json.Marshal(result)
-			resp, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": json.RawMessage(resBytes)})
-			if err := writeLengthPrefixedFrame(conn, resp); err != nil {
-				return
-			}
-		}
-	}()
+		return p
+	}
+	ffPath := writeExec("firefox-custom")
+	d1 := DiscoverEngines("", ffPath)
+	if d1.GeckoBinary != ffPath {
+		t.Errorf("expected firefox-custom to classify as GeckoBinary, got %+v", d1)
+	}
+	chPath := writeExec("my-custom-browser")
+	d2 := DiscoverEngines("", chPath)
+	if d2.ChromiumBinary != chPath {
+		t.Errorf("expected my-custom-browser to classify as ChromiumBinary, got %+v", d2)
+	}
+}
 
-	drv, err := NewServoDriver(ServoDriverConfig{SocketPath: sockPath})
-	if err != nil {
-		t.Fatalf("NewServoDriver: %v", err)
-	}
-	defer drv.Close()
-
-	// Compile-time check that ServoDriver implements both optional interfaces.
-	var _ LiveFrameReader = drv
-	var _ Resizer = drv
-
-	ctx := context.Background()
-	h, err := drv.CreateTab(ctx, TabOptions{TabID: "sv1", Width: 800, Height: 600})
-	if err != nil {
-		t.Fatalf("CreateTab: %v", err)
-	}
-
-	// First live frame: JPEG.
-	fr, err := drv.ReadLiveFrame(ctx, h, 0, 82)
-	if err != nil {
-		t.Fatalf("ReadLiveFrame(0): %v", err)
-	}
-	if fr.Unchanged || fr.Format != "jpeg" || !bytes.Equal(fr.Data, fakeJPEG) || fr.Seq != 7 || fr.Width != 1024 || fr.Height != 768 {
-		t.Fatalf("unexpected JPEG live frame: %+v", fr)
-	}
-	mu.Lock()
-	params := lastReadParams
-	mu.Unlock()
-	if params["format"] != "jpeg" || params["quality"] != float64(82) || params["lastSeq"] != float64(0) || params["includeRects"] != false {
-		t.Fatalf("unexpected tab.readFrame params: %+v", params)
-	}
-
-	// Second live frame with matching lastSeq: zero-allocation Unchanged short-circuit.
-	fr2, err := drv.ReadLiveFrame(ctx, h, 7, 82)
-	if err != nil {
-		t.Fatalf("ReadLiveFrame(7): %v", err)
-	}
-	if !fr2.Unchanged || fr2.Data != nil || fr2.Seq != 7 {
-		t.Fatalf("expected unchanged frame with nil Data, got %+v", fr2)
-	}
-
-	// PNG fallback when worker returns format: "png".
-	fr3, err := drv.ReadLiveFrame(ctx, h, 99, 82)
-	if err != nil {
-		t.Fatalf("ReadLiveFrame(99): %v", err)
-	}
-	if fr3.Unchanged || fr3.Format != "png" || !bytes.Equal(fr3.Data, fakePNG) || fr3.Seq != 100 {
-		t.Fatalf("unexpected PNG fallback frame: %+v", fr3)
-	}
-
-	// ResizeViewport via Manager.ResizeTab.
-	mgr := NewManager(ManagerConfig{Driver: drv})
+func TestManagerLegacyServoMapsToAuto(t *testing.T) {
+	mgr := NewManager(ManagerConfig{Engine: "servo"})
 	defer mgr.Close()
-	tab, err := mgr.Open(ctx, OpenTabOptions{Width: 800, Height: 600})
+	if st := mgr.Status(); st.ConfiguredEngine != "auto" {
+		t.Fatalf("expected legacy 'servo' to map to 'auto', got %q", st.ConfiguredEngine)
+	}
+	if err := mgr.Configure("servo", ""); err != nil {
+		t.Fatalf("Configure('servo'): %v", err)
+	}
+	if st := mgr.Status(); st.ConfiguredEngine != "auto" {
+		t.Fatalf("expected Configure('servo') to map to 'auto', got %q", st.ConfiguredEngine)
+	}
+	if err := mgr.Configure("chromium", ""); err != nil {
+		t.Fatalf("Configure('chromium'): %v", err)
+	}
+	if st := mgr.Status(); st.ConfiguredEngine != "chromium" {
+		t.Fatalf("expected Configure('chromium'), got %q", st.ConfiguredEngine)
+	}
+	if err := mgr.Configure("bogus-engine", ""); !errors.Is(err, ErrEngineUnavailable) {
+		t.Fatalf("expected ErrEngineUnavailable for bogus engine, got %v", err)
+	}
+}
+
+func TestManagerNavigatedLiveSyncAndClosedEvent(t *testing.T) {
+	st := newTestVault(t)
+	_, err := st.Upsert(vault.CredentialInput{
+		Name:     "GitHub",
+		Kind:     vault.KindPassword,
+		Domains:  []string{"github.com"},
+		Username: "octocat",
+		Password: "OctoPassword!2026",
+	})
 	if err != nil {
-		t.Fatalf("mgr.Open: %v", err)
+		t.Fatal(err)
 	}
-	if err := mgr.ResizeTab(ctx, tab.TabID, 1440, 900); err != nil {
-		t.Fatalf("mgr.ResizeTab: %v", err)
-	}
-	mu.Lock()
-	rp := lastResizeParams
-	mu.Unlock()
-	if rp["width"] != float64(1440) || rp["height"] != float64(900) {
-		t.Fatalf("unexpected tab.resize params: %+v", rp)
-	}
-}
 
-type liveMockDriver struct {
-	*MockEngineDriver
-	mu           sync.Mutex
-	currentSeq   uint64
-	currentBytes []byte
-	events       []TrustedInputEvent
-	moveDelay    time.Duration
-	inputCh      chan TrustedInputEvent
-}
+	mock := NewMockEngineDriver()
+	mock.RegisterPage(MockPage{
+		URL:   "https://example.com/",
+		Title: "Example",
+	})
 
-func (l *liveMockDriver) ReadLiveFrame(_ context.Context, _ TabHandle, lastSeq uint64, _ int) (LiveFrame, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if lastSeq > 0 && lastSeq == l.currentSeq {
-		return LiveFrame{Format: "jpeg", Width: 640, Height: 480, DPR: 1, Seq: l.currentSeq, Unchanged: true}, nil
-	}
-	cp := append([]byte(nil), l.currentBytes...)
-	return LiveFrame{Data: cp, Format: "jpeg", Width: 640, Height: 480, DPR: 1, Seq: l.currentSeq}, nil
-}
-
-func (l *liveMockDriver) DispatchInput(ctx context.Context, tab TabHandle, ev TrustedInputEvent) error {
-	if ev.Kind == "move" && l.moveDelay > 0 {
-		time.Sleep(l.moveDelay)
-	}
-	l.mu.Lock()
-	l.events = append(l.events, ev)
-	l.mu.Unlock()
-	if l.inputCh != nil {
-		select {
-		case l.inputCh <- ev:
-		default:
-		}
-	}
-	return l.MockEngineDriver.DispatchInput(ctx, tab, ev)
-}
-
-func TestStreamServerJPEGAndUnchangedDedup(t *testing.T) {
-	base := NewMockEngineDriver()
-	base.RegisterPage(MockPage{URL: "http://127.0.0.1:7777/"})
-	jpeg1 := []byte{0xff, 0xd8, 0xff, 0xe0, 0x01, 0x02, 0x03}
-	drv := &liveMockDriver{
-		MockEngineDriver: base,
-		currentSeq:       1,
-		currentBytes:     jpeg1,
-	}
-	mgr := NewManager(ManagerConfig{Driver: drv})
+	changedCh := make(chan TabInfo, 16)
+	mgr := NewManager(ManagerConfig{
+		Driver: mock,
+		Vault:  st,
+		OnEvent: func(ev BrowserEvent) {
+			if ev.Type == "changed" && len(ev.Tabs) > 0 {
+				select {
+				case changedCh <- ev.Tabs[0]:
+				default:
+				}
+			}
+		},
+	})
 	defer mgr.Close()
 
 	ctx := context.Background()
-	tab, err := mgr.Open(ctx, OpenTabOptions{URL: "http://127.0.0.1:7777/"})
+	tab, err := mgr.Open(ctx, OpenTabOptions{URL: "https://example.com/"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ep, err := mgr.GetStreamEndpoint(tab.TabID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wsURL := ep.URL + "?tab=" + tab.TabID + "&token=" + ep.Token
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
-	if err != nil {
-		t.Fatalf("websocket.Dial: %v", err)
-	}
-	defer conn.Close(websocket.StatusNormalClosure, "done")
+	initialEpoch := tab.SnapshotEpoch
 
-	type wsMsg struct {
-		mt   websocket.MessageType
-		data []byte
-		err  error
-	}
-	readCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	msgCh := make(chan wsMsg, 32)
-	go func() {
-		for {
-			mt, data, err := conn.Read(readCtx)
-			msgCh <- wsMsg{mt: mt, data: data, err: err}
-			if err != nil {
-				return
-			}
-		}
-	}()
+	// Simulate user manually navigating inside the real Chromium window!
+	mock.EmitEvent(EngineEvent{
+		Kind:   "navigated",
+		TabID:  tab.TabID,
+		URL:    "https://github.com/login",
+		Origin: "https://github.com",
+		Title:  "Sign in to GitHub",
+	})
 
-	gotJPEG := false
-	refsCount := 0
-	initTimeout := time.After(2 * time.Second)
-	for i := 0; i < 2; i++ {
-		select {
-		case msg := <-msgCh:
-			if msg.err != nil {
-				t.Fatalf("ws Read %d: %v", i, msg.err)
-			}
-			if msg.mt == websocket.MessageBinary {
-				if len(msg.data) <= streamHeaderLen || msg.data[0] != streamFrameKindJPEG {
-					t.Fatalf("expected JPEG frame kind %d, got len=%d kind=%d", streamFrameKindJPEG, len(msg.data), msg.data[0])
-				}
-				if !bytes.Equal(msg.data[streamHeaderLen:], jpeg1) {
-					t.Fatalf("unexpected JPEG payload: %x", msg.data[streamHeaderLen:])
-				}
-				gotJPEG = true
-			} else if msg.mt == websocket.MessageText && strings.Contains(string(msg.data), `"type":"refs"`) {
-				refsCount++
-			}
-		case <-initTimeout:
-			t.Fatalf("timed out waiting for initial JPEG + refs (gotJPEG=%v refsCount=%d)", gotJPEG, refsCount)
-		}
-	}
-	if !gotJPEG || refsCount != 1 {
-		t.Fatalf("gotJPEG=%v refsCount=%d", gotJPEG, refsCount)
-	}
-
-	// Ensure no duplicate frame or redundant refs arrive while unchanged.
-	select {
-	case msg := <-msgCh:
-		t.Fatalf("expected no duplicate WS message while unchanged, got type=%v data=%x err=%v", msg.mt, msg.data, msg.err)
-	case <-time.After(180 * time.Millisecond):
-	}
-
-	// Bump frame seq -> stream must deliver the new JPEG frame promptly.
-	jpeg2 := []byte{0xff, 0xd8, 0xff, 0xe0, 0x09, 0x08, 0x07}
-	drv.mu.Lock()
-	drv.currentSeq = 2
-	drv.currentBytes = jpeg2
-	drv.mu.Unlock()
-
-	select {
-	case msg := <-msgCh:
-		if msg.err != nil {
-			t.Fatalf("expected updated JPEG frame, got err: %v", msg.err)
-		}
-		if msg.mt != websocket.MessageBinary || msg.data[0] != streamFrameKindJPEG || !bytes.Equal(msg.data[streamHeaderLen:], jpeg2) {
-			t.Fatalf("unexpected updated frame: mt=%v kind=%d payload=%x", msg.mt, msg.data[0], msg.data[streamHeaderLen:])
-		}
-	case <-time.After(1 * time.Second):
-		t.Fatal("timed out waiting for updated JPEG frame")
-	}
-}
-
-func TestStreamServerInputCoalescing(t *testing.T) {
-	base := NewMockEngineDriver()
-	base.RegisterPage(MockPage{URL: "http://127.0.0.1:7778/"})
-	drv := &liveMockDriver{
-		MockEngineDriver: base,
-		currentSeq:       1,
-		currentBytes:     []byte{0xff, 0xd8, 0xff, 0xe0},
-		moveDelay:        25 * time.Millisecond,
-		inputCh:          make(chan TrustedInputEvent, 64),
-	}
-	mgr := NewManager(ManagerConfig{Driver: drv})
-	defer mgr.Close()
-
-	ctx := context.Background()
-	tab, err := mgr.Open(ctx, OpenTabOptions{URL: "http://127.0.0.1:7778/"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ep, err := mgr.GetStreamEndpoint(tab.TabID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wsURL := ep.URL + "?tab=" + tab.TabID + "&token=" + ep.Token
-	conn, _, err := websocket.Dial(ctx, wsURL, nil)
-	if err != nil {
-		t.Fatalf("websocket.Dial: %v", err)
-	}
-	defer conn.Close(websocket.StatusNormalClosure, "done")
-
-	// Drain in background so the server writer never blocks.
-	drainDone := make(chan struct{})
-	go func() {
-		defer close(drainDone)
-		for {
-			if _, _, err := conn.Read(ctx); err != nil {
-				return
-			}
-		}
-	}()
-
-	writeCtx, writeCancel := context.WithTimeout(ctx, 2*time.Second)
-	defer writeCancel()
-	for i := 0; i < 20; i++ {
-		b, _ := json.Marshal(TrustedInputEvent{Kind: "move", X: float64(i * 10), Y: 50})
-		if err := conn.Write(writeCtx, websocket.MessageText, b); err != nil {
-			t.Fatalf("write move %d: %v", i, err)
-		}
-	}
-	clickBytes, _ := json.Marshal(TrustedInputEvent{Kind: "click", X: 123, Y: 45, Button: "left"})
-	if err := conn.Write(writeCtx, websocket.MessageText, clickBytes); err != nil {
-		t.Fatalf("write click: %v", err)
-	}
-
-	gotClick := false
 	deadline := time.After(2 * time.Second)
-	for !gotClick {
+	synced := false
+	for !synced {
 		select {
-		case ev := <-drv.inputCh:
-			if ev.Kind == "click" && ev.X == 123 && ev.Y == 45 {
-				gotClick = true
+		case ti := <-changedCh:
+			if ti.CommittedURL == "https://github.com/login" && ti.Title == "Sign in to GitHub" && ti.Origin == "https://github.com" {
+				if ti.SnapshotEpoch <= initialEpoch {
+					t.Fatalf("expected snapshotEpoch bump on navigated event (%d <= %d)", ti.SnapshotEpoch, initialEpoch)
+				}
+				if ti.VaultMatches == nil || len(ti.VaultMatches.Passwords) != 1 {
+					t.Fatalf("expected VaultMatches to refresh for github.com, got %+v", ti.VaultMatches)
+				}
+				synced = true
 			}
 		case <-deadline:
-			t.Fatal("timed out waiting for click event behind move burst")
+			t.Fatal("timed out waiting for navigated event sync")
 		}
 	}
 
-	// Wait briefly for any remaining coalesced move to finish.
-	time.Sleep(80 * time.Millisecond)
-	drv.mu.Lock()
-	moveCount := 0
-	for _, ev := range drv.events {
-		if ev.Kind == "move" {
-			moveCount++
+	// Simulate user closing tab directly in Chromium.
+	mock.EmitEvent(EngineEvent{Kind: "closed", TabID: tab.TabID})
+	deadline2 := time.After(2 * time.Second)
+	closed := false
+	for !closed {
+		select {
+		case ti := <-changedCh:
+			if ti.State == StateClosed {
+				closed = true
+			}
+		case <-deadline2:
+			t.Fatal("timed out waiting for closed event sync")
 		}
 	}
-	drv.mu.Unlock()
-	if moveCount >= 20 {
-		t.Fatalf("expected move coalescing (< 20 moves delivered), got %d", moveCount)
+}
+
+func TestScreenshotDataBase64Populated(t *testing.T) {
+	mock := NewMockEngineDriver()
+	mock.RegisterPage(MockPage{URL: "http://127.0.0.1:9001/"})
+	mgr := NewManager(ManagerConfig{Driver: mock})
+	defer mgr.Close()
+
+	ctx := context.Background()
+	tab, err := mgr.Open(ctx, OpenTabOptions{URL: "http://127.0.0.1:9001/"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	_ = conn.Close(websocket.StatusNormalClosure, "done")
-	<-drainDone
+	shot, err := mgr.Screenshot(ctx, ScreenshotOptions{TabID: tab.TabID, ForAgent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shot.DataBase64 == "" {
+		t.Fatalf("expected DataBase64 to be populated")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(shot.DataBase64)
+	if err != nil || !bytes.Equal(decoded, shot.PNG) {
+		t.Fatalf("DataBase64 mismatch: err=%v len=%d/%d", err, len(decoded), len(shot.PNG))
+	}
+}
+
+func TestChromiumCDPHelpers(t *testing.T) {
+	if btn, mask := cdpMouseButton("right"); btn != "right" || mask != 2 {
+		t.Errorf("right button = (%q, %d)", btn, mask)
+	}
+	if mods := cdpModifiers([]string{"alt", "ctrl", "meta", "shift"}); mods != 15 {
+		t.Errorf("mods = %d, want 15", mods)
+	}
+	if key, code, vk, text := mapCDPKey("Enter"); key != "Enter" || code != "Enter" || vk != 13 || text != "\r" {
+		t.Errorf("Enter mapping = (%q, %q, %d, %q)", key, code, vk, text)
+	}
+	if !isGeckoBinaryName("/Applications/Firefox.app/Contents/MacOS/firefox") {
+		t.Error("expected Firefox to be classified as gecko")
+	}
+	if isGeckoBinaryName("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome") {
+		t.Error("did not expect Google Chrome to be classified as gecko")
+	}
+}
+
+func TestValidateChromiumURLAndLenientIP(t *testing.T) {
+	blocked := []struct {
+		name      string
+		url       string
+		tabOrigin string
+		cdpPort   int
+		outbound  bool
+	}{
+		{"self_cdp_127", "http://127.0.0.1:9222/json/list", "", 9222, false},
+		{"self_cdp_localhost_outbound", "http://localhost:9222/devtools/browser/abc", "http://127.0.0.1:8080", 9222, true},
+		{"self_cdp_ipv6", "http://[::1]:9222/json", "", 9222, true},
+		{"unspec_v4", "http://0.0.0.0:8080/", "", 9222, true},
+		{"unspec_v6", "http://[::]:8080/", "", 9222, true},
+		{"decimal_meta", "http://2852039166/latest/meta-data/", "", 9222, true},
+		{"hex_meta", "http://0xa9fea9fe/latest/meta-data/", "", 9222, true},
+		{"octal_meta", "http://0251.0376.0251.0376/latest/meta-data/", "", 9222, true},
+		{"ext_to_loopback", "http://127.0.0.1:8080/internal", "https://evil.example.com", 9222, true},
+		{"ext_to_hex_loopback", "http://0x7f000001:8080/internal", "https://evil.example.com", 9222, true},
+		{"ext_to_short_loopback", "http://127.1:8080/internal", "https://evil.example.com", 9222, true},
+		{"ext_to_rfc1918_10", "http://10.0.0.5/admin", "https://evil.example.com", 9222, true},
+		{"ext_to_rfc1918_192", "http://192.168.1.1/", "https://evil.example.com", 9222, true},
+		{"ext_to_rfc1918_172", "http://172.16.0.1/", "https://evil.example.com", 9222, true},
+	}
+	for _, tc := range blocked {
+		if err := validateChromiumURL(tc.url, tc.tabOrigin, tc.cdpPort, tc.outbound); !errors.Is(err, ErrBlockedURL) {
+			t.Errorf("%s: expected ErrBlockedURL for %q (origin=%q), got %v", tc.name, tc.url, tc.tabOrigin, err)
+		}
+	}
+
+	allowed := []struct {
+		name      string
+		url       string
+		tabOrigin string
+		cdpPort   int
+		outbound  bool
+	}{
+		{"loopback_to_loopback", "http://127.0.0.1:8080/api", "http://127.0.0.1:3000", 9222, true},
+		{"fresh_nav_loopback", "http://127.0.0.1:3000/login", "", 9222, false},
+		{"ext_to_ext", "https://cdn.example.com/app.js", "https://app.example.com", 9222, true},
+		{"data_uri", "data:image/png;base64,AAAA", "https://evil.example.com", 9222, true},
+	}
+	for _, tc := range allowed {
+		if err := validateChromiumURL(tc.url, tc.tabOrigin, tc.cdpPort, tc.outbound); err != nil {
+			t.Errorf("%s: expected allowed for %q (origin=%q), got %v", tc.name, tc.url, tc.tabOrigin, err)
+		}
+	}
 }

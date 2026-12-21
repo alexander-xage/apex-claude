@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"math"
 	"net/url"
@@ -64,8 +63,6 @@ type geckoTab struct {
 	policy       NetworkPolicy
 	interceptIDs []string
 	seq          uint64
-	lastLiveHash uint64
-	lastLiveSeq  uint64
 }
 
 // GeckoBiDiDriver drives a real Mozilla Gecko runtime (Firefox / Firefox Developer Edition /
@@ -1288,73 +1285,6 @@ func (d *GeckoBiDiDriver) ReadFrame(ctx context.Context, tab TabHandle) (FrameBu
 		DPR:            meta.DPR,
 		Seq:            seq,
 		SensitiveRects: meta.Rects,
-	}, nil
-}
-
-// ReadLiveFrame captures a fast JPEG viewport screenshot for the UI canvas stream,
-// skipping sensitive-rect sandbox evaluation and deduplicating unchanged frames by hash.
-// Falls back cleanly to PNG if the Gecko build rejects the JPEG format parameter.
-func (d *GeckoBiDiDriver) ReadLiveFrame(ctx context.Context, tab TabHandle, lastSeq uint64, quality int) (LiveFrame, error) {
-	gt, err := d.resolveTab(tab)
-	if err != nil {
-		return LiveFrame{}, err
-	}
-	if quality <= 0 || quality > 100 {
-		quality = 75
-	}
-	var shot struct {
-		Data string `json:"data"`
-	}
-	format := "jpeg"
-	if err := d.send(ctx, "browsingContext.captureScreenshot", map[string]any{
-		"context": gt.contextID,
-		"format": map[string]any{
-			"type":    "image/jpeg",
-			"quality": float64(quality) / 100.0,
-		},
-	}, &shot); err != nil {
-		format = "png"
-		if pngErr := d.send(ctx, "browsingContext.captureScreenshot", map[string]any{
-			"context": gt.contextID,
-		}, &shot); pngErr != nil {
-			return LiveFrame{}, pngErr
-		}
-	}
-	data, err := base64.StdEncoding.DecodeString(shot.Data)
-	if err != nil {
-		return LiveFrame{}, fmt.Errorf("browser: decode Gecko live screenshot: %w", err)
-	}
-
-	h := fnv.New64a()
-	_, _ = h.Write(data)
-	hash := h.Sum64()
-
-	d.mu.Lock()
-	if lastSeq > 0 && hash == gt.lastLiveHash && gt.lastLiveSeq == lastSeq {
-		w, hgt, seq := gt.width, gt.height, gt.lastLiveSeq
-		d.mu.Unlock()
-		return LiveFrame{
-			Format:    format,
-			Width:     w,
-			Height:    hgt,
-			DPR:       1,
-			Seq:       seq,
-			Unchanged: true,
-		}, nil
-	}
-	gt.lastLiveHash = hash
-	gt.seq++
-	gt.lastLiveSeq = gt.seq
-	w, hgt, seq := gt.width, gt.height, gt.seq
-	d.mu.Unlock()
-
-	return LiveFrame{
-		Data:   data,
-		Format: format,
-		Width:  w,
-		Height: hgt,
-		DPR:    1,
-		Seq:    seq,
 	}, nil
 }
 

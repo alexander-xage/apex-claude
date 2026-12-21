@@ -88,9 +88,9 @@ const (
 	ToolBrowserFillAuthCode = "browser_fill_auth_code"
 )
 
-// ServerInstructions guides agents on Mozilla-engine browsing, @eN ref/epoch workflow,
+// ServerInstructions guides agents on managed Chromium (CDP) / optional Gecko browsing, @eN ref/epoch workflow,
 // blind vault autofill, and the strict anti-CAPTCHA human-handoff boundary.
-const ServerInstructions = `ApexCode Browser provides a Mozilla-engine agentic browser (Servo/SpiderMonkey or Gecko WebDriver BiDi) with built-in apexcode-vault integration and strict secret isolation.
+const ServerInstructions = `ApexCode Browser provides a managed Chromium (CDP) agentic browser (with optional Gecko WebDriver BiDi fallback) featuring built-in apexcode-vault integration and strict secret isolation.
 
 Workflow:
 1. Open or navigate a tab with browser_open / browser_navigate.
@@ -1385,7 +1385,7 @@ func toolDefinitions() []toolDefinition {
 	return []toolDefinition{
 		{
 			Name:        ToolBrowserOpen,
-			Description: "Open a new Mozilla-engine browser tab (lazily starts the engine worker if needed), optionally navigating to url and opening BrowserPane.",
+			Description: "Open a new managed Chromium (CDP) or Gecko browser tab (lazily starts the browser engine if needed), optionally navigating to url and opening BrowserPane.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -1684,7 +1684,7 @@ func toolDefinitions() []toolDefinition {
 					},
 					"isolatedWorld": map[string]any{
 						"type":        "boolean",
-						"description": "Optional run inside an isolated SpiderMonkey sandbox (default true).",
+						"description": "Optional run inside an isolated JS world (Chromium V8 isolated world / Gecko sandbox; default true).",
 					},
 				},
 				"required":             []string{"tabId", "expression"},

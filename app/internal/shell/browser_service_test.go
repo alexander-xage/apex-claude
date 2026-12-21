@@ -2,7 +2,9 @@ package shell
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"image/png"
 	"io"
 	"net/http"
 	"os"
@@ -107,14 +109,45 @@ func TestBrowserMCPConfigPersistenceSeedRedactionAndRotation(t *testing.T) {
 		InternalEnabled: true,
 		ExternalEnabled: false,
 		ExternalPort:    browsermcp.DefaultExternalPort,
-		Engine:          "chromium",
+		Engine:          "webkit",
 	}); err == nil {
 		t.Fatal("expected error for unsupported engine")
 	}
 
-	// Enable external MCP on a free port.
-	port := freeLocalPort(t)
+	// Legacy "servo" engine upgrades silently to "auto".
 	st, err := svc.UpdateBrowserMCPConfig(BrowserMCPConfig{
+		InternalEnabled: true,
+		ExternalEnabled: false,
+		ExternalPort:    browsermcp.DefaultExternalPort,
+		Engine:          "servo",
+	})
+	if err != nil {
+		t.Fatalf("UpdateBrowserMCPConfig legacy servo: %v", err)
+	}
+	if st.Engine != "auto" {
+		t.Fatalf("legacy servo engine = %q, want auto", st.Engine)
+	}
+
+	// Explicit "chromium" engine is accepted and preserved, and status mirrors ChromiumBinary.
+	st, err = svc.UpdateBrowserMCPConfig(BrowserMCPConfig{
+		InternalEnabled: true,
+		ExternalEnabled: false,
+		ExternalPort:    browsermcp.DefaultExternalPort,
+		Engine:          "chromium",
+	})
+	if err != nil {
+		t.Fatalf("UpdateBrowserMCPConfig chromium: %v", err)
+	}
+	if st.Engine != "chromium" {
+		t.Fatalf("chromium engine = %q, want chromium", st.Engine)
+	}
+	if engSt := svc.GetBrowserStatus(); st.ChromiumBinary != engSt.ChromiumBinary || st.GeckoBinary != engSt.GeckoBinary {
+		t.Fatalf("status binaries mismatch: mcp=%+v browser=%+v", st, engSt)
+	}
+
+	// Enable external MCP on a free port with gecko fallback override.
+	port := freeLocalPort(t)
+	st, err = svc.UpdateBrowserMCPConfig(BrowserMCPConfig{
 		InternalEnabled:  true,
 		ExternalEnabled:  true,
 		ExternalPort:     port,
@@ -198,6 +231,18 @@ func TestBrowserMCPConfigPersistenceSeedRedactionAndRotation(t *testing.T) {
 	}
 	if _, ok := bm2.MCPServerForThread("t-1"); ok {
 		t.Fatal("expected MCPServerForThread to return false when InternalEnabled == false")
+	}
+
+	// Pre-existing legacy browser_mcp.json with engine="servo" loads cleanly as "auto".
+	legacyDir := t.TempDir()
+	legacyRaw := `{"version":1,"config":{"internalEnabled":true,"externalEnabled":false,"externalPort":18791,"engine":"servo"}}`
+	if err := os.WriteFile(filepath.Join(legacyDir, browserMCPConfigFileName), []byte(legacyRaw), 0o600); err != nil {
+		t.Fatalf("write legacy browser_mcp.json: %v", err)
+	}
+	bmLegacy := newTestBrowserManager(t, legacyDir, nil, browser.NewMockEngineDriver(), em)
+	stLegacy := bmLegacy.GetBrowserMCPStatus()
+	if stLegacy.Engine != "auto" || !stLegacy.InternalEnabled {
+		t.Fatalf("legacy browser_mcp.json upgrade mismatch: %+v", stLegacy)
 	}
 }
 
@@ -489,23 +534,43 @@ func TestBrowserServiceEndToEndRPCsAndEvents(t *testing.T) {
 		t.Fatalf("GetNetwork = %+v", networkEntries)
 	}
 
-	// SetInputMode, SendHumanInput, ResizeTab, SetNativeWindowVisible, GetStreamEndpoint.
+	// SetInputMode, SetNativeWindowVisible, and on-demand redacted CaptureScreenshot.
 	tab, err = svc.SetInputMode(tab.TabID, "human")
 	if err != nil || tab.InputMode != browser.InputModeHuman {
 		t.Fatalf("SetInputMode(human) = %+v, err=%v", tab, err)
 	}
-	if err := svc.SendHumanInput(tab.TabID, browser.TrustedInputEvent{Kind: "click", X: 25, Y: 25, Button: "left"}); err != nil {
-		t.Fatalf("SendHumanInput: %v", err)
-	}
-	if err := svc.ResizeTab(tab.TabID, 1440, 900); err != nil {
-		t.Fatalf("ResizeTab: %v", err)
-	}
 	if err := svc.SetNativeWindowVisible(tab.TabID, true); err != nil {
 		t.Fatalf("SetNativeWindowVisible: %v", err)
 	}
-	ep, err := svc.GetStreamEndpoint(tab.TabID)
-	if err != nil || !strings.HasPrefix(ep.URL, "ws://127.0.0.1:") || ep.Token == "" || ep.TabID != tab.TabID {
-		t.Fatalf("GetStreamEndpoint = %+v, err=%v", ep, err)
+	shot, err := svc.CaptureScreenshot(tab.TabID)
+	if err != nil {
+		t.Fatalf("CaptureScreenshot: %v", err)
+	}
+	if shot.TabID != tab.TabID || shot.MIMEType != "image/png" || shot.Width <= 0 || shot.Height <= 0 || shot.DataBase64 == "" {
+		t.Fatalf("unexpected CaptureScreenshot result: %+v", shot)
+	}
+	if shot.MaskedRects < 1 {
+		t.Fatalf("expected CaptureScreenshot to mask password/tainted rects, got MaskedRects=%d", shot.MaskedRects)
+	}
+	pngBytes, err := base64.StdEncoding.DecodeString(shot.DataBase64)
+	if err != nil {
+		t.Fatalf("decode CaptureScreenshot dataBase64: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatalf("png.Decode CaptureScreenshot: %v", err)
+	}
+	// Password input rect is (x=10..210, y=50..80); verify center pixel is masked #111318.
+	r, g, b, _ := img.At(110, 65).RGBA()
+	if uint8(r>>8) != 0x11 || uint8(g>>8) != 0x13 || uint8(b>>8) != 0x18 {
+		t.Fatalf("expected masked pixel #111318 inside password rect, got #%02x%02x%02x", uint8(r>>8), uint8(g>>8), uint8(b>>8))
+	}
+	shotJSON, err := json.Marshal(shot)
+	if err != nil {
+		t.Fatalf("marshal CaptureScreenshot result: %v", err)
+	}
+	if !strings.Contains(string(shotJSON), `"dataBase64":"`) || !strings.Contains(string(shotJSON), `"maskedRects":`) {
+		t.Fatalf("CaptureScreenshot JSON missing wire fields: %s", string(shotJSON))
 	}
 
 	// Navigate to CAPTCHA challenge -> status="human_required" + EventBrowserHumanRequired + ResumeAgent.
@@ -542,6 +607,9 @@ func TestBrowserServiceEndToEndRPCsAndEvents(t *testing.T) {
 	nilBM.RevokeThread("x")
 	if got := nilBM.ListTabs(); len(got) != 0 {
 		t.Fatalf("nil BrowserManager.ListTabs = %+v", got)
+	}
+	if _, err := nilBM.CaptureScreenshot("tab-1"); err == nil {
+		t.Fatal("nil BrowserManager.CaptureScreenshot must return error")
 	}
 	nilBM.Shutdown()
 }

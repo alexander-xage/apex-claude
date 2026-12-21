@@ -1030,7 +1030,7 @@ export interface VaultMCPStatus {
   browserExternalEnabled: boolean;
 }
 
-// --- Phase 2: Mozilla Agentic Browser & Built-in MCP ---
+// --- Phase 2: Chromium Agentic Browser & Built-in MCP ---
 
 export type BrowserTabState =
   | 'idle'
@@ -1043,7 +1043,7 @@ export type BrowserTabState =
 
 export type BrowserInputMode = 'agent' | 'human';
 
-export type BrowserEnginePreference = 'auto' | 'gecko' | 'servo';
+export type BrowserEnginePreference = 'auto' | 'chromium' | 'gecko';
 
 export interface BrowserRect {
   x: number;
@@ -1089,8 +1089,8 @@ export interface BrowserStatus {
   configuredEngine: string;
   activeEngine: string;
   availableEngines: string[];
+  chromiumBinary?: string;
   geckoBinary?: string;
-  servoBinary?: string;
   openTabs: number;
   workerRunning: boolean;
   lastError?: string;
@@ -1181,35 +1181,14 @@ export interface BrowserFillAuthCodeResult {
   submitted?: boolean;
 }
 
-export interface BrowserStreamEndpoint {
-  url: string;
-  token: string;
+export interface BrowserScreenshotResult {
   tabId: string;
-}
-
-export type BrowserInputEventKind =
-  | 'click'
-  | 'move'
-  | 'down'
-  | 'up'
-  | 'type'
-  | 'key'
-  | 'wheel'
-  | 'focus'
-  | 'clear';
-
-export interface BrowserInputEvent {
-  kind: BrowserInputEventKind;
-  x?: number;
-  y?: number;
-  button?: 'left' | 'right' | 'middle';
-  clickCount?: number;
-  modifiers?: string[];
-  text?: string;
-  key?: string;
-  deltaX?: number;
-  deltaY?: number;
-  nodeId?: number;
+  mimeType: string;
+  dataBase64: string;
+  width: number;
+  height: number;
+  redactedCount?: number;
+  snapshotEpoch?: number;
 }
 
 export interface BrowserMCPConfig {
@@ -1233,8 +1212,8 @@ export interface BrowserMCPStatus {
   customBinaryPath?: string;
   activeEngine: string;
   availableEngines: string[];
+  chromiumBinary?: string;
   geckoBinary?: string;
-  servoBinary?: string;
   openTabs: number;
 }
 

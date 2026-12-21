@@ -1424,7 +1424,7 @@ describe('normalizers & helpers', () => {
     expect(listenerCount(EVENT_VAULT_CONFIG_CHANGED)).toBe(0);
   });
 
-  it('wires all 19 BrowserService RPCs and 4 browser:* events cleanly without unwrapping single-element arrays', async () => {
+  it('wires all 17 BrowserService RPCs and 4 browser:* events cleanly without unwrapping single-element arrays', async () => {
     expect(BROWSER_SERVICE_FQN).toBe('apex/app/internal/shell.BrowserService');
     expect(BROWSER_METHODS.getBrowserStatus).toBe(
       'apex/app/internal/shell.BrowserService.GetBrowserStatus',
@@ -1453,13 +1453,9 @@ describe('normalizers & helpers', () => {
     expect(BROWSER_METHODS.fillVaultAuthCodeUI).toBe(
       'apex/app/internal/shell.BrowserService.FillVaultAuthCodeUI',
     );
-    expect(BROWSER_METHODS.getStreamEndpoint).toBe(
-      'apex/app/internal/shell.BrowserService.GetStreamEndpoint',
+    expect(BROWSER_METHODS.captureScreenshot).toBe(
+      'apex/app/internal/shell.BrowserService.CaptureScreenshot',
     );
-    expect(BROWSER_METHODS.sendHumanInput).toBe(
-      'apex/app/internal/shell.BrowserService.SendHumanInput',
-    );
-    expect(BROWSER_METHODS.resizeTab).toBe('apex/app/internal/shell.BrowserService.ResizeTab');
     expect(BROWSER_METHODS.setNativeWindowVisible).toBe(
       'apex/app/internal/shell.BrowserService.SetNativeWindowVisible',
     );
@@ -1477,8 +1473,9 @@ describe('normalizers & helpers', () => {
 
     const browserStatus = {
       configuredEngine: 'auto',
-      activeEngine: 'gecko',
-      availableEngines: ['gecko'],
+      activeEngine: 'chromium',
+      availableEngines: ['chromium', 'gecko'],
+      chromiumBinary: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       geckoBinary: '/Applications/Firefox.app/Contents/MacOS/firefox',
       workerRunning: true,
       openTabs: 1,
@@ -1492,8 +1489,9 @@ describe('normalizers & helpers', () => {
       externalToken: 'btok_1234',
       externalRunning: true,
       engine: 'auto',
-      activeEngine: 'gecko',
-      availableEngines: ['gecko'],
+      activeEngine: 'chromium',
+      availableEngines: ['chromium', 'gecko'],
+      chromiumBinary: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
       geckoBinary: '/Applications/Firefox.app/Contents/MacOS/firefox',
       openTabs: 1,
     };
@@ -1508,7 +1506,7 @@ describe('normalizers & helpers', () => {
       snapshotEpoch: 3,
       width: 1280,
       height: 800,
-      engine: 'gecko',
+      engine: 'chromium',
       vaultMatches: {
         host: 'github.com',
         valid: true,
@@ -1578,27 +1576,35 @@ describe('normalizers & helpers', () => {
       .mockResolvedValueOnce({ ...tabRaw, state: 'active', inputMode: 'agent' })
       .mockResolvedValueOnce({ filled: true, credentialId: 'p1', matchedDomain: 'github.com', submitted: false })
       .mockResolvedValueOnce({ filled: true, credentialId: 'a1', expiresInSeconds: 22, submitted: false })
-      .mockResolvedValueOnce({ url: 'ws://127.0.0.1:45678/ws/browser', token: 'ws_tok', tabId: 'bt-1' })
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({
+        tabId: 'bt-1',
+        mimeType: 'image/png',
+        dataBase64: 'iVBORw0KGgo=',
+        width: 1280,
+        height: 840,
+        maskedRects: 2,
+      })
       .mockResolvedValueOnce(undefined);
 
     await expect(client.getBrowserStatus()).resolves.toMatchObject({
-      activeEngine: 'gecko',
+      activeEngine: 'chromium',
+      chromiumBinary: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      geckoBinary: '/Applications/Firefox.app/Contents/MacOS/firefox',
       workerRunning: true,
     });
     await expect(client.getBrowserMCPStatus()).resolves.toMatchObject({
       externalPort: 18791,
       externalToken: 'btok_1234',
+      chromiumBinary: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     });
     await expect(
       client.updateBrowserMCPConfig({
         internalEnabled: true,
         externalEnabled: true,
         externalPort: 18791,
-        engine: 'auto',
+        engine: 'chromium',
       }),
-    ).resolves.toMatchObject({ activeEngine: 'gecko' });
+    ).resolves.toMatchObject({ activeEngine: 'chromium' });
     await expect(client.rotateBrowserExternalToken()).resolves.toMatchObject({
       externalToken: 'btok_rotated',
     });
@@ -1637,13 +1643,14 @@ describe('normalizers & helpers', () => {
       filled: true,
       expiresInSeconds: 22,
     });
-    await expect(client.getStreamEndpoint('bt-1')).resolves.toEqual({
-      url: 'ws://127.0.0.1:45678/ws/browser',
-      token: 'ws_tok',
+    await expect(client.captureScreenshot('bt-1')).resolves.toEqual({
       tabId: 'bt-1',
+      mimeType: 'image/png',
+      dataBase64: 'iVBORw0KGgo=',
+      width: 1280,
+      height: 840,
+      redactedCount: 2,
     });
-    await expect(client.sendHumanInput('bt-1', { kind: 'down', x: 50, y: 60, button: 'left' })).resolves.toBeUndefined();
-    await expect(client.resizeTab('bt-1', 1440, 900)).resolves.toBeUndefined();
     await expect(client.setNativeWindowVisible('bt-1', true)).resolves.toBeUndefined();
 
     const changedCounts: number[] = [];

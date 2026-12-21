@@ -230,7 +230,7 @@
   function syncBrowserDrafts(st: BrowserMCPStatus): void {
     browserMCP = st;
     browserPortDraft = String(st.externalPort || 18791);
-    browserEngineDraft = st.engine || 'auto';
+    browserEngineDraft = !st.engine || st.engine === 'servo' ? 'auto' : st.engine;
     browserCustomBinDraft = st.customBinaryPath ?? '';
   }
 
@@ -262,9 +262,9 @@
 
   function browserEngineBadgeLabel(st: BrowserMCPStatus): string {
     const raw = (st.activeEngine || '').toLowerCase();
-    if (raw.includes('servo')) return 'Servo';
+    if (raw.includes('chromium') || raw.includes('chrome')) return 'Chromium';
     if (raw.includes('gecko') || raw.includes('firefox')) return 'Gecko';
-    if (st.availableEngines.some((e) => e.toLowerCase().includes('servo'))) return 'Servo';
+    if (st.availableEngines.some((e) => e.toLowerCase().includes('chromium'))) return 'Chromium';
     if (st.availableEngines.some((e) => e.toLowerCase().includes('gecko'))) return 'Gecko';
     if (raw) return st.activeEngine;
     return 'Not detected';
@@ -2146,7 +2146,7 @@
                 {/if}
               </div>
 
-              <!-- apexcode-browser (Mozilla Agentic Browser MCP) -->
+              <!-- apexcode-browser (Chromium Agentic Browser MCP) -->
               <div class="builtin-mcp-card">
                 <div class="builtin-mcp-head">
                   <div class="mcp-card-head">
@@ -2155,7 +2155,7 @@
                     <span
                       class="mcp-status-pill"
                       class:status-on={browserActiveEngineLabel !== 'Not detected'}
-                      title={browserMCP.geckoBinary || browserMCP.servoBinary || 'Engine binary discovery'}
+                      title={browserMCP.chromiumBinary || browserMCP.geckoBinary || 'Engine binary discovery'}
                     >
                       {browserActiveEngineLabel}
                     </span>
@@ -2167,7 +2167,7 @@
                   </div>
                 </div>
                 <p class="builtin-row-sub">
-                  Mozilla-lineage agentic browser with domain-verified blind Vault autofill, secret taint scrubbing, and visual human handoff.
+                  Managed headful Chromium (CDP) agentic browser with domain-verified blind Vault autofill, secret taint scrubbing, and human handoff (optional Gecko fallback).
                 </p>
 
                 {#if browserMCPError}
@@ -2176,17 +2176,17 @@
 
                 <div class="pref-row">
                   <div class="builtin-row-label">
-                    <span class="pref-label">Mozilla Engine</span>
+                    <span class="pref-label">Browser Engine</span>
                     <span class="builtin-row-sub">
-                      {#if browserMCP.servoBinary || browserMCP.geckoBinary}
+                      {#if browserMCP.chromiumBinary || browserMCP.geckoBinary}
                         Detected: {[
-                          browserMCP.servoBinary ? `Servo (${browserMCP.servoBinary})` : '',
+                          browserMCP.chromiumBinary ? `Chromium (${browserMCP.chromiumBinary})` : '',
                           browserMCP.geckoBinary ? `Gecko (${browserMCP.geckoBinary})` : '',
                         ]
                           .filter(Boolean)
                           .join(' · ')}
                       {:else}
-                        Select Auto (Servo → Gecko), Mozilla Gecko (BiDi), or Servo Worker
+                        Select Auto (Chromium), Chromium (CDP), or Gecko (BiDi)
                       {/if}
                     </span>
                   </div>
@@ -2194,11 +2194,11 @@
                     <ApexSelect
                       value={browserEngineDraft}
                       options={[
-                        { value: 'auto', label: 'Auto (Servo → Gecko)' },
-                        { value: 'gecko', label: 'Mozilla Gecko (BiDi)' },
-                        { value: 'servo', label: 'Servo Worker' },
+                        { value: 'auto', label: 'Auto (Chromium)' },
+                        { value: 'chromium', label: 'Chromium (CDP)' },
+                        { value: 'gecko', label: 'Gecko (BiDi)' },
                       ]}
-                      ariaLabel="Mozilla Browser Engine"
+                      ariaLabel="Browser Engine"
                       compact={true}
                       disabled={browserMCPBusy}
                       onChange={(v) => {
@@ -2212,7 +2212,7 @@
                 <div class="pref-row">
                   <div class="builtin-row-label">
                     <span class="pref-label">Custom Binary Path</span>
-                    <span class="builtin-row-sub">Optional override path to Firefox / Gecko or apex-servo-worker binary</span>
+                    <span class="builtin-row-sub">Optional override path to Chrome/Chromium or Firefox binary</span>
                   </div>
                   <div class="builtin-row-controls">
                     <input
@@ -2577,7 +2577,7 @@
               <span>/resume · /restart</span><span>Resume or start fresh ACP session</span>
               <span>/stop · /cancel</span><span>Stop session or cancel active turn</span>
               <span>/clear</span><span>Clear local chat scrollback</span>
-              <span>/browser [url]</span><span>Open Mozilla Agentic Browser tab</span>
+              <span>/browser [url]</span><span>Open Chromium Agentic Browser tab</span>
               <span>/vault</span><span>Open Credential Vault (Settings → Vault)</span>
               <span>/settings</span><span>Open Settings</span>
             </div>

@@ -20,7 +20,6 @@ import type {
   BrowserFillAuthCodeResult,
   BrowserFillLoginResult,
   BrowserHumanEvent,
-  BrowserInputEvent,
   BrowserInputMode,
   BrowserMCPConfig,
   BrowserMCPStatus,
@@ -28,9 +27,9 @@ import type {
   BrowserNetworkEntry,
   BrowserOpenEvent,
   BrowserRect,
+  BrowserScreenshotResult,
   BrowserSnapshotResult,
   BrowserStatus,
-  BrowserStreamEndpoint,
   BrowserTabInfo,
   BrowserVaultMatch,
   CloneWorkspaceRequest,
@@ -127,9 +126,7 @@ export const BROWSER_METHODS = {
   resumeAgent: `${BROWSER_SERVICE_FQN}.ResumeAgent`,
   fillVaultLoginUI: `${BROWSER_SERVICE_FQN}.FillVaultLoginUI`,
   fillVaultAuthCodeUI: `${BROWSER_SERVICE_FQN}.FillVaultAuthCodeUI`,
-  getStreamEndpoint: `${BROWSER_SERVICE_FQN}.GetStreamEndpoint`,
-  sendHumanInput: `${BROWSER_SERVICE_FQN}.SendHumanInput`,
-  resizeTab: `${BROWSER_SERVICE_FQN}.ResizeTab`,
+  captureScreenshot: `${BROWSER_SERVICE_FQN}.CaptureScreenshot`,
   setNativeWindowVisible: `${BROWSER_SERVICE_FQN}.SetNativeWindowVisible`,
 } as const;
 
@@ -436,7 +433,7 @@ export interface BackendClient {
   onVaultChanged(handler: (status: VaultStatus) => void): () => void;
   onVaultConfigChanged(handler: (status: VaultMCPStatus) => void): () => void;
 
-  // BrowserService (Phase 2: Mozilla Agentic Browser & Built-in MCP)
+  // BrowserService (Phase 2: Chromium Agentic Browser & Built-in MCP)
   getBrowserStatus(): Promise<BrowserStatus>;
   getBrowserMCPStatus(): Promise<BrowserMCPStatus>;
   updateBrowserMCPConfig(cfg: BrowserMCPConfig): Promise<BrowserMCPStatus>;
@@ -452,9 +449,7 @@ export interface BackendClient {
   resumeAgent(tabId: string): Promise<BrowserTabInfo>;
   fillVaultLoginUI(tabId: string, credential?: string): Promise<BrowserFillLoginResult>;
   fillVaultAuthCodeUI(tabId: string, credential?: string): Promise<BrowserFillAuthCodeResult>;
-  getStreamEndpoint(tabId: string): Promise<BrowserStreamEndpoint>;
-  sendHumanInput(tabId: string, ev: BrowserInputEvent): Promise<void>;
-  resizeTab(tabId: string, width: number, height: number): Promise<void>;
+  captureScreenshot(tabId: string): Promise<BrowserScreenshotResult>;
   setNativeWindowVisible(tabId: string, visible: boolean): Promise<void>;
   onBrowserChanged(handler: (tabs: BrowserTabInfo[]) => void): () => void;
   onBrowserOpen(handler: (event: BrowserOpenEvent) => void): () => void;
@@ -1882,8 +1877,10 @@ export function normalizeBrowserStatus(raw: unknown): BrowserStatus {
     openTabs: asNumber(rec.openTabs, 0),
     workerRunning: Boolean(rec.workerRunning ?? rec.running),
   };
+  if (typeof rec.chromiumBinary === 'string' && rec.chromiumBinary) {
+    st.chromiumBinary = rec.chromiumBinary;
+  }
   if (typeof rec.geckoBinary === 'string' && rec.geckoBinary) st.geckoBinary = rec.geckoBinary;
-  if (typeof rec.servoBinary === 'string' && rec.servoBinary) st.servoBinary = rec.servoBinary;
   if (typeof rec.lastError === 'string' && rec.lastError) st.lastError = rec.lastError;
   return st;
 }
@@ -2051,14 +2048,28 @@ export function normalizeBrowserFillAuthCodeResult(raw: unknown): BrowserFillAut
   return res;
 }
 
-export function normalizeBrowserStreamEndpoint(raw: unknown): BrowserStreamEndpoint {
+export function normalizeBrowserScreenshotResult(raw: unknown): BrowserScreenshotResult {
   const src = unwrapEventData(raw);
   const rec = isRecord(src) ? src : {};
-  return {
-    url: asString(rec.url),
-    token: asString(rec.token),
+  const res: BrowserScreenshotResult = {
     tabId: asString(rec.tabId),
+    mimeType: asString(rec.mimeType) || 'image/png',
+    dataBase64: asString(rec.dataBase64),
+    width: asNumber(rec.width, 0),
+    height: asNumber(rec.height, 0),
   };
+  const redactedRaw = rec.redactedCount ?? rec.maskedRects;
+  if (typeof redactedRaw === 'number' && Number.isFinite(redactedRaw) && redactedRaw >= 0) {
+    res.redactedCount = Math.floor(redactedRaw);
+  }
+  if (
+    typeof rec.snapshotEpoch === 'number' &&
+    Number.isFinite(rec.snapshotEpoch) &&
+    rec.snapshotEpoch > 0
+  ) {
+    res.snapshotEpoch = Math.floor(rec.snapshotEpoch);
+  }
+  return res;
 }
 
 export function normalizeBrowserMCPStatus(raw: unknown): BrowserMCPStatus {
@@ -2088,11 +2099,11 @@ export function normalizeBrowserMCPStatus(raw: unknown): BrowserMCPStatus {
   if (typeof rec.customBinaryPath === 'string' && rec.customBinaryPath) {
     status.customBinaryPath = rec.customBinaryPath;
   }
+  if (typeof rec.chromiumBinary === 'string' && rec.chromiumBinary) {
+    status.chromiumBinary = rec.chromiumBinary;
+  }
   if (typeof rec.geckoBinary === 'string' && rec.geckoBinary) {
     status.geckoBinary = rec.geckoBinary;
-  }
-  if (typeof rec.servoBinary === 'string' && rec.servoBinary) {
-    status.servoBinary = rec.servoBinary;
   }
   return status;
 }
@@ -3020,17 +3031,9 @@ export function createWailsBackend(adapter: WailsAdapter = defaultAdapter): Back
       return normalizeBrowserFillAuthCodeResult(result);
     },
 
-    async getStreamEndpoint(tabId: string): Promise<BrowserStreamEndpoint> {
-      const result = await adapter.callByName(BROWSER_METHODS.getStreamEndpoint, tabId);
-      return normalizeBrowserStreamEndpoint(result);
-    },
-
-    async sendHumanInput(tabId: string, ev: BrowserInputEvent): Promise<void> {
-      await adapter.callByName(BROWSER_METHODS.sendHumanInput, tabId, ev);
-    },
-
-    async resizeTab(tabId: string, width: number, height: number): Promise<void> {
-      await adapter.callByName(BROWSER_METHODS.resizeTab, tabId, width, height);
+    async captureScreenshot(tabId: string): Promise<BrowserScreenshotResult> {
+      const result = await adapter.callByName(BROWSER_METHODS.captureScreenshot, tabId);
+      return normalizeBrowserScreenshotResult(result);
     },
 
     async setNativeWindowVisible(tabId: string, visible: boolean): Promise<void> {

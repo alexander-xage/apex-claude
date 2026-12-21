@@ -7,11 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 )
 
 // EngineDriver is the 14-method seam separating ApexCode's pure-Go browser
-// control plane from out-of-process Mozilla-lineage engine workers (Servo or Gecko BiDi).
+// control plane from out-of-process browser runtimes (managed Chromium over CDP or Gecko BiDi).
 type EngineDriver interface {
 	CreateTab(ctx context.Context, opts TabOptions) (TabHandle, error)
 	CloseTab(ctx context.Context, tab TabHandle) error
@@ -29,31 +30,9 @@ type EngineDriver interface {
 	EngineName() string
 }
 
-// LiveFrame is a fast viewport frame for the local UI canvas WebSocket stream.
-type LiveFrame struct {
-	Data      []byte
-	Format    string // "jpeg" or "png"
-	Width     int
-	Height    int
-	DPR       float64
-	Seq       uint64
-	Unchanged bool
-}
-
-// LiveFrameReader is optionally implemented by EngineDriver backends that support fast
-// JPEG encoding and/or sequence-based unchanged-frame short-circuiting for 60 fps UI streaming.
-type LiveFrameReader interface {
-	ReadLiveFrame(ctx context.Context, tab TabHandle, lastSeq uint64, quality int) (LiveFrame, error)
-}
-
-// Resizer is optionally implemented by EngineDriver backends that support live viewport resizing.
-type Resizer interface {
-	ResizeViewport(ctx context.Context, tab TabHandle, width, height int) error
-}
-
 // EngineConfig configures engine discovery and instantiation.
 type EngineConfig struct {
-	Engine       string // "auto" | "servo" | "gecko" | "mock"
+	Engine       string // "auto" | "chromium" | "gecko" | "mock" (legacy "servo" maps to "auto")
 	StateDir     string
 	CustomBinary string
 	Profile      string // "ephemeral" | "workspace"
@@ -62,16 +41,26 @@ type EngineConfig struct {
 	CheckOutbound func(tabID, url, method, body string, headers map[string]string) (blocked bool, reason string)
 }
 
-// DiscoveredEngines reports installed Mozilla-family engine binaries found on the host.
+// DiscoveredEngines reports installed Chromium- and Gecko-family browser binaries found on the host.
 type DiscoveredEngines struct {
-	ServoBinary string
-	GeckoBinary string
-	Available   []string
+	ChromiumBinary string
+	GeckoBinary    string
+	Available      []string
 }
 
-// DiscoverEngines locates apex-servo-worker and Mozilla Gecko binaries (Firefox Developer Edition,
-// Firefox, LibreWolf, Waterfox, Camoufox) across standard paths, env overrides, and customBinary.
-func DiscoverEngines(stateDir, customBinary string) DiscoveredEngines {
+func isGeckoBinaryName(path string) bool {
+	base := strings.ToLower(filepath.Base(path))
+	return strings.Contains(base, "firefox") ||
+		strings.Contains(base, "gecko") ||
+		strings.Contains(base, "librewolf") ||
+		strings.Contains(base, "waterfox") ||
+		strings.Contains(base, "camoufox")
+}
+
+// DiscoverEngines locates Chromium (CDP) and optional Gecko (BiDi) browser binaries
+// across customBinary, environment overrides, Playwright caches, standard OS paths, and PATH.
+// Chromium is discovered first.
+func DiscoverEngines(_ string, customBinary string) DiscoveredEngines {
 	var res DiscoveredEngines
 	seen := make(map[string]bool)
 	addAvail := func(name string) {
@@ -81,54 +70,85 @@ func DiscoverEngines(stateDir, customBinary string) DiscoveredEngines {
 		}
 	}
 
+	// 1) Explicit custom binary override.
 	custom := strings.TrimSpace(customBinary)
 	if custom != "" && isExecutableFile(custom) {
-		base := strings.ToLower(filepath.Base(custom))
-		if strings.Contains(base, "servo") {
-			res.ServoBinary = custom
-			addAvail("servo")
-		} else {
+		if isGeckoBinaryName(custom) {
 			res.GeckoBinary = custom
-			addAvail("gecko")
+		} else {
+			res.ChromiumBinary = custom
 		}
 	}
 
-	// Discover apex-servo-worker.
-	if res.ServoBinary == "" {
-		servoCandidates := []string{}
-		if env := strings.TrimSpace(os.Getenv("APEXCODE_SERVO_BIN")); env != "" {
-			servoCandidates = append(servoCandidates, env)
+	// Discover Chromium first.
+	if res.ChromiumBinary == "" {
+		chromiumCandidates := []string{}
+		// 2) APEXCODE_CHROMIUM_BIN env var.
+		if env := strings.TrimSpace(os.Getenv("APEXCODE_CHROMIUM_BIN")); env != "" {
+			chromiumCandidates = append(chromiumCandidates, env)
 		}
-		if exe, err := os.Executable(); err == nil {
-			exeDir := filepath.Dir(exe)
-			servoCandidates = append(servoCandidates,
-				filepath.Join(exeDir, "apex-servo-worker"),
-				filepath.Join(exeDir, "..", "Helpers", "apex-servo-worker"),
-				filepath.Join(exeDir, "..", "..", "bin", "apex-servo-worker"),
-			)
-		}
-		servoCandidates = append(servoCandidates, filepath.Join("bin", "apex-servo-worker"))
-		if strings.TrimSpace(stateDir) != "" {
-			servoCandidates = append(servoCandidates,
-				filepath.Join(stateDir, "engines", "apex-servo-worker"),
-			)
-			if matches, err := filepath.Glob(filepath.Join(stateDir, "engines", "servo-*", "apex-servo-worker")); err == nil {
-				servoCandidates = append(servoCandidates, matches...)
+		// 3) Playwright cached Chromium under ~/Library/Caches/ms-playwright/chromium-*/.
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			pwRoots := []string{
+				filepath.Join(home, "Library", "Caches", "ms-playwright", "chromium-*"),
+			}
+			if runtime.GOOS == "linux" {
+				pwRoots = append(pwRoots, filepath.Join(home, ".cache", "ms-playwright", "chromium-*"))
+			}
+			relBins := []string{
+				filepath.Join("chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
+				filepath.Join("chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
+				filepath.Join("chrome-linux", "chrome"),
+				filepath.Join("chrome-win", "chrome.exe"),
+			}
+			for _, root := range pwRoots {
+				if matches, err := filepath.Glob(root); err == nil {
+					// Prefer newest revision when multiple chromium-* directories exist.
+					sort.Sort(sort.Reverse(sort.StringSlice(matches)))
+					for _, dir := range matches {
+						for _, rel := range relBins {
+							chromiumCandidates = append(chromiumCandidates, filepath.Join(dir, rel))
+						}
+					}
+				}
 			}
 		}
-		if p, err := exec.LookPath("apex-servo-worker"); err == nil {
-			servoCandidates = append(servoCandidates, p)
+		// 4) Standard macOS applications.
+		if runtime.GOOS == "darwin" {
+			chromiumCandidates = append(chromiumCandidates,
+				"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+				"/Applications/Chromium.app/Contents/MacOS/Chromium",
+				"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+				"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+				"/Applications/Arc.app/Contents/MacOS/Arc",
+			)
 		}
-		for _, c := range servoCandidates {
+		// 5) PATH lookup.
+		for _, bin := range []string{
+			"chromium",
+			"chromium-browser",
+			"google-chrome",
+			"google-chrome-stable",
+			"brave-browser",
+			"msedge",
+			"chrome",
+		} {
+			if p, err := exec.LookPath(bin); err == nil {
+				chromiumCandidates = append(chromiumCandidates, p)
+			}
+		}
+		for _, c := range chromiumCandidates {
 			if isExecutableFile(c) {
-				res.ServoBinary = c
-				addAvail("servo")
+				res.ChromiumBinary = c
 				break
 			}
 		}
 	}
+	if res.ChromiumBinary != "" {
+		addAvail("chromium")
+	}
 
-	// Discover Mozilla Gecko binaries.
+	// Discover Mozilla Gecko binaries as fallback/optional runtime.
 	if res.GeckoBinary == "" {
 		geckoCandidates := []string{}
 		if env := strings.TrimSpace(os.Getenv("APEXCODE_GECKO_BIN")); env != "" {
@@ -151,36 +171,45 @@ func DiscoverEngines(stateDir, customBinary string) DiscoveredEngines {
 		for _, c := range geckoCandidates {
 			if isExecutableFile(c) {
 				res.GeckoBinary = c
-				addAvail("gecko")
 				break
 			}
 		}
+	}
+	if res.GeckoBinary != "" {
+		addAvail("gecko")
 	}
 
 	return res
 }
 
-// NewEngineDriver constructs an EngineDriver based on cfg.Engine:
-// "auto" prefers Servo if apex-servo-worker is available, else Gecko BiDi;
-// "servo", "gecko", and "mock" select explicitly.
-func NewEngineDriver(cfg EngineConfig) (EngineDriver, error) {
-	mode := strings.ToLower(strings.TrimSpace(cfg.Engine))
-	if mode == "" {
-		mode = "auto"
+// normalizeEngineMode maps legacy "servo" and empty strings to "auto".
+func normalizeEngineMode(engine string) string {
+	mode := strings.ToLower(strings.TrimSpace(engine))
+	if mode == "" || mode == "servo" {
+		return "auto"
 	}
+	return mode
+}
+
+// NewEngineDriver constructs an EngineDriver based on cfg.Engine:
+// "auto" prefers Chromium (CDP) and falls back to Gecko BiDi;
+// "chromium", "gecko", and "mock" select explicitly. Legacy "servo" maps silently to "auto".
+func NewEngineDriver(cfg EngineConfig) (EngineDriver, error) {
+	mode := normalizeEngineMode(cfg.Engine)
 
 	switch mode {
 	case "mock":
 		return NewMockEngineDriver(), nil
-	case "servo":
+	case "chromium":
 		disc := DiscoverEngines(cfg.StateDir, cfg.CustomBinary)
-		if disc.ServoBinary == "" {
-			return nil, fmt.Errorf("%w: apex-servo-worker binary not found", ErrEngineUnavailable)
+		if disc.ChromiumBinary == "" {
+			return nil, fmt.Errorf("%w: no Chromium binary found (install Chrome/Chromium/Playwright or set APEXCODE_CHROMIUM_BIN)", ErrEngineUnavailable)
 		}
-		return NewServoDriver(ServoDriverConfig{
-			BinaryPath:    disc.ServoBinary,
+		return NewChromiumCDPDriver(ChromiumDriverConfig{
+			BinaryPath:    disc.ChromiumBinary,
 			StateDir:      cfg.StateDir,
 			Profile:       cfg.Profile,
+			Headless:      cfg.Headless,
 			CheckOutbound: cfg.CheckOutbound,
 		})
 	case "gecko":
@@ -197,11 +226,12 @@ func NewEngineDriver(cfg EngineConfig) (EngineDriver, error) {
 		})
 	case "auto":
 		disc := DiscoverEngines(cfg.StateDir, cfg.CustomBinary)
-		if disc.ServoBinary != "" {
-			return NewServoDriver(ServoDriverConfig{
-				BinaryPath:    disc.ServoBinary,
+		if disc.ChromiumBinary != "" {
+			return NewChromiumCDPDriver(ChromiumDriverConfig{
+				BinaryPath:    disc.ChromiumBinary,
 				StateDir:      cfg.StateDir,
 				Profile:       cfg.Profile,
+				Headless:      cfg.Headless,
 				CheckOutbound: cfg.CheckOutbound,
 			})
 		}
@@ -214,9 +244,9 @@ func NewEngineDriver(cfg EngineConfig) (EngineDriver, error) {
 				CheckOutbound: cfg.CheckOutbound,
 			})
 		}
-		return nil, fmt.Errorf("%w: no Mozilla engine found (install Firefox or build apex-servo-worker)", ErrEngineUnavailable)
+		return nil, fmt.Errorf("%w: no browser engine found (install Chrome/Chromium or Firefox)", ErrEngineUnavailable)
 	default:
-		return nil, fmt.Errorf("%w: unknown engine %q (expected auto, servo, gecko, or mock)", ErrEngineUnavailable, mode)
+		return nil, fmt.Errorf("%w: unknown engine %q (expected auto, chromium, gecko, or mock)", ErrEngineUnavailable, mode)
 	}
 }
 

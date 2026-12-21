@@ -3,12 +3,13 @@ package browser
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,9 +26,10 @@ const (
 // ManagerConfig configures a browser.Manager instance.
 type ManagerConfig struct {
 	StateDir     string
-	Engine       string // "auto" | "servo" | "gecko" | "mock"
+	Engine       string // "auto" | "chromium" | "gecko" | "mock" (legacy "servo" maps to "auto")
 	CustomBinary string
 	Profile      string // "ephemeral" | "workspace"
+	Headless     bool   // default false: launches a visible headful Chromium window
 	Vault        VaultProvider
 	Driver       EngineDriver // Optional pre-built driver (e.g. MockEngineDriver in tests)
 	OnEvent      func(BrowserEvent)
@@ -48,13 +50,11 @@ type managedTab struct {
 	linkedAuthCodeID string
 	linkedOrigin     string
 	lastLoginCredID  string
-	liveHash         uint64
-	liveSeq          uint64
 }
 
 // Manager is the pure-Go Agentic Browser control plane managing lazy engine startup,
 // crash recovery, tab lifecycle, @eN ref indexing, multi-layer Vault tainting/scrubbing,
-// human-in-the-loop CAPTCHA/SSO handoff, and the authenticated WebSocket frame stream.
+// and human-in-the-loop CAPTCHA/SSO handoff.
 type Manager struct {
 	mu          sync.RWMutex
 	cfg         ManagerConfig
@@ -65,16 +65,13 @@ type Manager struct {
 	eventCancel context.CancelFunc
 	tabs        map[string]*managedTab
 	tabOrder    []string
-	stream      *streamServer
 	lastErr     string
 	closed      atomic.Bool
 }
 
 // NewManager creates a Manager with lazy on-demand engine worker startup.
 func NewManager(cfg ManagerConfig) *Manager {
-	if strings.TrimSpace(cfg.Engine) == "" {
-		cfg.Engine = "auto"
-	}
+	cfg.Engine = normalizeEngineMode(cfg.Engine)
 	if strings.TrimSpace(cfg.Profile) == "" {
 		cfg.Profile = "ephemeral"
 	}
@@ -107,14 +104,11 @@ func (m *Manager) SetEventHandler(fn func(BrowserEvent)) {
 }
 
 // Configure updates engine selection and custom binary path, shutting down the previous
-// managed worker if the selection changed.
+// managed worker if the selection changed. Legacy "servo" maps silently to "auto".
 func (m *Manager) Configure(engine, customBinary string) error {
-	mode := strings.ToLower(strings.TrimSpace(engine))
-	if mode == "" {
-		mode = "auto"
-	}
+	mode := normalizeEngineMode(engine)
 	switch mode {
-	case "auto", "servo", "gecko", "mock":
+	case "auto", "chromium", "gecko", "mock":
 	default:
 		return fmt.Errorf("%w: unknown engine %q", ErrEngineUnavailable, mode)
 	}
@@ -142,7 +136,7 @@ func (m *Manager) Configure(engine, customBinary string) error {
 	return nil
 }
 
-// Status returns discovered Mozilla engines and current runtime status.
+// Status returns discovered browser engines and current runtime status.
 func (m *Manager) Status() EngineStatus {
 	m.mu.RLock()
 	cfg := m.cfg
@@ -161,12 +155,20 @@ func (m *Manager) Status() EngineStatus {
 		ConfiguredEngine: cfg.Engine,
 		ActiveEngine:     active,
 		AvailableEngines: disc.Available,
-		ServoBinary:      disc.ServoBinary,
+		ChromiumBinary:   disc.ChromiumBinary,
 		GeckoBinary:      disc.GeckoBinary,
 		WorkerRunning:    running,
 		OpenTabs:         openTabs,
 		LastError:        lastErr,
 	}
+}
+
+func (m *Manager) isHeadless() bool {
+	if m.cfg.Headless {
+		return true
+	}
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("APEXCODE_BROWSER_HEADLESS")))
+	return v == "1" || v == "true" || v == "yes"
 }
 
 func (m *Manager) ensureDriver() (EngineDriver, error) {
@@ -190,7 +192,7 @@ func (m *Manager) ensureDriver() (EngineDriver, error) {
 		StateDir:      m.cfg.StateDir,
 		CustomBinary:  m.cfg.CustomBinary,
 		Profile:       m.cfg.Profile,
-		Headless:      true,
+		Headless:      m.isHeadless(),
 		CheckOutbound: m.CheckOutbound,
 	})
 	if err != nil {
@@ -317,28 +319,49 @@ func (m *Manager) handleEngineEvent(ev EngineEvent) {
 		}
 		mt.mu.Unlock()
 
-	case "navigation":
-		var changed bool
+	case "navigation", "navigated":
+		var urlChanged, titleChanged bool
 		mt.mu.Lock()
 		if ev.URL != "" && ev.URL != mt.info.CommittedURL {
 			mt.info.CommittedURL = ev.URL
-			if ev.Origin != "" {
-				mt.info.Origin = ev.Origin
-			} else if orig, opaque := ExtractOrigin(ev.URL); !opaque {
-				mt.info.Origin = orig
+			orig := ev.Origin
+			if orig == "" {
+				orig, _ = ExtractOrigin(ev.URL)
 			}
+			mt.info.Origin = orig
 			if ev.Title != "" {
 				mt.info.Title = ev.Title
 			}
 			mt.info.SnapshotEpoch++
+			mt.refs = make(map[string]DOMRef)
+			mt.refList = nil
+			if mt.linkedOrigin != "" && !strings.EqualFold(mt.linkedOrigin, orig) {
+				mt.linkedAuthCodeID = ""
+				mt.linkedOrigin = ""
+				mt.lastLoginCredID = ""
+			}
 			mt.info.UpdatedAt = time.Now().UTC()
-			changed = true
+			urlChanged = true
+		} else if ev.Title != "" && ev.Title != mt.info.Title {
+			mt.info.Title = ev.Title
+			mt.info.UpdatedAt = time.Now().UTC()
+			titleChanged = true
 		}
 		mt.mu.Unlock()
-		if changed {
+		if urlChanged {
 			m.refreshVaultMatches(mt)
 			m.emitChanged()
+		} else if titleChanged {
+			m.emitChanged()
 		}
+
+	case "closed":
+		mt.mu.Lock()
+		mt.info.State = StateClosed
+		mt.info.NativeWindowOpen = false
+		mt.info.UpdatedAt = time.Now().UTC()
+		mt.mu.Unlock()
+		m.emitChanged()
 
 	case "human_challenge":
 		m.markHumanRequired(mt, ev.Reason)
@@ -481,16 +504,17 @@ func (m *Manager) Open(ctx context.Context, opts OpenTabOptions) (TabInfo, error
 		netByID: make(map[string]int),
 		policy:  NetworkPolicy{EnforceTripwire: false},
 		info: TabInfo{
-			TabID:         tabID,
-			Profile:       profile,
-			State:         StateActive,
-			InputMode:     InputModeAgent,
-			SnapshotEpoch: 1,
-			Width:         w,
-			Height:        h,
-			Engine:        drv.EngineName(),
-			CreatedAt:     now,
-			UpdatedAt:     now,
+			TabID:            tabID,
+			Profile:          profile,
+			State:            StateActive,
+			InputMode:        InputModeAgent,
+			SnapshotEpoch:    1,
+			Width:            w,
+			Height:           h,
+			Engine:           drv.EngineName(),
+			NativeWindowOpen: drv.EngineName() == "chromium" && !m.isHeadless(),
+			CreatedAt:        now,
+			UpdatedAt:        now,
 		},
 	}
 
@@ -945,64 +969,10 @@ func (m *Manager) Screenshot(ctx context.Context, opts ScreenshotOptions) (Scree
 		TabID:       opts.TabID,
 		MIMEType:    "image/png",
 		PNG:         pngBytes,
+		DataBase64:  base64.StdEncoding.EncodeToString(pngBytes),
 		Width:       w,
 		Height:      h,
 		MaskedRects: maskedCount,
-	}, nil
-}
-
-// ReadLiveFrame fetches a fast viewport frame for the local UI canvas WebSocket stream.
-// Uses the driver's LiveFrameReader fast-path when available; otherwise falls back to
-// hash-deduplicated PNG capture via Screenshot.
-func (m *Manager) ReadLiveFrame(ctx context.Context, tabID string, lastSeq uint64, quality int) (LiveFrame, error) {
-	mt, ok := m.lookupTab(tabID)
-	if !ok {
-		return LiveFrame{}, ErrTabNotFound
-	}
-	drv, err := m.ensureDriver()
-	if err != nil {
-		return LiveFrame{}, err
-	}
-	if lfr, ok := drv.(LiveFrameReader); ok {
-		return lfr.ReadLiveFrame(ctx, mt.handle, lastSeq, quality)
-	}
-	shot, err := m.Screenshot(ctx, ScreenshotOptions{
-		TabID:       tabID,
-		MaskSecrets: false,
-		ForAgent:    false,
-	})
-	if err != nil {
-		return LiveFrame{}, err
-	}
-	h := fnv.New64a()
-	_, _ = h.Write(shot.PNG)
-	hash := h.Sum64()
-
-	mt.mu.Lock()
-	if lastSeq > 0 && hash == mt.liveHash && mt.liveSeq == lastSeq {
-		seq := mt.liveSeq
-		mt.mu.Unlock()
-		return LiveFrame{
-			Format:    "png",
-			Width:     shot.Width,
-			Height:    shot.Height,
-			DPR:       1,
-			Seq:       seq,
-			Unchanged: true,
-		}, nil
-	}
-	mt.liveHash = hash
-	mt.liveSeq++
-	seq := mt.liveSeq
-	mt.mu.Unlock()
-
-	return LiveFrame{
-		Data:   shot.PNG,
-		Format: "png",
-		Width:  shot.Width,
-		Height: shot.Height,
-		DPR:    1,
-		Seq:    seq,
 	}, nil
 }
 
@@ -1515,39 +1485,7 @@ func (m *Manager) ResumeAgent(tabID string) (TabInfo, error) {
 	return m.snapshotTabInfo(mt), nil
 }
 
-// ResizeTab updates logical viewport dimensions for a tab and forwards live resizes
-// to drivers that implement Resizer.
-func (m *Manager) ResizeTab(ctx context.Context, tabID string, width, height int) error {
-	mt, ok := m.lookupTab(tabID)
-	if !ok {
-		return ErrTabNotFound
-	}
-	if width < 200 {
-		width = 200
-	}
-	if height < 150 {
-		height = 150
-	}
-	mt.mu.Lock()
-	mt.info.Width = width
-	mt.info.Height = height
-	mt.info.UpdatedAt = time.Now().UTC()
-	handle := mt.handle
-	mt.mu.Unlock()
-
-	m.mu.RLock()
-	drv := m.driver
-	m.mu.RUnlock()
-	if drv != nil {
-		if r, ok := drv.(Resizer); ok {
-			_ = r.ResizeViewport(ctx, handle, width, height)
-		}
-	}
-	m.emitChanged()
-	return nil
-}
-
-// SetNativeWindowVisible toggles the engine's native OS window (when supported by the driver).
+// SetNativeWindowVisible toggles or focuses the engine's native OS window (when supported by the driver).
 func (m *Manager) SetNativeWindowVisible(ctx context.Context, tabID string, visible bool) error {
 	mt, ok := m.lookupTab(tabID)
 	if !ok {
@@ -1568,49 +1506,12 @@ func (m *Manager) SetNativeWindowVisible(ctx context.Context, tabID string, visi
 	return nil
 }
 
-// DispatchHumanInput forwards an interactive input event from the authenticated WebSocket
-// stream directly to the engine driver.
-func (m *Manager) DispatchHumanInput(ctx context.Context, tabID string, ev TrustedInputEvent) error {
-	mt, ok := m.lookupTab(tabID)
-	if !ok {
-		return ErrTabNotFound
-	}
-	drv, err := m.ensureDriver()
-	if err != nil {
-		return err
-	}
-	return drv.DispatchInput(ctx, mt.handle, ev)
-}
-
-// GetStreamEndpoint lazily starts the loopback WebSocket frame streamer and returns
-// an authenticated endpoint for tabID.
-func (m *Manager) GetStreamEndpoint(tabID string) (StreamEndpointInfo, error) {
-	if _, ok := m.lookupTab(tabID); !ok {
-		return StreamEndpointInfo{}, ErrTabNotFound
-	}
-	m.mu.Lock()
-	if m.stream == nil {
-		srv, err := newStreamServer(m)
-		if err != nil {
-			m.mu.Unlock()
-			return StreamEndpointInfo{}, err
-		}
-		m.stream = srv
-	}
-	srv := m.stream
-	m.mu.Unlock()
-
-	return srv.endpointForTab(tabID), nil
-}
-
-// Close shuts down the WebSocket stream server, event pump, and managed engine driver.
+// Close shuts down the event pump and managed engine driver.
 func (m *Manager) Close() error {
 	if !m.closed.CompareAndSwap(false, true) {
 		return nil
 	}
 	m.mu.Lock()
-	srv := m.stream
-	m.stream = nil
 	cancel := m.eventCancel
 	m.eventCancel = nil
 	drv := m.driver
@@ -1620,9 +1521,6 @@ func (m *Manager) Close() error {
 
 	if cancel != nil {
 		cancel()
-	}
-	if srv != nil {
-		_ = srv.close()
 	}
 	if drv != nil && own {
 		_ = drv.Close()
@@ -1708,6 +1606,21 @@ func (m *Manager) markHumanRequired(mt *managedTab, reason string) {
 			},
 		})
 		m.emitChanged()
+		if !m.isHeadless() {
+			m.mu.RLock()
+			drv := m.driver
+			m.mu.RUnlock()
+			if drv != nil && drv.EngineName() == "chromium" {
+				mt.mu.RLock()
+				h := mt.handle
+				mt.mu.RUnlock()
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					_ = drv.SetNativeWindowVisible(ctx, h, true)
+				}()
+			}
+		}
 	}
 }
 

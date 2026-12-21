@@ -2,6 +2,7 @@ package shell
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log"
@@ -74,8 +75,8 @@ type BrowserMCPStatus struct {
 	CustomBinaryPath string   `json:"customBinaryPath,omitempty"`
 	ActiveEngine     string   `json:"activeEngine"`
 	AvailableEngines []string `json:"availableEngines"`
+	ChromiumBinary   string   `json:"chromiumBinary,omitempty"`
 	GeckoBinary      string   `json:"geckoBinary,omitempty"`
-	ServoBinary      string   `json:"servoBinary,omitempty"`
 	OpenTabs         int      `json:"openTabs"`
 }
 
@@ -94,13 +95,14 @@ func normalizeBrowserMCPConfig(in BrowserMCPConfig) (BrowserMCPConfig, error) {
 		return BrowserMCPConfig{}, fmt.Errorf("external browser MCP port %d out of range (%d-%d)", out.ExternalPort, minBrowserExternalPort, maxBrowserExternalPort)
 	}
 	eng := strings.ToLower(strings.TrimSpace(out.Engine))
-	if eng == "" {
+	if eng == "" || eng == "servo" {
+		// Silently upgrade empty or legacy "servo" preferences to "auto" (Chromium-first).
 		eng = "auto"
 	}
 	switch eng {
-	case "auto", "gecko", "servo", "mock":
+	case "auto", "chromium", "gecko", "mock":
 	default:
-		return BrowserMCPConfig{}, fmt.Errorf("unsupported browser engine %q (expected auto, gecko, or servo)", out.Engine)
+		return BrowserMCPConfig{}, fmt.Errorf("unsupported browser engine %q (expected auto, chromium, or gecko)", out.Engine)
 	}
 	out.Engine = eng
 	out.CustomBinaryPath = strings.TrimSpace(out.CustomBinaryPath)
@@ -320,14 +322,14 @@ func (m *BrowserManager) buildStatus(includeToken bool) BrowserMCPStatus {
 		if eng.AvailableEngines != nil {
 			st.AvailableEngines = eng.AvailableEngines
 		}
+		st.ChromiumBinary = eng.ChromiumBinary
 		st.GeckoBinary = eng.GeckoBinary
-		st.ServoBinary = eng.ServoBinary
 		st.OpenTabs = eng.OpenTabs
 	}
 	return st
 }
 
-// GetBrowserStatus returns discovered Mozilla engines and current browser runtime state.
+// GetBrowserStatus returns discovered Chromium (and optional Gecko) engines and current browser runtime state.
 func (m *BrowserManager) GetBrowserStatus() browser.EngineStatus {
 	if m == nil || m.browser == nil {
 		return browser.EngineStatus{
@@ -648,35 +650,27 @@ func (m *BrowserManager) FillVaultAuthCodeUI(tabID, credential string) (browser.
 	return m.browser.FillAuthCodeUI(ctx, strings.TrimSpace(tabID), strings.TrimSpace(credential))
 }
 
-// GetStreamEndpoint returns the authenticated loopback WebSocket endpoint for streaming tab frames.
-func (m *BrowserManager) GetStreamEndpoint(tabID string) (browser.StreamEndpointInfo, error) {
+// CaptureScreenshot captures an on-demand Vault-redacted PNG screenshot for the user's Snapshot tab in BrowserPane.
+func (m *BrowserManager) CaptureScreenshot(tabID string) (browser.ScreenshotResult, error) {
 	if m == nil || m.browser == nil {
-		return browser.StreamEndpointInfo{}, errors.New("browser is unavailable")
-	}
-	return m.browser.GetStreamEndpoint(strings.TrimSpace(tabID))
-}
-
-// SendHumanInput forwards a trusted human pointer/key input event to a tab.
-func (m *BrowserManager) SendHumanInput(tabID string, ev browser.TrustedInputEvent) error {
-	if m == nil || m.browser == nil {
-		return errors.New("browser is unavailable")
+		return browser.ScreenshotResult{}, errors.New("browser is unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), browserRPCTimeout)
 	defer cancel()
-	return m.browser.DispatchHumanInput(ctx, strings.TrimSpace(tabID), ev)
-}
-
-// ResizeTab resizes a tab's logical viewport dimensions.
-func (m *BrowserManager) ResizeTab(tabID string, width, height int) error {
-	if m == nil || m.browser == nil {
-		return errors.New("browser is unavailable")
+	res, err := m.browser.Screenshot(ctx, browser.ScreenshotOptions{
+		TabID:       strings.TrimSpace(tabID),
+		MaskSecrets: true,
+	})
+	if err != nil {
+		return browser.ScreenshotResult{}, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), browserRPCTimeout)
-	defer cancel()
-	return m.browser.ResizeTab(ctx, strings.TrimSpace(tabID), width, height)
+	if res.DataBase64 == "" && len(res.PNG) > 0 {
+		res.DataBase64 = base64.StdEncoding.EncodeToString(res.PNG)
+	}
+	return res, nil
 }
 
-// SetNativeWindowVisible toggles the engine's native OS window visibility for a tab.
+// SetNativeWindowVisible raises/focuses (visible=true) or minimizes (visible=false) the native Chromium/Gecko window for a tab.
 func (m *BrowserManager) SetNativeWindowVisible(tabID string, visible bool) error {
 	if m == nil || m.browser == nil {
 		return errors.New("browser is unavailable")
@@ -783,16 +777,8 @@ func (s *BrowserService) FillVaultAuthCodeUI(tabID string, credential string) (b
 	return s.manager.FillVaultAuthCodeUI(tabID, credential)
 }
 
-func (s *BrowserService) GetStreamEndpoint(tabID string) (browser.StreamEndpointInfo, error) {
-	return s.manager.GetStreamEndpoint(tabID)
-}
-
-func (s *BrowserService) SendHumanInput(tabID string, ev browser.TrustedInputEvent) error {
-	return s.manager.SendHumanInput(tabID, ev)
-}
-
-func (s *BrowserService) ResizeTab(tabID string, width int, height int) error {
-	return s.manager.ResizeTab(tabID, width, height)
+func (s *BrowserService) CaptureScreenshot(tabID string) (browser.ScreenshotResult, error) {
+	return s.manager.CaptureScreenshot(tabID)
 }
 
 func (s *BrowserService) SetNativeWindowVisible(tabID string, visible bool) error {
