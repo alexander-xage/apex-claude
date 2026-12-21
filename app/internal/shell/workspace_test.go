@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"apex/internal/config"
 )
 
 func gitInit(t *testing.T) string {
@@ -65,6 +67,40 @@ func TestWorkspaceApexLayout(t *testing.T) {
 	}
 	if !got.WorkersEnabled || got.Workers != filepath.Join(root, ".apex", "workers") {
 		t.Fatalf("with workers dir: %+v", got)
+	}
+
+	// Static config with offloaded state/workers/skills and environment target.
+	extState := filepath.Join(realTemp(t), "state")
+	extWorkers := filepath.Join(realTemp(t), "workers")
+	extSkills := filepath.Join(realTemp(t), "skills")
+	cfgPath, err := config.Save(root, &config.Config{
+		Version: config.CurrentVersion,
+		Directories: config.DirectoriesConfig{
+			StateDir:   extState,
+			WorkersDir: extWorkers,
+			SkillsDir:  extSkills,
+		},
+		Environment: config.EnvironmentConfig{Target: config.EnvTart, VMName: "box"},
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mkdir(t, extWorkers)
+	gotOff, err := Workspace(sub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotOff.Config != cfgPath || !gotOff.Offloaded || gotOff.Environment != config.EnvTart ||
+		gotOff.State != extState || gotOff.Skills != extSkills || gotOff.Workers != extWorkers || !gotOff.WorkersEnabled {
+		t.Fatalf("offloaded Workspace = %+v", gotOff)
+	}
+
+	// Corrupt config returns an error.
+	if err := os.WriteFile(cfgPath, []byte("{corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Workspace(sub); err == nil {
+		t.Fatal("expected Workspace to return error on corrupt config")
 	}
 }
 

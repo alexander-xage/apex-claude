@@ -1,0 +1,994 @@
+// Package config loads, validates, saves, and resolves static per-repo Apex configuration (.apex/config.json or
+// repo-root apex.config.json), including offloaded state, workers, and skills directories.
+package config
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"unicode"
+
+	"apex/internal/exit"
+	"apex/internal/store"
+)
+
+const (
+	CurrentVersion   = 1
+	CanonicalRelPath = ".apex/config.json"
+	RootRelPath      = "apex.config.json"
+	MaxConfigBytes   = 64 << 10
+
+	WorkflowMonoHarness  = "mono-harness"
+	WorkflowMultiHarness = "multi-harness"
+	WorkflowMultiAgent   = "multi-agent"
+
+	EnvLocal  = "local"
+	EnvWSL    = "wsl"
+	EnvTart   = "tart"
+	EnvVM     = "vm"
+	EnvRemote = "remote"
+)
+
+// Config is the static per-repo configuration document stored at .apex/config.json or apex.config.json.
+type Config struct {
+	Version     int               `json:"version"`
+	Project     ProjectMeta       `json:"project,omitempty"`
+	Directories DirectoriesConfig `json:"directories,omitempty"`
+	Defaults    DefaultsConfig    `json:"defaults,omitempty"`
+	Environment EnvironmentConfig `json:"environment,omitempty"`
+}
+
+type ProjectMeta struct {
+	Name        string   `json:"name,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Workflow    string   `json:"workflow,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+}
+
+type DirectoriesConfig struct {
+	ProjectDir string `json:"projectDir,omitempty"`
+	StateDir   string `json:"stateDir,omitempty"`
+	WorkersDir string `json:"workersDir,omitempty"`
+	SkillsDir  string `json:"skillsDir,omitempty"`
+}
+
+type DefaultsConfig struct {
+	Harness string            `json:"harness,omitempty"`
+	Model   string            `json:"model,omitempty"`
+	Effort  string            `json:"effort,omitempty"`
+	Tiers   map[string]string `json:"tiers,omitempty"`
+}
+
+type EnvironmentConfig struct {
+	Target   string            `json:"target,omitempty"`
+	Distro   string            `json:"distro,omitempty"`
+	VMName   string            `json:"vmName,omitempty"`
+	Host     string            `json:"host,omitempty"`
+	User     string            `json:"user,omitempty"`
+	Port     int               `json:"port,omitempty"`
+	WorkDir  string            `json:"workDir,omitempty"`
+	Mounts   []string          `json:"mounts,omitempty"`
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
+type OffloadOptions struct {
+	StateDir   string
+	WorkersDir string
+	CopyOnly   bool
+	RootFile   bool
+}
+
+type OffloadResult struct {
+	ConfigPath    string `json:"configPath"`
+	OldStateDir   string `json:"oldStateDir"`
+	NewStateDir   string `json:"newStateDir"`
+	OldWorkersDir string `json:"oldWorkersDir,omitempty"`
+	NewWorkersDir string `json:"newWorkersDir,omitempty"`
+	CopiedFiles   int    `json:"copiedFiles"`
+	CopyOnly      bool   `json:"copyOnly"`
+}
+
+// ValidWorkflow reports whether w is empty or a supported workflow mode.
+func ValidWorkflow(w string) bool {
+	switch w {
+	case "", WorkflowMonoHarness, WorkflowMultiHarness, WorkflowMultiAgent:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidEnvTarget reports whether t is empty or a supported environment target.
+func ValidEnvTarget(t string) bool {
+	switch t {
+	case "", EnvLocal, EnvWSL, EnvTart, EnvVM, EnvRemote:
+		return true
+	default:
+		return false
+	}
+}
+
+// Find checks <root>/.apex/config.json first, then <root>/apex.config.json. It returns any existing entry
+// (including directories or dangling symlinks) so Load reports non-regular files as exit.Corrupt.
+func Find(root string) (string, bool) {
+	for _, rel := range []string{CanonicalRelPath, RootRelPath} {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if _, err := os.Lstat(p); err == nil {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// Parse decodes and validates a static config JSON document strictly.
+func Parse(data []byte) (*Config, error) {
+	if len(data) > MaxConfigBytes {
+		return nil, fmt.Errorf("%w: config exceeds %d bytes", exit.Corrupt, MaxConfigBytes)
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, fmt.Errorf("%w: config must be a JSON object", exit.Corrupt)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var cfg Config
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("%w: invalid config JSON: %v", exit.Corrupt, err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, fmt.Errorf("%w: config must contain a single JSON object", exit.Corrupt)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+// Load finds, reads (bounded to MaxConfigBytes), parses, and validates the repo's static config.
+// If no config file exists, it returns (nil, "", nil).
+func Load(root string) (*Config, string, error) {
+	p, ok := Find(root)
+	if !ok {
+		return nil, "", nil
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, p, fmt.Errorf("%w: config %s target does not exist: %v", exit.Corrupt, p, err)
+		}
+		return nil, p, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, p, fmt.Errorf("%w: config %s is not a regular file", exit.Corrupt, p)
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, p, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, MaxConfigBytes+1))
+	if err != nil {
+		return nil, p, err
+	}
+	if len(data) > MaxConfigBytes {
+		return nil, p, fmt.Errorf("%w: config %s exceeds %d bytes", exit.Corrupt, p, MaxConfigBytes)
+	}
+	cfg, err := Parse(data)
+	if err != nil {
+		return nil, p, fmt.Errorf("%s: %w", p, err)
+	}
+	if err := cfg.validateDirsForRoot(root); err != nil {
+		return nil, p, fmt.Errorf("%s: %w", p, err)
+	}
+	return cfg, p, nil
+}
+
+// Validate checks version, enums, port range, printable single-line strings, and directory paths.
+func (c *Config) Validate() error {
+	if c == nil {
+		return fmt.Errorf("%w: config is nil", exit.Corrupt)
+	}
+	if c.Version != CurrentVersion {
+		return fmt.Errorf("%w: unsupported config version %d (want %d)", exit.Corrupt, c.Version, CurrentVersion)
+	}
+	if !ValidWorkflow(c.Project.Workflow) {
+		return fmt.Errorf("%w: invalid project.workflow %q", exit.Corrupt, c.Project.Workflow)
+	}
+	if !ValidEnvTarget(c.Environment.Target) {
+		return fmt.Errorf("%w: invalid environment.target %q", exit.Corrupt, c.Environment.Target)
+	}
+	if c.Environment.Port < 0 || c.Environment.Port > 65535 {
+		return fmt.Errorf("%w: invalid environment.port %d (want 0..65535)", exit.Corrupt, c.Environment.Port)
+	}
+	for _, f := range []struct {
+		name string
+		val  string
+	}{
+		{"project.name", c.Project.Name},
+		{"project.description", c.Project.Description},
+		{"defaults.harness", c.Defaults.Harness},
+		{"defaults.model", c.Defaults.Model},
+		{"defaults.effort", c.Defaults.Effort},
+		{"environment.distro", c.Environment.Distro},
+		{"environment.vmName", c.Environment.VMName},
+		{"environment.host", c.Environment.Host},
+		{"environment.user", c.Environment.User},
+		{"environment.workDir", c.Environment.WorkDir},
+	} {
+		if err := checkSingleLine(f.name, f.val); err != nil {
+			return err
+		}
+	}
+	for i, tag := range c.Project.Tags {
+		if err := checkSingleLine(fmt.Sprintf("project.tags[%d]", i), tag); err != nil {
+			return err
+		}
+	}
+	for k, v := range c.Defaults.Tiers {
+		if k == "" {
+			return fmt.Errorf("%w: defaults.tiers key must not be empty", exit.Corrupt)
+		}
+		if err := checkSingleLine("defaults.tiers key", k); err != nil {
+			return err
+		}
+		if err := checkSingleLine("defaults.tiers."+k, v); err != nil {
+			return err
+		}
+	}
+	for i, m := range c.Environment.Mounts {
+		if err := checkSingleLine(fmt.Sprintf("environment.mounts[%d]", i), m); err != nil {
+			return err
+		}
+	}
+	for k, v := range c.Environment.Metadata {
+		if k == "" {
+			return fmt.Errorf("%w: environment.metadata key must not be empty", exit.Corrupt)
+		}
+		if err := checkSingleLine("environment.metadata key", k); err != nil {
+			return err
+		}
+		if err := checkSingleLine("environment.metadata."+k, v); err != nil {
+			return err
+		}
+	}
+	for _, d := range []struct {
+		name string
+		val  string
+	}{
+		{"directories.projectDir", c.Directories.ProjectDir},
+		{"directories.stateDir", c.Directories.StateDir},
+		{"directories.workersDir", c.Directories.WorkersDir},
+		{"directories.skillsDir", c.Directories.SkillsDir},
+	} {
+		if d.val == "" {
+			continue
+		}
+		if err := validateDirField(d.name, d.val); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Config) validateDirsForRoot(root string) error {
+	if strings.TrimSpace(root) == "" {
+		return nil
+	}
+	for _, d := range []struct {
+		name string
+		val  string
+	}{
+		{"directories.projectDir", c.Directories.ProjectDir},
+		{"directories.stateDir", c.Directories.StateDir},
+		{"directories.workersDir", c.Directories.WorkersDir},
+		{"directories.skillsDir", c.Directories.SkillsDir},
+	} {
+		if d.val == "" {
+			continue
+		}
+		if _, err := ResolvePath(root, d.val); err != nil {
+			return fmt.Errorf("%w: invalid %s: %v", exit.Corrupt, d.name, err)
+		}
+	}
+	return nil
+}
+
+func checkSingleLine(name, val string) error {
+	if strings.ContainsFunc(val, unicode.IsControl) {
+		return fmt.Errorf("%w: %s contains control characters", exit.Corrupt, name)
+	}
+	return nil
+}
+
+func validateDirField(name, raw string) error {
+	if err := checkSingleLine(name, raw); err != nil {
+		return err
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return fmt.Errorf("%w: %s must not be blank", exit.Corrupt, name)
+	}
+	if s == "~" || s == "~/" || s == `~\` {
+		return fmt.Errorf("%w: %s must not be bare home directory", exit.Corrupt, name)
+	}
+	if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return fmt.Errorf("%w: %s cannot expand home directory", exit.Corrupt, name)
+		}
+		s = filepath.Join(home, s[2:])
+	}
+	if filepath.IsAbs(s) {
+		clean := filepath.Clean(s)
+		if isFSRoot(clean) {
+			return fmt.Errorf("%w: %s must not be filesystem root", exit.Corrupt, name)
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" && samePath(canonicalPath(clean), canonicalPath(home)) {
+			return fmt.Errorf("%w: %s must not be bare home directory", exit.Corrupt, name)
+		}
+	}
+	return nil
+}
+
+// Save validates cfg (defaulting Version 0 to CurrentVersion) and writes it atomically to apex.config.json (if
+// rootFile) or .apex/config.json.
+func Save(root string, cfg *Config, rootFile bool) (string, error) {
+	if cfg == nil {
+		return "", fmt.Errorf("%w: config is nil", exit.Corrupt)
+	}
+	copyCfg := *cfg
+	if copyCfg.Version == 0 {
+		copyCfg.Version = CurrentVersion
+	}
+	if err := copyCfg.Validate(); err != nil {
+		return "", err
+	}
+	if err := copyCfg.validateDirsForRoot(root); err != nil {
+		return "", err
+	}
+	cfg.Version = copyCfg.Version
+	data, err := json.MarshalIndent(&copyCfg, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	data = append(data, '\n')
+	if len(data) > MaxConfigBytes {
+		return "", fmt.Errorf("%w: config exceeds %d bytes", exit.Corrupt, MaxConfigBytes)
+	}
+	rel := CanonicalRelPath
+	if rootFile {
+		rel = RootRelPath
+	}
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if err := store.Write(dir, filepath.Base(path), data, os.Rename); err != nil {
+		return "", err
+	}
+	return path, nil
+}
+
+// ResolvePath expands ~ / ~/..., resolves relative paths against root, cleans the path, and rejects empty strings,
+// control characters, filesystem roots, and bare $HOME.
+func ResolvePath(root, raw string) (string, error) {
+	if strings.ContainsFunc(raw, unicode.IsControl) {
+		return "", fmt.Errorf("%w: path contains control characters", exit.Usage)
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", fmt.Errorf("%w: path must not be empty", exit.Usage)
+	}
+	home, homeErr := os.UserHomeDir()
+	if s == "~" || s == "~/" || s == `~\` {
+		return "", fmt.Errorf("%w: path must not be bare home directory", exit.Usage)
+	}
+	if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
+		if homeErr != nil || home == "" {
+			return "", fmt.Errorf("cannot expand home directory: %w", homeErr)
+		}
+		s = filepath.Join(home, s[2:])
+	}
+	if !filepath.IsAbs(s) {
+		if strings.TrimSpace(root) == "" {
+			return "", fmt.Errorf("%w: relative path %q requires repository root", exit.Usage, raw)
+		}
+		s = filepath.Join(root, s)
+	}
+	s = filepath.Clean(s)
+	if isFSRoot(s) {
+		return "", fmt.Errorf("%w: path %q must not be filesystem root", exit.Usage, raw)
+	}
+	if homeErr == nil && home != "" && samePath(canonicalPath(s), canonicalPath(home)) {
+		return "", fmt.Errorf("%w: path %q must not be bare home directory", exit.Usage, raw)
+	}
+	return s, nil
+}
+
+// ResolvedStateDir returns the resolved configured stateDir, or <root>/.apex when unset.
+func ResolvedStateDir(root string, cfg *Config) (string, error) {
+	if cfg != nil && strings.TrimSpace(cfg.Directories.StateDir) != "" {
+		return ResolvePath(root, cfg.Directories.StateDir)
+	}
+	return filepath.Join(root, ".apex"), nil
+}
+
+// ResolvedWorkersDir returns the resolved configured workersDir, or <stateDir>/workers when unset.
+func ResolvedWorkersDir(root string, cfg *Config) (string, error) {
+	if cfg != nil && strings.TrimSpace(cfg.Directories.WorkersDir) != "" {
+		return ResolvePath(root, cfg.Directories.WorkersDir)
+	}
+	stateDir, err := ResolvedStateDir(root, cfg)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(stateDir, "workers"), nil
+}
+
+// ResolvedSkillsDir returns the resolved configured skillsDir, or <root>/.agents/skills when unset.
+func ResolvedSkillsDir(root string, cfg *Config) (string, error) {
+	if cfg != nil && strings.TrimSpace(cfg.Directories.SkillsDir) != "" {
+		return ResolvePath(root, cfg.Directories.SkillsDir)
+	}
+	return filepath.Join(root, ".agents", "skills"), nil
+}
+
+// IsOffloaded reports whether the resolved stateDir differs from <root>/.apex or an explicit workersDir differs from
+// <root>/.apex/workers.
+func IsOffloaded(root string, cfg *Config) bool {
+	if cfg == nil {
+		return false
+	}
+	defaultState := canonicalPath(filepath.Join(root, ".apex"))
+	if stateDir, err := ResolvedStateDir(root, cfg); err == nil && !samePath(canonicalPath(stateDir), defaultState) {
+		return true
+	}
+	if strings.TrimSpace(cfg.Directories.WorkersDir) != "" {
+		defaultWorkers := canonicalPath(filepath.Join(root, ".apex", "workers"))
+		if workersDir, err := ResolvedWorkersDir(root, cfg); err == nil && !samePath(canonicalPath(workersDir), defaultWorkers) {
+			return true
+		}
+	}
+	return false
+}
+
+// OffloadState safely copies (and optionally moves) Apex state and optional workers directory to new locations and
+// persists the updated static config pointer.
+func OffloadState(root string, opts OffloadOptions) (OffloadResult, error) {
+	if strings.TrimSpace(opts.StateDir) == "" {
+		return OffloadResult{}, fmt.Errorf("%w: target stateDir is required", exit.Usage)
+	}
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return OffloadResult{}, err
+	}
+	absRoot = filepath.Clean(absRoot)
+
+	cfg, existingCfgPath, err := Load(absRoot)
+	if err != nil {
+		return OffloadResult{}, err
+	}
+	oldStateDir, err := ResolvedStateDir(absRoot, cfg)
+	if err != nil {
+		return OffloadResult{}, err
+	}
+	oldWorkersDir, err := ResolvedWorkersDir(absRoot, cfg)
+	if err != nil {
+		return OffloadResult{}, err
+	}
+	newStateDir, err := ResolvePath(absRoot, opts.StateDir)
+	if err != nil {
+		return OffloadResult{}, err
+	}
+
+	oldStateCanon := canonicalPath(oldStateDir)
+	newStateCanon := canonicalPath(newStateDir)
+	oldWorkersCanon := canonicalPath(oldWorkersDir)
+	defaultOldWorkersCanon := canonicalPath(filepath.Join(oldStateDir, "workers"))
+	separateOldWorkers := cfg != nil && strings.TrimSpace(cfg.Directories.WorkersDir) != "" && !samePath(oldWorkersCanon, defaultOldWorkersCanon)
+
+	canonicalCfgPath := filepath.Join(absRoot, filepath.FromSlash(CanonicalRelPath))
+	canonicalCfgCanon := canonicalPath(canonicalCfgPath)
+	defaultApexCanon := canonicalPath(filepath.Join(absRoot, ".apex"))
+	allowOnlyConfig := ""
+	if samePath(newStateCanon, defaultApexCanon) {
+		allowOnlyConfig = "config.json"
+	}
+
+	if samePath(oldStateCanon, newStateCanon) {
+		return OffloadResult{}, fmt.Errorf("%w: target stateDir equals current stateDir (%s)", exit.Usage, newStateDir)
+	}
+	if pathsOverlap(oldStateCanon, newStateCanon) {
+		return OffloadResult{}, fmt.Errorf("%w: target stateDir (%s) overlaps current stateDir (%s)", exit.Usage, newStateDir, oldStateDir)
+	}
+	if err := ensureEmptyOrAbsentDir(newStateDir, "stateDir", allowOnlyConfig); err != nil {
+		return OffloadResult{}, err
+	}
+
+	var newWorkersDir string
+	moveWorkersSeparately := false
+	if strings.TrimSpace(opts.WorkersDir) != "" {
+		newWorkersDir, err = ResolvePath(absRoot, opts.WorkersDir)
+		if err != nil {
+			return OffloadResult{}, err
+		}
+		newWorkersCanon := canonicalPath(newWorkersDir)
+		if samePath(newWorkersCanon, oldWorkersCanon) {
+			return OffloadResult{}, fmt.Errorf("%w: target workersDir equals current workersDir (%s)", exit.Usage, newWorkersDir)
+		}
+		if pathsOverlap(oldWorkersCanon, newWorkersCanon) {
+			return OffloadResult{}, fmt.Errorf("%w: target workersDir (%s) overlaps current workersDir (%s)", exit.Usage, newWorkersDir, oldWorkersDir)
+		}
+		if pathsOverlap(oldStateCanon, newWorkersCanon) {
+			return OffloadResult{}, fmt.Errorf("%w: target workersDir (%s) overlaps current stateDir (%s)", exit.Usage, newWorkersDir, oldStateDir)
+		}
+		if pathsOverlap(newStateCanon, newWorkersCanon) && !samePath(newWorkersCanon, canonicalPath(filepath.Join(newStateDir, "workers"))) {
+			return OffloadResult{}, fmt.Errorf("%w: target workersDir (%s) overlaps target stateDir (%s)", exit.Usage, newWorkersDir, newStateDir)
+		}
+		if err := ensureEmptyOrAbsentDir(newWorkersDir, "workersDir", ""); err != nil {
+			return OffloadResult{}, err
+		}
+		moveWorkersSeparately = true
+	} else if !separateOldWorkers && isWithin(oldStateCanon, oldWorkersCanon) {
+		newWorkersDir = filepath.Join(newStateDir, "workers")
+	} else {
+		newWorkersDir = oldWorkersDir
+	}
+
+	// Refuse offloading if a separate existing workersDir would collide with the new stateDir/workers.
+	if separateOldWorkers && !moveWorkersSeparately && pathsOverlap(oldWorkersCanon, newStateCanon) {
+		return OffloadResult{}, fmt.Errorf("%w: target stateDir (%s) overlaps existing workersDir (%s)", exit.Usage, newStateDir, oldWorkersDir)
+	}
+
+	stateSkip := func(absPath string, _ os.DirEntry) bool {
+		c := canonicalPath(absPath)
+		if samePath(c, canonicalCfgCanon) {
+			return true
+		}
+		if (moveWorkersSeparately || separateOldWorkers) && samePath(c, oldWorkersCanon) {
+			return true
+		}
+		return false
+	}
+
+	stateCopy, err := copyDirTree(oldStateDir, newStateDir, stateSkip)
+	if err != nil {
+		stateCopy.rollback()
+		return OffloadResult{}, err
+	}
+
+	var workersCopy copyRecord
+	if moveWorkersSeparately {
+		workersCopy, err = copyDirTree(oldWorkersDir, newWorkersDir, nil)
+		if err != nil {
+			workersCopy.rollback()
+			stateCopy.rollback()
+			return OffloadResult{}, err
+		}
+	}
+
+	var nextCfg Config
+	if cfg != nil {
+		nextCfg = *cfg
+	} else {
+		nextCfg = Config{Version: CurrentVersion}
+	}
+	nextCfg.Version = CurrentVersion
+	nextCfg.Directories.StateDir = newStateDir
+	if moveWorkersSeparately {
+		nextCfg.Directories.WorkersDir = newWorkersDir
+	} else if !separateOldWorkers {
+		nextCfg.Directories.WorkersDir = ""
+	}
+
+	newCfgPath, err := Save(absRoot, &nextCfg, opts.RootFile)
+	if err != nil {
+		workersCopy.rollback()
+		stateCopy.rollback()
+		return OffloadResult{}, err
+	}
+
+	if existingCfgPath != "" && !samePath(canonicalPath(existingCfgPath), canonicalPath(newCfgPath)) {
+		if err := os.Remove(existingCfgPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return OffloadResult{}, fmt.Errorf("remove old config %s: %w", existingCfgPath, err)
+		}
+	}
+
+	if !opts.CopyOnly {
+		for _, p := range stateCopy.srcTopEntries {
+			if err := os.RemoveAll(p); err != nil {
+				return OffloadResult{}, fmt.Errorf("remove migrated state %s: %w", p, err)
+			}
+		}
+		if moveWorkersSeparately {
+			for _, p := range workersCopy.srcTopEntries {
+				if err := os.RemoveAll(p); err != nil {
+					return OffloadResult{}, fmt.Errorf("remove migrated worker state %s: %w", p, err)
+				}
+			}
+			// Remove empty old workers dir if it is safe to do so.
+			_ = os.Remove(oldWorkersDir)
+		}
+		// Remove empty old state dir if it no longer holds anything (e.g., config.json stays in .apex/).
+		_ = os.Remove(oldStateDir)
+	}
+
+	res := OffloadResult{
+		ConfigPath:    newCfgPath,
+		OldStateDir:   oldStateDir,
+		NewStateDir:   newStateDir,
+		OldWorkersDir: oldWorkersDir,
+		NewWorkersDir: newWorkersDir,
+		CopiedFiles:   stateCopy.copiedFiles + workersCopy.copiedFiles,
+		CopyOnly:      opts.CopyOnly,
+	}
+	return res, nil
+}
+
+func ensureEmptyOrAbsentDir(dir, label, allowOnlyRegularFile string) error {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%w: target %s (%s) must not be a symlink", exit.Usage, label, dir)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("%w: target %s (%s) exists and is not a directory", exit.Usage, label, dir)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	if allowOnlyRegularFile != "" && len(entries) == 1 && entries[0].Name() == allowOnlyRegularFile {
+		eInfo, err := os.Lstat(filepath.Join(dir, entries[0].Name()))
+		if err == nil && eInfo.Mode().IsRegular() {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: target %s (%s) is not empty", exit.Usage, label, dir)
+}
+
+type copyRecord struct {
+	dstRoot        string
+	createdDstRoot bool
+	createdEntries []string
+	srcTopEntries  []string
+	copiedFiles    int
+}
+
+func (r copyRecord) rollback() {
+	if r.dstRoot == "" {
+		return
+	}
+	if r.createdDstRoot {
+		_ = os.RemoveAll(r.dstRoot)
+		return
+	}
+	for _, p := range r.createdEntries {
+		_ = os.RemoveAll(p)
+	}
+}
+
+func copyDirTree(srcRoot, dstRoot string, skip func(absPath string, d os.DirEntry) bool) (copyRecord, error) {
+	rec := copyRecord{dstRoot: dstRoot}
+	srcInfo, err := os.Lstat(srcRoot)
+	if errors.Is(err, fs.ErrNotExist) {
+		if _, derr := os.Lstat(dstRoot); errors.Is(derr, fs.ErrNotExist) {
+			if mkErr := os.MkdirAll(dstRoot, 0o755); mkErr != nil {
+				return rec, mkErr
+			}
+			rec.createdDstRoot = true
+		}
+		return rec, nil
+	}
+	if err != nil {
+		return rec, err
+	}
+	if srcInfo.Mode()&os.ModeSymlink != 0 || !srcInfo.IsDir() {
+		return rec, fmt.Errorf("%w: source %s is not a real directory", exit.Corrupt, srcRoot)
+	}
+
+	if _, derr := os.Lstat(dstRoot); errors.Is(derr, fs.ErrNotExist) {
+		if mkErr := os.MkdirAll(dstRoot, 0o755); mkErr != nil {
+			return rec, mkErr
+		}
+		rec.createdDstRoot = true
+	}
+
+	srcCanon := canonicalPath(srcRoot)
+	var walk func(srcDir, dstDir string, depth int) error
+	walk = func(srcDir, dstDir string, depth int) error {
+		entries, err := os.ReadDir(srcDir)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			srcPath := filepath.Join(srcDir, entry.Name())
+			if skip != nil && skip(srcPath, entry) {
+				continue
+			}
+			dstPath := filepath.Join(dstDir, entry.Name())
+			info, err := os.Lstat(srcPath)
+			if err != nil {
+				return err
+			}
+			if depth == 0 {
+				rec.srcTopEntries = append(rec.srcTopEntries, srcPath)
+				rec.createdEntries = append(rec.createdEntries, dstPath)
+			}
+			mode := info.Mode()
+			switch {
+			case mode&os.ModeSymlink != 0:
+				target, err := os.Readlink(srcPath)
+				if err != nil {
+					return err
+				}
+				resolvedCanon, err := resolveSymlinkWithin(srcRoot, srcCanon, srcDir, srcPath, target)
+				if err != nil {
+					return err
+				}
+				linkTarget := target
+				if filepath.IsAbs(target) {
+					rel, err := filepath.Rel(canonicalPath(srcDir), resolvedCanon)
+					if err != nil {
+						return fmt.Errorf("%w: cannot relocate symlink %s: %v", exit.Corrupt, srcPath, err)
+					}
+					linkTarget = rel
+				}
+				if err := os.Symlink(linkTarget, dstPath); err != nil {
+					return err
+				}
+				rec.copiedFiles++
+			case info.IsDir():
+				if err := os.MkdirAll(dstPath, mode.Perm()|0o700); err != nil {
+					return err
+				}
+				if err := walk(srcPath, dstPath, depth+1); err != nil {
+					return err
+				}
+				if err := os.Chmod(dstPath, mode.Perm()); err != nil {
+					return err
+				}
+			case mode.IsRegular():
+				if err := copyFile(srcPath, dstPath, mode.Perm()); err != nil {
+					return err
+				}
+				rec.copiedFiles++
+			default:
+				return fmt.Errorf("%w: refusing to copy special file %s", exit.Corrupt, srcPath)
+			}
+		}
+		return nil
+	}
+	if err := walk(srcRoot, dstRoot, 0); err != nil {
+		return rec, err
+	}
+	return rec, nil
+}
+
+func copyFile(srcPath, dstPath string, perm fs.FileMode) error {
+	src, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	dst, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(dst, src)
+	if syncErr := dst.Sync(); copyErr == nil {
+		copyErr = syncErr
+	}
+	if closeErr := dst.Close(); copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr != nil {
+		_ = os.Remove(dstPath)
+		return copyErr
+	}
+	return nil
+}
+
+const maxSymlinkHops = 40
+
+// resolveSymlinkWithin resolves a symlink target component-by-component using Lstat/Readlink, rejecting cycles
+// (> maxSymlinkHops or revisited symlink) and any intermediate or final hop outside srcCanon (even if dangling).
+func resolveSymlinkWithin(srcRoot, srcCanon, srcDir, linkPath, initialTarget string) (string, error) {
+	if initialTarget == "" {
+		return "", fmt.Errorf("%w: refusing to copy empty symlink %s", exit.Corrupt, linkPath)
+	}
+	srcRootClean := filepath.Clean(srcRoot)
+	srcDirCanon := canonicalPath(srcDir)
+	linkCanon := filepath.Join(srcDirCanon, filepath.Base(linkPath))
+
+	hops := 0
+	visited := map[string]bool{pathKey(linkCanon): true}
+
+	cur := srcDirCanon
+	var queue []string
+	if filepath.IsAbs(initialTarget) {
+		rest, ok := rebaseToSrcCanon(initialTarget, srcCanon, srcRootClean)
+		if !ok {
+			return "", fmt.Errorf("%w: refusing to copy symlink %s escaping %s", exit.Corrupt, linkPath, srcRoot)
+		}
+		cur = srcCanon
+		queue = rest
+	} else {
+		queue = splitPathComponents(initialTarget)
+	}
+
+	for len(queue) > 0 {
+		comp := queue[0]
+		queue = queue[1:]
+		switch comp {
+		case "", ".":
+			continue
+		case "..":
+			cur = filepath.Dir(cur)
+			if !isWithin(srcCanon, cur) {
+				return "", fmt.Errorf("%w: refusing to copy symlink %s escaping %s", exit.Corrupt, linkPath, srcRoot)
+			}
+			continue
+		}
+
+		next := filepath.Join(cur, comp)
+		if !isWithin(srcCanon, next) {
+			return "", fmt.Errorf("%w: refusing to copy symlink %s escaping %s", exit.Corrupt, linkPath, srcRoot)
+		}
+		info, err := os.Lstat(next)
+		if errors.Is(err, fs.ErrNotExist) {
+			cur = next
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("%w: cannot inspect symlink target %s from %s: %v", exit.Corrupt, next, linkPath, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			hops++
+			if hops > maxSymlinkHops {
+				return "", fmt.Errorf("%w: refusing to copy symlink %s: too many levels of symbolic links", exit.Corrupt, linkPath)
+			}
+			key := pathKey(next)
+			if visited[key] {
+				return "", fmt.Errorf("%w: refusing to copy circular symlink %s", exit.Corrupt, linkPath)
+			}
+			visited[key] = true
+
+			subTarget, err := os.Readlink(next)
+			if err != nil {
+				return "", fmt.Errorf("%w: cannot read symlink %s: %v", exit.Corrupt, next, err)
+			}
+			if subTarget == "" {
+				return "", fmt.Errorf("%w: refusing to copy empty symlink %s", exit.Corrupt, next)
+			}
+			if filepath.IsAbs(subTarget) {
+				rest, ok := rebaseToSrcCanon(subTarget, srcCanon, srcRootClean)
+				if !ok {
+					return "", fmt.Errorf("%w: refusing to copy symlink %s escaping %s", exit.Corrupt, linkPath, srcRoot)
+				}
+				cur = srcCanon
+				queue = append(rest, queue...)
+			} else {
+				queue = append(splitPathComponents(subTarget), queue...)
+			}
+			continue
+		}
+		cur = next
+	}
+	return cur, nil
+}
+
+func rebaseToSrcCanon(absTarget, srcCanon, srcRootClean string) ([]string, bool) {
+	tRoot, tParts := splitAbsComponents(absTarget)
+	for _, base := range []string{srcCanon, srcRootClean} {
+		bRoot, bParts := splitAbsComponents(base)
+		if !samePath(tRoot, bRoot) || len(tParts) < len(bParts) {
+			continue
+		}
+		matched := true
+		for i := range bParts {
+			if pathKey(tParts[i]) != pathKey(bParts[i]) {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return append([]string(nil), tParts[len(bParts):]...), true
+		}
+	}
+	return nil, false
+}
+
+func splitAbsComponents(p string) (string, []string) {
+	vol := filepath.VolumeName(p)
+	root := vol + string(filepath.Separator)
+	rest := strings.TrimPrefix(p, vol)
+	return root, splitPathComponents(rest)
+}
+
+func splitPathComponents(p string) []string {
+	var parts []string
+	for _, part := range strings.FieldsFunc(p, func(r rune) bool {
+		return r == filepath.Separator || r == '/' || r == '\\'
+	}) {
+		if part != "" {
+			parts = append(parts, part)
+		}
+	}
+	return parts
+}
+
+func pathKey(p string) string {
+	c := filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(c)
+	}
+	return c
+}
+
+func isFSRoot(clean string) bool {
+	return filepath.Dir(clean) == clean
+}
+
+func canonicalPath(p string) string {
+	clean := filepath.Clean(p)
+	if resolved, err := filepath.EvalSymlinks(clean); err == nil {
+		return resolved
+	}
+	var tail []string
+	cur := clean
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append([]string{filepath.Base(cur)}, tail...)
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := append([]string{resolved}, tail...)
+			return filepath.Join(parts...)
+		}
+	}
+}
+
+func samePath(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
+}
+
+func isWithin(parent, child string) bool {
+	p := filepath.Clean(parent)
+	c := filepath.Clean(child)
+	if runtime.GOOS == "windows" {
+		p = strings.ToLower(p)
+		c = strings.ToLower(c)
+	}
+	rel, err := filepath.Rel(p, c)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func pathsOverlap(a, b string) bool {
+	return isWithin(a, b) || isWithin(b, a)
+}

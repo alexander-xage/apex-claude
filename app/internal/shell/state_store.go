@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // EventUIPrefsChanged broadcasts updated UI preferences (theme, fontSize) across all open windows.
@@ -76,11 +77,13 @@ func IsValidTheme(theme string) bool {
 
 // UI validation errors; surfaced to the frontend as promise rejections.
 var (
-	ErrInvalidTheme      = errors.New("invalid theme: must be dark-tui, midnight-black, high-contrast, tokyo-night, gruvbox-dark, nord, catppuccin-mocha, light-tui, or solarized-light")
-	ErrInvalidFontSize   = errors.New("invalid fontSize: must be between 11 and 18")
-	ErrInvalidUIScale    = errors.New("invalid uiScale: must be between 0.75 and 2.5")
-	ErrInvalidLayoutJSON = errors.New("invalid layoutJson: must be empty or a valid JSON object")
-	ErrLayoutTooLarge    = errors.New("layoutJson exceeds maximum size")
+	ErrInvalidTheme              = errors.New("invalid theme: must be dark-tui, midnight-black, high-contrast, tokyo-night, gruvbox-dark, nord, catppuccin-mocha, light-tui, or solarized-light")
+	ErrInvalidFontSize           = errors.New("invalid fontSize: must be between 11 and 18")
+	ErrInvalidUIScale            = errors.New("invalid uiScale: must be between 0.75 and 2.5")
+	ErrInvalidDefaultProjectsDir = errors.New("invalid defaultProjectsDir: must be empty or an absolute path without control chars and not a filesystem root")
+	ErrInvalidDefaultOffloadRoot = errors.New("invalid defaultOffloadRoot: must be empty or an absolute path without control chars and not a filesystem root")
+	ErrInvalidLayoutJSON         = errors.New("invalid layoutJson: must be empty or a valid JSON object")
+	ErrLayoutTooLarge            = errors.New("layoutJson exceeds maximum size")
 )
 
 // Persistence schema version and size limits.
@@ -182,6 +185,8 @@ type UIPrefs struct {
 	RightSidebarCollapsed bool                  `json:"rightSidebarCollapsed,omitempty"`
 	SidebarPlacement      SidebarPlacement      `json:"sidebarPlacement,omitempty"`
 	ACPPrefs              map[string]ACPUIPrefs `json:"acpPrefs,omitempty"`
+	DefaultProjectsDir    string                `json:"defaultProjectsDir,omitempty"`
+	DefaultOffloadRoot    string                `json:"defaultOffloadRoot,omitempty"`
 }
 
 // DefaultUIPrefs returns the baseline TUI theme, font size, UI scale, and sidebar layout.
@@ -194,6 +199,26 @@ func DefaultUIPrefs() UIPrefs {
 	}
 }
 
+// normalizeOptionalDirPref validates and cleans an optional absolute directory preference.
+// An empty string returns ("", true). Relative paths, NUL/control characters, and filesystem roots fail.
+func normalizeOptionalDirPref(raw string) (string, bool) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", true
+	}
+	if strings.ContainsFunc(p, unicode.IsControl) {
+		return "", false
+	}
+	if !filepath.IsAbs(p) {
+		return "", false
+	}
+	clean := filepath.Clean(p)
+	if isFilesystemRoot(clean) {
+		return "", false
+	}
+	return clean, true
+}
+
 // ValidateUIPrefs checks whether p is a valid user preference payload.
 func ValidateUIPrefs(p UIPrefs) error {
 	if !IsValidTheme(p.Theme) {
@@ -204,6 +229,12 @@ func ValidateUIPrefs(p UIPrefs) error {
 	}
 	if p.UIScale != 0 && (math.IsNaN(p.UIScale) || math.IsInf(p.UIScale, 0) || p.UIScale < MinUIScale || p.UIScale > MaxUIScale) {
 		return fmt.Errorf("%w: %v", ErrInvalidUIScale, p.UIScale)
+	}
+	if _, ok := normalizeOptionalDirPref(p.DefaultProjectsDir); !ok {
+		return fmt.Errorf("%w: %q", ErrInvalidDefaultProjectsDir, p.DefaultProjectsDir)
+	}
+	if _, ok := normalizeOptionalDirPref(p.DefaultOffloadRoot); !ok {
+		return fmt.Errorf("%w: %q", ErrInvalidDefaultOffloadRoot, p.DefaultOffloadRoot)
 	}
 	return nil
 }
@@ -225,6 +256,12 @@ func normalizeUIPrefs(p UIPrefs) UIPrefs {
 	out.RightSidebarCollapsed = p.RightSidebarCollapsed
 	out.SidebarPlacement = normalizeSidebarPlacement(p.SidebarPlacement)
 	out.ACPPrefs = normalizeACPPrefs(p.ACPPrefs)
+	if dir, ok := normalizeOptionalDirPref(p.DefaultProjectsDir); ok {
+		out.DefaultProjectsDir = dir
+	}
+	if dir, ok := normalizeOptionalDirPref(p.DefaultOffloadRoot); ok {
+		out.DefaultOffloadRoot = dir
+	}
 	return out
 }
 

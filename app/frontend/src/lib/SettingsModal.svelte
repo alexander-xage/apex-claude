@@ -200,6 +200,51 @@
   let browserCopiedKey = $state<string | null>(null);
   let browserCopyTimer: ReturnType<typeof setTimeout> | null = null;
 
+  // Project & offload directory default drafts (General tab)
+  let defaultProjectsDirDraft = $state('');
+  let defaultOffloadRootDraft = $state('');
+  let dirPickError = $state<string | null>(null);
+
+  $effect(() => {
+    defaultProjectsDirDraft = prefs.defaultProjectsDir ?? '';
+    defaultOffloadRootDraft = prefs.defaultOffloadRoot ?? '';
+  });
+
+  function saveDirectoryPref(field: 'defaultProjectsDir' | 'defaultOffloadRoot', rawValue: string): void {
+    dirPickError = null;
+    const trimmed = rawValue.trim();
+    const next: UIPrefs = { ...prefs };
+    if (trimmed) {
+      next[field] = trimmed;
+    } else {
+      delete next[field];
+    }
+    onUpdatePrefs(next);
+  }
+
+  async function browseDirectoryPref(
+    field: 'defaultProjectsDir' | 'defaultOffloadRoot',
+    title: string,
+  ): Promise<void> {
+    dirPickError = null;
+    try {
+      const picked = (await client.pickFolder(title)).trim();
+      if (!picked) return;
+      if (field === 'defaultProjectsDir') {
+        defaultProjectsDirDraft = picked;
+      } else {
+        defaultOffloadRootDraft = picked;
+      }
+      saveDirectoryPref(field, picked);
+      cmdFeedback =
+        field === 'defaultProjectsDir'
+          ? `Default Projects Directory → ${picked}`
+          : `Default Offload Root → ${picked}`;
+    } catch (err) {
+      dirPickError = formatError(err);
+    }
+  }
+
   let placement = $derived(
     normalizeSidebarPlacement(prefs.sidebarPlacement ?? defaultSidebarPlacement()),
   );
@@ -1408,6 +1453,109 @@
                     {agent.name}
                   </button>
                 {/each}
+              </div>
+            </div>
+          </section>
+
+          <section class="section">
+            <div class="section-title">PROJECT &amp; OFFLOAD DIRECTORIES</div>
+            <p class="hint">
+              Default paths used when cloning/creating projects or offloading <code>.apex/</code> state outside repositories.
+            </p>
+
+            {#if dirPickError}
+              <div class="probe-err" role="alert">[dir] {dirPickError}</div>
+            {/if}
+
+            <div class="dir-pref-card">
+              <div class="dir-pref-row">
+                <label class="pref-label" for="pref-default-projects-dir">
+                  Default Projects Directory
+                </label>
+                <div class="dir-input-row">
+                  <input
+                    id="pref-default-projects-dir"
+                    type="text"
+                    class="dir-input"
+                    bind:value={defaultProjectsDirDraft}
+                    placeholder="~/Documents/GitHub (or custom projects root)"
+                    onblur={() =>
+                      saveDirectoryPref('defaultProjectsDir', defaultProjectsDirDraft)}
+                    onkeydown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        saveDirectoryPref('defaultProjectsDir', defaultProjectsDirDraft);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onclick={() =>
+                      void browseDirectoryPref(
+                        'defaultProjectsDir',
+                        'Select Default Projects Directory',
+                      )}
+                  >
+                    Browse…
+                  </button>
+                  {#if prefs.defaultProjectsDir}
+                    <button
+                      type="button"
+                      class="small-reset-btn"
+                      onclick={() => {
+                        defaultProjectsDirDraft = '';
+                        saveDirectoryPref('defaultProjectsDir', '');
+                      }}
+                    >
+                      Clear
+                    </button>
+                  {/if}
+                </div>
+              </div>
+
+              <div class="dir-pref-row">
+                <label class="pref-label" for="pref-default-offload-root">
+                  Default Offload Root
+                </label>
+                <div class="dir-input-row">
+                  <input
+                    id="pref-default-offload-root"
+                    type="text"
+                    class="dir-input"
+                    bind:value={defaultOffloadRootDraft}
+                    placeholder="/Volumes/SSD/apex-state (optional external root)"
+                    onblur={() =>
+                      saveDirectoryPref('defaultOffloadRoot', defaultOffloadRootDraft)}
+                    onkeydown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        saveDirectoryPref('defaultOffloadRoot', defaultOffloadRootDraft);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onclick={() =>
+                      void browseDirectoryPref(
+                        'defaultOffloadRoot',
+                        'Select Default Offload Root Directory',
+                      )}
+                  >
+                    Browse…
+                  </button>
+                  {#if prefs.defaultOffloadRoot}
+                    <button
+                      type="button"
+                      class="small-reset-btn"
+                      onclick={() => {
+                        defaultOffloadRootDraft = '';
+                        saveDirectoryPref('defaultOffloadRoot', '');
+                      }}
+                    >
+                      Clear
+                    </button>
+                  {/if}
+                </div>
               </div>
             </div>
           </section>
@@ -3121,6 +3269,43 @@
     font-size: 11px;
     padding: 2px 7px;
     color: var(--fg-dim);
+  }
+
+  .dir-pref-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .dir-pref-row {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .dir-input-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .dir-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--fg);
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .dir-input:focus {
+    outline: none;
+    border-color: var(--accent);
   }
 
   .pref-select {

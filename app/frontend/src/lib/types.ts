@@ -29,6 +29,9 @@ export interface WorkspaceInfo {
   live: string;
   git: string;
   tiers: string;
+  config?: string;
+  offloaded?: boolean;
+  environment?: string;
 }
 
 export type WindowRoute =
@@ -53,6 +56,174 @@ export interface Workspace {
   kind: WorkspaceKind;
   pinned: boolean;
   repos: WorkspaceRepoInfo[];
+  configPath?: string;
+  stateDir?: string;
+  offloaded?: boolean;
+  envTarget?: string;
+  hasApex?: boolean;
+}
+
+// --- Static Per-Repo Config, Guided Onboarding & Offloading (Item 112) ---
+
+export type ProjectWorkflowMode = '' | 'mono-harness' | 'multi-harness' | 'multi-agent';
+export type ProjectEnvTarget = '' | 'local' | 'wsl' | 'tart' | 'vm' | 'remote';
+export type ProjectSourceMode = 'existing' | 'clone' | 'new';
+export type ProjectStateMode = 'local' | 'offloaded' | 'keep';
+export type RelocateMode = 'move' | 'copy' | 'relink';
+
+export interface ProjectMeta {
+  name?: string;
+  description?: string;
+  workflow?: ProjectWorkflowMode;
+  tags?: string[];
+}
+
+export interface ProjectDirectoriesConfig {
+  projectDir?: string;
+  stateDir?: string;
+  workersDir?: string;
+  skillsDir?: string;
+}
+
+export interface ProjectDefaultsConfig {
+  harness?: string;
+  model?: string;
+  effort?: string;
+  tiers?: Record<string, string>;
+}
+
+export interface ProjectEnvironmentConfig {
+  target?: ProjectEnvTarget;
+  distro?: string;
+  vmName?: string;
+  host?: string;
+  user?: string;
+  port?: number;
+  workDir?: string;
+  mounts?: string[];
+  metadata?: Record<string, string>;
+}
+
+export interface ProjectConfig {
+  version: number;
+  project?: ProjectMeta;
+  directories?: ProjectDirectoriesConfig;
+  defaults?: ProjectDefaultsConfig;
+  environment?: ProjectEnvironmentConfig;
+}
+
+export interface ProjectInspection {
+  path: string;
+  root: string;
+  name: string;
+  isGit: boolean;
+  branch: string;
+  layout: string;
+  hasApex: boolean;
+  agents: string[];
+  hasConfig: boolean;
+  configPath?: string;
+  configError?: string;
+  config?: ProjectConfig;
+  resolvedStateDir: string;
+  resolvedWorkersDir: string;
+  resolvedSkillsDir: string;
+  offloaded: boolean;
+  alreadyRegisteredId?: string;
+  suggestedOffloadDir?: string;
+  defaultProjectsDir: string;
+  defaultOffloadRoot?: string;
+}
+
+export interface OnboardProjectRequest {
+  source: ProjectSourceMode;
+  path?: string;
+  parentDir?: string;
+  cloneUrl?: string;
+  name?: string;
+  initGit?: boolean;
+  stateMode: ProjectStateMode;
+  offloadStateDir?: string;
+  offloadWorkersDir?: string;
+  skillsDir?: string;
+  rootConfigFile?: boolean;
+  migrateExistingState?: boolean;
+  writeConfig: boolean;
+  workflow?: ProjectWorkflowMode;
+  defaultHarness?: string;
+  defaultModel?: string;
+  defaultEffort?: string;
+  tiers?: Record<string, string>;
+  environment?: ProjectEnvironmentConfig;
+  description?: string;
+  tags?: string[];
+}
+
+export interface OnboardProjectResult {
+  workspace: Workspace;
+  root: string;
+  configPath?: string;
+  resolvedStateDir: string;
+  offloaded: boolean;
+  migratedFiles?: number;
+  needsApexInit: boolean;
+  apexInitPrompt: string;
+}
+
+export interface RelocateWorkspaceRequest {
+  workspaceId: string;
+  targetDir: string;
+  targetIsParent?: boolean;
+  mode?: RelocateMode;
+  updateConfig?: boolean;
+}
+
+export interface RelocateWorkspaceResult {
+  workspace: Workspace;
+  oldRoot: string;
+  newRoot: string;
+  mode: RelocateMode;
+  moved: boolean;
+  updatedThreads: number;
+}
+
+export interface ProjectConfigSnapshot {
+  root: string;
+  exists: boolean;
+  configPath?: string;
+  useRootFile: boolean;
+  config: ProjectConfig;
+  resolvedStateDir: string;
+  resolvedWorkersDir: string;
+  resolvedSkillsDir: string;
+  offloaded: boolean;
+  error?: string;
+}
+
+export interface SaveProjectConfigRequest {
+  repoPath: string;
+  config: ProjectConfig;
+  useRootFile?: boolean;
+}
+
+export interface OffloadApexStateRequest {
+  repoPath: string;
+  targetStateDir: string;
+  targetWorkersDir?: string;
+  copyOnly?: boolean;
+  useRootFile?: boolean;
+}
+
+export interface OffloadApexStateResult {
+  root: string;
+  configPath: string;
+  oldStateDir: string;
+  newStateDir: string;
+  oldWorkersDir?: string;
+  newWorkersDir?: string;
+  copiedFiles: number;
+  copyOnly: boolean;
+  offloaded: boolean;
 }
 
 export interface AddWorkspaceRequest {
@@ -450,6 +621,11 @@ export interface ApexRepoOverview {
   agents: AgentLedger[];
   gitPolicy: GitPolicy;
   tiers: TiersDoc;
+  configPath?: string;
+  offloaded?: boolean;
+  envTarget?: string;
+  config?: ProjectConfig;
+  configError?: string;
 }
 
 export type LedgerItemKind = 'task' | 'followup';
@@ -654,6 +830,8 @@ export interface UIPrefs {
   uiScale: number;
   showSystemLogs?: boolean;
   defaultHarness?: string;
+  defaultProjectsDir?: string;
+  defaultOffloadRoot?: string;
   leftSidebarCollapsed?: boolean;
   rightSidebarCollapsed?: boolean;
   sidebarPlacement?: SidebarPlacement;

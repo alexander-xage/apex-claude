@@ -337,3 +337,58 @@ func TestStateStoreWindowLayoutsRoundTrip(t *testing.T) {
 		t.Fatalf("WindowLayouts = %+v", ui.WindowLayouts)
 	}
 }
+
+func TestStateStoreDirectoryPrefsValidationAndNormalization(t *testing.T) {
+	base := t.TempDir()
+	s := newStateStore(base, t.Logf)
+	t.Cleanup(s.Close)
+
+	validProjects := filepath.Join(base, "projects")
+	validOffload := filepath.Join(base, "offload")
+
+	// Reject invalid directory preferences.
+	for _, bad := range []string{"relative/dir", "projects", "/", string(filepath.Separator), "/tmp/bad\x00dir", "/tmp/bad\nline"} {
+		if err := s.SaveUIPrefs(UIPrefs{Theme: ThemeDarkTUI, FontSize: 13, DefaultProjectsDir: bad}); !errors.Is(err, ErrInvalidDefaultProjectsDir) {
+			t.Fatalf("DefaultProjectsDir=%q: expected ErrInvalidDefaultProjectsDir, got %v", bad, err)
+		}
+		if err := s.SaveUIPrefs(UIPrefs{Theme: ThemeDarkTUI, FontSize: 13, DefaultOffloadRoot: bad}); !errors.Is(err, ErrInvalidDefaultOffloadRoot) {
+			t.Fatalf("DefaultOffloadRoot=%q: expected ErrInvalidDefaultOffloadRoot, got %v", bad, err)
+		}
+	}
+
+	// Accept valid paths with whitespace / redundant slashes and round-trip cleaned values.
+	if err := s.SaveUIPrefs(UIPrefs{
+		Theme:              ThemeDarkTUI,
+		FontSize:           13,
+		DefaultProjectsDir: "  " + validProjects + string(filepath.Separator) + "sub" + string(filepath.Separator) + ".." + "  ",
+		DefaultOffloadRoot: "  " + validOffload + string(filepath.Separator) + "  ",
+	}); err != nil {
+		t.Fatalf("SaveUIPrefs valid dirs failed: %v", err)
+	}
+	if err := s.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	reloaded := newStateStore(base, t.Logf)
+	t.Cleanup(reloaded.Close)
+	prefs := reloaded.UIState("").Prefs
+	if prefs.DefaultProjectsDir != validProjects {
+		t.Fatalf("DefaultProjectsDir = %q, want %q", prefs.DefaultProjectsDir, validProjects)
+	}
+	if prefs.DefaultOffloadRoot != validOffload {
+		t.Fatalf("DefaultOffloadRoot = %q, want %q", prefs.DefaultOffloadRoot, validOffload)
+	}
+
+	// Corrupt persisted directory prefs normalize to empty on load instead of failing.
+	corruptDir := t.TempDir()
+	raw := `{"version":1,"prefs":{"theme":"dark-tui","fontSize":13,"defaultProjectsDir":"relative","defaultOffloadRoot":"/"}}`
+	if err := os.WriteFile(filepath.Join(corruptDir, "ui_state.json"), []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sCorrupt := newStateStore(corruptDir, t.Logf)
+	t.Cleanup(sCorrupt.Close)
+	cp := sCorrupt.UIState("").Prefs
+	if cp.DefaultProjectsDir != "" || cp.DefaultOffloadRoot != "" {
+		t.Fatalf("expected invalid persisted dir prefs cleared, got %+v", cp)
+	}
+}

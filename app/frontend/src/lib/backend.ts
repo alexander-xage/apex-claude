@@ -56,13 +56,30 @@ import type {
   LedgerItemList,
   MergeWorkerRequest,
   MergeWorkerResult,
+  OffloadApexStateRequest,
+  OffloadApexStateResult,
+  OnboardProjectRequest,
+  OnboardProjectResult,
   ParsedApexError,
   PermissionResponse,
+  ProjectConfig,
+  ProjectConfigSnapshot,
+  ProjectDefaultsConfig,
+  ProjectDirectoriesConfig,
+  ProjectEnvTarget,
+  ProjectEnvironmentConfig,
+  ProjectInspection,
+  ProjectMeta,
+  ProjectWorkflowMode,
   PruneWorkersResult,
   RedockEvent,
   RedockReason,
+  RelocateMode,
+  RelocateWorkspaceRequest,
+  RelocateWorkspaceResult,
   RemoveWorkerRequest,
   RunState,
+  SaveProjectConfigRequest,
   SessionEvent,
   SessionSnapshot,
   SkillDetail,
@@ -216,6 +233,9 @@ export const WORKSPACE_METHODS = {
   addWorkspace: `${WORKSPACE_SERVICE_FQN}.AddWorkspace`,
   pickFolder: `${WORKSPACE_SERVICE_FQN}.PickFolder`,
   cloneWorkspace: `${WORKSPACE_SERVICE_FQN}.CloneWorkspace`,
+  inspectProjectPath: `${WORKSPACE_SERVICE_FQN}.InspectProjectPath`,
+  onboardProject: `${WORKSPACE_SERVICE_FQN}.OnboardProject`,
+  relocateWorkspace: `${WORKSPACE_SERVICE_FQN}.RelocateWorkspace`,
   removeWorkspace: `${WORKSPACE_SERVICE_FQN}.RemoveWorkspace`,
   pinWorkspace: `${WORKSPACE_SERVICE_FQN}.PinWorkspace`,
   renameWorkspace: `${WORKSPACE_SERVICE_FQN}.RenameWorkspace`,
@@ -227,6 +247,9 @@ export const WORKSPACE_METHODS = {
 
 export const APEX_METHODS = {
   getRepoOverview: `${APEX_SERVICE_FQN}.GetRepoOverview`,
+  getProjectConfig: `${APEX_SERVICE_FQN}.GetProjectConfig`,
+  saveProjectConfig: `${APEX_SERVICE_FQN}.SaveProjectConfig`,
+  offloadApexState: `${APEX_SERVICE_FQN}.OffloadApexState`,
   listLedgerItems: `${APEX_SERVICE_FQN}.ListLedgerItems`,
   getLedgerItem: `${APEX_SERVICE_FQN}.GetLedgerItem`,
   addLedgerItem: `${APEX_SERVICE_FQN}.AddLedgerItem`,
@@ -332,6 +355,9 @@ export interface BackendClient {
   addWorkspace(req: AddWorkspaceRequest): Promise<Workspace>;
   pickFolder(title?: string): Promise<string>;
   cloneWorkspace(req: CloneWorkspaceRequest): Promise<Workspace>;
+  inspectProjectPath(path: string): Promise<ProjectInspection>;
+  onboardProject(req: OnboardProjectRequest): Promise<OnboardProjectResult>;
+  relocateWorkspace(req: RelocateWorkspaceRequest): Promise<RelocateWorkspaceResult>;
   listDirectory(dirPath?: string, showHidden?: boolean): Promise<DirListing>;
   readFilePreview(filePath: string): Promise<FilePreview>;
   removeWorkspace(id: string): Promise<void>;
@@ -403,6 +429,9 @@ export interface BackendClient {
 
   // ApexService (CP4)
   getRepoOverview(repoPath: string): Promise<ApexRepoOverview>;
+  getProjectConfig(repoPath: string): Promise<ProjectConfigSnapshot>;
+  saveProjectConfig(req: SaveProjectConfigRequest): Promise<ProjectConfigSnapshot>;
+  offloadApexState(req: OffloadApexStateRequest): Promise<OffloadApexStateResult>;
   listLedgerItems(repoPath: string, agent: string): Promise<LedgerItemList>;
   getLedgerItem(repoPath: string, agent: string, id: number): Promise<LedgerItemDetail>;
   addLedgerItem(
@@ -643,7 +672,7 @@ export function normalizeWorkspace(raw: unknown): Workspace | null {
   const repos = Array.isArray(candidate.repos)
     ? candidate.repos.map(normalizeRepoInfo).filter((r): r is WorkspaceRepoInfo => r !== null)
     : [];
-  return {
+  const ws: Workspace = {
     id: candidate.id,
     name: typeof candidate.name === 'string' ? candidate.name : candidate.id,
     roots,
@@ -651,6 +680,22 @@ export function normalizeWorkspace(raw: unknown): Workspace | null {
     pinned: Boolean(candidate.pinned),
     repos,
   };
+  if (typeof candidate.configPath === 'string' && candidate.configPath.length > 0) {
+    ws.configPath = candidate.configPath;
+  }
+  if (typeof candidate.stateDir === 'string' && candidate.stateDir.length > 0) {
+    ws.stateDir = candidate.stateDir;
+  }
+  if (candidate.offloaded === true) {
+    ws.offloaded = true;
+  }
+  if (typeof candidate.envTarget === 'string' && candidate.envTarget.length > 0) {
+    ws.envTarget = candidate.envTarget;
+  }
+  if (candidate.hasApex === true) {
+    ws.hasApex = true;
+  }
+  return ws;
 }
 
 export function normalizeWorkspaceList(raw: unknown): Workspace[] {
@@ -1056,13 +1101,258 @@ export function normalizeTiersDoc(raw: unknown): TiersDoc {
   };
 }
 
+function isProjectWorkflowMode(value: unknown): value is ProjectWorkflowMode {
+  return (
+    value === '' ||
+    value === 'mono-harness' ||
+    value === 'multi-harness' ||
+    value === 'multi-agent'
+  );
+}
+
+function isProjectEnvTarget(value: unknown): value is ProjectEnvTarget {
+  return (
+    value === '' ||
+    value === 'local' ||
+    value === 'wsl' ||
+    value === 'tart' ||
+    value === 'vm' ||
+    value === 'remote'
+  );
+}
+
+function isRelocateMode(value: unknown): value is RelocateMode {
+  return value === 'move' || value === 'copy' || value === 'relink';
+}
+
+function asStringMap(raw: unknown): Record<string, string> | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string') {
+      out[k] = v;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export function normalizeProjectConfig(raw: unknown): ProjectConfig {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  const cfg: ProjectConfig = {
+    version: typeof src.version === 'number' && Number.isFinite(src.version) && src.version > 0 ? Math.floor(src.version) : 1,
+  };
+  if (isRecord(src.project)) {
+    const p: ProjectMeta = {};
+    if (typeof src.project.name === 'string' && src.project.name.length > 0) p.name = src.project.name;
+    if (typeof src.project.description === 'string' && src.project.description.length > 0) {
+      p.description = src.project.description;
+    }
+    if (isProjectWorkflowMode(src.project.workflow) && src.project.workflow.length > 0) {
+      p.workflow = src.project.workflow;
+    }
+    const tags = asStringArray(src.project.tags);
+    if (tags.length > 0) p.tags = tags;
+    if (Object.keys(p).length > 0) cfg.project = p;
+  }
+  if (isRecord(src.directories)) {
+    const d: ProjectDirectoriesConfig = {};
+    if (typeof src.directories.projectDir === 'string' && src.directories.projectDir.length > 0) {
+      d.projectDir = src.directories.projectDir;
+    }
+    if (typeof src.directories.stateDir === 'string' && src.directories.stateDir.length > 0) {
+      d.stateDir = src.directories.stateDir;
+    }
+    if (typeof src.directories.workersDir === 'string' && src.directories.workersDir.length > 0) {
+      d.workersDir = src.directories.workersDir;
+    }
+    if (typeof src.directories.skillsDir === 'string' && src.directories.skillsDir.length > 0) {
+      d.skillsDir = src.directories.skillsDir;
+    }
+    if (Object.keys(d).length > 0) cfg.directories = d;
+  }
+  if (isRecord(src.defaults)) {
+    const def: ProjectDefaultsConfig = {};
+    if (typeof src.defaults.harness === 'string' && src.defaults.harness.length > 0) {
+      def.harness = src.defaults.harness;
+    }
+    if (typeof src.defaults.model === 'string' && src.defaults.model.length > 0) {
+      def.model = src.defaults.model;
+    }
+    if (typeof src.defaults.effort === 'string' && src.defaults.effort.length > 0) {
+      def.effort = src.defaults.effort;
+    }
+    const tiers = asStringMap(src.defaults.tiers);
+    if (tiers) def.tiers = tiers;
+    if (Object.keys(def).length > 0) cfg.defaults = def;
+  }
+  if (isRecord(src.environment)) {
+    const env: ProjectEnvironmentConfig = {};
+    if (isProjectEnvTarget(src.environment.target) && src.environment.target.length > 0) {
+      env.target = src.environment.target;
+    }
+    if (typeof src.environment.distro === 'string' && src.environment.distro.length > 0) {
+      env.distro = src.environment.distro;
+    }
+    if (typeof src.environment.vmName === 'string' && src.environment.vmName.length > 0) {
+      env.vmName = src.environment.vmName;
+    }
+    if (typeof src.environment.host === 'string' && src.environment.host.length > 0) {
+      env.host = src.environment.host;
+    }
+    if (typeof src.environment.user === 'string' && src.environment.user.length > 0) {
+      env.user = src.environment.user;
+    }
+    if (
+      typeof src.environment.port === 'number' &&
+      Number.isFinite(src.environment.port) &&
+      src.environment.port > 0
+    ) {
+      env.port = Math.floor(src.environment.port);
+    }
+    if (typeof src.environment.workDir === 'string' && src.environment.workDir.length > 0) {
+      env.workDir = src.environment.workDir;
+    }
+    const mounts = asStringArray(src.environment.mounts);
+    if (mounts.length > 0) env.mounts = mounts;
+    const metadata = asStringMap(src.environment.metadata);
+    if (metadata) env.metadata = metadata;
+    if (Object.keys(env).length > 0) cfg.environment = env;
+  }
+  return cfg;
+}
+
+export function normalizeProjectInspection(raw: unknown): ProjectInspection {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  const out: ProjectInspection = {
+    path: asString(src.path),
+    root: asString(src.root),
+    name: asString(src.name),
+    isGit: Boolean(src.isGit),
+    branch: asString(src.branch),
+    layout: asString(src.layout),
+    hasApex: Boolean(src.hasApex),
+    agents: asStringArray(src.agents),
+    hasConfig: Boolean(src.hasConfig),
+    resolvedStateDir: asString(src.resolvedStateDir),
+    resolvedWorkersDir: asString(src.resolvedWorkersDir),
+    resolvedSkillsDir: asString(src.resolvedSkillsDir),
+    offloaded: Boolean(src.offloaded),
+    defaultProjectsDir: asString(src.defaultProjectsDir),
+  };
+  if (typeof src.configPath === 'string' && src.configPath.length > 0) {
+    out.configPath = src.configPath;
+  }
+  if (typeof src.configError === 'string' && src.configError.length > 0) {
+    out.configError = src.configError;
+  }
+  if (isRecord(src.config)) {
+    out.config = normalizeProjectConfig(src.config);
+  }
+  if (typeof src.alreadyRegisteredId === 'string' && src.alreadyRegisteredId.length > 0) {
+    out.alreadyRegisteredId = src.alreadyRegisteredId;
+  }
+  if (typeof src.suggestedOffloadDir === 'string' && src.suggestedOffloadDir.length > 0) {
+    out.suggestedOffloadDir = src.suggestedOffloadDir;
+  }
+  if (typeof src.defaultOffloadRoot === 'string' && src.defaultOffloadRoot.length > 0) {
+    out.defaultOffloadRoot = src.defaultOffloadRoot;
+  }
+  return out;
+}
+
+export function normalizeOnboardProjectResult(raw: unknown): OnboardProjectResult {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  const workspace = normalizeWorkspace(src.workspace);
+  if (!workspace) {
+    throw new Error('Invalid onboard project response from backend');
+  }
+  const out: OnboardProjectResult = {
+    workspace,
+    root: asString(src.root),
+    resolvedStateDir: asString(src.resolvedStateDir),
+    offloaded: Boolean(src.offloaded),
+    needsApexInit: Boolean(src.needsApexInit),
+    apexInitPrompt: asString(src.apexInitPrompt),
+  };
+  if (typeof src.configPath === 'string' && src.configPath.length > 0) {
+    out.configPath = src.configPath;
+  }
+  if (typeof src.migratedFiles === 'number' && Number.isFinite(src.migratedFiles) && src.migratedFiles > 0) {
+    out.migratedFiles = Math.floor(src.migratedFiles);
+  }
+  return out;
+}
+
+export function normalizeRelocateWorkspaceResult(raw: unknown): RelocateWorkspaceResult {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  const workspace = normalizeWorkspace(src.workspace);
+  if (!workspace) {
+    throw new Error('Invalid relocate workspace response from backend');
+  }
+  return {
+    workspace,
+    oldRoot: asString(src.oldRoot),
+    newRoot: asString(src.newRoot),
+    mode: isRelocateMode(src.mode) ? src.mode : 'move',
+    moved: Boolean(src.moved),
+    updatedThreads: asNumber(src.updatedThreads, 0),
+  };
+}
+
+export function normalizeProjectConfigSnapshot(raw: unknown): ProjectConfigSnapshot {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  const out: ProjectConfigSnapshot = {
+    root: asString(src.root),
+    exists: Boolean(src.exists),
+    useRootFile: Boolean(src.useRootFile),
+    config: normalizeProjectConfig(src.config),
+    resolvedStateDir: asString(src.resolvedStateDir),
+    resolvedWorkersDir: asString(src.resolvedWorkersDir),
+    resolvedSkillsDir: asString(src.resolvedSkillsDir),
+    offloaded: Boolean(src.offloaded),
+  };
+  if (typeof src.configPath === 'string' && src.configPath.length > 0) {
+    out.configPath = src.configPath;
+  }
+  if (typeof src.error === 'string' && src.error.length > 0) {
+    out.error = src.error;
+  }
+  return out;
+}
+
+export function normalizeOffloadApexStateResult(raw: unknown): OffloadApexStateResult {
+  const candidate = unwrapEventData(raw);
+  const src = isRecord(candidate) ? candidate : {};
+  const out: OffloadApexStateResult = {
+    root: asString(src.root),
+    configPath: asString(src.configPath),
+    oldStateDir: asString(src.oldStateDir),
+    newStateDir: asString(src.newStateDir),
+    copiedFiles: asNumber(src.copiedFiles, 0),
+    copyOnly: Boolean(src.copyOnly),
+    offloaded: Boolean(src.offloaded),
+  };
+  if (typeof src.oldWorkersDir === 'string' && src.oldWorkersDir.length > 0) {
+    out.oldWorkersDir = src.oldWorkersDir;
+  }
+  if (typeof src.newWorkersDir === 'string' && src.newWorkersDir.length > 0) {
+    out.newWorkersDir = src.newWorkersDir;
+  }
+  return out;
+}
+
 export function normalizeRepoOverview(raw: unknown): ApexRepoOverview {
   const candidate = unwrapEventData(raw);
   const src = isRecord(candidate) ? candidate : {};
   const agents = Array.isArray(src.agents)
     ? src.agents.map(normalizeAgentLedger).filter((a): a is AgentLedger => a !== null)
     : [];
-  return {
+  const overview: ApexRepoOverview = {
     root: asString(src.root),
     name: asString(src.name),
     isGit: Boolean(src.isGit),
@@ -1075,6 +1365,22 @@ export function normalizeRepoOverview(raw: unknown): ApexRepoOverview {
     gitPolicy: normalizeGitPolicy(src.gitPolicy),
     tiers: normalizeTiersDoc(src.tiers),
   };
+  if (typeof src.configPath === 'string' && src.configPath.length > 0) {
+    overview.configPath = src.configPath;
+  }
+  if (src.offloaded === true) {
+    overview.offloaded = true;
+  }
+  if (typeof src.envTarget === 'string' && src.envTarget.length > 0) {
+    overview.envTarget = src.envTarget;
+  }
+  if (isRecord(src.config)) {
+    overview.config = normalizeProjectConfig(src.config);
+  }
+  if (typeof src.configError === 'string' && src.configError.length > 0) {
+    overview.configError = src.configError;
+  }
+  return overview;
 }
 
 export function normalizeLedgerItem(raw: unknown): LedgerItem | null {
@@ -2530,6 +2836,21 @@ export function createWailsBackend(input?: BackendAdapterInput): BackendClient {
       return ws;
     },
 
+    async inspectProjectPath(path: string): Promise<ProjectInspection> {
+      const result = await adapter.callByName(WORKSPACE_METHODS.inspectProjectPath, path);
+      return normalizeProjectInspection(result);
+    },
+
+    async onboardProject(req: OnboardProjectRequest): Promise<OnboardProjectResult> {
+      const result = await adapter.callByName(WORKSPACE_METHODS.onboardProject, req);
+      return normalizeOnboardProjectResult(result);
+    },
+
+    async relocateWorkspace(req: RelocateWorkspaceRequest): Promise<RelocateWorkspaceResult> {
+      const result = await adapter.callByName(WORKSPACE_METHODS.relocateWorkspace, req);
+      return normalizeRelocateWorkspaceResult(result);
+    },
+
     async listDirectory(dirPath = '', showHidden = false): Promise<DirListing> {
       const raw = unwrapEventData(
         await adapter.callByName(WORKSPACE_METHODS.listDirectory, dirPath, showHidden),
@@ -2781,6 +3102,21 @@ export function createWailsBackend(input?: BackendAdapterInput): BackendClient {
     async getRepoOverview(repoPath: string): Promise<ApexRepoOverview> {
       const result = await adapter.callByName(APEX_METHODS.getRepoOverview, repoPath);
       return normalizeRepoOverview(result);
+    },
+
+    async getProjectConfig(repoPath: string): Promise<ProjectConfigSnapshot> {
+      const result = await adapter.callByName(APEX_METHODS.getProjectConfig, repoPath);
+      return normalizeProjectConfigSnapshot(result);
+    },
+
+    async saveProjectConfig(req: SaveProjectConfigRequest): Promise<ProjectConfigSnapshot> {
+      const result = await adapter.callByName(APEX_METHODS.saveProjectConfig, req);
+      return normalizeProjectConfigSnapshot(result);
+    },
+
+    async offloadApexState(req: OffloadApexStateRequest): Promise<OffloadApexStateResult> {
+      const result = await adapter.callByName(APEX_METHODS.offloadApexState, req);
+      return normalizeOffloadApexStateResult(result);
     },
 
     async listLedgerItems(repoPath: string, agent: string): Promise<LedgerItemList> {

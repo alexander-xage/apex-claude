@@ -6,10 +6,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
 
+	"apex/internal/config"
 	"apex/internal/layout"
 )
 
@@ -34,14 +36,24 @@ func (s *ApexService) UnwatchRepo(repoPath string) error {
 	return nil
 }
 
-// repoPrint fingerprints a repo's ledger files and worker manifests by name, size and mtime.
-type repoPrint struct{ ledger, workers uint64 }
+// repoPrint fingerprints a repo's ledger files, worker manifests, and static config file by name, size and mtime.
+type repoPrint struct{ ledger, workers, config uint64 }
 
 func fingerprint(root string) repoPrint {
 	var p repoPrint
 	h := fnv.New64a()
-	for _, lay := range []layout.Layout{layout.Apex, layout.Legacy} {
-		dir := filepath.Join(root, lay.State, "ledger")
+	var ledgerDirs []string
+	lay, _, cfgPath, cfgErr := layout.ForRepoChecked(root)
+	if cfgErr == nil {
+		ledgerDirs = append(ledgerDirs, filepath.Join(lay.StateDir(root), "ledger"))
+	}
+	for _, defLay := range []layout.Layout{layout.Apex, layout.Legacy} {
+		d := filepath.Join(root, defLay.State, "ledger")
+		if !slices.Contains(ledgerDirs, d) {
+			ledgerDirs = append(ledgerDirs, d)
+		}
+	}
+	for _, dir := range ledgerDirs {
 		// agent/NNN.md, or agent/<ticket>/NNN.md on a per-ticket ledger; the markers count too.
 		_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -82,6 +94,17 @@ func fingerprint(root string) repoPrint {
 		}
 	}
 	p.workers = h.Sum64()
+
+	h.Reset()
+	if cfgPath == "" {
+		cfgPath, _ = config.Find(root)
+	}
+	if cfgPath != "" {
+		if info, err := os.Lstat(cfgPath); err == nil {
+			fmt.Fprintf(h, "%s\x00%d\x00%d\x00", cfgPath, info.Size(), info.ModTime().UnixNano())
+		}
+	}
+	p.config = h.Sum64()
 	return p
 }
 
@@ -211,6 +234,8 @@ func (w *apexWatcher) poll() {
 		}
 		scope := ScopeAll
 		switch {
+		case old.config != p.config:
+			scope = ScopeAll
 		case old.ledger == p.ledger:
 			scope = ScopeWorkers
 		case old.workers == p.workers:

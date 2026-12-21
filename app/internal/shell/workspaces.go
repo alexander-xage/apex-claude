@@ -10,6 +10,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"apex/internal/config"
+	"apex/internal/layout"
 )
 
 // Workspace errors; the frontend sees their messages as promise rejections.
@@ -41,12 +44,17 @@ type WorkspaceRepoInfo struct {
 // WorkspaceEntry is one workspace, the sidebar's organizing unit (the frontend's Workspace). Roots keep the order
 // they were given in; the first is a new thread's default cwd. Repos is never nil.
 type WorkspaceEntry struct {
-	ID     string              `json:"id"`
-	Name   string              `json:"name"`
-	Roots  []string            `json:"roots"`
-	Kind   WorkspaceKind       `json:"kind"`
-	Pinned bool                `json:"pinned"`
-	Repos  []WorkspaceRepoInfo `json:"repos"`
+	ID         string              `json:"id"`
+	Name       string              `json:"name"`
+	Roots      []string            `json:"roots"`
+	Kind       WorkspaceKind       `json:"kind"`
+	Pinned     bool                `json:"pinned"`
+	Repos      []WorkspaceRepoInfo `json:"repos"`
+	ConfigPath string              `json:"configPath,omitempty"`
+	StateDir   string              `json:"stateDir,omitempty"`
+	Offloaded  bool                `json:"offloaded,omitempty"`
+	EnvTarget  string              `json:"envTarget,omitempty"`
+	HasApex    bool                `json:"hasApex,omitempty"`
 }
 
 // AddWorkspaceRequest names a workspace's roots: existing absolute directories. Name empty becomes the first root's
@@ -465,13 +473,167 @@ func (r *WorkspaceRegistry) emit() {
 	r.emitter.Emit(EventWorkspacesChanged, r.List())
 }
 
-// entry renders a workspace copy, reading each repo's current branch.
+// EmitChanged broadcasts the current workspace list to listeners (e.g. after config/offload metadata changes).
+func (r *WorkspaceRegistry) EmitChanged() {
+	r.emit()
+}
+
+func (r *WorkspaceRegistry) defaultProjectsDir() string {
+	r.mu.Lock()
+	st := r.store
+	r.mu.Unlock()
+	if st == nil {
+		return ""
+	}
+	return strings.TrimSpace(st.UIState("").Prefs.DefaultProjectsDir)
+}
+
+func (r *WorkspaceRegistry) defaultOffloadRoot() string {
+	r.mu.Lock()
+	st := r.store
+	r.mu.Unlock()
+	if st == nil {
+		return ""
+	}
+	return strings.TrimSpace(st.UIState("").Prefs.DefaultOffloadRoot)
+}
+
+func (r *WorkspaceRegistry) flushStore() error {
+	r.mu.Lock()
+	st := r.store
+	r.mu.Unlock()
+	if st == nil {
+		return nil
+	}
+	return st.Flush()
+}
+
+// findByRoot returns the workspace ID whose roots (or discovered single repo) contain canonical root, or "".
+func (r *WorkspaceRegistry) findByRoot(root string) string {
+	clean := filepath.Clean(strings.TrimSpace(root))
+	if clean == "" {
+		return ""
+	}
+	if real, err := filepath.EvalSymlinks(clean); err == nil {
+		clean = real
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, w := range r.list {
+		for _, wr := range w.roots {
+			if filepath.Clean(wr) == clean {
+				return w.id
+			}
+			if real, err := filepath.EvalSymlinks(wr); err == nil && real == clean {
+				return w.id
+			}
+		}
+		for _, rp := range w.repos {
+			if filepath.Clean(rp) == clean {
+				return w.id
+			}
+			if real, err := filepath.EvalSymlinks(rp); err == nil && real == clean {
+				return w.id
+			}
+		}
+	}
+	return ""
+}
+
+// replaceRoot atomically replaces oldRoot with newRoot on workspace id, re-discovers repos/kind,
+// checks for duplicate root sets against other workspaces, and marks workspaces dirty without emitting.
+func (r *WorkspaceRegistry) replaceRoot(id, oldRoot, newRoot string) (WorkspaceEntry, error) {
+	realNew, err := canonicalDir(newRoot)
+	if err != nil {
+		return WorkspaceEntry{}, err
+	}
+	oldClean := filepath.Clean(strings.TrimSpace(oldRoot))
+
+	// Snapshot current roots to compute nextRoots and run discovery outside r.mu.
+	r.mu.Lock()
+	idx := r.indexLocked(id)
+	if idx < 0 {
+		r.mu.Unlock()
+		return WorkspaceEntry{}, fmt.Errorf("%w: %q", ErrUnknownWorkspace, id)
+	}
+	origRoots := slices.Clone(r.list[idx].roots)
+	r.mu.Unlock()
+
+	pos := slices.IndexFunc(origRoots, func(p string) bool {
+		return filepath.Clean(p) == oldClean
+	})
+	if pos < 0 {
+		return WorkspaceEntry{}, fmt.Errorf("root %q not found on workspace %q", oldRoot, id)
+	}
+	nextRoots := slices.Clone(origRoots)
+	nextRoots[pos] = realNew
+	repos, kind := r.discover(nextRoots)
+
+	r.mu.Lock()
+	idx = r.indexLocked(id)
+	if idx < 0 {
+		r.mu.Unlock()
+		return WorkspaceEntry{}, fmt.Errorf("%w: %q", ErrUnknownWorkspace, id)
+	}
+	if !slices.Equal(r.list[idx].roots, origRoots) {
+		r.mu.Unlock()
+		return WorkspaceEntry{}, fmt.Errorf("workspace %q roots changed concurrently", id)
+	}
+	for _, w := range r.list {
+		if w.id != id && sameSet(w.roots, nextRoots) {
+			r.mu.Unlock()
+			return WorkspaceEntry{}, fmt.Errorf("%w: %s", ErrDuplicateWorkspace, w.id)
+		}
+	}
+	r.list[idx].roots = nextRoots
+	r.list[idx].repos = repos
+	r.list[idx].kind = kind
+	snap := *r.list[idx]
+	st := r.store
+	r.mu.Unlock()
+	if st != nil {
+		st.MarkWorkspacesDirty()
+	}
+	return r.entry(&snap), nil
+}
+
+// entry renders a workspace copy, reading each repo's current branch and lightweight Apex config metadata.
 func (r *WorkspaceRegistry) entry(w *workspace) WorkspaceEntry {
 	repos := make([]WorkspaceRepoInfo, 0, len(w.repos))
 	for _, p := range w.repos {
 		repos = append(repos, WorkspaceRepoInfo{Path: p, Name: filepath.Base(p), Branch: r.branch(p)})
 	}
-	return WorkspaceEntry{ID: w.id, Name: w.name, Roots: slices.Clone(w.roots), Kind: w.kind, Pinned: w.pinned, Repos: repos}
+	e := WorkspaceEntry{ID: w.id, Name: w.name, Roots: slices.Clone(w.roots), Kind: w.kind, Pinned: w.pinned, Repos: repos}
+	target := ""
+	if len(w.repos) > 0 {
+		target = w.repos[0]
+	} else if len(w.roots) > 0 {
+		target = w.roots[0]
+	}
+	if target != "" {
+		if lay, cfg, cfgPath, err := layout.ForRepoChecked(target); err == nil {
+			e.ConfigPath = cfgPath
+			e.StateDir = lay.StateDir(target)
+			e.Offloaded = lay.Offloaded
+			if cfg != nil {
+				e.EnvTarget = cfg.Environment.Target
+			}
+			if fi, serr := os.Stat(e.StateDir); serr == nil && fi.IsDir() {
+				e.HasApex = true
+			}
+		} else {
+			if cfgPath == "" {
+				cfgPath, _ = config.Find(target)
+			}
+			e.ConfigPath = cfgPath
+			defaultState := filepath.Join(target, layout.Apex.State)
+			if fi, serr := os.Stat(defaultState); serr == nil && fi.IsDir() {
+				e.StateDir = defaultState
+				e.HasApex = true
+			}
+		}
+	}
+	return e
 }
 
 // discover finds the repos in roots: a root inside git contributes its top level; any other root contributes its

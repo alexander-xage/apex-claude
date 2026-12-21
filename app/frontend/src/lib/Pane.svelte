@@ -70,6 +70,7 @@
     modelRepo?: import('./types').ModelRepositorySnapshot | null;
     onUpdatePrefs?: (next: UIPrefs) => void;
     onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
+    onOpenOnboarding?: () => void;
     onFocus: (paneId: string) => void;
     onActivateTab: (paneId: string, tabId: string) => void;
     onCloseTab: (paneId: string, tabId: string) => void;
@@ -132,6 +133,7 @@
     modelRepo = null,
     onUpdatePrefs,
     onAddWorkspace,
+    onOpenOnboarding,
     onFocus,
     onActivateTab,
     onCloseTab,
@@ -853,6 +855,7 @@
         {modelRepo}
         {onSelectWorkspace}
         {onAddWorkspace}
+        {onOpenOnboarding}
         {onOpenSettings}
         {onOpenFilesInPane}
         onOpenVault={onOpenVault ? (pId) => onOpenVault(pId) : undefined}

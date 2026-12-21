@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"apex/internal/config"
 )
 
 func newTestRegistry(t *testing.T) (*WorkspaceRegistry, *recorder) {
@@ -340,5 +342,68 @@ func TestWorkspaceRegistrySkipsAndPrunesFilesystemRoot(t *testing.T) {
 	}
 	if got := reg2.List(); len(got) != 0 {
 		t.Fatalf("AttachStore left root workspace: %+v", got)
+	}
+}
+
+func TestWorkspaceRegistryMetadataFindAndReplaceRoot(t *testing.T) {
+	base := realTemp(t)
+	r1 := filepath.Join(base, "r1")
+	r2 := filepath.Join(base, "r2")
+	r3 := filepath.Join(base, "r3")
+	gitRepoAt(t, r1)
+	gitRepoAt(t, r2)
+	mkdir(t, r3)
+
+	extState := filepath.Join(base, "ext-state")
+	mkdir(t, extState)
+	cfgPath, err := config.Save(r1, &config.Config{
+		Version:     config.CurrentVersion,
+		Directories: config.DirectoriesConfig{StateDir: extState},
+		Environment: config.EnvironmentConfig{Target: config.EnvRemote, Host: "dev.local"},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	reg, rec := newTestRegistry(t)
+	e1, err := reg.Add(AddWorkspaceRequest{Roots: []string{r1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e1.ConfigPath != cfgPath || e1.StateDir != extState || !e1.Offloaded || e1.EnvTarget != config.EnvRemote || !e1.HasApex {
+		t.Fatalf("expected apex metadata on entry, got %+v", e1)
+	}
+	e2, err := reg.Add(AddWorkspaceRequest{Roots: []string{r2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := reg.findByRoot(r1); got != e1.ID {
+		t.Fatalf("findByRoot(r1) = %q, want %q", got, e1.ID)
+	}
+	if got := reg.findByRoot(r3); got != "" {
+		t.Fatalf("findByRoot(r3) = %q, want empty", got)
+	}
+
+	// Duplicate root set rejected by replaceRoot.
+	if _, err := reg.replaceRoot(e1.ID, r1, r2); !errors.Is(err, ErrDuplicateWorkspace) {
+		t.Fatalf("expected ErrDuplicateWorkspace, got %v", err)
+	}
+	_ = e2
+
+	beforeEmits := len(rec.workspaces)
+	replaced, err := reg.replaceRoot(e1.ID, r1, r3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replaced.Roots[0] != r3 || replaced.Kind != KindDirectory {
+		t.Fatalf("replaced = %+v", replaced)
+	}
+	if len(rec.workspaces) != beforeEmits {
+		t.Fatalf("replaceRoot must not emit directly")
+	}
+	reg.EmitChanged()
+	if len(rec.workspaces) != beforeEmits+1 {
+		t.Fatalf("EmitChanged did not emit")
 	}
 }

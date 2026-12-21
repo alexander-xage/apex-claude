@@ -48,6 +48,7 @@
     modelRepo?: import('./types').ModelRepositorySnapshot | null;
     onUpdatePrefs?: (next: UIPrefs) => void;
     onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
+    onOpenOnboarding?: () => void;
     onFocusPane: (paneId: string) => void;
     onActivateTab: (paneId: string, tabId: string) => void;
     onCloseTab: (paneId: string, tabId: string) => void;
@@ -107,6 +108,7 @@
     modelRepo = null,
     onUpdatePrefs,
     onAddWorkspace,
+    onOpenOnboarding,
     onFocusPane,
     onActivateTab,
     onCloseTab,
@@ -234,6 +236,7 @@
     {modelRepo}
     {onUpdatePrefs}
     {onAddWorkspace}
+    {onOpenOnboarding}
     onFocus={onFocusPane}
     {onActivateTab}
     {onCloseTab}
@@ -289,6 +292,7 @@
     {modelRepo}
     {onUpdatePrefs}
     {onAddWorkspace}
+    {onOpenOnboarding}
     onFocus={onFocusPane}
     {onActivateTab}
     {onCloseTab}
@@ -349,6 +353,7 @@
         {modelRepo}
         {onUpdatePrefs}
         {onAddWorkspace}
+        {onOpenOnboarding}
         {onFocusPane}
         {onActivateTab}
         {onCloseTab}
@@ -422,6 +427,7 @@
         {modelRepo}
         {onUpdatePrefs}
         {onAddWorkspace}
+        {onOpenOnboarding}
         {onFocusPane}
         {onActivateTab}
         {onCloseTab}

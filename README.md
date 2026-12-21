@@ -57,7 +57,10 @@ Wails) for running multiple coding agents side by side over the Agent Client Pro
   prompt autocomplete with ACP embedded resource blocks, live mode/model/effort controls and `/mode`/`/model`/`/effort`
   plus agent-advertised slash commands, diff-rendering permission prompts, session cost/context telemetry, right-click
   context menus, external & detached windows (`Cmd+Shift+T` / `Cmd+Shift+O`), launcher prompt box with per-account
-  provider/model/effort selectors, native folder picker + git clone workspaces, workspaceless scratch threads, and full
+  provider/model/effort selectors and `/onboard` guided project onboarding wizard (existing/clone/new repos with static
+  per-repo config, local vs offloaded state, and workflow/environment defaults), configurable default project and offload
+  directories (**Settings → General**), project/state offloading and workspace relocation (move/copy/relink with active
+  thread safety), native folder picker + git clone workspaces, workspaceless scratch threads, and full
   thread lifecycle controls (stop, archive/restore with preserved history, permanent delete, and idle subprocess reaping).
 - **macOS (Apple Silicon `darwin/arm64` only):**
   ```sh
@@ -135,6 +138,7 @@ An adopted repo holds its state under `.apex/` and its skills under `.agents/ski
 <repo>/
   AGENTS.md                     entry point for the harness: where Apex state and skills live
   .apex/
+    config.json                 optional static per-repo config (or repo-root apex.config.json): dirs, defaults, env
     LIVE.md                     shared notes: facts true for everyone working in this repo
     git.md                      this repo's commit, push and PR conventions
     tiers.md                    capability tiers, Dev/Review role models, and effort settings
@@ -220,6 +224,19 @@ CLI agents (see [docs/channel.md](docs/channel.md)):
 | `channel rename --name <old> --to <new>` | renames a live member and moves its pending messages |
 | `channel leave --name <n>` | unregisters a member |
 | `channel claude [args...]` | launches Claude Code wired into the `apex-channel` MCP server |
+
+### Config
+
+Repo-scoped verbs for managing optional static per-repo configuration (`.apex/config.json` or repo-root
+`apex.config.json`), custom/offloaded `stateDir`, `workersDir`, and `skillsDir`, workflow/harness/model/effort defaults,
+and target environment (`local`, `wsl`, `tart`, `vm`, `remote`). All verbs accept `--json`, and corrupt configs exit `4`.
+
+| Verb | Does |
+|---|---|
+| `config show` | prints static config path (if any), resolved `state`/`workers`/`skills` dirs, `offloaded` flag, and configured metadata |
+| `config init [--state-dir d] [--workers-dir d] [--skills-dir d] [--project-dir d] [--name n] [--workflow w] [--harness h] [--model m] [--effort e] [--env t] [--root-file] [--force]` | writes `.apex/config.json` (or repo-root `apex.config.json` with `--root-file`) |
+| `config check` | validates static per-repo config and all resolved directory paths |
+| `config offload --state-dir d [--workers-dir d] [--copy-only] [--root-file]` | safely copies or moves Apex state (and optional workers) to a new directory and saves the config pointer |
 
 ### Exit codes
 

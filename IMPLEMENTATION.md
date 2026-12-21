@@ -26,10 +26,11 @@ an authenticated loopback HTTP/WebSocket RPC server (`app/internal/rpcserver/`):
 | Managed Harnesses & Auth | `app/internal/shell/harnesses.go` | User-approved harness installs, isolated multi-account profiles, official per-provider auth & probes |
 | Session & Thread Runtime | `app/internal/shell/session.go`, `thread.go`, `events.go` | Thread creation, ACP supervision, auto-recovery, event fan-out, `/rename`, scratch threads |
 | Model & Effort Split | `app/internal/shell/model_effort.go` | Splits combined model/effort strings into separate `model` and `effort` fields and ACP env vars |
-| Workspaces | `app/internal/shell/workspaces.go` | Multi-root workspaces, git repo/branch discovery, `CloneWorkspace`, root-filesystem pruning |
+| Static Repo Config & CLI | `internal/config/`, `internal/layout/`, `cmd/apex/config.go` | Zero-dep stdlib static per-repo config (`.apex/config.json` / `apex.config.json`), offloaded dir resolution, safe `OffloadState`, and `apex config <show\|init\|check\|offload>` |
+| Workspaces & Onboarding | `app/internal/shell/workspaces.go`, `project_onboarding.go`, `workspaceservice.go` | Multi-root workspaces, git discovery, `CloneWorkspace`, `InspectProjectPath`, `OnboardProject`, `RelocateWorkspace`, root-filesystem pruning |
 | Window Management | `app/internal/shell/windows.go` | Main, secondary (`Cmd+Shift+T`), and detached thread windows (`Cmd+Shift+O`), focus & re-dock |
 | State Persistence | `app/internal/shell/state.go`, `bounds.go` | JSON state store under OS user config dir (`workspaces.json`, `threads.json`, `ui_state.json`, transcripts, window bounds) |
-| Apex Integration & MCP | `app/internal/shell/apex.go`, `mcp.go` | Live `.apex/` ledger/worker/skill inspection and local MCP broker for cross-thread agent messaging |
+| Apex Integration & MCP | `app/internal/shell/apex.go`, `apex_config.go`, `apexwatch.go`, `mcp.go` | Live `.apex/` (or offloaded) ledger/worker/skill inspection, static config RPCs, watcher fingerprinting, and local MCP broker |
 | Credential Vault & Dual MCP | `app/internal/vault/`, `app/internal/vaultmcp/`, `app/internal/shell/vault_service.go` | AES-256-GCM + OS Keychain 3-type vault (`secret`, `password`, `auth_code` TOTP), echo scrubbing, audit log, and togglable internal/external `apexcode-vault` MCP |
 | Chromium Agentic Browser & MCP | `app/internal/browser/`, `app/internal/browsermcp/`, `app/internal/shell/browser_service.go` | Pure-Go browser control plane (`ChromiumCEFDriver` in-pane via CEF Views + in-process CDP, plus optional `ChromiumCDPDriver`/`GeckoBiDiDriver` fallbacks), 5-layer zero-leak Vault autofill, CAPTCHA handoff, DevTools, and 12-tool `apexcode-browser` MCP |
 
@@ -85,26 +86,57 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   update the `ChatCanvas` live status row; tracks `usage_update` cost, permission-prompt diffs, and workspace-scoped
   `ListThreadFiles` / `SendPromptWithFiles` (`resource` / `resource_link` blocks with inline text fallback when
   `embeddedContext` is unsupported).
-- **Per-ACP TUI Defaults & Themes (`UIPrefs`):** Persists theme (`dark-tui`, `midnight-black`, `high-contrast`,
-  `tokyo-night`, `gruvbox-dark`, `nord`, `catppuccin-mocha`, `light-tui`, `solarized-light`), font size, UI scale, and
-  per-harness default model, default effort, thought visibility, and tool-call auto-expand toggles in `ui_state.json`
-  (`Settings → TUI`) and pre-populates Launcher selectors. `midnight-black` renders strictly monochrome black-and-white
-  UI chrome with color confined to client-side syntax highlighting (`syntax.ts` / `HighlightedCode.svelte`).
+- **Per-ACP TUI Defaults, Directory Defaults & Themes (`UIPrefs`):** Persists theme (`dark-tui`, `midnight-black`, `high-contrast`,
+  `tokyo-night`, `gruvbox-dark`, `nord`, `catppuccin-mocha`, `light-tui`, `solarized-light`), font size, UI scale,
+  `defaultProjectsDir` (used by `CloneWorkspace` and onboarding when no parent dir is supplied), `defaultOffloadRoot`
+  (used to suggest per-project offload targets during onboarding), and per-harness default model, default effort, thought
+  visibility, and tool-call auto-expand toggles in `ui_state.json` (`Settings → General` / `Settings → TUI`). Both
+  directory prefs are validated (empty or absolute path without control chars/NUL, never filesystem root) and normalized
+  in `ValidateUIPrefs` / `normalizeUIPrefs`. `midnight-black` renders strictly monochrome black-and-white UI chrome with
+  color confined to client-side syntax highlighting (`syntax.ts` / `HighlightedCode.svelte`).
 - **Model & Effort Split:** `SplitModelAndEffort` and `NormalizeEffort` separate combined selectors (e.g.
   `claude-sonnet-4-6:high`, `Gemini 4 Neon (Medium)`, `o3-xhigh`) into distinct `model` and `effort` fields on
   `CreateThreadRequest` and `ThreadInfo`. `ApplyModelAndEffort` injects both generic (`APEXCODE_MODEL`, `APEXCODE_EFFORT`)
   and harness-specific environment variables without mutating unsupported ACP CLI flags.
 
-### 3. Workspaces, File Browser & Scratch Threads (`workspaces.go`, `files.go`, `session.go`, `main.go`)
-- Supports native OS folder selection (`WorkspaceService.PickFolder`) and repository cloning
-  (`WorkspaceService.CloneWorkspace`).
-- Exposes `WorkspaceService.ListDirectory` and `WorkspaceService.ReadFilePreview` (`files.go`) powering the built-in
-  **File Browser** tab (`FilesPane.svelte`) with directory navigation and bounded previews for text/code
-  (syntax-highlighted), images, and PDFs, plus the built-in `open_file` MCP tool (`mcpbroker`, `mcp_app.go`,
-  `ui:open-file` event) so running agents can open files or directories in a tab or side-by-side split.
-- Supports workspaceless scratch threads (`CreateThreadRequest.Scratch`), provisioned in an isolated scratch directory.
-- Prevents macOS `.app` bundle `os.Getwd() == "/"` from ever being seeded as a workspace and auto-prunes persisted
-  filesystem-root entries on `AttachStore`.
+### 3. Workspaces, Static Config, Onboarding, Offloading & File Browser (`internal/config/`, `workspaces.go`, `project_onboarding.go`, `apex_config.go`, `files.go`, `session.go`)
+- **Static Per-Repo Config (`internal/config/` + `cmd/apex/config.go`):** Zero-dependency Go stdlib package supporting
+  versioned (`CurrentVersion = 1`, `MaxConfigBytes = 64 KiB`, strict `DisallowUnknownFields`, single JSON object) static
+  config at `.apex/config.json` (canonical) or repo-root `apex.config.json`. Schema holds `project` (`name`,
+  `description`, `workflow`: `mono-harness`/`multi-harness`/`multi-agent`, `tags`), `directories` (`projectDir`,
+  `stateDir`, `workersDir`, `skillsDir`), `defaults` (`harness`, `model`, `effort`, `tiers`), and `environment`
+  (`target`: `local`/`wsl`/`tart`/`vm`/`remote`, `distro`, `vmName`, `host`, `user`, `port`, `workDir`, `mounts`,
+  `metadata`). `layout.ForRepoChecked` / `ForAgent` / `Workers` / `SkillRoots` honor configured directories and return
+  `exit.Corrupt` (exit `4`) on corrupt or unsafe configs (including relative paths resolving to `/` or bare `$HOME`, or
+  directories at config paths). `config.OffloadState` safely copies or moves state (with component-by-component symlink
+  escape/cycle guards, rollback on failure, and round-trip back to `<root>/.apex` support). Exposed in CLI as
+  `apex config <show|init|check|offload>` (all supporting `--json`) and surfaced by `apex where` (`config`, `offloaded`,
+  `environment`).
+- **Workspace Onboarding & Relocation (`WorkspaceService`):**
+  - `InspectProjectPath(dirPath)`: read-only inspection returning git/branch state, layout, agents, static config (or
+    `configError`), resolved state/workers/skills dirs, `offloaded`, `alreadyRegisteredId`, and `suggestedOffloadDir`.
+  - `OnboardProject(req)`: supports `existing`, `clone` (honoring `defaultProjectsDir`, `--`, `GIT_TERMINAL_PROMPT=0`,
+    and `-`-prefix rejection), and `new` projects with `local`/`offloaded`/`keep` state modes, optional migration via
+    `config.OffloadState`, config persistence, stale pointer cleanup, and `needsApexInit` / `apexInitPrompt`.
+  - `RelocateWorkspace(req)`: supports `move`, `copy`, and `relink` for single-root workspaces; refuses active threads
+    via `SessionManager.CheckWorkspaceRelocatable`, rejects fs root/bare `$HOME`/overlap/non-empty targets, uses
+    `os.Rename` with verified cross-device `EXDEV` copy fallback, guards symlinks, updates stopped/archived thread paths
+    via `SessionManager.MigrateWorkspaceRoot`, and optionally updates `projectDir` in static config.
+- **Static Config & Offload RPCs (`ApexService` in `apex_config.go`):**
+  - `GetProjectConfig(repoPath)`: returns `ProjectConfigSnapshot` with resolved dirs, `offloaded`, `useRootFile`, and
+    non-fatal `error` when corrupt.
+  - `SaveProjectConfig(req)`: validates and writes `.apex/config.json` or `apex.config.json` under the root mutex,
+    cleans stale pointer files when switching locations, and emits `workspaces:changed`.
+  - `OffloadApexState(req)`: runs `config.OffloadState` under the root mutex and emits `workspaces:changed`.
+  - `GetRepoOverview` and `apexWatcher.fingerprint` resolve through `layout.ForRepoChecked` and hash the resolved ledger
+    dir, `layout.Workers(root)`, and config file path so external config or offloaded state edits trigger `apex:changed`.
+- **Per-Repo Thread Defaults (`SessionManager.CreateThread`):** For non-scratch threads, loads static config from the
+  workspace's primary root and applies `defaults.{harness,model,effort}` whenever the corresponding request field is
+  empty.
+- **File Browser & Scratch Threads:** Supports native OS folder selection (`WorkspaceService.PickFolder`),
+  `CloneWorkspace`, `ListDirectory` / `ReadFilePreview` (`FilesPane.svelte`) with bounded text/code, image, and PDF
+  previews, the built-in `open_file` MCP tool (`ui:open-file`), workspaceless scratch threads
+  (`CreateThreadRequest.Scratch`), and macOS `.app` `os.Getwd() == "/"` workspace pruning on `AttachStore`.
 
 ### 4. Thread Identity, Persistence, Dismissal, and Lifespan (`session.go`, `thread.go`, `state_store.go`, `windows.go`)
 - **Identity & metadata:** Stable monotonic thread IDs (`t1`, `t2`, ...) advance past `threads.json`, `transcripts/`,

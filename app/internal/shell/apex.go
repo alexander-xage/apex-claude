@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"apex/internal/config"
 	"apex/internal/exit"
 	"apex/internal/layout"
 	"apex/internal/ledger"
@@ -247,9 +248,14 @@ type RepoOverview struct {
 	Layout         string        `json:"layout"`
 	StatePath      string        `json:"statePath"`
 	WorkersEnabled bool          `json:"workersEnabled"`
-	Agents         []AgentLedger `json:"agents"`
-	GitPolicy      GitPolicy     `json:"gitPolicy"`
-	Tiers          TiersDoc      `json:"tiers"`
+	Agents         []AgentLedger  `json:"agents"`
+	GitPolicy      GitPolicy      `json:"gitPolicy"`
+	Tiers          TiersDoc       `json:"tiers"`
+	ConfigPath     string         `json:"configPath,omitempty"`
+	Offloaded      bool           `json:"offloaded,omitempty"`
+	EnvTarget      string         `json:"envTarget,omitempty"`
+	Config         *config.Config `json:"config,omitempty"`
+	ConfigError    string         `json:"configError,omitempty"`
 }
 
 // GetRepoOverview reads a repo's apex layout, Agents and their ledger counts, worker mode, git policy and tiers.
@@ -258,17 +264,35 @@ func (s *ApexService) GetRepoOverview(repoPath string) (RepoOverview, error) {
 	if err != nil {
 		return RepoOverview{}, err
 	}
-	lay := layout.ForRepo(r.root)
+	lay, cfg, cfgPath, cfgErr := layout.ForRepoChecked(r.root)
 	ov := RepoOverview{
 		Root:           r.root,
 		Name:           filepath.Base(r.root),
 		IsGit:          r.isGit,
 		Layout:         lay.Name,
-		StatePath:      filepath.Join(r.root, lay.State),
-		WorkersEnabled: r.isGit && layout.WorkersEnabled(r.root),
+		StatePath:      lay.StateDir(r.root),
+		WorkersEnabled: r.isGit && cfgErr == nil && layout.WorkersEnabled(r.root),
 		Agents:         []AgentLedger{},
 		GitPolicy:      readGitPolicy(lay.Shared(r.root, "git.md")),
 		Tiers:          readTiers(lay.Shared(r.root, "tiers.md")),
+		ConfigPath:     cfgPath,
+		Offloaded:      lay.Offloaded,
+		Config:         cfg,
+	}
+	if cfg != nil {
+		ov.EnvTarget = cfg.Environment.Target
+	}
+	if cfgErr != nil {
+		ov.Layout = layout.Apex.Name
+		ov.StatePath = layout.Apex.StateDir(r.root)
+		ov.ConfigError = coded(cfgErr).Error()
+		if ov.ConfigPath == "" {
+			if p, ok := config.Find(r.root); ok {
+				ov.ConfigPath = p
+			}
+		}
+		ov.GitPolicy = readGitPolicy(layout.Apex.Shared(r.root, "git.md"))
+		ov.Tiers = readTiers(layout.Apex.Shared(r.root, "tiers.md"))
 	}
 	if r.isGit {
 		ov.Branch = gitBranch(r.root)
@@ -282,8 +306,8 @@ func (s *ApexService) GetRepoOverview(repoPath string) (RepoOverview, error) {
 	return ov, nil
 }
 
-// agentNames lists every Agent with a ledger dir on either layout, plus every orchestrator or agent skill in the
-// repo's own skill dirs (an Agent that has not filed its first item yet).
+// agentNames lists every Agent with a ledger dir on either layout (including offloaded stateDir), plus every
+// orchestrator or agent skill in the repo's own skill dirs (an Agent that has not filed its first item yet).
 func agentNames(root string) []string {
 	var names []string
 	add := func(n string) {
@@ -291,8 +315,18 @@ func agentNames(root string) []string {
 			names = append(names, n)
 		}
 	}
+	var ledgerDirs []string
+	if lay, _, _, err := layout.ForRepoChecked(root); err == nil {
+		ledgerDirs = append(ledgerDirs, filepath.Join(lay.StateDir(root), "ledger"))
+	}
 	for _, lay := range []layout.Layout{layout.Apex, layout.Legacy} {
-		entries, _ := os.ReadDir(filepath.Join(root, lay.State, "ledger"))
+		d := filepath.Join(root, lay.State, "ledger")
+		if !slices.Contains(ledgerDirs, d) {
+			ledgerDirs = append(ledgerDirs, d)
+		}
+	}
+	for _, dir := range ledgerDirs {
+		entries, _ := os.ReadDir(dir)
 		for _, e := range entries {
 			if e.IsDir() {
 				add(e.Name())

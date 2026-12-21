@@ -23,6 +23,7 @@
     AddWorkspaceRequest,
     AgentInfo,
     ModelRepositorySnapshot,
+    ProjectDefaultsConfig,
     QuickLaunchOptions,
     SkillSummary,
     Workspace,
@@ -41,6 +42,7 @@
     modelRepo?: ModelRepositorySnapshot | null;
     onSelectWorkspace: (id: string) => void;
     onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
+    onOpenOnboarding?: () => void;
     onOpenSettings?: () => void;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onOpenVault?: (paneId: string) => void;
@@ -64,6 +66,7 @@
     modelRepo = null,
     onSelectWorkspace,
     onAddWorkspace,
+    onOpenOnboarding,
     onOpenSettings,
     onOpenFilesInPane,
     onOpenVault,
@@ -92,6 +95,13 @@
   let repoSkills = $state<SkillSummary[]>([]);
   let selectedSkills = $state<string[]>([]);
   let skillsSeq = 0;
+
+  // Per-repo static config defaults (`.apex/config.json` / `apex.config.json`)
+  let repoConfigDefaults = $state<ProjectDefaultsConfig | null>(null);
+  let userOverrodeHarness = $state(false);
+  let userOverrodeModel = $state(false);
+  let userOverrodeEffort = $state(false);
+  let repoCfgSeq = 0;
 
   // Owned "+ New" workspace dropdown menu state
   let wsMenuOpen = $state(false);
@@ -148,12 +158,16 @@
     }
   });
 
-  // Load repository Apex skills before ACP launches whenever selectedRepoRoot changes.
+  // Load repository Apex skills and static project config defaults whenever selectedRepoRoot changes.
   $effect(() => {
     const repoRoot = selectedRepoRoot;
+    userOverrodeHarness = false;
+    userOverrodeModel = false;
+    userOverrodeEffort = false;
     if (!client || !repoRoot) {
       repoSkills = [];
       selectedSkills = [];
+      repoConfigDefaults = null;
       return;
     }
     const seq = ++skillsSeq;
@@ -169,6 +183,20 @@
       .catch(() => {
         if (seq !== skillsSeq) return;
         repoSkills = [];
+      });
+
+    const cfgSeq = ++repoCfgSeq;
+    void client
+      .getProjectConfig(repoRoot)
+      .then((snap) => {
+        if (cfgSeq !== repoCfgSeq) return;
+        const defs = snap.exists && snap.config?.defaults ? snap.config.defaults : null;
+        repoConfigDefaults =
+          defs && (defs.harness || defs.model || defs.effort) ? defs : null;
+      })
+      .catch(() => {
+        if (cfgSeq !== repoCfgSeq) return;
+        repoConfigDefaults = null;
       });
   });
 
@@ -205,6 +233,10 @@
     if (configured && !base.some((m) => m.value === configured)) {
       base.unshift({ value: configured, label: configured });
     }
+    const repoModel = repoConfigDefaults?.model?.trim();
+    if (repoModel && !base.some((m) => m.value === repoModel)) {
+      base.unshift({ value: repoModel, label: repoModel });
+    }
     return base;
   });
   let effortOptions = $derived(
@@ -233,9 +265,44 @@
   let lastAppliedHarness = $state('');
   let lastAppliedPrefSig = $state('');
 
+  let repoDefaultsMatchHarness = $derived.by(() => {
+    const defs = repoConfigDefaults;
+    if (!defs) return false;
+    return !defs.harness || selectedHarness === defs.harness;
+  });
+
+  // Apply per-repo static config defaults if user has not explicitly overridden them.
   $effect(() => {
-    const defModel = defaultModelForAccount(selectedHarness, selectedAccountId, acpPrefs, modelRepo);
-    const defEffort = defaultEffortForHarness(selectedHarness, acpPrefs, defModel, modelRepo);
+    const defs = repoConfigDefaults;
+    if (!defs) return;
+    if (defs.harness && !userOverrodeHarness && agents.some((a) => a.id === defs.harness)) {
+      selectedHarness = defs.harness;
+    }
+    if (defs.model && !userOverrodeModel && (!defs.harness || selectedHarness === defs.harness)) {
+      selectedModel = defs.model;
+    }
+    if (defs.effort && !userOverrodeEffort && (!defs.harness || selectedHarness === defs.harness)) {
+      selectedEffort = defs.effort as EffortLevel;
+    }
+  });
+
+  let repoConfigActive = $derived.by(() => {
+    const defs = repoConfigDefaults;
+    if (!defs || launchMode !== 'workspace') return false;
+    return Boolean(
+      (defs.harness && selectedHarness === defs.harness) ||
+        (repoDefaultsMatchHarness && defs.model && selectedModel === defs.model) ||
+        (repoDefaultsMatchHarness && defs.effort && selectedEffort === defs.effort),
+    );
+  });
+
+  $effect(() => {
+    const defModel =
+      (!userOverrodeModel && repoDefaultsMatchHarness && repoConfigDefaults?.model?.trim()) ||
+      defaultModelForAccount(selectedHarness, selectedAccountId, acpPrefs, modelRepo);
+    const defEffort =
+      ((!userOverrodeEffort && repoDefaultsMatchHarness && repoConfigDefaults?.effort?.trim()) as EffortLevel) ||
+      defaultEffortForHarness(selectedHarness, acpPrefs, defModel, modelRepo);
     const defUltra = selectedHarness === 'claude' && Boolean(acpPrefs?.claude?.ultracode);
     if (selectedHarness !== 'agy' && swarmEnabled) {
       swarmEnabled = false;
@@ -319,6 +386,7 @@
             detail: a.available ? a.name : `${a.name} (not installed)`,
             completion: `/acp ${a.id}`,
             execute: () => {
+              userOverrodeHarness = true;
               selectedHarness = a.id;
               promptText = '';
               showNotice(`Harness → ${a.name}`);
@@ -340,6 +408,7 @@
             detail: m.value !== m.label ? m.value : selectedHarness,
             completion: `/model ${m.value}`,
             execute: () => {
+              userOverrodeModel = true;
               selectedModel = m.value;
               promptText = '';
               showNotice(`Model → ${m.label}`);
@@ -360,6 +429,7 @@
             detail: ef.value || 'effort',
             completion: `/effort ${ef.value}`,
             execute: () => {
+              userOverrodeEffort = true;
               selectedEffort = ef.value;
               promptText = '';
               showNotice(`Effort → ${ef.label}`);
@@ -545,6 +615,16 @@
         },
       },
       {
+        id: 'cmd:onboard',
+        label: '/onboard',
+        detail: 'Open Guided Project Onboarding wizard (new, clone, offload, config)',
+        completion: '/onboard',
+        execute: () => {
+          promptText = '';
+          onOpenOnboarding?.();
+        },
+      },
+      {
         id: 'cmd:settings',
         label: '/settings',
         detail: 'Open Settings tab',
@@ -624,6 +704,11 @@
     const arg = trimmed.slice(parts[0].length).trim();
     const argLower = arg.toLowerCase();
 
+    if (cmd === '/onboard') {
+      promptText = '';
+      onOpenOnboarding?.();
+      return true;
+    }
     if (cmd === '/settings') {
       promptText = '';
       onOpenSettings?.();
@@ -702,6 +787,7 @@
           a.name.toLowerCase().includes(argLower),
       );
       if (match) {
+        userOverrodeHarness = true;
         selectedHarness = match.id;
         promptText = '';
         showNotice(`Harness → ${match.name}`);
@@ -719,11 +805,13 @@
           m.value.toLowerCase().includes(argLower),
       );
       if (match) {
+        userOverrodeModel = true;
         selectedModel = match.value;
         promptText = '';
         showNotice(`Model → ${match.label}`);
         return true;
       }
+      userOverrodeModel = true;
       selectedModel = arg;
       promptText = '';
       showNotice(`Model → ${arg}`);
@@ -737,6 +825,7 @@
           ef.label.toLowerCase().includes(argLower),
       );
       if (match) {
+        userOverrodeEffort = true;
         selectedEffort = match.value;
         promptText = '';
         showNotice(`Effort → ${match.label}`);
@@ -883,6 +972,59 @@
     }
   }
 
+  type WsMenuEntry = {
+    id: 'onboard' | 'pick' | 'path' | 'clone';
+    label: string;
+    hint: string;
+    run: () => void;
+  };
+
+  let wsMenuEntries = $derived.by<WsMenuEntry[]>(() => {
+    const list: WsMenuEntry[] = [];
+    if (onOpenOnboarding) {
+      list.push({
+        id: 'onboard',
+        label: 'Guided Onboarding…',
+        hint: 'wizard',
+        run: () => {
+          closeWsMenu(false);
+          onOpenOnboarding();
+        },
+      });
+    }
+    if (client && onAddWorkspace) {
+      list.push({
+        id: 'pick',
+        label: 'Pick Folder…',
+        hint: 'browse',
+        run: () => {
+          void handlePickWorkspaceFolder();
+        },
+      });
+    }
+    if (onAddWorkspace) {
+      list.push({
+        id: 'path',
+        label: 'Add Path…',
+        hint: 'folder',
+        run: () => {
+          wsMenuView = 'path';
+        },
+      });
+    }
+    if (client) {
+      list.push({
+        id: 'clone',
+        label: 'Clone Git Repo…',
+        hint: 'git',
+        run: () => {
+          wsMenuView = 'clone';
+        },
+      });
+    }
+    return list;
+  });
+
   function handleWsMenuKeydown(event: KeyboardEvent): void {
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -894,8 +1036,8 @@
       }
       return;
     }
-    if (wsMenuView !== 'menu') return;
-    const count = 3;
+    if (wsMenuView !== 'menu' || wsMenuEntries.length === 0) return;
+    const count = wsMenuEntries.length;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       wsMenuActiveIdx = (wsMenuActiveIdx + 1) % count;
@@ -904,9 +1046,7 @@
       wsMenuActiveIdx = (wsMenuActiveIdx - 1 + count) % count;
     } else if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      if (wsMenuActiveIdx === 0) void handlePickWorkspaceFolder();
-      else if (wsMenuActiveIdx === 1) wsMenuView = 'path';
-      else wsMenuView = 'clone';
+      wsMenuEntries[wsMenuActiveIdx]?.run();
     }
   }
 
@@ -1123,6 +1263,7 @@
               aria-label={fullLabel}
               title={entry.available ? fullLabel : `${fullLabel} (${entry.detail || 'not installed'})`}
               onclick={() => {
+                userOverrodeHarness = true;
                 selectedHarness = entry.harnessId;
                 selectedAccountId = entry.accountId;
               }}
@@ -1150,6 +1291,9 @@
           disabled={launching || modelOptions.length === 0}
           placeholder="Discovering models…"
           options={modelSelectOptions}
+          onChange={() => {
+            userOverrodeModel = true;
+          }}
         />
 
         <!-- Owned Effort dropdown (no "Effort:" prefix) -->
@@ -1159,7 +1303,19 @@
           compact={true}
           disabled={launching}
           options={effortSelectOptions}
+          onChange={() => {
+            userOverrodeEffort = true;
+          }}
         />
+
+        {#if repoConfigActive}
+          <span
+            class="repo-cfg-badge"
+            title="Default harness/model/effort pre-populated from repository static config"
+          >
+            repo config
+          </span>
+        {/if}
 
         {#if selectedHarness === 'claude'}
           <button
@@ -1234,7 +1390,7 @@
               }}
             />
           {/if}
-          {#if onAddWorkspace || client}
+          {#if onAddWorkspace || client || onOpenOnboarding}
             <div class="ws-menu-anchor" bind:this={wsMenuRootEl}>
               <button
                 type="button"
@@ -1270,48 +1426,20 @@
                   {/if}
 
                   {#if wsMenuView === 'menu'}
-                    {#if client && onAddWorkspace}
+                    {#each wsMenuEntries as entry, idx (entry.id)}
                       <button
                         type="button"
                         role="menuitem"
                         class="ws-menu-item"
-                        class:active={wsMenuActiveIdx === 0}
+                        class:active={wsMenuActiveIdx === idx}
                         disabled={wsCreatorBusy}
-                        onmouseenter={() => (wsMenuActiveIdx = 0)}
-                        onclick={() => void handlePickWorkspaceFolder()}
+                        onmouseenter={() => (wsMenuActiveIdx = idx)}
+                        onclick={() => entry.run()}
                       >
-                        <span>Pick Folder…</span>
-                        <span class="ws-menu-hint">browse</span>
+                        <span>{entry.label}</span>
+                        <span class="ws-menu-hint">{entry.hint}</span>
                       </button>
-                    {/if}
-                    {#if onAddWorkspace}
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="ws-menu-item"
-                        class:active={wsMenuActiveIdx === 1}
-                        disabled={wsCreatorBusy}
-                        onmouseenter={() => (wsMenuActiveIdx = 1)}
-                        onclick={() => (wsMenuView = 'path')}
-                      >
-                        <span>Add Path…</span>
-                        <span class="ws-menu-hint">folder</span>
-                      </button>
-                    {/if}
-                    {#if client}
-                      <button
-                        type="button"
-                        role="menuitem"
-                        class="ws-menu-item"
-                        class:active={wsMenuActiveIdx === 2}
-                        disabled={wsCreatorBusy}
-                        onmouseenter={() => (wsMenuActiveIdx = 2)}
-                        onclick={() => (wsMenuView = 'clone')}
-                      >
-                        <span>Clone Git Repo…</span>
-                        <span class="ws-menu-hint">git</span>
-                      </button>
-                    {/if}
+                    {/each}
                   {:else if wsMenuView === 'path' && onAddWorkspace}
                     <form class="ws-menu-form" onsubmit={handleAddWorkspacePath}>
                       <div class="ws-menu-subhead">
@@ -1772,6 +1900,15 @@
     color: var(--accent);
     border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+
+  .repo-cfg-badge {
+    font-size: 10px;
+    padding: 1px 6px;
+    color: var(--ok);
+    border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent);
+    background: color-mix(in srgb, var(--ok) 8%, transparent);
+    flex-shrink: 0;
   }
 
   .ws-menu-anchor {

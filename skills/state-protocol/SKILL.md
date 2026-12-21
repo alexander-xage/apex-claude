@@ -22,14 +22,23 @@ apex where --agent <agent>
 | Key | Is |
 |---|---|
 | `root` | the main checkout, also when you work in a worktree |
-| `state` | the state directory, `<state>` below: `.apex`, or `.claude` in a legacy layout |
+| `state` | the state directory, `<state>` below: `.apex`, `.claude` in a legacy layout, or the configured `stateDir` |
+| `skills` | the repo's skills directory: `.agents/skills`, `.claude/skills` in a legacy layout, or the configured `skillsDir` |
 | `skill` | your skill file; user-owned, never edit it |
 | `ledger` | your ledger directory, `<ledger>` below |
 | `handoff` | your handoff file |
 | `private` | your private folder, `<private>` below; its `.gitignore` holds `*`, so nothing in it is tracked |
 | `live`, `git`, `tiers` | `<state>/LIVE.md`, `<state>/git.md`, `<state>/tiers.md` |
+| `config` | optional static per-repo config file path (`.apex/config.json` or repo-root `apex.config.json`), emitted when present |
+| `offloaded` | `true` when `stateDir` or `workersDir` resolves outside `<root>/.apex`; omitted otherwise |
+| `environment` | optional target environment (`local`, `wsl`, `tart`, `vm`, `remote`) from static config; omitted when unset |
 
-`--json` prints the same keys as one object.
+`--json` prints the same keys as one object. `apex where` honors static per-repo config (`.apex/config.json` or optional
+repo-root `apex.config.json`), including custom or offloaded `stateDir`, `workersDir`, and `skillsDir`. A corrupt
+config file exits `4`.
+
+Use `apex config <show|init|check|offload>` to inspect, create, validate, or offload static per-repo configuration
+(all verbs accept `--json`; `show` and `check` print resolved paths and exit `4` on invalid config).
 
 ## apex ledger verbs
 

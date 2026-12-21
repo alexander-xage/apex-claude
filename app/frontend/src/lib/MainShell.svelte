@@ -63,6 +63,8 @@
     type SplitDirection,
   } from './layout';
   import PaneTree from './PaneTree.svelte';
+  import ProjectOnboardingModal from './ProjectOnboardingModal.svelte';
+  import type { ProjectModalMode, ProjectModalTab } from './onboarding';
   import type { SettingsTab } from './settingsCommands';
   import {
     applyUIPrefsToDocument,
@@ -99,6 +101,7 @@
     BrowserTabInfo,
     CreateThreadRequest,
     ModelRepositorySnapshot,
+    OnboardProjectResult,
     QuickLaunchOptions,
     SidebarSectionId,
     SidebarSide,
@@ -162,6 +165,104 @@
   let layoutHydrated = $state(false);
   let settingsTabSeq = 0;
   let settingsTabRequest = $state<{ tab: SettingsTab; seq: number } | null>(null);
+
+  // Project onboarding / static config / offload / relocation modal state
+  let projectModalOpen = $state(false);
+  let projectModalMode = $state<ProjectModalMode>('onboard');
+  let projectModalTab = $state<ProjectModalTab>('config');
+  let projectModalWorkspaceId = $state('');
+  let projectModalWorkspace = $derived(
+    workspaces.find((w) => w.id === projectModalWorkspaceId) ?? null,
+  );
+
+  function handleOpenOnboarding(): void {
+    projectModalMode = 'onboard';
+    projectModalTab = 'config';
+    projectModalWorkspaceId = '';
+    projectModalOpen = true;
+  }
+
+  function handleManageProject(ws: Workspace, tab: ProjectModalTab = 'config'): void {
+    projectModalMode = 'manage';
+    projectModalTab = tab;
+    projectModalWorkspaceId = ws.id;
+    projectModalOpen = true;
+  }
+
+  async function handleCompleteOnboarding(
+    result: OnboardProjectResult,
+    options: { runInit: boolean; harness?: string; model?: string; effort?: string },
+  ): Promise<void> {
+    const ws = result.workspace;
+    if (!workspaces.some((w) => w.id === ws.id)) {
+      workspaces = [...workspaces, ws];
+    } else {
+      workspaces = workspaces.map((w) => (w.id === ws.id ? ws : w));
+    }
+    handleSelectWorkspace(ws.id);
+    lastApexEvent = { repoPath: result.root || ws.roots[0] || '', scope: 'all' };
+    apexRevision += 1;
+
+    void client
+      .listWorkspaces()
+      .then((list) => {
+        workspaces = list;
+        syncActiveWorkspace(list);
+      })
+      .catch(() => {});
+
+    if (options.runInit) {
+      const harness =
+        options.harness || uiPrefs.defaultHarness || agents[0]?.id || 'agy';
+      const resolvedModel =
+        options.model || defaultModelForHarness(harness, uiPrefs.acpPrefs, modelRepo);
+      const resolvedEffort =
+        options.effort ||
+        defaultEffortForHarness(
+          harness,
+          uiPrefs.acpPrefs,
+          resolvedModel,
+          modelRepo,
+        );
+      try {
+        await handleQuickLaunchInPane(layout.activePaneId, {
+          harness,
+          workspaceId: ws.id,
+          model: resolvedModel || undefined,
+          effort: resolvedEffort || undefined,
+          initialPrompt: result.apexInitPrompt || '/apex-init',
+        });
+      } catch (err) {
+        globalError = formatError(err);
+      }
+    }
+  }
+
+  function handleProjectUpdated(updatedWs?: Workspace): void {
+    if (updatedWs) {
+      workspaces = workspaces.map((w) => (w.id === updatedWs.id ? updatedWs : w));
+      if (projectModalWorkspaceId === updatedWs.id) {
+        projectModalWorkspaceId = updatedWs.id;
+      }
+      const root = updatedWs.repos[0]?.path ?? updatedWs.roots[0] ?? '';
+      if (root) {
+        lastApexEvent = { repoPath: root, scope: 'all' };
+      }
+    } else if (projectModalWorkspace) {
+      const root = projectModalWorkspace.repos[0]?.path ?? projectModalWorkspace.roots[0] ?? '';
+      if (root) {
+        lastApexEvent = { repoPath: root, scope: 'all' };
+      }
+    }
+    apexRevision += 1;
+    void client
+      .listWorkspaces()
+      .then((list) => {
+        workspaces = list;
+        syncActiveWorkspace(list);
+      })
+      .catch(() => {});
+  }
 
   setContext<BrowserHostContext>('apexcode:browser-host-context', {
     get windowId() {
@@ -1706,6 +1807,8 @@
       onCloseWindow={handleCloseWindow}
       onOpenLedger={handleOpenLedger}
       onOpenWorkerDiff={handleOpenWorkerDiff}
+      onOpenOnboarding={handleOpenOnboarding}
+      onManageProject={handleManageProject}
     />
     {/if}
 
@@ -1743,6 +1846,7 @@
           {modelRepo}
           onUpdatePrefs={handleUpdateUIPrefs}
           onAddWorkspace={handleAddWorkspace}
+          onOpenOnboarding={handleOpenOnboarding}
           onFocusPane={handleFocusPane}
           onActivateTab={handleActivateTab}
           onCloseTab={handleCloseTab}
@@ -1824,6 +1928,8 @@
       onCloseWindow={handleCloseWindow}
       onOpenLedger={handleOpenLedger}
       onOpenWorkerDiff={handleOpenWorkerDiff}
+      onOpenOnboarding={handleOpenOnboarding}
+      onManageProject={handleManageProject}
     />
     {/if}
   </div>
@@ -1920,6 +2026,20 @@
     </div>
   </footer>
 </div>
+
+<ProjectOnboardingModal
+  open={projectModalOpen}
+  mode={projectModalMode}
+  initialTab={projectModalTab}
+  workspace={projectModalWorkspace}
+  {client}
+  prefs={uiPrefs}
+  {agents}
+  {modelRepo}
+  onClose={() => (projectModalOpen = false)}
+  onCompleteOnboarding={(res, opts) => void handleCompleteOnboarding(res, opts)}
+  onProjectUpdated={handleProjectUpdated}
+/>
 
 <ContextMenu />
 

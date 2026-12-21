@@ -32,7 +32,13 @@ import {
   normalizeBrowserTabInfo,
   normalizeHarnessHealthList,
   normalizeMergeWorkerResult,
+  normalizeOffloadApexStateResult,
+  normalizeOnboardProjectResult,
+  normalizeProjectConfig,
+  normalizeProjectConfigSnapshot,
+  normalizeProjectInspection,
   normalizeRedockEvent,
+  normalizeRelocateWorkspaceResult,
   normalizeRepoOverview,
   normalizeSessionEvent,
   normalizeSessionSnapshot,
@@ -1862,5 +1868,243 @@ describe('loopback RPC & WebSocket transport', () => {
       globalThis.WebSocket = origWS;
       vi.useRealTimers();
     }
+  });
+});
+
+describe('item 112 static config, guided onboarding, offloading & relocation RPCs', () => {
+  it('exposes exact agreed Wails v3 method FQNs on WorkspaceService and ApexService', () => {
+    expect(WORKSPACE_METHODS.inspectProjectPath).toBe(
+      'apex/app/internal/shell.WorkspaceService.InspectProjectPath',
+    );
+    expect(WORKSPACE_METHODS.onboardProject).toBe(
+      'apex/app/internal/shell.WorkspaceService.OnboardProject',
+    );
+    expect(WORKSPACE_METHODS.relocateWorkspace).toBe(
+      'apex/app/internal/shell.WorkspaceService.RelocateWorkspace',
+    );
+    expect(APEX_METHODS.getProjectConfig).toBe(
+      'apex/app/internal/shell.ApexService.GetProjectConfig',
+    );
+    expect(APEX_METHODS.saveProjectConfig).toBe(
+      'apex/app/internal/shell.ApexService.SaveProjectConfig',
+    );
+    expect(APEX_METHODS.offloadApexState).toBe(
+      'apex/app/internal/shell.ApexService.OffloadApexState',
+    );
+  });
+
+  it('invokes WorkspaceService and ApexService onboarding/config/offload/relocate RPCs and normalizes responses', async () => {
+    const { adapter, callByName } = makeMockAdapter();
+    const client = createWailsBackend(adapter);
+
+    const workspaceRaw = {
+      id: 'w9',
+      name: 'demo',
+      roots: ['/work/demo'],
+      kind: 'single-repo',
+      pinned: false,
+      repos: [{ path: '/work/demo', name: 'demo', branch: 'main' }],
+      configPath: '/work/demo/apex.config.json',
+      stateDir: '/Volumes/SSD/apex/demo',
+      offloaded: true,
+      envTarget: 'tart',
+      hasApex: true,
+    };
+
+    const inspectionRaw = {
+      path: '/work/demo',
+      root: '/work/demo',
+      name: 'demo',
+      isGit: true,
+      branch: 'main',
+      layout: 'apex',
+      hasApex: true,
+      agents: ['main'],
+      hasConfig: true,
+      configPath: '/work/demo/apex.config.json',
+      config: {
+        version: 1,
+        project: { name: 'demo', workflow: 'multi-harness', tags: ['go'] },
+        directories: { stateDir: '/Volumes/SSD/apex/demo' },
+        defaults: { harness: 'claude', model: 'claude-sonnet-4-5', effort: 'high' },
+        environment: { target: 'tart', vmName: 'dev-mac' },
+      },
+      resolvedStateDir: '/Volumes/SSD/apex/demo',
+      resolvedWorkersDir: '/Volumes/SSD/apex/demo/workers',
+      resolvedSkillsDir: '/work/demo/.agents/skills',
+      offloaded: true,
+      suggestedOffloadDir: '/Volumes/SSD/apex/demo',
+      defaultProjectsDir: '/work',
+      defaultOffloadRoot: '/Volumes/SSD/apex',
+    };
+
+    const onboardResultRaw = {
+      workspace: workspaceRaw,
+      root: '/work/demo',
+      configPath: '/work/demo/apex.config.json',
+      resolvedStateDir: '/Volumes/SSD/apex/demo',
+      offloaded: true,
+      migratedFiles: 12,
+      needsApexInit: true,
+      apexInitPrompt: '/apex-init',
+    };
+
+    const relocateResultRaw = {
+      workspace: { ...workspaceRaw, roots: ['/Volumes/Code/demo'] },
+      oldRoot: '/work/demo',
+      newRoot: '/Volumes/Code/demo',
+      mode: 'move',
+      moved: true,
+      updatedThreads: 3,
+    };
+
+    const configSnapRaw = {
+      root: '/work/demo',
+      exists: true,
+      configPath: '/work/demo/apex.config.json',
+      useRootFile: true,
+      config: inspectionRaw.config,
+      resolvedStateDir: '/Volumes/SSD/apex/demo',
+      resolvedWorkersDir: '/Volumes/SSD/apex/demo/workers',
+      resolvedSkillsDir: '/work/demo/.agents/skills',
+      offloaded: true,
+    };
+
+    const offloadResRaw = {
+      root: '/work/demo',
+      configPath: '/work/demo/apex.config.json',
+      oldStateDir: '/work/demo/.apex',
+      newStateDir: '/Volumes/SSD/apex/demo',
+      oldWorkersDir: '/work/demo/.apex/workers',
+      newWorkersDir: '/Volumes/SSD/apex/demo/workers',
+      copiedFiles: 18,
+      copyOnly: false,
+      offloaded: true,
+    };
+
+    callByName
+      .mockResolvedValueOnce(inspectionRaw)
+      .mockResolvedValueOnce(onboardResultRaw)
+      .mockResolvedValueOnce(relocateResultRaw)
+      .mockResolvedValueOnce(configSnapRaw)
+      .mockResolvedValueOnce(configSnapRaw)
+      .mockResolvedValueOnce(offloadResRaw);
+
+    const inspected = await client.inspectProjectPath('/work/demo');
+    expect(inspected.offloaded).toBe(true);
+    expect(inspected.config?.environment?.vmName).toBe('dev-mac');
+    expect(inspected.agents).toEqual(['main']);
+
+    const onboarded = await client.onboardProject({
+      source: 'existing',
+      path: '/work/demo',
+      stateMode: 'offloaded',
+      offloadStateDir: '/Volumes/SSD/apex/demo',
+      rootConfigFile: true,
+      writeConfig: true,
+      workflow: 'multi-harness',
+      defaultHarness: 'claude',
+    });
+    expect(onboarded.workspace.offloaded).toBe(true);
+    expect(onboarded.workspace.envTarget).toBe('tart');
+    expect(onboarded.migratedFiles).toBe(12);
+    expect(onboarded.needsApexInit).toBe(true);
+
+    const relocated = await client.relocateWorkspace({
+      workspaceId: 'w9',
+      targetDir: '/Volumes/Code',
+      targetIsParent: true,
+      mode: 'move',
+      updateConfig: true,
+    });
+    expect(relocated.newRoot).toBe('/Volumes/Code/demo');
+    expect(relocated.updatedThreads).toBe(3);
+
+    const snap = await client.getProjectConfig('/work/demo');
+    expect(snap.useRootFile).toBe(true);
+    expect(snap.config.defaults?.harness).toBe('claude');
+
+    const saved = await client.saveProjectConfig({
+      repoPath: '/work/demo',
+      config: snap.config,
+      useRootFile: true,
+    });
+    expect(saved.exists).toBe(true);
+
+    const offloaded = await client.offloadApexState({
+      repoPath: '/work/demo',
+      targetStateDir: '/Volumes/SSD/apex/demo',
+      copyOnly: false,
+      useRootFile: true,
+    });
+    expect(offloaded.copiedFiles).toBe(18);
+    expect(offloaded.offloaded).toBe(true);
+
+    expect(callByName).toHaveBeenNthCalledWith(
+      1,
+      WORKSPACE_METHODS.inspectProjectPath,
+      '/work/demo',
+    );
+    expect(callByName).toHaveBeenNthCalledWith(
+      2,
+      WORKSPACE_METHODS.onboardProject,
+      expect.objectContaining({ source: 'existing', path: '/work/demo' }),
+    );
+    expect(callByName).toHaveBeenNthCalledWith(
+      3,
+      WORKSPACE_METHODS.relocateWorkspace,
+      expect.objectContaining({ workspaceId: 'w9', mode: 'move' }),
+    );
+    expect(callByName).toHaveBeenNthCalledWith(4, APEX_METHODS.getProjectConfig, '/work/demo');
+    expect(callByName).toHaveBeenNthCalledWith(
+      5,
+      APEX_METHODS.saveProjectConfig,
+      expect.objectContaining({ repoPath: '/work/demo', useRootFile: true }),
+    );
+    expect(callByName).toHaveBeenNthCalledWith(
+      6,
+      APEX_METHODS.offloadApexState,
+      expect.objectContaining({ repoPath: '/work/demo', targetStateDir: '/Volumes/SSD/apex/demo' }),
+    );
+  });
+
+  it('normalizes nil/malformed project config, inspection, overview, and rejects invalid results', () => {
+    expect(normalizeProjectConfig(null)).toEqual({ version: 1 });
+    expect(normalizeProjectInspection({ agents: null, isGit: 1 })).toMatchObject({
+      agents: [],
+      isGit: true,
+      offloaded: false,
+    });
+    expect(normalizeProjectConfigSnapshot(null)).toMatchObject({
+      exists: false,
+      useRootFile: false,
+      config: { version: 1 },
+    });
+    expect(normalizeOffloadApexStateResult(null)).toMatchObject({
+      copiedFiles: 0,
+      copyOnly: false,
+      offloaded: false,
+    });
+    expect(() => normalizeOnboardProjectResult({})).toThrow(/Invalid onboard project response/);
+    expect(() => normalizeRelocateWorkspaceResult({})).toThrow(
+      /Invalid relocate workspace response/,
+    );
+
+    const overviewWithConfig = normalizeRepoOverview({
+      root: '/work/demo',
+      name: 'demo',
+      isGit: true,
+      hasApex: true,
+      configPath: '/work/demo/.apex/config.json',
+      offloaded: true,
+      envTarget: 'wsl',
+      configError: 'invalid JSON at line 2',
+      config: { version: 1, defaults: { harness: 'codex' } },
+    });
+    expect(overviewWithConfig.configPath).toBe('/work/demo/.apex/config.json');
+    expect(overviewWithConfig.offloaded).toBe(true);
+    expect(overviewWithConfig.envTarget).toBe('wsl');
+    expect(overviewWithConfig.configError).toBe('invalid JSON at line 2');
+    expect(overviewWithConfig.config?.defaults?.harness).toBe('codex');
   });
 });

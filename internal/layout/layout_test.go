@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"apex/internal/config"
 	"apex/internal/exit"
 )
 
@@ -128,5 +129,94 @@ func TestSkillRootsGeminiDefault(t *testing.T) {
 	home, _ := os.UserHomeDir()
 	if want := filepath.Join(home, ".gemini", "config", "skills"); last.Source != "user-gemini" || last.Path != want {
 		t.Errorf("last root = %s=%s, want user-gemini=%s", last.Source, last.Path, want)
+	}
+}
+
+func TestConfiguredOffloadedLayout(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	extState, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	extWorkers, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	extSkills, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfgPath, err := config.Save(root, &config.Config{
+		Version: config.CurrentVersion,
+		Directories: config.DirectoriesConfig{
+			StateDir:   extState,
+			WorkersDir: extWorkers,
+			SkillsDir:  extSkills,
+		},
+		Environment: config.EnvironmentConfig{Target: config.EnvTart},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lay, cfg, gotPath, err := ForRepoChecked(root)
+	if err != nil {
+		t.Fatalf("ForRepoChecked: %v", err)
+	}
+	if gotPath != cfgPath || cfg == nil || !lay.Offloaded {
+		t.Fatalf("ForRepoChecked = (%+v, %+v, %q)", lay, cfg, gotPath)
+	}
+	if lay.StateDir(root) != extState || lay.SkillsDir(root) != extSkills {
+		t.Fatalf("resolved dirs = state:%s skills:%s", lay.StateDir(root), lay.SkillsDir(root))
+	}
+	if lay.Ledger(root, "dev") != filepath.Join(extState, "ledger", "dev") {
+		t.Fatalf("Ledger = %s", lay.Ledger(root, "dev"))
+	}
+	if lay.Private(root, "dev") != filepath.Join(extState, "dev") {
+		t.Fatalf("Private = %s", lay.Private(root, "dev"))
+	}
+	if lay.Shared(root, "LIVE.md") != filepath.Join(extState, "LIVE.md") {
+		t.Fatalf("Shared = %s", lay.Shared(root, "LIVE.md"))
+	}
+	if Workers(root) != extWorkers || !WorkersEnabled(root) {
+		t.Fatalf("Workers = %s, enabled = %v", Workers(root), WorkersEnabled(root))
+	}
+	roots := SkillRoots(root)
+	if roots[0].Source != "repo" || roots[0].Path != extSkills {
+		t.Fatalf("SkillRoots[0] = %+v, want repo=%s", roots[0], extSkills)
+	}
+
+	// ForAgent finds skill in offloaded skills dir and detects split ledger against legacy.
+	mk(t, extSkills, "dev", "SKILL.md")
+	al, err := ForAgent(root, "dev")
+	if err != nil {
+		t.Fatalf("ForAgent: %v", err)
+	}
+	if al.StateDir(root) != extState || al.SkillsDir(root) != extSkills || !al.Offloaded {
+		t.Fatalf("ForAgent layout = %+v", al)
+	}
+	mk(t, root, ".claude", "ledger", "dev", "001.md")
+	if _, err := ForAgent(root, "dev"); !errors.Is(err, exit.Corrupt) {
+		t.Fatalf("split ledger with offloaded apex: err = %v, want Corrupt", err)
+	}
+}
+
+func TestCorruptConfigReturnsCorrupt(t *testing.T) {
+	root := t.TempDir()
+	cfgPath := filepath.Join(root, ".apex", "config.json")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("{bad json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := ForRepoChecked(root); !errors.Is(err, exit.Corrupt) {
+		t.Fatalf("ForRepoChecked corrupt err = %v, want Corrupt", err)
+	}
+	if _, err := ForAgent(root, "dev"); !errors.Is(err, exit.Corrupt) {
+		t.Fatalf("ForAgent corrupt err = %v, want Corrupt", err)
 	}
 }

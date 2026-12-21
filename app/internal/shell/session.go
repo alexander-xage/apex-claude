@@ -14,6 +14,7 @@ import (
 
 	"apex/app/internal/acp"
 	"apex/app/internal/mcpbroker"
+	"apex/internal/config"
 )
 
 // Thread registry errors; the frontend sees their messages as promise rejections.
@@ -74,6 +75,7 @@ type SessionManager struct {
 	rosterVersion int64
 
 	observer          ThreadObserver  // guarded by regMu; nil for none
+	relocating        map[string]bool // guarded by regMu; workspaces undergoing relocation
 	harnesses         *HarnessManager // guarded by regMu; nil in unit tests using lookup directly
 	vault             *VaultManager   // guarded by regMu; nil when vault unavailable
 	browser           *BrowserManager // guarded by regMu; nil when browser unavailable
@@ -162,6 +164,7 @@ func NewSessionManager(emitter Emitter, workspaces *WorkspaceRegistry) *SessionM
 		maxCrashRetries: defaultMaxCrashRetries,
 		crashWindow:     defaultCrashWindow,
 		threads:         map[string]*thread{},
+		relocating:      map[string]bool{},
 		repoLocks:       map[string]*sync.Mutex{},
 		swarmWake:       make(chan struct{}, 1),
 	}
@@ -429,10 +432,6 @@ func (m *SessionManager) Agents() []AgentInfo {
 // CreateThread validates the harness, workspace (or scratch dir) and cwd, adds a thread to the roster and starts it in
 // the background. It returns at once with the thread starting; a failed start ends in the error state.
 func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, error) {
-	cfg, err := m.resolveAgent(req.Harness, req.AccountID)
-	if err != nil {
-		return ThreadInfo{}, err
-	}
 	wsID := strings.TrimSpace(req.WorkspaceID)
 	var cwd string
 	if !req.Scratch {
@@ -444,8 +443,27 @@ func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, erro
 		if err != nil {
 			return ThreadInfo{}, err
 		}
+		primaryRoot := roots[0]
+		if top, ok := gitToplevel(primaryRoot); ok {
+			primaryRoot = top
+		}
+		if repoCfg, _, cfgErr := config.Load(primaryRoot); cfgErr == nil && repoCfg != nil {
+			if strings.TrimSpace(req.Harness) == "" && strings.TrimSpace(repoCfg.Defaults.Harness) != "" {
+				req.Harness = strings.TrimSpace(repoCfg.Defaults.Harness)
+			}
+			if strings.TrimSpace(req.Model) == "" && strings.TrimSpace(repoCfg.Defaults.Model) != "" {
+				req.Model = strings.TrimSpace(repoCfg.Defaults.Model)
+			}
+			if strings.TrimSpace(req.Effort) == "" && strings.TrimSpace(repoCfg.Defaults.Effort) != "" {
+				req.Effort = strings.TrimSpace(repoCfg.Defaults.Effort)
+			}
+		}
 	} else {
 		wsID = ""
+	}
+	cfg, err := m.resolveAgent(req.Harness, req.AccountID)
+	if err != nil {
+		return ThreadInfo{}, err
 	}
 	harness := cfg.ID
 	if harness == "" {
@@ -458,6 +476,8 @@ func (m *SessionManager) CreateThread(req CreateThreadRequest) (ThreadInfo, erro
 		err = ErrShuttingDown
 	case m.activeThreadCountLocked() >= maxThreads:
 		err = fmt.Errorf("%w: the limit is %d; archive or close one first", ErrTooManyThreads, maxThreads)
+	case !req.Scratch && m.relocating[wsID]:
+		err = fmt.Errorf("%w: workspace is being relocated", ErrWorkspaceInUse)
 	case !req.Scratch && !m.workspaces.has(wsID): // atomic with RemoveWorkspace, which holds regMu
 		err = fmt.Errorf("%w: %q", ErrUnknownWorkspace, wsID)
 	}
@@ -538,6 +558,10 @@ func (m *SessionManager) ResumeThread(id string) (ThreadInfo, error) {
 		m.regMu.RUnlock()
 		return ThreadInfo{}, ErrShuttingDown
 	}
+	if t.workspaceID != "" && m.relocating[t.workspaceID] {
+		m.regMu.RUnlock()
+		return ThreadInfo{}, fmt.Errorf("%w: workspace is being relocated", ErrWorkspaceInUse)
+	}
 	m.starts.Add(1)
 	m.regMu.RUnlock()
 	p, err := t.beginResume()
@@ -563,6 +587,10 @@ func (m *SessionManager) RestartThread(id string) (ThreadInfo, error) {
 	if m.closed {
 		m.regMu.RUnlock()
 		return ThreadInfo{}, ErrShuttingDown
+	}
+	if t.workspaceID != "" && m.relocating[t.workspaceID] {
+		m.regMu.RUnlock()
+		return ThreadInfo{}, fmt.Errorf("%w: workspace is being relocated", ErrWorkspaceInUse)
 	}
 	m.starts.Add(1)
 	m.regMu.RUnlock()
@@ -815,12 +843,134 @@ func (m *SessionManager) Roster() ThreadRoster {
 	return m.rosterLocked()
 }
 
+// BeginWorkspaceRelocation reserves workspaceID against concurrent thread starts/resumes/restarts, workspace
+// removal, and overlapping relocations, and verifies no non-archived thread in workspaceID is currently active.
+// The returned release function must be called when relocation completes or aborts.
+func (m *SessionManager) BeginWorkspaceRelocation(workspaceID string) (func(), error) {
+	m.regMu.Lock()
+	if m.relocating == nil {
+		m.relocating = map[string]bool{}
+	}
+	if m.relocating[workspaceID] {
+		m.regMu.Unlock()
+		return nil, fmt.Errorf("%w: relocation already in progress", ErrWorkspaceInUse)
+	}
+	m.relocating[workspaceID] = true
+	candidates := slices.Clone(m.order)
+	m.regMu.Unlock()
+
+	release := sync.OnceFunc(func() {
+		m.regMu.Lock()
+		delete(m.relocating, workspaceID)
+		m.regMu.Unlock()
+	})
+
+	for _, t := range candidates {
+		if t.workspaceID != workspaceID || t.isArchived() {
+			continue
+		}
+		info := t.info()
+		switch info.State {
+		case StateStarting, StateIdle, StateRunning, StateWaitingPermission:
+			release()
+			return nil, fmt.Errorf("%w: thread %s is %s; stop active threads before relocating", ErrWorkspaceInUse, info.ThreadID, info.State)
+		}
+	}
+	return release, nil
+}
+
+// CheckWorkspaceRelocatable returns an error if any non-archived thread in workspaceID has an active ACP process.
+func (m *SessionManager) CheckWorkspaceRelocatable(workspaceID string) error {
+	m.regMu.RLock()
+	if m.relocating[workspaceID] {
+		m.regMu.RUnlock()
+		return fmt.Errorf("%w: relocation already in progress", ErrWorkspaceInUse)
+	}
+	candidates := slices.Clone(m.order)
+	m.regMu.RUnlock()
+	for _, t := range candidates {
+		if t.workspaceID != workspaceID || t.isArchived() {
+			continue
+		}
+		info := t.info()
+		switch info.State {
+		case StateStarting, StateIdle, StateRunning, StateWaitingPermission:
+			return fmt.Errorf("%w: thread %s is %s; stop active threads before relocating", ErrWorkspaceInUse, info.ThreadID, info.State)
+		}
+	}
+	return nil
+}
+
+// MigrateWorkspaceRoot rewrites cwd, dir, and workerRepoPath prefixes from oldRoot to newRoot for stopped/archived
+// threads in workspaceID, marks threads dirty for immediate persistence, and emits a roster change when any changed.
+func (m *SessionManager) MigrateWorkspaceRoot(workspaceID, oldRoot, newRoot string) int {
+	oldClean := filepath.Clean(strings.TrimSpace(oldRoot))
+	newClean := filepath.Clean(strings.TrimSpace(newRoot))
+	if oldClean == "" || newClean == "" || oldClean == newClean {
+		return 0
+	}
+	rewrite := func(p string) (string, bool) {
+		if strings.TrimSpace(p) == "" {
+			return p, false
+		}
+		clean := filepath.Clean(p)
+		rel, err := filepath.Rel(oldClean, clean)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+			return p, false
+		}
+		if rel == "." {
+			return newClean, true
+		}
+		return filepath.Join(newClean, rel), true
+	}
+
+	m.regMu.RLock()
+	candidates := slices.Clone(m.order)
+	st := m.store
+	m.regMu.RUnlock()
+
+	updated := 0
+	for _, t := range candidates {
+		if t.workspaceID != workspaceID {
+			continue
+		}
+		t.mu.Lock()
+		changed := false
+		if next, ok := rewrite(t.cwd); ok && next != t.cwd {
+			t.cwd = next
+			changed = true
+		}
+		if next, ok := rewrite(t.dir); ok && next != t.dir {
+			t.dir = next
+			changed = true
+		}
+		if next, ok := rewrite(t.workerRepoPath); ok && next != t.workerRepoPath {
+			t.workerRepoPath = next
+			changed = true
+		}
+		t.mu.Unlock()
+		if changed {
+			updated++
+		}
+	}
+	if updated > 0 {
+		if st != nil {
+			st.MarkThreadsDirty()
+			st.FlushSoon()
+		}
+		m.emitRoster()
+	}
+	return updated
+}
+
 // RemoveWorkspace unregisters a workspace that no active (non-archived) thread in the roster belongs to. Holding regMu
 // makes the check and the removal atomic with CreateThread.
 func (m *SessionManager) RemoveWorkspace(id string) error {
 	m.regMu.Lock()
 	var err error
-	if slices.ContainsFunc(m.order, func(t *thread) bool { return t.workspaceID == id && !t.isArchived() }) {
+	if m.relocating[id] {
+		err = fmt.Errorf("%w: workspace is being relocated", ErrWorkspaceInUse)
+	} else if slices.ContainsFunc(m.order, func(t *thread) bool { return t.workspaceID == id && !t.isArchived() }) {
 		err = fmt.Errorf("%w: archive or close its threads first", ErrWorkspaceInUse)
 	} else {
 		err = m.workspaces.remove(id)

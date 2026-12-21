@@ -4,6 +4,7 @@
   import { harnessBadge, type BackendClient } from './backend';
   import { copyText, openContextMenu, type ContextMenuItem } from './contextMenu';
   import { THREAD_DRAG_MIME } from './layout';
+  import { formatEnvBadge, type ProjectModalTab } from './onboarding';
   import {
     buildThreadTree,
     resolveWorkerRepoRoot,
@@ -72,6 +73,8 @@
       mode: 'active' | 'split',
       label?: string,
     ) => void;
+    onOpenOnboarding?: () => void;
+    onManageProject?: (ws: Workspace, tab?: ProjectModalTab) => void;
   }
 
   let {
@@ -114,6 +117,8 @@
     onCloseWindow,
     onOpenLedger,
     onOpenWorkerDiff,
+    onOpenOnboarding,
+    onManageProject,
   }: Props = $props();
 
   // Auto-collapse (self-hide) hover peek state when sidebar is unpinned (collapsed === true).
@@ -444,6 +449,19 @@
         action: () => copyText(ws.roots[0]),
       });
     }
+    if (onManageProject) {
+      items.push(
+        { kind: 'separator' },
+        {
+          label: 'Project Config & Offload…',
+          action: () => onManageProject(ws, 'config'),
+        },
+        {
+          label: 'Relocate Directory…',
+          action: () => onManageProject(ws, 'relocate'),
+        },
+      );
+    }
     items.push(
       { kind: 'separator' },
       {
@@ -645,10 +663,20 @@
     <div class="section-head" oncontextmenu={(e) => handleSectionHeadContextMenu(e, 'workspaces')}>
       <span>▾ Workspaces</span>
       <div class="head-actions">
+        {#if onOpenOnboarding}
+          <button
+            type="button"
+            class="head-btn onboard-head-btn"
+            title="Guided Project Onboarding (new, clone, offload, config)"
+            onclick={onOpenOnboarding}
+          >
+            ✦
+          </button>
+        {/if}
         <button
           type="button"
           class="head-btn"
-          title="Add workspace"
+          title="Quick add workspace"
           aria-expanded={showAddWorkspace}
           onclick={() => (showAddWorkspace = !showAddWorkspace)}
         >
@@ -774,6 +802,18 @@
           >
             {addingWs ? (addWsMode === 'git' ? 'Cloning…' : 'Adding…') : addWsMode === 'git' ? 'Clone' : 'Add'}
           </button>
+          {#if onOpenOnboarding}
+            <button
+              type="button"
+              class="mini"
+              onclick={() => {
+                showAddWorkspace = false;
+                onOpenOnboarding();
+              }}
+            >
+              Guided…
+            </button>
+          {/if}
           <button type="button" class="mini" onclick={() => (showAddWorkspace = false)}>
             Cancel
           </button>
@@ -782,11 +822,19 @@
     {/if}
 
     {#if workspaces.length === 0}
-      <div class="muted">no workspaces</div>
+      <div class="empty-ws-box">
+        <div class="muted">no workspaces</div>
+        {#if onOpenOnboarding}
+          <button type="button" class="mini accent" onclick={onOpenOnboarding}>
+            + Guided Onboarding…
+          </button>
+        {/if}
+      </div>
     {:else}
       <ul class="list">
         {#each workspaces as ws (ws.id)}
           {@const active = ws.id === activeWorkspaceId}
+          {@const envBadge = formatEnvBadge(ws.envTarget)}
           <li class="ws-item" class:active oncontextmenu={(e) => handleWorkspaceContextMenu(e, ws)}>
             <button
               type="button"
@@ -798,6 +846,16 @@
                 {active ? '●' : '○'}
               </span>
               <span class="name truncate">{ws.name}</span>
+              {#if ws.offloaded}
+                <span class="ws-meta-badge offload-badge" title={`Offloaded state: ${ws.stateDir || 'external'}`}>
+                  offload
+                </span>
+              {/if}
+              {#if envBadge}
+                <span class="ws-meta-badge env-badge" title={`Target environment: ${envBadge}`}>
+                  {envBadge}
+                </span>
+              {/if}
               <span class="kind-badge kind-{ws.kind}">{workspaceKindBadge(ws)}</span>
             </button>
             <div class="row-actions">
@@ -1280,6 +1338,7 @@
       {focusRefreshTick}
       {onOpenLedger}
       {onOpenWorkerDiff}
+      {onManageProject}
     />
   </section>
   {/if}
@@ -1900,6 +1959,35 @@
 
   .kind-badge.kind-directory {
     color: var(--fg-dim);
+  }
+
+  .ws-meta-badge {
+    font-size: 9px;
+    padding: 0 3px;
+    border: 1px solid var(--border);
+    line-height: 1.3;
+    flex-shrink: 0;
+  }
+
+  .ws-meta-badge.offload-badge {
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 45%, transparent);
+  }
+
+  .ws-meta-badge.env-badge {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+
+  .onboard-head-btn {
+    color: var(--accent);
+  }
+
+  .empty-ws-box {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
   }
 
   .thread-badge {

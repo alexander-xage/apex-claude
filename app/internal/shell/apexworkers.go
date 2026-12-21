@@ -277,7 +277,11 @@ func (s *ApexService) MergeWorker(req MergeWorkerRequest) (MergeResult, error) {
 	if err != nil {
 		return MergeResult{}, err
 	}
-	policy := readGitPolicy(layout.ForRepo(r.root).Shared(r.root, "git.md"))
+	lay, _, _, err := layout.ForRepoChecked(r.root)
+	if err != nil {
+		return MergeResult{}, coded(err)
+	}
+	policy := readGitPolicy(lay.Shared(r.root, "git.md"))
 	msg, err := checkMergeMessage(req.Message, policy)
 	if err != nil {
 		return MergeResult{}, err

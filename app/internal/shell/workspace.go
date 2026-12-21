@@ -1,8 +1,6 @@
 package shell
 
 import (
-	"path/filepath"
-
 	"apex/internal/layout"
 	"apex/internal/repo"
 )
@@ -20,6 +18,9 @@ type WorkspaceInfo struct {
 	Live           string `json:"live"`
 	Git            string `json:"git"`
 	Tiers          string `json:"tiers"`
+	Config         string `json:"config,omitempty"`
+	Offloaded      bool   `json:"offloaded,omitempty"`
+	Environment    string `json:"environment,omitempty"`
 }
 
 // Workspace resolves the apex paths for the repo containing dir, the same way `apex where` does.
@@ -28,16 +29,24 @@ func Workspace(dir string) (WorkspaceInfo, error) {
 	if err != nil {
 		return WorkspaceInfo{}, err
 	}
-	lay := layout.ForRepo(root)
+	lay, cfg, cfgPath, err := layout.ForRepoChecked(root)
+	if err != nil {
+		return WorkspaceInfo{}, err
+	}
 	info := WorkspaceInfo{
-		Root:    root,
-		Layout:  lay.Name,
-		State:   filepath.Join(root, lay.State),
-		Skills:  filepath.Join(root, lay.Skills),
-		Framing: lay.FramingFile(root),
-		Live:    lay.Shared(root, "LIVE.md"),
-		Git:     lay.Shared(root, "git.md"),
-		Tiers:   lay.Shared(root, "tiers.md"),
+		Root:      root,
+		Layout:    lay.Name,
+		State:     lay.StateDir(root),
+		Skills:    lay.SkillsDir(root),
+		Framing:   lay.FramingFile(root),
+		Live:      lay.Shared(root, "LIVE.md"),
+		Git:       lay.Shared(root, "git.md"),
+		Tiers:     lay.Shared(root, "tiers.md"),
+		Config:    cfgPath,
+		Offloaded: lay.Offloaded,
+	}
+	if cfg != nil {
+		info.Environment = cfg.Environment.Target
 	}
 	if layout.WorkersEnabled(root) {
 		info.Workers = layout.Workers(root)

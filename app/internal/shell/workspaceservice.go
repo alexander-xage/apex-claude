@@ -51,40 +51,62 @@ func (s *WorkspaceService) PickFolder(title string) (string, error) {
 	return s.picker.PickFolder(title)
 }
 
-// CloneWorkspace clones a git repository into ParentDir (default ~/Documents/GitHub or ~) and registers it.
+// CloneWorkspace clones a git repository into ParentDir (default UIPref defaultProjectsDir, then ~/Documents/GitHub or ~) and registers it.
 func (s *WorkspaceService) CloneWorkspace(req CloneWorkspaceRequest) (WorkspaceEntry, error) {
-	rawURL := strings.TrimSpace(req.URL)
+	parent := strings.TrimSpace(req.ParentDir)
+	if parent == "" && s.reg != nil {
+		parent = s.reg.defaultProjectsDir()
+	}
+	dest, err := cloneGitRepo(req.URL, parent, req.Name)
+	if err != nil {
+		return WorkspaceEntry{}, err
+	}
+	return s.reg.Add(AddWorkspaceRequest{
+		Name:  strings.TrimSpace(req.Name),
+		Roots: []string{dest},
+	})
+}
+
+func cloneGitRepo(rawURL, parentDir, name string) (string, error) {
+	rawURL = strings.TrimSpace(rawURL)
 	if rawURL == "" {
-		return WorkspaceEntry{}, errors.New("git URL cannot be empty")
+		return "", errors.New("git URL cannot be empty")
 	}
 	if strings.HasPrefix(rawURL, "-") {
-		return WorkspaceEntry{}, errors.New("invalid git URL")
+		return "", errors.New("invalid git URL")
 	}
-
-	parent := strings.TrimSpace(req.ParentDir)
+	parent := resolveDefaultProjectsParent(parentDir)
 	if parent == "" {
-		home, err := os.UserHomeDir()
+		return "", errors.New("resolve destination parent directory failed")
+	}
+	if strings.TrimSpace(parentDir) != "" {
+		var err error
+		parent, err = expandHomePath(parent)
 		if err != nil {
-			return WorkspaceEntry{}, fmt.Errorf("resolve home directory: %w", err)
-		}
-		gh := filepath.Join(home, "Documents", "GitHub")
-		if st, err := os.Stat(gh); err == nil && st.IsDir() {
-			parent = gh
-		} else {
-			parent = home
+			return "", fmt.Errorf("invalid parentDir: %w", err)
 		}
 	}
-	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return WorkspaceEntry{}, fmt.Errorf("create destination directory: %w", err)
+	cleanParent := filepath.Clean(parent)
+	if !filepath.IsAbs(cleanParent) {
+		return "", fmt.Errorf("parentDir %q is not an absolute path", parentDir)
+	}
+	if isFilesystemRoot(cleanParent) {
+		return "", errors.New("parentDir cannot be a filesystem root")
+	}
+	if err := os.MkdirAll(cleanParent, 0o755); err != nil {
+		return "", fmt.Errorf("create destination directory: %w", err)
 	}
 
 	repoName := deriveRepoNameFromURL(rawURL)
-	if custom := strings.TrimSpace(req.Name); custom != "" && !strings.ContainsAny(custom, `/\`) {
+	if custom := strings.TrimSpace(name); custom != "" {
+		if err := validateFolderName(custom); err != nil {
+			return "", err
+		}
 		repoName = custom
 	}
-	dest := filepath.Join(parent, repoName)
-	if _, err := os.Stat(dest); err == nil {
-		return WorkspaceEntry{}, fmt.Errorf("destination %s already exists", dest)
+	dest := filepath.Join(cleanParent, repoName)
+	if _, err := os.Lstat(dest); err == nil {
+		return "", fmt.Errorf("destination %s already exists", dest)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -95,15 +117,11 @@ func (s *WorkspaceService) CloneWorkspace(req CloneWorkspaceRequest) (WorkspaceE
 	if out, err := cmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(out))
 		if msg != "" {
-			return WorkspaceEntry{}, fmt.Errorf("git clone failed: %w (%s)", err, msg)
+			return "", fmt.Errorf("git clone failed: %w (%s)", err, msg)
 		}
-		return WorkspaceEntry{}, fmt.Errorf("git clone failed: %w", err)
+		return "", fmt.Errorf("git clone failed: %w", err)
 	}
-
-	return s.reg.Add(AddWorkspaceRequest{
-		Name:  strings.TrimSpace(req.Name),
-		Roots: []string{dest},
-	})
+	return dest, nil
 }
 
 func deriveRepoNameFromURL(rawURL string) string {

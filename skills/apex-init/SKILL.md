@@ -30,9 +30,10 @@ Collect these facts before routing. Read only; change nothing yet.
 
 | Fact | How |
 |---|---|
-| Layout | `apex where --json`: `layout` is `apex` or `legacy` |
-| Orchestrator | `<root>/.agents/skills/orchestrator/SKILL.md` with `metadata.kind: orchestrator`; check whether `<root>/.apex/workers` exists (absent = Mono-Harness, present = Multi-Harness) |
-| Per-repo protocol skills | `<root>/.agents/skills/{orchestrator-protocol,worker-protocol,sign-off,git-discipline}/SKILL.md` (plus `agent-protocol/SKILL.md` in Mono-Harness) |
+| Layout | `apex where --json`: `layout` is `apex` or `legacy`; always use its `state`, `skills`, `workers` (when present), `live`, `git`, and `tiers` paths so offloaded directories resolve transparently |
+| Static config | `apex config show --json` (and `apex config check --json`): checks `.apex/config.json` or optional repo-root `apex.config.json` for offloaded `stateDir`/`workersDir`/`skillsDir`, `project.workflow`, `defaults` (`harness`/`model`/`effort`/`tiers`), and `environment` target (`local`/`wsl`/`tart`/`vm`/`remote`); if corrupt (exit `4`), stop and report before changing anything |
+| Orchestrator | `<skills>/orchestrator/SKILL.md` with `metadata.kind: orchestrator`; check whether `workers` is present in `apex where --json` (absent = Mono-Harness, present = Multi-Harness) |
+| Per-repo protocol skills | `<skills>/{orchestrator-protocol,worker-protocol,sign-off,git-discipline}/SKILL.md` (plus `agent-protocol/SKILL.md` in Mono-Harness) |
 | Apex Agents | each role skill with `metadata.kind: agent`, or one that loads `agent-protocol`, under `apex where`'s `skills` |
 | Unmigrated notes | an Apex Agent with a tracked `LIVE.md` next to its skill, or without a private folder `.gitignore` |
 | Foreign ledgers | directories of numbered item files kept outside `<state>/ledger/`, such as `DevLedger/` with `INDEX.md` and `NNN-slug.md` |
@@ -40,8 +41,8 @@ Collect these facts before routing. Read only; change nothing yet.
 | Foreign role cards | skills that describe an agent role but are not Apex roles, such as a `dev-agent/` skill |
 | Other-home files | handoffs, ledgers or cards of an Agent whose home is another repo. Reported, never migrated, and not counted as foreign layout |
 | Harness | which harness(es) the repo uses: Claude Code (`CLAUDE.md`, `.claude/`), Codex (`~/.codex`), T3 Code (`orchestrator_capabilities` tool or `~/.t3`), and Gemini (`~/.gemini`); ask the operator when nothing shows it |
-| Available models | scan which models and effort/reasoning levels are available in the active harness (capability/model tool if available, harness settings/config files such as `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.gemini/settings.json`, or the session's known models) to map capability tiers (`fast`, `standard`, `deep`, `audit`, `security`) AND role defaults: **Dev Model** (implementers, effort `medium` to `high`) and **Review Model** (reviewers, effort always `medium`); confirm uncertain mappings with the operator before writing `.apex/tiers.md` |
-| Template & schema drift | for Orchestrator repos, `diff -q` each per-repo protocol skill (`orchestrator-protocol`, `worker-protocol`, `sign-off`, `git-discipline`, plus `agent-protocol` in Mono-Harness) and each present starter skill (`implement`, `review`, `research`, `debug`, `draft`) against the matching template set (`templates/mono/` if `.apex/workers` is absent, `templates/multi/` + `templates/starters/` if present); for every `apex` layout repo, check `<state>/tiers.md` for **Dev Model**, **Review Model**, effort guidance, and the `PLAY WITH EFFORT SETTINGS` callout |
+| Available models | scan which models and effort/reasoning levels are available in the active harness (capability/model tool if available, harness settings/config files such as `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.gemini/settings.json`, or the session's known models) to map capability tiers (`fast`, `standard`, `deep`, `audit`, `security`) AND role defaults: **Dev Model** (implementers, effort `medium` to `high`) and **Review Model** (reviewers, effort always `medium`); confirm uncertain mappings with the operator before writing `<state>/tiers.md` |
+| Template & schema drift | for Orchestrator repos, `diff -q` each per-repo protocol skill (`orchestrator-protocol`, `worker-protocol`, `sign-off`, `git-discipline`, plus `agent-protocol` in Mono-Harness) and each present starter skill (`implement`, `review`, `research`, `debug`, `draft`) against the matching template set (`templates/mono/` if `workers` is absent, `templates/multi/` + `templates/starters/` if present); for every `apex` layout repo, check `<state>/tiers.md` for **Dev Model**, **Review Model**, effort guidance, and the `PLAY WITH EFFORT SETTINGS` callout |
 
 ### Claude Code facts
 
@@ -79,8 +80,12 @@ The default for single-harness repos. Uses the harness's native subagents and wo
 **Anti-leakage rule (strict):** A Mono-Harness repo must never contain any concept of multi-harness orchestration,
 `apex worker` tracking, or `apex channel`—nor any reassurance that it is "mono-harness". Copy strictly from
 `templates/mono/` (plus shared `LIVE.md`, `shared-LIVE.md`, `git.md`, `CLAUDE-section.md`). Never create
-`<root>/.apex/workers/`. Never mention `apex worker`, `apex channel`, multi-harness, mono-harness, or other harnesses
+`<state>/workers/`. Never mention `apex worker`, `apex channel`, multi-harness, mono-harness, or other harnesses
 in any file written to the repo.
+
+Resolve `<state>` and `<skills>` from `apex where --json` (do not hardcode `<root>/.apex` or `<root>/.agents/skills`,
+so offloaded `stateDir` and `skillsDir` work transparently). If a static config already exists, honor its
+`project.workflow`, `defaults`, and `environment` without clobbering it.
 
 1. Pick the starter worker skills from `templates/mono/starters/`: `implement`, `review`, `research`, `debug`, `draft`
    —all five unless the operator names fewer. A starter whose name an existing skill already uses is skipped and
@@ -89,25 +94,25 @@ in any file written to the repo.
 
    | Path | From |
    |---|---|
-   | `<root>/.agents/skills/orchestrator/SKILL.md` | `templates/mono/orchestrator-SKILL.md`; `{{role}}` is the operator's words, else `Runs this repo's work through stateless subagents and isolated workers.` |
-   | `<root>/.agents/skills/orchestrator-protocol/SKILL.md` | `templates/mono/orchestrator-protocol/SKILL.md`, as is |
-   | `<root>/.agents/skills/worker-protocol/SKILL.md` | `templates/mono/worker-protocol/SKILL.md`, as is |
-   | `<root>/.agents/skills/agent-protocol/SKILL.md` | `templates/mono/agent-protocol/SKILL.md`, as is |
-   | `<root>/.agents/skills/sign-off/SKILL.md` | `templates/mono/sign-off/SKILL.md`, as is |
-   | `<root>/.agents/skills/git-discipline/SKILL.md` | `templates/mono/git-discipline/SKILL.md`, as is |
-   | `<root>/.apex/orchestrator/.gitignore` | one line, `*` |
-   | `<root>/.apex/orchestrator/LIVE.md` | `templates/LIVE.md`, `{{Agent}}` as `Orchestrator` |
-   | `<root>/.apex/orchestrator/skills/` | empty directory |
-   | `<root>/.apex/ledger/orchestrator/concurrent` | empty file |
-   | `<root>/.agents/skills/<starter>/SKILL.md` | `templates/mono/starters/<starter>/SKILL.md`, as is |
+   | `<skills>/orchestrator/SKILL.md` | `templates/mono/orchestrator-SKILL.md`; `{{role}}` is the operator's words, else `Runs this repo's work through stateless subagents and isolated workers.` |
+   | `<skills>/orchestrator-protocol/SKILL.md` | `templates/mono/orchestrator-protocol/SKILL.md`, as is |
+   | `<skills>/worker-protocol/SKILL.md` | `templates/mono/worker-protocol/SKILL.md`, as is |
+   | `<skills>/agent-protocol/SKILL.md` | `templates/mono/agent-protocol/SKILL.md`, as is |
+   | `<skills>/sign-off/SKILL.md` | `templates/mono/sign-off/SKILL.md`, as is |
+   | `<skills>/git-discipline/SKILL.md` | `templates/mono/git-discipline/SKILL.md`, as is |
+   | `<state>/orchestrator/.gitignore` | one line, `*` |
+   | `<state>/orchestrator/LIVE.md` | `templates/LIVE.md`, `{{Agent}}` as `Orchestrator` |
+   | `<state>/orchestrator/skills/` | empty directory |
+   | `<state>/ledger/orchestrator/concurrent` | empty file |
+   | `<skills>/<starter>/SKILL.md` | `templates/mono/starters/<starter>/SKILL.md`, as is |
 
 3. Do the shared setup in 7 (using `templates/mono/AGENTS-section.md` and `templates/mono/tiers.md` populated from the
-   models discovered in step 1).
+   models discovered in step 1, honoring any `defaults` already set in static config).
 4. Check:
    - `apex list --status all --agent orchestrator` exits 0 with no items;
    - `apex skill check` exits 0;
-   - `<root>/.apex/workers` does NOT exist and `apex worker list` exits 2;
-   - grep `<root>/.agents/skills/` and `<root>/AGENTS.md` for `apex worker`, `apex channel`, `multi-harness`, and
+   - `<state>/workers` does NOT exist and `apex worker list` exits 2;
+   - grep `<skills>/` and `<root>/AGENTS.md` for `apex worker`, `apex channel`, `multi-harness`, and
      `mono-harness` and confirm zero matches.
 5. Commit as in 10.
 6. Report the files written and how to start: `/orchestrator`.
@@ -123,23 +128,26 @@ Only when the operator explicitly asks for multi-harness orchestration (moving a
 **Anti-leakage rule (strict):** Never copy from `templates/mono/` or mention mono-harness in any file written to the
 repo.
 
+Resolve `<state>`, `<skills>`, and `<workers>` from `apex where --json` so offloaded directories work transparently.
+If a static config already exists, honor its `project.workflow`, `defaults`, and `environment` without clobbering it.
+
 1. Pick the starter worker skills from `templates/starters/`: `implement`, `review`, `research`, all three unless the
    operator names fewer. A starter whose name an existing skill already uses is skipped and reported.
 2. Write:
 
    | Path | From |
    |---|---|
-   | `<root>/.agents/skills/orchestrator/SKILL.md` | `templates/orchestrator-SKILL.md`; `{{role}}` is the operator's words, else `Runs this repo's work through stateless workers.` |
-   | `<root>/.agents/skills/orchestrator-protocol/SKILL.md` | `templates/multi/orchestrator-protocol/SKILL.md`, as is |
-   | `<root>/.agents/skills/worker-protocol/SKILL.md` | `templates/multi/worker-protocol/SKILL.md`, as is |
-   | `<root>/.agents/skills/sign-off/SKILL.md` | `templates/multi/sign-off/SKILL.md`, as is |
-   | `<root>/.agents/skills/git-discipline/SKILL.md` | `templates/multi/git-discipline/SKILL.md`, as is |
-   | `<root>/.apex/orchestrator/.gitignore` | one line, `*` |
-   | `<root>/.apex/orchestrator/LIVE.md` | `templates/LIVE.md`, `{{Agent}}` as `Orchestrator` |
-   | `<root>/.apex/orchestrator/skills/` | empty directory |
-   | `<root>/.apex/ledger/orchestrator/concurrent` | empty file |
-   | `<root>/.apex/workers/.gitignore` | one line, `*` |
-   | `<root>/.agents/skills/<starter>/SKILL.md` | `templates/starters/<starter>/SKILL.md`, as is |
+   | `<skills>/orchestrator/SKILL.md` | `templates/orchestrator-SKILL.md`; `{{role}}` is the operator's words, else `Runs this repo's work through stateless workers.` |
+   | `<skills>/orchestrator-protocol/SKILL.md` | `templates/multi/orchestrator-protocol/SKILL.md`, as is |
+   | `<skills>/worker-protocol/SKILL.md` | `templates/multi/worker-protocol/SKILL.md`, as is |
+   | `<skills>/sign-off/SKILL.md` | `templates/multi/sign-off/SKILL.md`, as is |
+   | `<skills>/git-discipline/SKILL.md` | `templates/multi/git-discipline/SKILL.md`, as is |
+   | `<state>/orchestrator/.gitignore` | one line, `*` |
+   | `<state>/orchestrator/LIVE.md` | `templates/LIVE.md`, `{{Agent}}` as `Orchestrator` |
+   | `<state>/orchestrator/skills/` | empty directory |
+   | `<state>/ledger/orchestrator/concurrent` | empty file |
+   | `<workers>/.gitignore` | one line, `*` |
+   | `<skills>/<starter>/SKILL.md` | `templates/starters/<starter>/SKILL.md`, as is |
 
 3. Do the shared setup in 7 (using `templates/AGENTS-section.md` and `templates/tiers.md`).
 4. Check: `apex list --status all --agent orchestrator` exits 0 with no items; `apex skill check` exits 0;
@@ -149,15 +157,16 @@ repo.
 
 ## 4. Blank slate: Multi-Agent Collaboration (legacy workflow)
 
-Only when the operator asks for named peer Agents.
+Only when the operator asks for named peer Agents. Resolve `<state>` and `<skills>` from `apex where --json` so
+offloaded directories work transparently, and honor any existing static config without clobbering it.
 
 1. Take the Agents from the operator's request when it names them; otherwise ask. Per Agent: a name matching
    `^[a-z0-9][a-z0-9-]*$` that no existing skill uses, and a one-line role. Ask for more role text only if the
    operator offers it.
 2. Per Agent:
-   - write `<root>/.agents/skills/<agent>/SKILL.md` from `templates/agent-SKILL.md`;
-   - create the private folder: `mkdir -p <root>/.apex/<agent>/skills && printf '*\n' > <root>/.apex/<agent>/.gitignore`;
-   - write `<root>/.apex/<agent>/LIVE.md` from `templates/LIVE.md`.
+   - write `<skills>/<agent>/SKILL.md` from `templates/agent-SKILL.md`;
+   - create the private folder: `mkdir -p <state>/<agent>/skills && printf '*\n' > <state>/<agent>/.gitignore`;
+   - write `<state>/<agent>/LIVE.md` from `templates/LIVE.md`.
 3. Do the shared setup in 7.
 4. Check with `apex list --status all --agent <agent>` per Agent (exit 0, no items) and `apex skill check`.
 5. Commit as in 10.
@@ -319,15 +328,16 @@ Then:
 
 ## 7. Shared setup
 
-Blank slate, migrate and the legacy move finish with these; the shared-setup route runs them alone. Paths are for the
-`apex` layout.
+Blank slate, migrate and the legacy move finish with these; the shared-setup route runs them alone. Resolve `<state>`
+and `<skills>` from `apex where --json` so offloaded directories work transparently. Never clobber an existing static
+config (`.apex/config.json` or `apex.config.json`); honor its `project.workflow`, `defaults`, and `environment`.
 
 1. **AGENTS.md.** Use `templates/mono/AGENTS-section.md` for Mono-Harness Orchestration, or `templates/AGENTS-section.md`
    for Multi-Harness Orchestration / Multi-Agent Collaboration. If `<root>/AGENTS.md` is missing, create it with
    `# <repo directory name>` and that section. If it already has an `## Apex Agents` heading, replace that section;
    otherwise append it. Never add it twice.
-2. **Shared LIVE.md.** Create `<root>/.apex/LIVE.md` from `templates/shared-LIVE.md` if missing.
-3. **git.md.** Fill `templates/git.md` and write `<root>/.apex/git.md`. Infer every row first, then ask the operator
+2. **Shared LIVE.md.** Create `<state>/LIVE.md` from `templates/shared-LIVE.md` if missing.
+3. **git.md.** Fill `templates/git.md` and write `<state>/git.md`. Infer every row first, then ask the operator
    only about the rows still unknown. A row with no source, such as no remote, is written as `none` once the operator
    confirms. If the file exists, keep it and ask only about missing rows.
 
@@ -339,17 +349,23 @@ Blank slate, migrate and the legacy move finish with these; the shared-setup rou
    | Remotes | `git remote -v` |
    | PR template | `.github/pull_request_template.md` or `.github/PULL_REQUEST_TEMPLATE/` |
 
-4. **tiers.md (with model discovery scanner).** If `<root>/.apex/tiers.md` is missing:
+4. **tiers.md (with model discovery scanner).** If `<state>/tiers.md` is missing:
    - **Mono-Harness:** fill `templates/mono/tiers.md` using the models scanned in step 1 for the repo's single harness
-     (no other harness columns). Map every capability tier (`fast`, `standard`, `deep`, `audit`, `security`) AND the
+     (no other harness columns). Honor any `defaults.model`, `defaults.effort`, or `defaults.tiers` from static config
+     when present. Map every capability tier (`fast`, `standard`, `deep`, `audit`, `security`) AND the
      role defaults (**Dev Model** at `medium`–`high` effort, **Review Model** at `medium` effort) to real available
      models (avoid leaving `default` on `fast`/`standard`/role rows when the Orchestrator runs `deep`, since `default`
      inherits the top-tier model). Keep the prominent **PLAY WITH EFFORT SETTINGS** note, add harness-specific usage
      notes (aliases, effort flags, cost/speed tradeoffs), and confirm the mapping with the operator before writing.
-   - **Multi-Harness / Collaboration:** create `<root>/.apex/tiers.md` from `templates/tiers.md`, keeping only the
+   - **Multi-Harness / Collaboration:** create `<state>/tiers.md` from `templates/tiers.md`, keeping only the
      harness columns the repo uses, populating capability tiers plus **Dev Model** (`medium`–`high` effort) and
-     **Review Model** (`medium` effort) from the scanner, and preserving the **PLAY WITH EFFORT SETTINGS** note.
-5. **Line endings.** Add the line `/.apex/** text eol=lf` to `<root>/.gitattributes` if it is not there; create the
+     **Review Model** (`medium` effort) from the scanner (honoring static config `defaults` when present), and
+     preserving the **PLAY WITH EFFORT SETTINGS** note.
+5. **Static config (optional).** If neither `.apex/config.json` nor `apex.config.json` exists, offer creating
+   `.apex/config.json` via `apex config init` (with the chosen `--workflow`, `--harness`/`--model`/`--effort`, `--env`,
+   and any custom `--state-dir`/`--workers-dir`/`--skills-dir`; add `--root-file` when the operator wants a root-level
+   `apex.config.json` pointer). When a static config already exists, preserve it and validate with `apex config check`.
+6. **Line endings.** Add the line `/.apex/** text eol=lf` to `<root>/.gitattributes` if it is not there; create the
    file if missing.
 
 ### Claude Code adapter
@@ -381,7 +397,8 @@ as a failed signal. Paths come from `apex where`.
 | The framing file frames sessions | `<root>/<framing>` contains the `## Apex Agents` heading |
 | Shared files current | `<state>/git.md` and `<state>/LIVE.md` exist; in the `apex` layout, `<state>/tiers.md` exists and includes **Dev Model**, **Review Model**, effort settings, and the `PLAY WITH EFFORT SETTINGS` note |
 | Notes are private | every stateful role has `<private>/.gitignore` and no tracked `LIVE.md` next to its skill |
-| Orchestrator is set up | when one exists: `<ledger>/concurrent` and per-repo protocol skills (`orchestrator-protocol`, `worker-protocol`, `sign-off`, `git-discipline`, plus `agent-protocol` in Mono-Harness) exist under `<root>/.agents/skills/` and match the installed template set (`diff -q` exits 0); present starter skills have no unreviewed drift; if `.apex/workers` exists (Multi-Harness), `<workers>/.gitignore` exists; if absent (Mono-Harness), no `apex worker` or `apex channel` references leak into `.agents/skills/` or `AGENTS.md` |
+| Orchestrator is set up | when one exists: `<ledger>/concurrent` and per-repo protocol skills (`orchestrator-protocol`, `worker-protocol`, `sign-off`, `git-discipline`, plus `agent-protocol` in Mono-Harness) exist under `<skills>/` and match the installed template set (`diff -q` exits 0); present starter skills have no unreviewed drift; if `workers` is present in `apex where --json` (Multi-Harness), `<workers>/.gitignore` exists; if absent (Mono-Harness), no `apex worker` or `apex channel` references leak into `<skills>/` or `AGENTS.md` |
+| Static config valid | when `.apex/config.json` or `apex.config.json` exists, `apex config check` exits 0 |
 | Skills are valid | `apex skill check` exits 0 |
 | Line endings | in the `apex` layout, `.gitattributes` holds `/.apex/** text eol=lf` |
 | Claude Code adapter | when Claude Code is in use: `CLAUDE.md` holds `@AGENTS.md` (`apex` layout), and `.claude/settings.json` has `"autoMemoryEnabled": false` |

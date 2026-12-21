@@ -54,6 +54,15 @@ usage: apex skill <verb> [args] [--json]
 
 usage: apex channel <verb> [args]      message other Claude Code sessions and agents; apex channel help
 
+usage: apex config <verb> [args] [--json]
+  show                                                  print static config (.apex/config.json or apex.config.json) and resolved paths
+  init [--state-dir d] [--workers-dir d] [--skills-dir d] [--project-dir d] [--name n] [--workflow w]
+       [--harness h] [--model m] [--effort e] [--env t] [--root-file] [--force]
+                                                        write static per-repo config
+  check                                                 validate static per-repo config and resolved paths
+  offload --state-dir d [--workers-dir d] [--copy-only] [--root-file]
+                                                        copy or move state (and optional workers) to a new directory and save pointer
+
 exit: 0 ok, 1 not found, 2 environment, 3 illegal transition, 4 corrupt state, 5 merge conflict, 64 usage
 `
 
@@ -111,6 +120,8 @@ func dispatch(dir, verb string, args []string, stdout, stderr io.Writer) error {
 		return skillCmd(dir, args, stdout, stderr)
 	case "channel":
 		return channelCmd(dir, args, stdout)
+	case "config":
+		return configCmd(dir, args, stdout)
 	}
 	fs := flag.NewFlagSet(verb, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -246,7 +257,10 @@ func where(dir string, args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	lay := layout.ForRepo(root)
+	lay, cfg, cfgPath, err := layout.ForRepoChecked(root)
+	if err != nil {
+		return err
+	}
 	if *agent != "" {
 		if lay, err = layout.ForAgent(root, *agent); err != nil {
 			return err
@@ -257,8 +271,17 @@ func where(dir string, args []string, stdout io.Writer) error {
 		v any
 	}
 	out := []kv{
-		{"root", root}, {"layout", lay.Name}, {"state", filepath.Join(root, lay.State)},
-		{"skills", filepath.Join(root, lay.Skills)}, {"framing", lay.FramingFile(root)},
+		{"root", root}, {"layout", lay.Name}, {"state", lay.StateDir(root)},
+		{"skills", lay.SkillsDir(root)}, {"framing", lay.FramingFile(root)},
+	}
+	if cfgPath != "" {
+		out = append(out, kv{"config", cfgPath})
+		if lay.Offloaded {
+			out = append(out, kv{"offloaded", true})
+		}
+		if cfg != nil && cfg.Environment.Target != "" {
+			out = append(out, kv{"environment", cfg.Environment.Target})
+		}
 	}
 	if layout.WorkersEnabled(root) {
 		out = append(out, kv{"workers", layout.Workers(root)})

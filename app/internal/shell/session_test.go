@@ -16,6 +16,7 @@ import (
 
 	"apex/app/internal/acp"
 	"apex/app/internal/acp/acptest"
+	"apex/internal/config"
 )
 
 // recorder is an Emitter that keeps every event by name.
@@ -738,4 +739,66 @@ func liveChildren(t *testing.T) int {
 		}
 	}
 	return n
+}
+
+func TestCreateThreadUsesStaticConfigDefaults(t *testing.T) {
+	m, reg, _ := newTestSessions(t)
+	roots, err := reg.roots("w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := config.Save(roots[0], &config.Config{
+		Version: config.CurrentVersion,
+		Defaults: config.DefaultsConfig{
+			Harness: "fake2",
+			Model:   "cfg-model",
+			Effort:  "high",
+		},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty harness/model/effort inherit from static config.
+	// Note: acptest reports session model "fake-pro", so verify requestedModel on the thread alongside harness & effort.
+	t1, err := m.CreateThread(CreateThreadRequest{WorkspaceID: "w1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitThreadState(t, m, t1.ThreadID, StateIdle)
+	th1, err := m.get(t1.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotModel1, gotEffort1 := th1.getModelAndEffort()
+	s1, err := m.Snapshot(t1.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s1.Harness != "fake2" || gotModel1 != "cfg-model" || gotEffort1 != "high" || s1.Effort != "high" {
+		t.Fatalf("expected static config defaults applied, got harness=%q reqModel=%q effort=%q snapEffort=%q", s1.Harness, gotModel1, gotEffort1, s1.Effort)
+	}
+
+	// Explicit request fields override static config defaults.
+	t2, err := m.CreateThread(CreateThreadRequest{
+		WorkspaceID: "w1",
+		Harness:     "fake",
+		Model:       "override-model",
+		Effort:      "low",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitThreadState(t, m, t2.ThreadID, StateIdle)
+	th2, err := m.get(t2.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotModel2, gotEffort2 := th2.getModelAndEffort()
+	s2, err := m.Snapshot(t2.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.Harness != "fake" || gotModel2 != "override-model" || gotEffort2 != "low" || s2.Effort != "low" {
+		t.Fatalf("expected explicit overrides preserved, got harness=%q reqModel=%q effort=%q snapEffort=%q", s2.Harness, gotModel2, gotEffort2, s2.Effort)
+	}
 }

@@ -47,6 +47,8 @@ Inspect live settings with `get_app_state` and update any subset with `configure
 | `defaultHarness` | `agy`, `claude`, `codex` | Default ACP harness for new launcher tabs. |
 | `leftSidebarCollapsed` | `true` / `false` | `false` = pinned open; `true` = auto-collapse hover-peek. |
 | `rightSidebarCollapsed` | `true` / `false` | `false` = pinned open; `true` = auto-collapse hover-peek. |
+| `defaultProjectsDir` | absolute path or `""` | Default parent directory for cloning or creating projects during onboarding (**Settings → General**). |
+| `defaultOffloadRoot` | absolute path or `""` | Default root directory used to suggest per-project offloaded Apex state locations (**Settings → General**). |
 | `sidebarPlacement` | `{ workspaces, threads, apex, windows }` → `"left"` \| `"right"` | Moves sidebar sections between left and right rails. |
 | `acpPrefs` | Map of harnessId → `{ defaultModel, defaultEffort, showThoughts, autoExpandTools }` | Merged per harness; omitted harnesses stay unchanged. |
 
@@ -72,6 +74,21 @@ Open a local file (text/code, image, PDF) or directory directly in a File Browse
 - `path` (required) — absolute path, `~`, or path relative to your thread's working directory.
 - `mode` (optional) — `"tab"` (default, active pane) or `"split"` (side-by-side split pane).
 - `title` (optional) — custom tab label.
+
+### Project Onboarding, Static Config & State Offloading
+
+- **Guided onboarding (`/onboard`):** In the Launcher or Workspaces sidebar, `/onboard` opens the guided wizard to
+  register an existing folder, clone a git repo, or create a new project (defaulting to `defaultProjectsDir`), choose
+  local `.apex/` vs an offloaded state directory (suggesting `<defaultOffloadRoot>/<slug>`), configure workflow,
+  default harness/model/effort, and target environment (`local`, `wsl`, `tart`, `vm`, `remote`), and optionally launch
+  `/apex-init`.
+- **Static per-repo config:** Stored at `.apex/config.json` (or repo-root `apex.config.json`) and inspected/managed via
+  `apex config <show|init|check|offload>` or the workspace **Project Config & Offload…** modal. When present,
+  `apex where` and ApexCode resolve custom `stateDir`/`workersDir`/`skillsDir` transparently, and new non-scratch
+  threads inherit configured `defaults.{harness,model,effort}` when unset.
+- **State offloading & workspace relocation:** Users can offload or restore Apex state between `<root>/.apex` and an
+  external directory (copy or move) and relocate single-root workspaces (`move`, `copy`, or `relink`). Relocation
+  refuses workspaces with active threads; stopped/archived thread paths update automatically.
 
 ---
 

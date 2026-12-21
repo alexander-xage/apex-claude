@@ -226,6 +226,12 @@ export function normalizeUIPrefsValue(raw: unknown): UIPrefs {
     rightSidebarCollapsed: Boolean(src.rightSidebarCollapsed),
     sidebarPlacement: normalizeSidebarPlacement(src.sidebarPlacement),
   };
+  if (typeof src.defaultProjectsDir === 'string' && src.defaultProjectsDir.trim()) {
+    out.defaultProjectsDir = src.defaultProjectsDir.trim();
+  }
+  if (typeof src.defaultOffloadRoot === 'string' && src.defaultOffloadRoot.trim()) {
+    out.defaultOffloadRoot = src.defaultOffloadRoot.trim();
+  }
   if (acpPrefs) {
     out.acpPrefs = acpPrefs;
   }
