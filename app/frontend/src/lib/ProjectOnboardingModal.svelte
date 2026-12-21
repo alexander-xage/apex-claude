@@ -4,15 +4,28 @@
   import {
     checkEnvAllowlistEntryWarning,
     checkGuestPathWarning,
+    checkHelperPathWarning,
     checkMountBoundaryWarning,
+    checkSandboxDenyPathWarning,
+    checkSandboxReadOnlyPathWarning,
+    checkSandboxWritablePathWarning,
     envStateLabel,
     envStateTone,
+    formatBytes,
     formatMountSpec,
+    formatSandboxBadge,
+    HELPER_MODE_OPTIONS,
     HOST_KEY_POLICY_OPTIONS,
+    isActiveSandboxMode,
     isNonLocalTarget,
     isValidHostFingerprint,
+    isValidRemoteDaemonAddr,
     parseEnvAllowlistInput,
     parseMountInput,
+    parsePathListInput,
+    SANDBOX_MODE_OPTIONS,
+    SANDBOX_NETWORK_OPTIONS,
+    truncateSha256,
     type MountRow,
   } from './env';
   import { effortsForModel, modelsForHarness } from './models';
@@ -30,6 +43,7 @@
     PROJECT_WORKFLOW_OPTIONS,
     slugifyProjectName,
     suggestOffloadPath,
+    validateEnvironmentConfigInput,
     validateOnboardingStep,
     type ProjectModalMode,
     type ProjectModalTab,
@@ -40,6 +54,9 @@
     EnvironmentDiscovery,
     EnvironmentProbeResult,
     EnvironmentStatus,
+    HelperBootstrapResult,
+    HelperBundleInfo,
+    HelperMode,
     HostKeyPolicy,
     ModelRepositorySnapshot,
     OffloadApexStateResult,
@@ -54,6 +71,9 @@
     ProjectWorkflowMode,
     RelocateMode,
     RelocateWorkspaceResult,
+    SandboxCapabilities,
+    SandboxMode,
+    SandboxNetworkPolicy,
     UIPrefs,
     VaultCredentialSummary,
     Workspace,
@@ -63,6 +83,8 @@
     open: boolean;
     mode: ProjectModalMode;
     initialTab?: ProjectModalTab;
+    initialForceStopPrompt?: boolean;
+    openSeq?: number;
     workspace?: Workspace | null;
     client: BackendClient;
     prefs: UIPrefs;
@@ -80,6 +102,8 @@
     open,
     mode,
     initialTab = 'config',
+    initialForceStopPrompt = false,
+    openSeq = 0,
     workspace = null,
     client,
     prefs,
@@ -137,9 +161,21 @@
   let envHostFingerprint = $state('');
   let envAutoStart = $state(false);
   let envForwardMcp = $state(false);
+  let envForwardMcpTouched = $state(false);
   let envHeadless = $state(true);
   let envAllowlistText = $state('');
   let envMounts = $state<MountRow[]>([]);
+  let envSandboxMode = $state<SandboxMode>('off');
+  let envSandboxNetwork = $state<SandboxNetworkPolicy>('');
+  let envSandboxScrubEnv = $state(true);
+  let envSandboxAllowFallback = $state(false);
+  let envSandboxWritablePathsText = $state('');
+  let envSandboxReadOnlyPathsText = $state('');
+  let envSandboxDenyPathsText = $state('');
+  let envHelperMode = $state<HelperMode>('auto');
+  let envHelperPath = $state('');
+  let envRemoteDaemonAddr = $state('');
+  let envRemoteTlsCaCert = $state('');
 
   // --- Environment discovery, credentials & live lifecycle state ---
   let envDiscovery = $state<EnvironmentDiscovery | null>(null);
@@ -147,11 +183,18 @@
   let vaultCredentials = $state<VaultCredentialSummary[]>([]);
   let envStatus = $state<EnvironmentStatus | null>(null);
   let envStatusLoading = $state(false);
-  let envActionBusy = $state<'start' | 'stop' | 'probe' | 'attach' | null>(null);
+  let envActionBusy = $state<'start' | 'stop' | 'probe' | 'attach' | 'bootstrap' | null>(null);
   let envForceStopPending = $state(false);
   let envProbeResult = $state<EnvironmentProbeResult | null>(null);
+  let helperBundle = $state<HelperBundleInfo | null>(null);
+  let helperBundleLoading = $state(false);
+  let sandboxCaps = $state<SandboxCapabilities | null>(null);
+  let sandboxCapsLoading = $state(false);
+  let helperBootstrapResult = $state<HelperBootstrapResult | null>(null);
   let envDiscoverySeq = 0;
   let envStatusSeq = 0;
+  let helperBundleSeq = 0;
+  let sandboxCapsSeq = 0;
 
   // --- Manage Mode state ---
   let activeTab = $state<ProjectModalTab>('config');
@@ -236,14 +279,19 @@
   });
 
   let envCredentialOptions = $derived.by<ApexSelectOption[]>(() => {
+    const allowSecret = envTarget === 'remote';
     const eligible = vaultCredentials.filter(
-      (c) => c.kind === 'ssh_key' || c.kind === 'password',
+      (c) =>
+        c.kind === 'ssh_key' ||
+        c.kind === 'password' ||
+        (allowSecret && c.kind === 'secret' && !c.autoInjectShell),
     );
     const opts: ApexSelectOption[] = [
       { value: '', label: 'None (default SSH / agentless)' },
     ];
     for (const c of eligible) {
-      const kindTag = c.kind === 'ssh_key' ? 'SSH Key' : 'Password';
+      const kindTag =
+        c.kind === 'ssh_key' ? 'SSH Key' : c.kind === 'secret' ? 'Secret' : 'Password';
       const scopeTag = !c.scope || c.scope === 'global' ? 'global' : 'workspace';
       const detail = [kindTag, scopeTag, c.username ? `user:${c.username}` : '']
         .filter(Boolean)
@@ -327,6 +375,51 @@
     ),
   );
 
+  let sandboxWritablePaths = $derived(parsePathListInput(envSandboxWritablePathsText));
+  let sandboxReadOnlyPaths = $derived(parsePathListInput(envSandboxReadOnlyPathsText));
+  let sandboxDenyPaths = $derived(parsePathListInput(envSandboxDenyPathsText));
+  let sandboxWritableWarnings = $derived(
+    sandboxWritablePaths
+      .map((p) => checkSandboxWritablePathWarning(p))
+      .filter((w): w is string => Boolean(w)),
+  );
+  let sandboxReadOnlyWarnings = $derived(
+    sandboxReadOnlyPaths
+      .map((p) => checkSandboxReadOnlyPathWarning(p))
+      .filter((w): w is string => Boolean(w)),
+  );
+  let sandboxDenyWarnings = $derived(
+    sandboxDenyPaths
+      .map((p) => checkSandboxDenyPathWarning(p))
+      .filter((w): w is string => Boolean(w)),
+  );
+  let helperPathWarning = $derived(
+    isNonLocalTarget(envTarget) ? checkHelperPathWarning(envHelperPath) : null,
+  );
+  let activeSandboxModeOption = $derived(
+    SANDBOX_MODE_OPTIONS.find((o) => o.value === envSandboxMode) ?? SANDBOX_MODE_OPTIONS[0],
+  );
+  let activeHelperModeOption = $derived(
+    HELPER_MODE_OPTIONS.find((o) => o.value === envHelperMode) ?? HELPER_MODE_OPTIONS[0],
+  );
+  let sandboxHelperConflict = $derived(
+    isNonLocalTarget(envTarget) && isActiveSandboxMode(envSandboxMode) && envHelperMode === 'off',
+  );
+  let remoteDaemonAddrInvalid = $derived(
+    envTarget === 'remote' &&
+      envRemoteDaemonAddr.trim() !== '' &&
+      !isValidRemoteDaemonAddr(envRemoteDaemonAddr),
+  );
+  let verifiedBundledHelpersCount = $derived(
+    (helperBundle?.binaries ?? []).filter((b) => b.verified).length,
+  );
+  let effectiveLiveSandboxBackend = $derived(
+    sandboxCaps?.backend || envStatus?.sandboxBackend || '',
+  );
+  let canBootstrapHelper = $derived(
+    Boolean(workspace?.id) && isNonLocalTarget(envStatus?.target || envTarget),
+  );
+
   let rawEnvFormConfig = $derived.by<ProjectEnvironmentConfig>(() => {
     const parsedPort = envPort.trim() ? Number(envPort.trim()) : undefined;
     const isNonLocal = isNonLocalTarget(envTarget);
@@ -347,6 +440,21 @@
       autoStart: isNonLocal ? envAutoStart : false,
       headless: envTarget === 'tart' ? envHeadless : undefined,
       envAllowlist: isNonLocal ? envAllowlistEntries : [],
+      sandbox: isActiveSandboxMode(envSandboxMode)
+        ? {
+            mode: envSandboxMode,
+            network: envSandboxNetwork,
+            readOnlyPaths: sandboxReadOnlyPaths,
+            writablePaths: sandboxWritablePaths,
+            denyPaths: sandboxDenyPaths,
+            scrubEnv: envSandboxScrubEnv,
+            allowFallback: envSandboxAllowFallback,
+          }
+        : { mode: 'off' },
+      helperMode: isNonLocal ? envHelperMode : '',
+      helperPath: isNonLocal ? envHelperPath : '',
+      remoteDaemonAddr: envTarget === 'remote' ? envRemoteDaemonAddr : '',
+      remoteTlsCaCert: envTarget === 'remote' ? envRemoteTlsCaCert : '',
     };
   });
 
@@ -365,7 +473,7 @@
       harness: defaultHarness,
       model: defaultModel,
       effort: defaultEffort,
-      environment: rawEnvFormConfig,
+      environment: mode === 'manage' ? configSnapshot?.config?.environment : rawEnvFormConfig,
     };
     if (mode === 'manage' && configSnapshot?.exists) {
       return mergeProjectConfigForManage(configSnapshot.config, input);
@@ -374,6 +482,9 @@
   });
 
   let previewJson = $derived(formatConfigPreviewJson(previewConfig));
+
+  let primaryRepoRoot = $derived(workspace?.repos[0]?.path ?? workspace?.roots[0] ?? '');
+  let savedEnvConfig = $derived(configSnapshot?.config?.environment);
 
   let manageRepoOptions = $derived<ApexSelectOption[]>(
     (workspace?.repos ?? []).map((r) => ({
@@ -391,7 +502,7 @@
       lastOpenKey = '';
       return;
     }
-    const key = `${mode}:${workspace?.id ?? ''}:${initialTab}`;
+    const key = `${mode}:${workspace?.id ?? ''}:${initialTab}:${openSeq}`;
     if (key === lastOpenKey) return;
     lastOpenKey = key;
 
@@ -412,10 +523,12 @@
       relocateTargetDir = prefs.defaultProjectsDir ?? '';
       relocateTargetIsParent = true;
       relocateUpdateConfig = true;
-      const root = workspace?.repos[0]?.path ?? workspace?.roots[0] ?? '';
+      const root = primaryRepoRoot;
       selectedRepoRoot = root;
       envProbeResult = null;
-      envForceStopPending = false;
+      helperBootstrapResult = null;
+      sandboxCaps = null;
+      envForceStopPending = Boolean(initialForceStopPrompt);
       if (root) {
         void loadProjectConfig(root);
       } else {
@@ -426,6 +539,7 @@
         if (workspace?.id) {
           void loadEnvStatus(workspace.id);
         }
+        void loadHelperBundleAndSandboxCaps(workspace?.id);
       }
     }
   });
@@ -437,8 +551,13 @@
       if (!envDiscovery && !envDiscoveryLoading) {
         void loadEnvDiscoveryAndCredentials();
       }
-      if (mode === 'manage' && activeTab === 'environment' && workspace?.id && !envStatus && !envStatusLoading) {
-        void loadEnvStatus(workspace.id);
+      if (mode === 'manage' && activeTab === 'environment') {
+        if (workspace?.id && !envStatus && !envStatusLoading) {
+          void loadEnvStatus(workspace.id);
+        }
+        if (!helperBundle && !helperBundleLoading && !sandboxCaps && !sandboxCapsLoading) {
+          void loadHelperBundleAndSandboxCaps(workspace?.id);
+        }
       }
     }
   });
@@ -476,6 +595,54 @@
       if (seq === envStatusSeq) {
         envStatusLoading = false;
       }
+    }
+  }
+
+  async function loadHelperBundleAndSandboxCaps(wsId?: string): Promise<void> {
+    const bSeq = ++helperBundleSeq;
+    const sSeq = ++sandboxCapsSeq;
+    helperBundleLoading = true;
+    sandboxCapsLoading = true;
+    try {
+      const [bundle, caps] = await Promise.all([
+        client.getHelperBundleStatus().catch(() => null),
+        client.getSandboxCapabilities(wsId ?? '').catch(() => null),
+      ]);
+      if (bSeq === helperBundleSeq && bundle) {
+        helperBundle = bundle;
+      }
+      if (sSeq === sandboxCapsSeq && caps) {
+        sandboxCaps = caps;
+      }
+    } finally {
+      if (bSeq === helperBundleSeq) {
+        helperBundleLoading = false;
+      }
+      if (sSeq === sandboxCapsSeq) {
+        sandboxCapsLoading = false;
+      }
+    }
+  }
+
+  async function handleBootstrapHelper(): Promise<void> {
+    if (!workspace?.id || envActionBusy) return;
+    envActionBusy = 'bootstrap';
+    error = null;
+    notice = null;
+    try {
+      const res = await client.bootstrapEnvironmentHelper(workspace.id);
+      helperBootstrapResult = res;
+      if (res.sandboxCaps) {
+        sandboxCaps = res.sandboxCaps;
+      }
+      notice = res.uploaded
+        ? `Uploaded & verified helper ${res.version || ''} (${res.os}/${res.arch}) to ${res.helperPath}`
+        : `Helper already up to date (${res.version || res.os}/${res.arch}) at ${res.helperPath}`;
+      void loadEnvStatus(workspace.id);
+    } catch (err) {
+      error = formatError(err);
+    } finally {
+      envActionBusy = null;
     }
   }
 
@@ -625,13 +792,53 @@
     envHostFingerprint = '';
     envAutoStart = false;
     envForwardMcp = false;
+    envForwardMcpTouched = false;
     envHeadless = true;
     envAllowlistText = '';
     envMounts = [];
+    envSandboxMode = 'off';
+    envSandboxNetwork = '';
+    envSandboxScrubEnv = true;
+    envSandboxAllowFallback = false;
+    envSandboxWritablePathsText = '';
+    envSandboxReadOnlyPathsText = '';
+    envSandboxDenyPathsText = '';
+    envHelperMode = 'auto';
+    envHelperPath = '';
+    envRemoteDaemonAddr = '';
+    envRemoteTlsCaCert = '';
+  }
+
+  function selectEnvTarget(next: ProjectEnvTarget): void {
+    const prev = envTarget;
+    envTarget = next;
+    if (!envForwardMcpTouched) {
+      if (next === 'wsl' && prev !== 'wsl') {
+        envForwardMcp = true;
+      } else if (prev === 'wsl' && next !== 'wsl') {
+        envForwardMcp = false;
+      }
+    }
+  }
+
+  function switchToManageEnvironmentTab(): void {
+    error = null;
+    notice = null;
+    activeTab = 'environment';
+    if (primaryRepoRoot && selectedRepoRoot !== primaryRepoRoot) {
+      selectedRepoRoot = primaryRepoRoot;
+      void loadProjectConfig(primaryRepoRoot);
+    }
+    void loadEnvDiscoveryAndCredentials();
+    if (workspace?.id) {
+      void loadEnvStatus(workspace.id);
+    }
+    void loadHelperBundleAndSandboxCaps(workspace?.id);
   }
 
   function hydrateEnvFields(env?: ProjectEnvironmentConfig): void {
-    envTarget = env?.target || 'local';
+    const target = env?.target || 'local';
+    envTarget = target;
     envDistro = env?.distro ?? '';
     envVmName = env?.vmName ?? '';
     envHost = env?.host ?? '';
@@ -643,12 +850,24 @@
     envKnownHostsPath = env?.knownHostsPath ?? '';
     envHostFingerprint = env?.hostFingerprint ?? '';
     envAutoStart = Boolean(env?.autoStart);
-    envForwardMcp = Boolean(env?.forwardMcp);
+    envForwardMcp = target === 'wsl' ? env?.forwardMcp !== false : Boolean(env?.forwardMcp);
+    envForwardMcpTouched = false;
     envHeadless = env?.headless !== false;
     envAllowlistText = (env?.envAllowlist ?? []).join(', ');
     envMounts = (env?.mounts ?? [])
       .map((raw) => parseMountInput(raw))
       .filter((m): m is MountRow => m !== null);
+    envSandboxMode = env?.sandbox?.mode || 'off';
+    envSandboxNetwork = env?.sandbox?.network || '';
+    envSandboxScrubEnv = env?.sandbox?.scrubEnv !== false;
+    envSandboxAllowFallback = Boolean(env?.sandbox?.allowFallback);
+    envSandboxWritablePathsText = (env?.sandbox?.writablePaths ?? []).join(', ');
+    envSandboxReadOnlyPathsText = (env?.sandbox?.readOnlyPaths ?? []).join(', ');
+    envSandboxDenyPathsText = (env?.sandbox?.denyPaths ?? []).join(', ');
+    envHelperMode = env?.helperMode || 'auto';
+    envHelperPath = env?.helperPath ?? '';
+    envRemoteDaemonAddr = env?.remoteDaemonAddr ?? '';
+    envRemoteTlsCaCert = env?.remoteTlsCaCert ?? '';
   }
 
   function hydrateConfigFields(cfg?: ProjectConfigSnapshot['config']): void {
@@ -775,6 +994,13 @@
       envPort,
       envHostKeyPolicy,
       envHostFingerprint,
+      envSandboxMode,
+      envSandboxWritablePaths: sandboxWritablePaths,
+      envSandboxReadOnlyPaths: sandboxReadOnlyPaths,
+      envSandboxDenyPaths: sandboxDenyPaths,
+      envHelperMode,
+      envHelperPath,
+      envRemoteDaemonAddr,
     });
     if (msg) {
       error = msg;
@@ -812,6 +1038,13 @@
         envPort,
         envHostKeyPolicy,
         envHostFingerprint,
+        envSandboxMode,
+        envSandboxWritablePaths: sandboxWritablePaths,
+        envSandboxReadOnlyPaths: sandboxReadOnlyPaths,
+        envSandboxDenyPaths: sandboxDenyPaths,
+        envHelperMode,
+        envHelperPath,
+        envRemoteDaemonAddr,
       });
       if (msg) {
         step = s;
@@ -891,22 +1124,21 @@
   }
 
   function validateEnvironmentFields(): string | null {
+    const baseErr = validateEnvironmentConfigInput({
+      envTarget,
+      envPort,
+      envHostKeyPolicy,
+      envHostFingerprint,
+      envSandboxMode,
+      envSandboxWritablePaths: sandboxWritablePaths,
+      envSandboxReadOnlyPaths: sandboxReadOnlyPaths,
+      envSandboxDenyPaths: sandboxDenyPaths,
+      envHelperMode,
+      envHelperPath,
+      envRemoteDaemonAddr,
+    });
+    if (baseErr) return baseErr;
     if (!isNonLocalTarget(envTarget)) return null;
-    if (envTarget === 'tart' || envTarget === 'vm' || envTarget === 'remote') {
-      if (envPort.trim() !== '') {
-        const parsed = Number(envPort.trim());
-        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
-          return 'Environment port must be an integer between 1 and 65535.';
-        }
-      }
-      if (envHostKeyPolicy === 'pinned') {
-        if (!envHostFingerprint.trim() || !isValidHostFingerprint(envHostFingerprint)) {
-          return 'Pinned host key policy requires a valid SHA256:<base64> fingerprint.';
-        }
-      } else if (envHostFingerprint.trim() !== '' && !isValidHostFingerprint(envHostFingerprint)) {
-        return 'Host key fingerprint must match SHA256:<base64>.';
-      }
-    }
     if (hasMountBoundaryIssue) {
       return 'Resolve blocked or invalid mount paths before saving.';
     }
@@ -921,11 +1153,6 @@
     if (busy || !selectedRepoRoot) return;
     error = null;
     notice = null;
-    const envErr = validateEnvironmentFields();
-    if (envErr) {
-      error = envErr;
-      return;
-    }
     busy = true;
     try {
       const updated = await client.saveProjectConfig({
@@ -948,7 +1175,8 @@
 
   async function submitSaveEnvironmentConfig(event: Event): Promise<void> {
     event.preventDefault();
-    if (busy || !selectedRepoRoot) return;
+    const targetRepoRoot = primaryRepoRoot || selectedRepoRoot;
+    if (busy || !targetRepoRoot) return;
     error = null;
     notice = null;
     const envErr = validateEnvironmentFields();
@@ -978,16 +1206,20 @@
       }
 
       const updated = await client.saveProjectConfig({
-        repoPath: selectedRepoRoot,
+        repoPath: targetRepoRoot,
         config: nextCfg,
         useRootFile: rootConfigFile,
       });
+      selectedRepoRoot = targetRepoRoot;
       configSnapshot = updated;
       hydrateEnvFields(updated.config.environment);
       notice = `Saved environment config (${formatEnvSummary(updated.config.environment)}) to ${updated.configPath || (rootConfigFile ? 'apex.config.json' : '.apex/config.json')}`;
       onProjectUpdated?.(workspace ?? undefined);
       if (workspace?.id) {
-        await loadEnvStatus(workspace.id);
+        await Promise.all([
+          loadEnvStatus(workspace.id),
+          loadHelperBundleAndSandboxCaps(workspace.id),
+        ]);
       }
     } catch (err) {
       error = formatError(err);
@@ -1100,15 +1332,18 @@
       <button
         type="button"
         class="mini-btn"
-        disabled={envDiscoveryLoading}
+        disabled={envDiscoveryLoading || helperBundleLoading || sandboxCapsLoading}
         onclick={() => {
           void loadEnvDiscoveryAndCredentials();
-          if (mode === 'manage' && workspace?.id) {
-            void loadEnvStatus(workspace.id);
+          if (mode === 'manage') {
+            if (workspace?.id) {
+              void loadEnvStatus(workspace.id);
+            }
+            void loadHelperBundleAndSandboxCaps(workspace?.id);
           }
         }}
       >
-        {envDiscoveryLoading ? 'Scanning…' : '↻ Refresh'}
+        {envDiscoveryLoading || helperBundleLoading || sandboxCapsLoading ? 'Scanning…' : '↻ Refresh'}
       </button>
     </div>
   </div>
@@ -1122,7 +1357,7 @@
         class="seg-btn"
         class:selected={envTarget === opt.value}
         title={opt.detail}
-        onclick={() => (envTarget = opt.value)}
+        onclick={() => selectEnvTarget(opt.value)}
       >
         {opt.label}
       </button>
@@ -1187,8 +1422,13 @@
           <span>Auto-start WSL distro when launching threads</span>
         </label>
         <label class="check-row">
-          <input type="checkbox" bind:checked={envForwardMcp} disabled={busy} />
-          <span>Forward host MCP servers into WSL (opt-in)</span>
+          <input
+            type="checkbox"
+            bind:checked={envForwardMcp}
+            onchange={() => (envForwardMcpTouched = true)}
+            disabled={busy}
+          />
+          <span>Forward host MCP servers into WSL (default on)</span>
         </label>
       </div>
 
@@ -1329,7 +1569,12 @@
           <span>Auto-start Tart VM when launching threads</span>
         </label>
         <label class="check-row">
-          <input type="checkbox" bind:checked={envForwardMcp} disabled={busy} />
+          <input
+            type="checkbox"
+            bind:checked={envForwardMcp}
+            onchange={() => (envForwardMcpTouched = true)}
+            disabled={busy}
+          />
           <span>Forward host MCP servers over localhost SSH tunnel (opt-in, default off)</span>
         </label>
       </div>
@@ -1549,7 +1794,12 @@
 
       <div class="env-toggles">
         <label class="check-row">
-          <input type="checkbox" bind:checked={envForwardMcp} disabled={busy} />
+          <input
+            type="checkbox"
+            bind:checked={envForwardMcp}
+            onchange={() => (envForwardMcpTouched = true)}
+            disabled={busy}
+          />
           <span>Forward host MCP servers over localhost SSH tunnel (opt-in, default off)</span>
         </label>
       </div>
@@ -1659,6 +1909,219 @@
       </div>
     </div>
   {/if}
+
+  <!-- Sandboxing & Remote Helper Policy (ALL targets including local) -->
+  <div class="subcard sbx-card">
+    <div class="section-head-row">
+      <span class="section-title">SANDBOXING &amp; REMOTE HELPER</span>
+      {#if isActiveSandboxMode(envSandboxMode)}
+        <span class="pill" class:pill-ok={envSandboxMode === 'workspace'} class:pill-warn={envSandboxMode === 'strict'}>
+          {formatSandboxBadge(envSandboxMode)}
+        </span>
+      {:else}
+        <span class="pill">sandbox off</span>
+      {/if}
+    </div>
+
+    <div class="field-group">
+      <span class="field-label">OS Sandbox Mode</span>
+      <div class="seg-group" role="radiogroup" aria-label="OS sandbox mode">
+        {#each SANDBOX_MODE_OPTIONS as opt (opt.value)}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={envSandboxMode === opt.value}
+            class="seg-btn"
+            class:selected={envSandboxMode === opt.value}
+            title={opt.detail}
+            disabled={busy}
+            onclick={() => (envSandboxMode = opt.value)}
+          >
+            {opt.label}
+          </button>
+        {/each}
+      </div>
+      <span class="field-hint">{activeSandboxModeOption.detail}</span>
+    </div>
+
+    {#if isActiveSandboxMode(envSandboxMode)}
+      <div class="field-group">
+        <span class="field-label">Network Policy</span>
+        <div class="seg-group" role="radiogroup" aria-label="Sandbox network policy">
+          {#each SANDBOX_NETWORK_OPTIONS as opt (opt.value)}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={envSandboxNetwork === opt.value}
+              class="seg-btn"
+              class:selected={envSandboxNetwork === opt.value}
+              title={opt.detail}
+              disabled={busy}
+              onclick={() => (envSandboxNetwork = opt.value)}
+            >
+              {opt.label}
+            </button>
+          {/each}
+        </div>
+      </div>
+
+      <div class="env-toggles">
+        <label class="check-row">
+          <input type="checkbox" bind:checked={envSandboxScrubEnv} disabled={busy} />
+          <span>Scrub ambient environment secrets &amp; linker vars (API keys, SSH_AUTH_SOCK, LD_PRELOAD)</span>
+        </label>
+        <label class="check-row">
+          <input type="checkbox" bind:checked={envSandboxAllowFallback} disabled={busy} />
+          <span>Allow process-only fallback if OS sandbox backend (<code>sandbox-exec</code> / <code>bwrap</code>) is unavailable</span>
+        </label>
+        <div class="banner warn-banner sbx-fallback-note" role="note">
+          <span>
+            {#if envSandboxAllowFallback}
+              [warn] Process-only fallback enabled: if <code>bwrap</code>/<code>sandbox-exec</code> is missing, sessions will degrade to env-scrubbed process isolation instead of failing closed.
+            {:else}
+              [fail-closed] Default fail-closed: sessions refuse to start if the OS sandbox backend (<code>bwrap</code>/<code>sandbox-exec</code>) is unavailable unless fallback is enabled.
+            {/if}
+          </span>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for={`${idPrefix}-sbx-writable`}>
+          Extra Writable Paths (comma-separated, optional)
+        </label>
+        <input
+          id={`${idPrefix}-sbx-writable`}
+          type="text"
+          class="text-input"
+          bind:value={envSandboxWritablePathsText}
+          placeholder="/tmp/build-cache, ~/go/pkg/mod"
+          disabled={busy}
+        />
+        {#if sandboxWritableWarnings.length > 0}
+          <div class="mount-warn">[blocked] {sandboxWritableWarnings[0]}</div>
+        {/if}
+      </div>
+
+      <div class="grid-2">
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-sbx-readonly`}>
+            Extra Read-Only Paths (comma-separated, optional)
+          </label>
+          <input
+            id={`${idPrefix}-sbx-readonly`}
+            type="text"
+            class="text-input"
+            bind:value={envSandboxReadOnlyPathsText}
+            placeholder="/opt/toolchains, /usr/local/share"
+            disabled={busy}
+          />
+          {#if sandboxReadOnlyWarnings.length > 0}
+            <div class="mount-warn">[blocked] {sandboxReadOnlyWarnings[0]}</div>
+          {/if}
+        </div>
+        <div class="field-group">
+          <label class="field-label" for={`${idPrefix}-sbx-deny`}>
+            Extra Deny Paths (comma-separated, optional)
+          </label>
+          <input
+            id={`${idPrefix}-sbx-deny`}
+            type="text"
+            class="text-input"
+            bind:value={envSandboxDenyPathsText}
+            placeholder="~/.vault-tokens, /mnt/secrets"
+            disabled={busy}
+          />
+          {#if sandboxDenyWarnings.length > 0}
+            <div class="mount-warn">[invalid] {sandboxDenyWarnings[0]}</div>
+          {/if}
+        </div>
+      </div>
+    {/if}
+
+    {#if isNonLocalTarget(envTarget)}
+      <div class="sbx-divider"></div>
+
+      <div class="field-group">
+        <span class="field-label">Remote Helper Mode (<code>apex-remote</code>)</span>
+        <div class="seg-group" role="radiogroup" aria-label="Remote helper mode">
+          {#each HELPER_MODE_OPTIONS as opt (opt.value)}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={envHelperMode === opt.value}
+              class="seg-btn"
+              class:selected={envHelperMode === opt.value}
+              title={opt.detail}
+              disabled={busy}
+              onclick={() => (envHelperMode = opt.value)}
+            >
+              {opt.label}
+            </button>
+          {/each}
+        </div>
+        <span class="field-hint">{activeHelperModeOption.detail}</span>
+        {#if sandboxHelperConflict}
+          <div class="mount-warn">
+            [conflict] Non-local OS sandboxing requires the remote helper. Switch Helper Mode to Auto/Required or turn Sandbox Mode off.
+          </div>
+        {/if}
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for={`${idPrefix}-helper-path`}>
+          Custom Guest Helper Path (optional)
+        </label>
+        <input
+          id={`${idPrefix}-helper-path`}
+          type="text"
+          class="text-input"
+          bind:value={envHelperPath}
+          placeholder="/usr/local/bin/apex-remote"
+          disabled={busy}
+        />
+        <span class="field-hint">
+          Leave blank to use default <code>$HOME/.local/share/apex-remote/bin/apex-remote</code>.
+        </span>
+        {#if helperPathWarning}
+          <div class="mount-warn">[invalid] {helperPathWarning}</div>
+        {/if}
+      </div>
+
+      {#if envTarget === 'remote'}
+        <div class="grid-2">
+          <div class="field-group">
+            <label class="field-label" for={`${idPrefix}-daemon-addr`}>
+              Direct mTLS Daemon Address (optional, <code>host:port</code>)
+            </label>
+            <input
+              id={`${idPrefix}-daemon-addr`}
+              type="text"
+              class="text-input"
+              bind:value={envRemoteDaemonAddr}
+              placeholder="dev.internal:8443"
+              disabled={busy}
+            />
+            {#if remoteDaemonAddrInvalid}
+              <div class="mount-warn">Expected host:port (e.g. dev.internal:8443 or [::1]:8443).</div>
+            {/if}
+          </div>
+          <div class="field-group">
+            <label class="field-label" for={`${idPrefix}-daemon-ca`}>
+              TLS CA Cert Path (optional)
+            </label>
+            <input
+              id={`${idPrefix}-daemon-ca`}
+              type="text"
+              class="text-input"
+              bind:value={envRemoteTlsCaCert}
+              placeholder="/path/to/ca.pem"
+              disabled={busy}
+            />
+          </div>
+        </div>
+      {/if}
+    {/if}
+  </div>
 {/snippet}
 
 {#if open}
@@ -1767,15 +2230,7 @@
                 aria-selected={activeTab === 'environment'}
                 class="tab-btn"
                 class:selected={activeTab === 'environment'}
-                onclick={() => {
-                  error = null;
-                  notice = null;
-                  activeTab = 'environment';
-                  void loadEnvDiscoveryAndCredentials();
-                  if (workspace?.id) {
-                    void loadEnvStatus(workspace.id);
-                  }
-                }}
+                onclick={switchToManageEnvironmentTab}
               >
                 Environment
               </button>
@@ -2347,7 +2802,7 @@
 
         <!-- ==================== MANAGE EXISTING PROJECT ==================== -->
         {:else}
-          {#if workspace && workspace.repos.length > 1 && activeTab !== 'relocate'}
+          {#if workspace && workspace.repos.length > 1 && (activeTab === 'config' || activeTab === 'offload')}
             <div class="repo-picker-row">
               <span class="field-label">Repository</span>
               <ApexSelect
@@ -2489,17 +2944,24 @@
 
               <div class="env-link-card">
                 <div class="env-link-info">
-                  <span class="field-label">Target Environment</span>
-                  <span class="mono">{formatEnvSummary(currentEnvConfig)}</span>
+                  <span class="field-label">Target Environment &amp; Sandbox</span>
+                  <div class="pill-row">
+                    <span class="mono">{formatEnvSummary(savedEnvConfig)}</span>
+                    {#if isActiveSandboxMode(savedEnvConfig?.sandbox?.mode)}
+                      <span
+                        class="pill"
+                        class:pill-ok={savedEnvConfig?.sandbox?.mode === 'workspace'}
+                        class:pill-warn={savedEnvConfig?.sandbox?.mode === 'strict'}
+                      >
+                        {formatSandboxBadge(savedEnvConfig?.sandbox?.mode)}
+                      </span>
+                    {/if}
+                  </div>
                 </div>
                 <button
                   type="button"
                   class="btn"
-                  onclick={() => {
-                    activeTab = 'environment';
-                    void loadEnvDiscoveryAndCredentials();
-                    if (workspace?.id) void loadEnvStatus(workspace.id);
-                  }}
+                  onclick={switchToManageEnvironmentTab}
                 >
                   Configure Environment →
                 </button>
@@ -2576,31 +3038,118 @@
                     {#if envStatus?.forwardMcp}
                       <span class="pill pill-accent">MCP forwarded</span>
                     {/if}
+                    {#if isActiveSandboxMode(envStatus?.sandboxMode)}
+                      <span
+                        class="pill"
+                        class:pill-ok={envStatus?.sandboxMode === 'workspace'}
+                        class:pill-warn={envStatus?.sandboxMode === 'strict'}
+                      >
+                        {formatSandboxBadge(envStatus?.sandboxMode)}
+                      </span>
+                    {/if}
+                    {#if effectiveLiveSandboxBackend}
+                      <span
+                        class="pill"
+                        class:pill-ok={sandboxCaps ? sandboxCaps.available : effectiveLiveSandboxBackend !== 'none'}
+                        class:pill-warn={sandboxCaps ? !sandboxCaps.available : effectiveLiveSandboxBackend === 'none'}
+                        title={sandboxCaps?.detail || `Sandbox backend: ${effectiveLiveSandboxBackend}`}
+                      >
+                        backend: {effectiveLiveSandboxBackend}
+                      </span>
+                    {/if}
                   </div>
                 </div>
 
-                {#if envStatus}
-                  <div class="inspect-grid">
-                    {#if envStatus.guestIp}
-                      <span class="k">Guest IP</span>
-                      <span class="v mono">{envStatus.guestIp}{envStatus.port ? `:${envStatus.port}` : ''}</span>
-                    {/if}
-                    {#if envStatus.guestWorkDir}
-                      <span class="k">Guest WorkDir</span>
-                      <span class="v mono truncate" title={envStatus.guestWorkDir}>
-                        {envStatus.guestWorkDir}
+                <div class="inspect-grid">
+                  {#if envStatus?.guestIp}
+                    <span class="k">Guest IP</span>
+                    <span class="v mono">{envStatus.guestIp}{envStatus.port ? `:${envStatus.port}` : ''}</span>
+                  {/if}
+                  {#if envStatus?.guestWorkDir}
+                    <span class="k">Guest WorkDir</span>
+                    <span class="v mono truncate" title={envStatus.guestWorkDir}>
+                      {envStatus.guestWorkDir}
+                    </span>
+                  {/if}
+                  {#if sandboxCaps}
+                    <span class="k">Sandbox Caps</span>
+                    <span class="v">
+                      <span class="pill-row">
+                        <span class="pill" class:pill-ok={sandboxCaps.available} class:pill-warn={!sandboxCaps.available}>
+                          {sandboxCaps.backend} ({sandboxCaps.os}/{sandboxCaps.arch})
+                        </span>
+                        <span class="pill" class:pill-ok={sandboxCaps.fsReadOnlyEnforced} class:pill-warn={!sandboxCaps.fsReadOnlyEnforced}>
+                          {sandboxCaps.fsReadOnlyEnforced ? 'FS read-only enforced' : 'FS read-only n/a'}
+                        </span>
+                        <span class="pill" class:pill-ok={sandboxCaps.networkIsolation} class:pill-warn={!sandboxCaps.networkIsolation}>
+                          {sandboxCaps.networkIsolation ? 'net isolation' : 'no net isolation'}
+                        </span>
                       </span>
-                    {/if}
-                    {#if envStatus.detail}
-                      <span class="k">Detail</span>
-                      <span class="v">{envStatus.detail}</span>
-                    {/if}
-                    {#if envStatus.error}
-                      <span class="k">Error</span>
-                      <span class="v err-inline">{envStatus.error}</span>
-                    {/if}
-                  </div>
-                {/if}
+                      {#if sandboxCaps.detail}
+                        <span class="muted-inline"> {sandboxCaps.detail}</span>
+                      {/if}
+                    </span>
+                  {:else if sandboxCapsLoading}
+                    <span class="k">Sandbox Caps</span>
+                    <span class="v muted-inline">checking capabilities…</span>
+                  {/if}
+                  {#if helperBundle}
+                    <span class="k">Bundled Helpers</span>
+                    <span class="v">
+                      <span class="pill-row">
+                        <span
+                          class="pill"
+                          class:pill-ok={helperBundle.available && verifiedBundledHelpersCount > 0}
+                          class:pill-warn={!helperBundle.available || verifiedBundledHelpersCount === 0}
+                          title={helperBundle.dir || helperBundle.error || 'Helper bundle status'}
+                        >
+                          {helperBundle.binaries.length} bundled · {verifiedBundledHelpersCount} verified SHA-256
+                        </span>
+                        {#if helperBundle.version}
+                          <span class="pill mono">v{helperBundle.version}</span>
+                        {/if}
+                        {#each helperBundle.binaries as bin (bin.filename)}
+                          <span
+                            class="pill mono"
+                            class:pill-ok={bin.verified}
+                            class:pill-err={!bin.verified}
+                            title={`${bin.filename} (${formatBytes(bin.sizeBytes)})\nSHA-256: ${bin.sha256}`}
+                          >
+                            {bin.verified ? '✓' : '!'} {bin.os}/{bin.arch} ({formatBytes(bin.sizeBytes)})
+                          </span>
+                        {/each}
+                      </span>
+                      {#if helperBundle.error}
+                        <span class="err-inline"> {helperBundle.error}</span>
+                      {/if}
+                    </span>
+                  {:else if helperBundleLoading}
+                    <span class="k">Bundled Helpers</span>
+                    <span class="v muted-inline">verifying checksums…</span>
+                  {/if}
+                  {#if envStatus?.helperInstalled !== undefined || envStatus?.helperPath}
+                    <span class="k">Guest Helper</span>
+                    <span class="v mono">
+                      <span class="pill" class:pill-ok={envStatus?.helperInstalled} class:pill-warn={!envStatus?.helperInstalled}>
+                        {envStatus?.helperInstalled ? 'installed' : 'not installed'}
+                      </span>
+                      {#if envStatus?.helperVersion}
+                        <span> v{envStatus.helperVersion}</span>
+                      {/if}
+                      {#if envStatus?.helperPath}
+                        <span class="muted-inline"> · {envStatus.helperPath}</span>
+                      {/if}
+                    </span>
+                  {/if}
+                  {#if envStatus?.detail}
+                    <span class="k">Detail</span>
+                    <span class="v">{envStatus.detail}</span>
+                  {/if}
+                  {#if envStatus?.error}
+                    <span class="k">Error</span>
+                    <span class="v err-inline">{envStatus.error}</span>
+                  {/if}
+                </div>
 
                 <div class="lifecycle-actions">
                   <button
@@ -2635,6 +3184,17 @@
                   >
                     {envActionBusy === 'attach' ? 'Launching…' : '⌘ Attach Terminal'}
                   </button>
+                  {#if canBootstrapHelper}
+                    <button
+                      type="button"
+                      class="btn btn-accent"
+                      disabled={Boolean(envActionBusy) || !workspace?.id}
+                      title="Upload & verify bundled apex-remote helper binary on guest"
+                      onclick={() => void handleBootstrapHelper()}
+                    >
+                      {envActionBusy === 'bootstrap' ? 'Deploying…' : '⇧ Deploy / Verify Helper'}
+                    </button>
+                  {/if}
                 </div>
 
                 {#if envForceStopPending}
@@ -2660,6 +3220,62 @@
                   </div>
                 {/if}
               </div>
+
+              {#if helperBootstrapResult}
+                <div class="inspect-card">
+                  <div class="inspect-head">
+                    <span class="section-title">HELPER BOOTSTRAP RESULT</span>
+                    <div class="pill-row">
+                      <span class="pill" class:pill-accent={helperBootstrapResult.uploaded} class:pill-ok={!helperBootstrapResult.uploaded}>
+                        {helperBootstrapResult.uploaded ? 'Uploaded' : 'Already up to date'}
+                      </span>
+                      <span class="pill" class:pill-ok={helperBootstrapResult.verified} class:pill-err={!helperBootstrapResult.verified}>
+                        {helperBootstrapResult.verified ? '✓ SHA-256 verified' : 'unverified'}
+                      </span>
+                    </div>
+                  </div>
+                  <div class="inspect-grid">
+                    <span class="k">Helper Path</span>
+                    <span class="v mono truncate" title={helperBootstrapResult.helperPath}>
+                      {helperBootstrapResult.helperPath || '—'}
+                    </span>
+                    <span class="k">Platform</span>
+                    <span class="v mono">{helperBootstrapResult.os}/{helperBootstrapResult.arch}</span>
+                    <span class="k">Version</span>
+                    <span class="v mono">
+                      {helperBootstrapResult.version || '—'}{#if helperBootstrapResult.protocolVersion}{' '}(proto v{helperBootstrapResult.protocolVersion}){/if}
+                    </span>
+                    <span class="k">SHA-256</span>
+                    <span class="v mono" title={helperBootstrapResult.sha256}>
+                      {truncateSha256(helperBootstrapResult.sha256, 16) || '—'}
+                    </span>
+                    {#if helperBootstrapResult.sandboxCaps}
+                      <span class="k">Guest Sandbox</span>
+                      <span class="v">
+                        <span class="pill-row">
+                          <span
+                            class="pill"
+                            class:pill-ok={helperBootstrapResult.sandboxCaps.available}
+                            class:pill-warn={!helperBootstrapResult.sandboxCaps.available}
+                          >
+                            {helperBootstrapResult.sandboxCaps.backend}
+                          </span>
+                          <span class="pill" class:pill-ok={helperBootstrapResult.sandboxCaps.fsReadOnlyEnforced}>
+                            {helperBootstrapResult.sandboxCaps.fsReadOnlyEnforced ? 'FS-RO' : 'no FS-RO'}
+                          </span>
+                          <span class="pill" class:pill-ok={helperBootstrapResult.sandboxCaps.networkIsolation}>
+                            {helperBootstrapResult.sandboxCaps.networkIsolation ? 'net-iso' : 'no net-iso'}
+                          </span>
+                        </span>
+                      </span>
+                    {/if}
+                    {#if helperBootstrapResult.detail}
+                      <span class="k">Detail</span>
+                      <span class="v">{helperBootstrapResult.detail}</span>
+                    {/if}
+                  </div>
+                </div>
+              {/if}
 
               {#if envProbeResult}
                 <div class="inspect-card">
@@ -2703,6 +3319,43 @@
                         <span class="muted-inline">none detected on PATH</span>
                       {/if}
                     </span>
+                    {#if envProbeResult.helperInstalled !== undefined || envProbeResult.helperVersion || envProbeResult.helperPath}
+                      <span class="k">Remote Helper</span>
+                      <span class="v mono">
+                        <span class="pill" class:pill-ok={envProbeResult.helperInstalled} class:pill-warn={!envProbeResult.helperInstalled}>
+                          {envProbeResult.helperInstalled ? 'installed' : 'not installed'}
+                        </span>
+                        {#if envProbeResult.helperVersion}
+                          <span> v{envProbeResult.helperVersion}</span>
+                        {/if}
+                        {#if envProbeResult.helperPath}
+                          <span class="muted-inline"> · {envProbeResult.helperPath}</span>
+                        {/if}
+                      </span>
+                    {/if}
+                    {#if envProbeResult.sandboxCaps}
+                      <span class="k">Guest Sandbox</span>
+                      <span class="v">
+                        <span class="pill-row">
+                          <span
+                            class="pill"
+                            class:pill-ok={envProbeResult.sandboxCaps.available}
+                            class:pill-warn={!envProbeResult.sandboxCaps.available}
+                          >
+                            {envProbeResult.sandboxCaps.backend} ({envProbeResult.sandboxCaps.os}/{envProbeResult.sandboxCaps.arch})
+                          </span>
+                          <span class="pill" class:pill-ok={envProbeResult.sandboxCaps.fsReadOnlyEnforced}>
+                            {envProbeResult.sandboxCaps.fsReadOnlyEnforced ? 'FS-RO' : 'no FS-RO'}
+                          </span>
+                          <span class="pill" class:pill-ok={envProbeResult.sandboxCaps.networkIsolation}>
+                            {envProbeResult.sandboxCaps.networkIsolation ? 'net-iso' : 'no net-iso'}
+                          </span>
+                        </span>
+                        {#if envProbeResult.sandboxCaps.detail}
+                          <span class="muted-inline"> {envProbeResult.sandboxCaps.detail}</span>
+                        {/if}
+                      </span>
+                    {/if}
                   </div>
                   {#if envProbeResult.warnings && envProbeResult.warnings.length > 0}
                     <div class="banner warn-banner">
@@ -3590,6 +4243,21 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+  }
+
+  .sbx-card {
+    margin-top: 4px;
+  }
+
+  .sbx-divider {
+    height: 1px;
+    background: var(--border);
+    margin: 2px 0;
+  }
+
+  .sbx-fallback-note {
+    font-size: 11px;
+    padding: 5px 8px;
   }
 
   .field-hint {

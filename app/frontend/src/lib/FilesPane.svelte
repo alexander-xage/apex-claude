@@ -214,6 +214,11 @@
   function handleSwitchScope(nextScope: 'host' | 'guest'): void {
     if (fileScope === nextScope) return;
     fileScope = nextScope;
+    listing = null;
+    currentDir = '';
+    pathDraft = '';
+    dirError = null;
+    focusedIdx = -1;
     filterText = '';
     selectedFilePath = '';
     preview = null;
@@ -222,6 +227,14 @@
       void loadDir('', 'guest');
     } else {
       void loadDir(resolvedWorkspace?.roots[0] || rootPath, 'host');
+    }
+  }
+
+  function reloadCurrentDir(): void {
+    if (hasGuestEnv && fileScope === 'guest') {
+      void loadDir(currentDir || '', 'guest');
+    } else {
+      void loadDir(currentDir || resolvedWorkspace?.roots[0] || rootPath, 'host');
     }
   }
 
@@ -256,15 +269,16 @@
 
   function handleToggleHidden(): void {
     showHidden = !showHidden;
-    void loadDir(currentDir || rootPath);
+    reloadCurrentDir();
   }
 
   async function handlePickFolder(): Promise<void> {
     try {
       const picked = await client.pickFolder('Browse Folder');
       if (picked) {
+        fileScope = 'host';
         filterText = '';
-        void loadDir(picked);
+        void loadDir(picked, 'host');
       }
     } catch (err) {
       dirError = formatError(err);
@@ -371,7 +385,7 @@
         type="button"
         class="tool-btn"
         title="Refresh directory"
-        onclick={() => void loadDir(currentDir || rootPath)}
+        onclick={reloadCurrentDir}
       >
         ↻
       </button>
@@ -428,6 +442,11 @@
               onclick={() => {
                 filterText = '';
                 selectedWorkspaceId = ws.id;
+                listing = null;
+                currentDir = '';
+                pathDraft = '';
+                dirError = null;
+                focusedIdx = -1;
                 if (isNonLocalTarget(ws.envTarget) && fileScope === 'guest') {
                   void loadDir('', 'guest');
                 } else {

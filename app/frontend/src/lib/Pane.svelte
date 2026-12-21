@@ -785,6 +785,7 @@
         onDetachThread={() => onDetachThread(activeTab.threadId)}
         {onOpenSettings}
         {onOpenEnv}
+        {onOpenOnboarding}
         onOpenSwarm={onOpenSwarm ? (rootId) => onOpenSwarm(pane.id, rootId) : undefined}
         onOpenVault={onOpenVault ? () => onOpenVault(pane.id) : undefined}
         onOpenBrowser={onOpenBrowser ? (url) => onOpenBrowser(pane.id, url) : undefined}
@@ -877,6 +878,7 @@
         {onAddWorkspace}
         {onOpenOnboarding}
         {onOpenSettings}
+        {onOpenEnv}
         {onOpenFilesInPane}
         onOpenVault={onOpenVault ? (pId) => onOpenVault(pId) : undefined}
         onOpenBrowser={onOpenBrowser ? (pId, url) => onOpenBrowser(pId, url) : undefined}

@@ -44,6 +44,7 @@
     onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
     onOpenOnboarding?: () => void;
     onOpenSettings?: () => void;
+    onOpenEnv?: (workspaceId?: string) => void;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onOpenVault?: (paneId: string) => void;
     onOpenBrowser?: (paneId: string, url?: string) => void;
@@ -68,6 +69,7 @@
     onAddWorkspace,
     onOpenOnboarding,
     onOpenSettings,
+    onOpenEnv,
     onOpenFilesInPane,
     onOpenVault,
     onOpenBrowser,
@@ -625,6 +627,16 @@
         },
       },
       {
+        id: 'cmd:env',
+        label: '/env',
+        detail: 'Open Project Environment & Sandbox controls (WSL / Tart / VM)',
+        completion: '/env',
+        execute: () => {
+          promptText = '';
+          onOpenEnv?.(selectedWorkspaceId || activeWorkspaceId || undefined);
+        },
+      },
+      {
         id: 'cmd:settings',
         label: '/settings',
         detail: 'Open Settings tab',
@@ -707,6 +719,11 @@
     if (cmd === '/onboard') {
       promptText = '';
       onOpenOnboarding?.();
+      return true;
+    }
+    if (cmd === '/env') {
+      promptText = '';
+      onOpenEnv?.(selectedWorkspaceId || activeWorkspaceId || undefined);
       return true;
     }
     if (cmd === '/settings') {

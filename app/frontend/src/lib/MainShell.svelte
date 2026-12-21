@@ -2,6 +2,12 @@
   import { setContext } from 'svelte';
   import { formatLedgerId } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
+  import {
+    applyRuntimeMetadataToInfo,
+    formatSandboxBadge,
+    isActiveSandboxMode,
+    resolveSnapshotRuntimeMetadata,
+  } from './env';
   import { defaultEffortForHarness, defaultModelForHarness } from './models';
   import ContextMenu from './ContextMenu.svelte';
   import { openContextMenu, subscribeContextMenu, type ContextMenuItem } from './contextMenu';
@@ -104,6 +110,8 @@
     ModelRepositorySnapshot,
     OnboardProjectResult,
     QuickLaunchOptions,
+    SessionEvent,
+    SessionSnapshot,
     SidebarSectionId,
     SidebarSide,
     UIPrefs,
@@ -128,7 +136,7 @@
   // command palette, floating select/command dropdown, sidebar hover-peek overlay, split-pane
   // drag, thread drag-and-drop, or hidden document could overlap or obscure a pane.
   const BROWSER_OVERLAY_SELECTOR =
-    '.backdrop, [aria-modal="true"], .ctx-menu, .sidebar-shell.peeking, .split.dragging, .apex-select-menu, .cmd-menu, .ws-dropdown-menu';
+    '.backdrop, [aria-modal="true"], .ctx-menu, .sidebar-shell.peeking, .split.dragging, .apex-select-menu, .cmd-menu, .ws-dropdown-menu, .slash-menu, .vault-popover';
   let contextMenuOpen = $state(false);
   let domOverlayOpen = $state(false);
   let dragOverlayActive = $state(false);
@@ -176,6 +184,8 @@
   let projectModalMode = $state<ProjectModalMode>('onboard');
   let projectModalTab = $state<ProjectModalTab>('config');
   let projectModalWorkspaceId = $state('');
+  let projectModalForceStop = $state(false);
+  let projectModalOpenSeq = $state(0);
   let projectModalWorkspace = $derived(
     workspaces.find((w) => w.id === projectModalWorkspaceId) ?? null,
   );
@@ -184,13 +194,21 @@
     projectModalMode = 'onboard';
     projectModalTab = 'config';
     projectModalWorkspaceId = '';
+    projectModalForceStop = false;
+    projectModalOpenSeq += 1;
     projectModalOpen = true;
   }
 
-  function handleManageProject(ws: Workspace, tab: ProjectModalTab = 'config'): void {
+  function handleManageProject(
+    ws: Workspace,
+    tab: ProjectModalTab = 'config',
+    forceStopPrompt = false,
+  ): void {
     projectModalMode = 'manage';
     projectModalTab = tab;
     projectModalWorkspaceId = ws.id;
+    projectModalForceStop = forceStopPrompt;
+    projectModalOpenSeq += 1;
     projectModalOpen = true;
   }
 
@@ -236,9 +254,11 @@
       envStatusByWorkspace = { ...envStatusByWorkspace, [ws.id]: status };
     } catch (err) {
       const msg = formatError(err);
-      globalError = msg;
       if (/active thread/i.test(msg)) {
-        handleManageProject(ws, 'environment');
+        globalError = null;
+        handleManageProject(ws, 'environment', true);
+      } else {
+        globalError = msg;
       }
     }
   }
@@ -659,6 +679,72 @@
     }
   }
 
+  function mergeSnapshotRuntimeMeta(
+    next: ThreadsState,
+    snapshot: SessionSnapshot,
+  ): ThreadsState {
+    const rec = next.byId[snapshot.threadId];
+    if (!rec) return next;
+    const resolved = resolveSnapshotRuntimeMetadata(snapshot);
+    if (
+      resolved.envTarget === rec.info.envTarget &&
+      resolved.envSummary === rec.info.envSummary &&
+      resolved.guestCwd === rec.info.guestCwd &&
+      resolved.sandboxMode === rec.info.sandboxMode &&
+      resolved.sandboxBackend === rec.info.sandboxBackend
+    ) {
+      return next;
+    }
+    return {
+      ...next,
+      byId: {
+        ...next.byId,
+        [snapshot.threadId]: {
+          ...rec,
+          info: applyRuntimeMetadataToInfo(rec.info, resolved),
+        },
+      },
+    };
+  }
+
+  function mergeBatchRuntimeMeta(
+    state: ThreadsState,
+    batch: readonly SessionEvent[],
+  ): ThreadsState {
+    let nextById: Record<string, (typeof state.byId)[string]> | null = null;
+    for (const ev of batch) {
+      if (ev.kind !== 'state' || !ev.threadId) continue;
+      const current = (nextById ?? state.byId)[ev.threadId];
+      if (!current) continue;
+      const nextEnvTarget = ev.envTarget || undefined;
+      const nextEnvSummary = ev.envSummary || undefined;
+      const nextGuestCwd = ev.guestCwd || undefined;
+      const nextSandboxMode = ev.sandboxMode || undefined;
+      const nextSandboxBackend = ev.sandboxBackend || undefined;
+      if (
+        nextEnvTarget === current.info.envTarget &&
+        nextEnvSummary === current.info.envSummary &&
+        nextGuestCwd === current.info.guestCwd &&
+        nextSandboxMode === current.info.sandboxMode &&
+        nextSandboxBackend === current.info.sandboxBackend
+      ) {
+        continue;
+      }
+      if (!nextById) nextById = { ...state.byId };
+      nextById[ev.threadId] = {
+        ...current,
+        info: applyRuntimeMetadataToInfo(current.info, {
+          envTarget: nextEnvTarget,
+          envSummary: nextEnvSummary,
+          guestCwd: nextGuestCwd,
+          sandboxMode: nextSandboxMode,
+          sandboxBackend: nextSandboxBackend,
+        }),
+      };
+    }
+    return nextById ? { ...state, byId: nextById } : state;
+  }
+
   async function ensureHydrated(threadId: string): Promise<void> {
     if (!threadId || hydratingIds.has(threadId)) return;
     const rec = threads.byId[threadId];
@@ -668,12 +754,13 @@
     try {
       const snapshot = await client.getThreadSnapshot(threadId);
       activeEventBatcher?.flush();
-      threads = applyThreadSnapshot(
+      const hydrated = applyThreadSnapshot(
         threads,
         snapshot,
         getSuppressedUnreadIds(),
         getFocusedThreadIds(),
       );
+      threads = mergeSnapshotRuntimeMeta(hydrated, snapshot);
     } catch (err) {
       globalError = formatError(err);
     } finally {
@@ -848,12 +935,13 @@
   $effect(() => {
     const eventBatcher = createSessionEventBatcher({
       onFlush: (batch) => {
-        threads = routeSessionEvents(
+        const routed = routeSessionEvents(
           threads,
           batch,
           getSuppressedUnreadIds(),
           getFocusedThreadIds(),
         );
+        threads = mergeBatchRuntimeMeta(routed, batch);
       },
     });
     activeEventBatcher = eventBatcher;
@@ -2067,6 +2155,17 @@
         </span>
         <span>·</span>
         <span>perm: {activeThread.session.permissionMode || 'ask'}</span>
+        {@const activeSbxMode = activeThread.info.sandboxMode || ''}
+        {@const activeSbxBackend = activeThread.info.sandboxBackend || ''}
+        {#if isActiveSandboxMode(activeSbxMode)}
+          <span>·</span>
+          <span
+            class="status-sbx"
+            title={`OS Sandbox: ${activeSbxMode}${activeSbxBackend ? ` (${activeSbxBackend})` : ''}`}
+          >
+            {formatSandboxBadge(activeSbxMode)}
+          </span>
+        {/if}
         {@const ctxInfo = formatContextUsage(
           activeThread.session.contextUsed,
           activeThread.session.contextSize,
@@ -2135,6 +2234,8 @@
   open={projectModalOpen}
   mode={projectModalMode}
   initialTab={projectModalTab}
+  initialForceStopPrompt={projectModalForceStop}
+  openSeq={projectModalOpenSeq}
   workspace={projectModalWorkspace}
   {client}
   prefs={uiPrefs}
@@ -2533,6 +2634,11 @@
 
   .status-detached {
     color: var(--accent);
+    flex-shrink: 0;
+  }
+
+  .status-sbx {
+    color: var(--ok);
     flex-shrink: 0;
   }
 

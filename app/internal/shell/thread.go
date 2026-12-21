@@ -138,10 +138,12 @@ type thread struct {
 	state        RunState
 	harness      string
 	cwd          string
-	envTarget    string
-	envSummary   string
-	guestCwd     string
-	branchName   string
+	envTarget      string
+	envSummary     string
+	guestCwd       string
+	sandboxMode    string
+	sandboxBackend string
+	branchName     string
 	sessionID      string
 	lastSessionID  string // retained across Stop/crash/restart so ResumeThread can call session/load
 	suppressReplay bool   // true while resuming a session with existing scrollback so replayed frames do not duplicate
@@ -259,6 +261,7 @@ func (t *thread) stateEventLocked() SessionEvent {
 		Kind: EvState, State: t.state, Harness: t.harness, Model: t.model, Effort: t.effort, Ultracode: t.ultracode,
 		Branch: t.branchName, Cwd: t.cwd,
 		EnvTarget: t.envTarget, EnvSummary: t.envSummary, GuestCwd: t.guestCwd,
+		SandboxMode: t.sandboxMode, SandboxBackend: t.sandboxBackend,
 		PermissionMode: t.mode,
 		AvailableModes: cloneSessionModes(t.availableModes), ConfigOptions: cloneConfigOptions(t.configOptions),
 		AvailableCommands: cloneAvailableCommands(t.availableCommands),
@@ -285,6 +288,7 @@ func (t *thread) Snapshot() SessionSnapshot {
 		SessionID: t.sessionID, State: t.state, Archived: t.archived, Harness: t.harness, AccountID: t.accountID,
 		Model: t.model, Effort: t.effort, Ultracode: t.ultracode, Branch: t.branchName, Cwd: t.cwd,
 		EnvTarget: t.envTarget, EnvSummary: t.envSummary, GuestCwd: t.guestCwd,
+		SandboxMode: t.sandboxMode, SandboxBackend: t.sandboxBackend,
 		PermissionMode: t.mode,
 		AvailableModes: cloneSessionModes(t.availableModes), ConfigOptions: cloneConfigOptions(t.configOptions),
 		AvailableCommands: cloneAvailableCommands(t.availableCommands),
@@ -309,6 +313,7 @@ func (t *thread) info() ThreadInfo {
 		ThreadID: t.id, Title: t.title, TitleSource: t.titleSource, WorkspaceID: t.workspaceID, Scratch: t.scratch,
 		Harness: t.harness, AccountID: t.accountID, Cwd: t.cwd,
 		EnvTarget: t.envTarget, EnvSummary: t.envSummary, GuestCwd: t.guestCwd,
+		SandboxMode: t.sandboxMode, SandboxBackend: t.sandboxBackend,
 		Branch: t.branchName, State: t.state, Archived: t.archived, ArchivedAt: t.archivedAt,
 		SessionID: t.sessionID, Model: t.model, Effort: t.effort, Ultracode: t.ultracode, Error: t.errMsg,
 		Recovering: t.recovering, CrashCount: t.crashCount,
@@ -482,6 +487,7 @@ func (t *thread) begin(req StartSessionRequest) (*startPlan, error) {
 		t.turnOutput, t.lastOutput, t.sentToParent = "", "", false
 		t.commsInjected = false
 		t.state, t.harness, t.cwd, t.branchName = StateStarting, harness, cwd, branch
+		t.sandboxMode, t.sandboxBackend = "", ""
 		t.sessionID, t.lastSessionID, t.model, t.mode, t.errMsg = "", "", "", "", ""
 		t.startCancel = cancel
 		var evs []SessionEvent
@@ -671,6 +677,7 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 	acpCwd := cwd
 	mcpForwarded := true
 	var envTarget, envSummary, guestCwd, envMCPNotice string
+	var sandboxMode, sandboxBackend string
 	if t.prepareLaunch != nil {
 		launch, prepErr := t.prepareLaunch(ctx, p.cfg, cwd)
 		if prepErr != nil {
@@ -679,6 +686,13 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		launchCfg = launch.AgentConfig
 		if strings.TrimSpace(launch.HostDir) != "" {
 			launchHostDir = launch.HostDir
+		}
+		sandboxMode = strings.ToLower(strings.TrimSpace(launch.SandboxMode))
+		if sandboxMode == config.SandboxOff {
+			sandboxMode = ""
+		}
+		if sandboxMode != "" {
+			sandboxBackend = strings.TrimSpace(launch.SandboxBackend)
 		}
 		envTarget = strings.ToLower(strings.TrimSpace(launch.EnvTarget))
 		if envTarget == config.EnvLocal {
@@ -691,6 +705,9 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 				acpCwd = guestCwd
 			}
 			mcpForwarded = launch.MCPForwarded
+			envMCPNotice = strings.TrimSpace(launch.MCPNotice)
+		} else if !launch.MCPForwarded && strings.TrimSpace(launch.MCPNotice) != "" {
+			mcpForwarded = false
 			envMCPNotice = strings.TrimSpace(launch.MCPNotice)
 		} else {
 			mcpForwarded = true
@@ -905,6 +922,8 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		t.envTarget = envTarget
 		t.envSummary = envSummary
 		t.guestCwd = guestCwd
+		t.sandboxMode = sandboxMode
+		t.sandboxBackend = sandboxBackend
 		if remoteBr != "" && t.branchName == "" {
 			t.branchName = remoteBr
 		}
@@ -933,6 +952,13 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		t.syncFromConfigOptionsLocked()
 		evs := []SessionEvent{
 			{Kind: EvSystem, Message: startMsg},
+		}
+		if sandboxMode != "" {
+			sandboxMsg := fmt.Sprintf("sandbox active: %s", sandboxMode)
+			if sandboxBackend != "" {
+				sandboxMsg = fmt.Sprintf("sandbox active: %s (%s)", sandboxMode, sandboxBackend)
+			}
+			evs = append(evs, SessionEvent{Kind: EvSystem, Message: sandboxMsg})
 		}
 		if envMCPNotice != "" {
 			evs = append(evs, SessionEvent{Kind: EvSystem, Message: envMCPNotice})
@@ -2017,6 +2043,8 @@ func (t *thread) persistedMeta() persistedThread {
 		EnvTarget:      t.envTarget,
 		EnvSummary:     t.envSummary,
 		GuestCwd:       t.guestCwd,
+		SandboxMode:    t.sandboxMode,
+		SandboxBackend: t.sandboxBackend,
 		SessionID:      sid,
 		Model:          t.model,
 		RequestedModel: t.requestedModel,

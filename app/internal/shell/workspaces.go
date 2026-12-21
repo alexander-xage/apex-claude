@@ -53,9 +53,11 @@ type WorkspaceEntry struct {
 	ConfigPath string              `json:"configPath,omitempty"`
 	StateDir   string              `json:"stateDir,omitempty"`
 	Offloaded  bool                `json:"offloaded,omitempty"`
-	EnvTarget  string              `json:"envTarget,omitempty"`
-	EnvSummary string              `json:"envSummary,omitempty"`
-	HasApex    bool                `json:"hasApex,omitempty"`
+	EnvTarget      string              `json:"envTarget,omitempty"`
+	EnvSummary     string              `json:"envSummary,omitempty"`
+	SandboxMode    string              `json:"sandboxMode,omitempty"`
+	SandboxBackend string              `json:"sandboxBackend,omitempty"`
+	HasApex        bool                `json:"hasApex,omitempty"`
 }
 
 // AddWorkspaceRequest names a workspace's roots: existing absolute directories. Name empty becomes the first root's
@@ -637,6 +639,12 @@ func (r *WorkspaceRegistry) entry(w *workspace) WorkspaceEntry {
 			if cfg != nil {
 				e.EnvTarget = cfg.Environment.Target
 				e.EnvSummary = formatEnvSummary(cfg.Environment)
+				if cfg.Environment.Sandbox != nil {
+					mode := strings.ToLower(strings.TrimSpace(cfg.Environment.Sandbox.Mode))
+					if mode != "" && mode != config.SandboxOff {
+						e.SandboxMode = mode
+					}
+				}
 			}
 			if fi, serr := os.Stat(e.StateDir); serr == nil && fi.IsDir() {
 				e.HasApex = true

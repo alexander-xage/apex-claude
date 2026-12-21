@@ -12,6 +12,7 @@ import (
 	"apex/app/internal/acp"
 	"apex/app/internal/vault"
 	"apex/app/internal/vaultmcp"
+	"apex/internal/sandbox"
 )
 
 // Event names emitted by VaultManager / VaultService.
@@ -98,6 +99,7 @@ type VaultManager struct {
 	closed  bool
 
 	workspaceResolver func(threadID string) string
+	runPolicy         func(threadID, cwd string) (bool, *sandbox.Policy, string)
 }
 
 // NewVaultManager opens the encrypted vault store using the OS keychain provider isolated by build channel
@@ -127,6 +129,7 @@ func NewVaultManagerWithStore(stateDir string, store *vault.Store, emitter Emitt
 	srv, err := vaultmcp.Start(store, vaultmcp.Options{
 		InternalEnabled:   m.cfg.InternalEnabled,
 		WorkspaceResolver: m.resolveWorkspace,
+		RunPolicy:         m.evaluateRunPolicy,
 	})
 	if err != nil {
 		return nil, err
@@ -191,6 +194,27 @@ func (m *VaultManager) resolveWorkspace(threadID string) string {
 		return ""
 	}
 	return fn(threadID)
+}
+
+// SetRunPolicy installs a callback that gates vault_run for internal ACP threads
+// (e.g. denying non-local guest threads and enforcing workspace sandboxing on local sandboxed threads).
+func (m *VaultManager) SetRunPolicy(fn func(threadID, cwd string) (bool, *sandbox.Policy, string)) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.runPolicy = fn
+	m.mu.Unlock()
+}
+
+func (m *VaultManager) evaluateRunPolicy(threadID, cwd string) (bool, *sandbox.Policy, string) {
+	m.mu.RLock()
+	fn := m.runPolicy
+	m.mu.RUnlock()
+	if fn == nil {
+		return true, nil, ""
+	}
+	return fn(threadID, cwd)
 }
 
 func (m *VaultManager) configPath() string {

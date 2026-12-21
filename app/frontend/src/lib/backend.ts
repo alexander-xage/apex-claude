@@ -31,6 +31,7 @@ import type {
   BrowserStatus,
   BrowserTabInfo,
   BrowserVaultMatch,
+  BundledHelperBinary,
   CloneWorkspaceRequest,
   CreateThreadRequest,
   DiffFileStat,
@@ -54,6 +55,9 @@ import type {
   HarnessAccount,
   HarnessHealth,
   HarnessHealthStatus,
+  HelperBootstrapResult,
+  HelperBundleInfo,
+  HelperMode,
   HostKeyPolicy,
   ManagedHarnessStatus,
   MCPTransport,
@@ -80,6 +84,7 @@ import type {
   ProjectEnvironmentConfig,
   ProjectInspection,
   ProjectMeta,
+  ProjectSandboxConfig,
   ProjectWorkflowMode,
   PruneWorkersResult,
   RedockEvent,
@@ -89,6 +94,9 @@ import type {
   RelocateWorkspaceResult,
   RemoveWorkerRequest,
   RunState,
+  SandboxCapabilities,
+  SandboxMode,
+  SandboxNetworkPolicy,
   SaveProjectConfigRequest,
   SessionEvent,
   SessionSnapshot,
@@ -149,6 +157,9 @@ export const ENV_METHODS = {
   attachEnvironmentShell: `${ENV_SERVICE_FQN}.AttachEnvironmentShell`,
   mapEnvironmentPath: `${ENV_SERVICE_FQN}.MapEnvironmentPath`,
   getEnvironmentGitStatus: `${ENV_SERVICE_FQN}.GetEnvironmentGitStatus`,
+  getHelperBundleStatus: `${ENV_SERVICE_FQN}.GetHelperBundleStatus`,
+  bootstrapEnvironmentHelper: `${ENV_SERVICE_FQN}.BootstrapEnvironmentHelper`,
+  getSandboxCapabilities: `${ENV_SERVICE_FQN}.GetSandboxCapabilities`,
 } as const;
 
 export const BROWSER_METHODS = {
@@ -569,6 +580,9 @@ export interface BackendClient {
     direction: 'to-guest' | 'to-host',
   ): Promise<EnvPathMapResult>;
   getEnvironmentGitStatus(workspaceId: string): Promise<EnvGitStatus>;
+  getHelperBundleStatus(): Promise<HelperBundleInfo>;
+  bootstrapEnvironmentHelper(workspaceId: string): Promise<HelperBootstrapResult>;
+  getSandboxCapabilities(workspaceId?: string): Promise<SandboxCapabilities>;
   onEnvironmentChanged(handler: (status: EnvironmentStatus) => void): () => void;
 }
 
@@ -751,6 +765,9 @@ export function normalizeWorkspace(raw: unknown): Workspace | null {
   if (typeof candidate.envSummary === 'string' && candidate.envSummary.length > 0) {
     ws.envSummary = candidate.envSummary;
   }
+  if (typeof candidate.sandboxMode === 'string' && candidate.sandboxMode.length > 0) {
+    ws.sandboxMode = candidate.sandboxMode;
+  }
   if (candidate.hasApex === true) {
     ws.hasApex = true;
   }
@@ -838,6 +855,12 @@ export function normalizeThreadInfo(raw: unknown): ThreadInfo | null {
   }
   if (typeof candidate.guestCwd === 'string' && candidate.guestCwd.length > 0) {
     info.guestCwd = candidate.guestCwd;
+  }
+  if (typeof candidate.sandboxMode === 'string' && candidate.sandboxMode.length > 0) {
+    info.sandboxMode = candidate.sandboxMode;
+  }
+  if (typeof candidate.sandboxBackend === 'string' && candidate.sandboxBackend.length > 0) {
+    info.sandboxBackend = candidate.sandboxBackend;
   }
   return info;
 }
@@ -939,6 +962,16 @@ export function normalizeSessionEvent(raw: unknown): SessionEvent | null {
     } else {
       delete ev.guestCwd;
     }
+    if (typeof candidate.sandboxMode === 'string' && candidate.sandboxMode.length > 0) {
+      ev.sandboxMode = candidate.sandboxMode;
+    } else {
+      delete ev.sandboxMode;
+    }
+    if (typeof candidate.sandboxBackend === 'string' && candidate.sandboxBackend.length > 0) {
+      ev.sandboxBackend = candidate.sandboxBackend;
+    } else {
+      delete ev.sandboxBackend;
+    }
     return ev;
   }
   return candidate as unknown as SessionEvent;
@@ -1037,6 +1070,12 @@ export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
   }
   if (typeof src.guestCwd === 'string' && src.guestCwd.length > 0) {
     snap.guestCwd = src.guestCwd;
+  }
+  if (typeof src.sandboxMode === 'string' && src.sandboxMode.length > 0) {
+    snap.sandboxMode = src.sandboxMode;
+  }
+  if (typeof src.sandboxBackend === 'string' && src.sandboxBackend.length > 0) {
+    snap.sandboxBackend = src.sandboxBackend;
   }
   return snap;
 }
@@ -1217,6 +1256,42 @@ function isHostKeyPolicy(value: unknown): value is HostKeyPolicy {
   return value === '' || value === 'accept-new' || value === 'strict' || value === 'pinned';
 }
 
+function isSandboxMode(value: unknown): value is SandboxMode {
+  return value === '' || value === 'off' || value === 'workspace' || value === 'strict';
+}
+
+function isSandboxNetworkPolicy(value: unknown): value is SandboxNetworkPolicy {
+  return value === '' || value === 'allow' || value === 'loopback' || value === 'deny';
+}
+
+function isHelperMode(value: unknown): value is HelperMode {
+  return value === '' || value === 'auto' || value === 'required' || value === 'off';
+}
+
+export function normalizeProjectSandboxConfig(raw: unknown): ProjectSandboxConfig | undefined {
+  if (!isRecord(raw)) return undefined;
+  const sbx: ProjectSandboxConfig = {};
+  if (isSandboxMode(raw.mode) && raw.mode.length > 0) {
+    sbx.mode = raw.mode;
+  }
+  if (isSandboxNetworkPolicy(raw.network) && raw.network.length > 0) {
+    sbx.network = raw.network;
+  }
+  const ro = asStringArray(raw.readOnlyPaths);
+  if (ro.length > 0) sbx.readOnlyPaths = ro;
+  const rw = asStringArray(raw.writablePaths);
+  if (rw.length > 0) sbx.writablePaths = rw;
+  const deny = asStringArray(raw.denyPaths);
+  if (deny.length > 0) sbx.denyPaths = deny;
+  if (typeof raw.scrubEnv === 'boolean') {
+    sbx.scrubEnv = raw.scrubEnv;
+  }
+  if (typeof raw.allowFallback === 'boolean') {
+    sbx.allowFallback = raw.allowFallback;
+  }
+  return Object.keys(sbx).length > 0 ? sbx : undefined;
+}
+
 function isRelocateMode(value: unknown): value is RelocateMode {
   return value === 'move' || value === 'copy' || value === 'relink';
 }
@@ -1334,6 +1409,26 @@ export function normalizeProjectConfig(raw: unknown): ProjectConfig {
     }
     const envAllowlist = asStringArray(src.environment.envAllowlist);
     if (envAllowlist.length > 0) env.envAllowlist = envAllowlist;
+    const sandbox = normalizeProjectSandboxConfig(src.environment.sandbox);
+    if (sandbox) env.sandbox = sandbox;
+    if (isHelperMode(src.environment.helperMode) && src.environment.helperMode.length > 0) {
+      env.helperMode = src.environment.helperMode;
+    }
+    if (typeof src.environment.helperPath === 'string' && src.environment.helperPath.length > 0) {
+      env.helperPath = src.environment.helperPath;
+    }
+    if (
+      typeof src.environment.remoteDaemonAddr === 'string' &&
+      src.environment.remoteDaemonAddr.length > 0
+    ) {
+      env.remoteDaemonAddr = src.environment.remoteDaemonAddr;
+    }
+    if (
+      typeof src.environment.remoteTlsCaCert === 'string' &&
+      src.environment.remoteTlsCaCert.length > 0
+    ) {
+      env.remoteTlsCaCert = src.environment.remoteTlsCaCert;
+    }
     const metadata = asStringMap(src.environment.metadata);
     if (metadata) env.metadata = metadata;
     if (Object.keys(env).length > 0) cfg.environment = env;
@@ -2692,6 +2787,27 @@ export function normalizeEnvironmentStatus(raw: unknown): EnvironmentStatus {
       .filter((m): m is EnvironmentMountSpec => m !== null);
     if (mounts.length > 0) status.mounts = mounts;
   }
+  if (typeof rec.sandboxMode === 'string' && rec.sandboxMode) {
+    status.sandboxMode = rec.sandboxMode;
+  }
+  if (typeof rec.sandboxNetwork === 'string' && rec.sandboxNetwork) {
+    status.sandboxNetwork = rec.sandboxNetwork;
+  }
+  if (typeof rec.sandboxBackend === 'string' && rec.sandboxBackend) {
+    status.sandboxBackend = rec.sandboxBackend;
+  }
+  if (typeof rec.helperMode === 'string' && rec.helperMode) {
+    status.helperMode = rec.helperMode;
+  }
+  if (typeof rec.helperInstalled === 'boolean') {
+    status.helperInstalled = rec.helperInstalled;
+  }
+  if (typeof rec.helperVersion === 'string' && rec.helperVersion) {
+    status.helperVersion = rec.helperVersion;
+  }
+  if (typeof rec.helperPath === 'string' && rec.helperPath) {
+    status.helperPath = rec.helperPath;
+  }
   return status;
 }
 
@@ -2750,6 +2866,89 @@ export function normalizeEnvironmentDiscovery(raw: unknown): EnvironmentDiscover
   };
 }
 
+export function normalizeSandboxCapabilities(raw: unknown): SandboxCapabilities {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  return {
+    os: asString(rec.os),
+    arch: asString(rec.arch),
+    backend: asString(rec.backend) || 'none',
+    available: Boolean(rec.available),
+    networkIsolation: Boolean(rec.networkIsolation),
+    fsReadOnlyEnforced: Boolean(rec.fsReadOnlyEnforced),
+    detail: asString(rec.detail),
+  };
+}
+
+export function normalizeBundledHelperBinary(raw: unknown): BundledHelperBinary | null {
+  if (!isRecord(raw)) return null;
+  const filename = asString(raw.filename);
+  const os = asString(raw.os);
+  const arch = asString(raw.arch);
+  if (!filename && !os && !arch) return null;
+  const bin: BundledHelperBinary = {
+    os,
+    arch,
+    filename,
+    sha256: asString(raw.sha256),
+    sizeBytes: asNumber(raw.sizeBytes, 0),
+    verified: Boolean(raw.verified),
+  };
+  if (typeof raw.path === 'string' && raw.path) {
+    bin.path = raw.path;
+  }
+  return bin;
+}
+
+export function normalizeHelperBundleInfo(raw: unknown): HelperBundleInfo {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const binaries = Array.isArray(rec.binaries)
+    ? rec.binaries
+        .map(normalizeBundledHelperBinary)
+        .filter((b): b is BundledHelperBinary => b !== null)
+    : [];
+  const info: HelperBundleInfo = {
+    available: Boolean(rec.available),
+    binaries,
+  };
+  if (typeof rec.dir === 'string' && rec.dir) info.dir = rec.dir;
+  if (typeof rec.version === 'string' && rec.version) info.version = rec.version;
+  if (
+    typeof rec.protocolVersion === 'number' &&
+    Number.isFinite(rec.protocolVersion) &&
+    rec.protocolVersion > 0
+  ) {
+    info.protocolVersion = Math.floor(rec.protocolVersion);
+  }
+  if (typeof rec.error === 'string' && rec.error) info.error = rec.error;
+  return info;
+}
+
+export function normalizeHelperBootstrapResult(raw: unknown): HelperBootstrapResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const res: HelperBootstrapResult = {
+    target: asString(rec.target),
+    helperPath: asString(rec.helperPath),
+    os: asString(rec.os),
+    arch: asString(rec.arch),
+    version: asString(rec.version),
+    protocolVersion: asNumber(rec.protocolVersion, 0),
+    sha256: asString(rec.sha256),
+    uploaded: Boolean(rec.uploaded),
+    verified: Boolean(rec.verified),
+    detail: asString(rec.detail),
+  };
+  if (typeof rec.workspaceId === 'string' && rec.workspaceId) {
+    res.workspaceId = rec.workspaceId;
+  }
+  if (isRecord(rec.sandboxCaps)) {
+    res.sandboxCaps = normalizeSandboxCapabilities(rec.sandboxCaps);
+  }
+  return res;
+}
+
 export function normalizeEnvironmentProbeResult(raw: unknown): EnvironmentProbeResult {
   const src = unwrapEventData(raw);
   const rec = isRecord(src) ? src : {};
@@ -2764,6 +2963,14 @@ export function normalizeEnvironmentProbeResult(raw: unknown): EnvironmentProbeR
   const warnings = asStringArray(rec.warnings);
   if (warnings.length > 0) res.warnings = warnings;
   if (typeof rec.error === 'string' && rec.error) res.error = rec.error;
+  if (typeof rec.helperInstalled === 'boolean') res.helperInstalled = rec.helperInstalled;
+  if (typeof rec.helperVersion === 'string' && rec.helperVersion) {
+    res.helperVersion = rec.helperVersion;
+  }
+  if (typeof rec.helperPath === 'string' && rec.helperPath) res.helperPath = rec.helperPath;
+  if (isRecord(rec.sandboxCaps)) {
+    res.sandboxCaps = normalizeSandboxCapabilities(rec.sandboxCaps);
+  }
   return res;
 }
 
@@ -4100,6 +4307,21 @@ export function createWailsBackend(input?: BackendAdapterInput): BackendClient {
       return normalizeEnvGitStatus(result);
     },
 
+    async getHelperBundleStatus(): Promise<HelperBundleInfo> {
+      const result = await adapter.callByName(ENV_METHODS.getHelperBundleStatus);
+      return normalizeHelperBundleInfo(result);
+    },
+
+    async bootstrapEnvironmentHelper(workspaceId: string): Promise<HelperBootstrapResult> {
+      const result = await adapter.callByName(ENV_METHODS.bootstrapEnvironmentHelper, workspaceId);
+      return normalizeHelperBootstrapResult(result);
+    },
+
+    async getSandboxCapabilities(workspaceId = ''): Promise<SandboxCapabilities> {
+      const result = await adapter.callByName(ENV_METHODS.getSandboxCapabilities, workspaceId);
+      return normalizeSandboxCapabilities(result);
+    },
+
     onEnvironmentChanged(handler: (status: EnvironmentStatus) => void): () => void {
       return adapter.onEvent(EVENT_ENVIRONMENT_CHANGED, (event) => {
         handler(normalizeEnvironmentStatus(event.data));
@@ -4204,7 +4426,101 @@ export function createMockEnvAdapter(initialStatuses: EnvironmentStatus[] = []):
             guestWorkDirOk: true,
             gitBranch: 'main',
             availableAgents: ['agy', 'claude', 'codex'],
+            helperInstalled: true,
+            helperVersion: '0.1.0-mock',
+            helperPath: '/home/admin/.apex/bin/apex-remote',
+            sandboxCaps: {
+              os: 'linux',
+              arch: 'arm64',
+              backend: 'bwrap',
+              available: true,
+              networkIsolation: true,
+              fsReadOnlyEnforced: true,
+              detail: 'bubblewrap available',
+            },
           } satisfies EnvironmentProbeResult;
+        }
+        case ENV_METHODS.getHelperBundleStatus:
+          return {
+            available: true,
+            dir: '/Applications/ApexCode.app/Contents/Resources/helpers',
+            version: '0.1.0-mock',
+            protocolVersion: 1,
+            binaries: [
+              {
+                os: 'darwin',
+                arch: 'arm64',
+                filename: 'apex-remote-darwin-arm64',
+                sha256: 'a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0',
+                sizeBytes: 4_850_120,
+                verified: true,
+              },
+              {
+                os: 'linux',
+                arch: 'arm64',
+                filename: 'apex-remote-linux-arm64',
+                sha256: 'b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0a1',
+                sizeBytes: 4_620_000,
+                verified: true,
+              },
+              {
+                os: 'linux',
+                arch: 'amd64',
+                filename: 'apex-remote-linux-amd64',
+                sha256: 'c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0a1b2',
+                sizeBytes: 4_790_500,
+                verified: true,
+              },
+            ],
+          } satisfies HelperBundleInfo;
+        case ENV_METHODS.bootstrapEnvironmentHelper: {
+          const wsId = String(args[0] ?? '');
+          const st = getOrDefault(wsId);
+          return {
+            workspaceId: wsId,
+            target: st.target,
+            helperPath: '/home/admin/.apex/bin/apex-remote',
+            os: 'linux',
+            arch: 'arm64',
+            version: '0.1.0-mock',
+            protocolVersion: 1,
+            sha256: 'b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0a1',
+            uploaded: true,
+            verified: true,
+            sandboxCaps: {
+              os: 'linux',
+              arch: 'arm64',
+              backend: 'bwrap',
+              available: true,
+              networkIsolation: true,
+              fsReadOnlyEnforced: true,
+              detail: 'bubblewrap ready',
+            },
+            detail: 'Uploaded and verified apex-remote-linux-arm64',
+          } satisfies HelperBootstrapResult;
+        }
+        case ENV_METHODS.getSandboxCapabilities: {
+          const wsId = String(args[0] ?? '');
+          if (!wsId) {
+            return {
+              os: 'darwin',
+              arch: 'arm64',
+              backend: 'seatbelt',
+              available: true,
+              networkIsolation: true,
+              fsReadOnlyEnforced: true,
+              detail: 'macOS sandbox-exec (Seatbelt) available',
+            } satisfies SandboxCapabilities;
+          }
+          return {
+            os: 'linux',
+            arch: 'arm64',
+            backend: 'bwrap',
+            available: true,
+            networkIsolation: true,
+            fsReadOnlyEnforced: true,
+            detail: 'bubblewrap available in guest',
+          } satisfies SandboxCapabilities;
         }
         case ENV_METHODS.attachEnvironmentShell:
           return {

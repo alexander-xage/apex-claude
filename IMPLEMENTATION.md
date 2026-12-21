@@ -28,7 +28,7 @@ an authenticated loopback HTTP/WebSocket RPC server (`app/internal/rpcserver/`):
 | Model & Effort Split | `app/internal/shell/model_effort.go` | Splits combined model/effort strings into separate `model` and `effort` fields and ACP env vars |
 | Static Repo Config & CLI | `internal/config/`, `internal/layout/`, `cmd/apex/config.go`, `cmd/apex/env.go` | Zero-dep stdlib static per-repo config (`.apex/config.json` / `apex.config.json`), mount boundary validation, offloaded dir resolution, safe `OffloadState`, `apex config <show\|init\|check\|offload>`, and `apex env <status\|check\|map>` |
 | Workspaces & Onboarding | `app/internal/shell/workspaces.go`, `project_onboarding.go`, `workspaceservice.go` | Multi-root workspaces, git discovery, `CloneWorkspace`, `InspectProjectPath`, `OnboardProject`, `RelocateWorkspace`, workspace host/guest file browsing, root-filesystem pruning |
-| Project Environments | `app/internal/envexec/`, `app/internal/shell/env_service.go` | Secure `local`/`wsl`/`tart`/`vm`/`remote` environment providers, discovery, hardened SSH/WSL/Tart transport, ephemeral zero-wiped Vault credential materialization, path mapping, guest FS/git, and `EnvService` lifecycle RPCs |
+| Project Environments & Sandboxing | `internal/sandbox/`, `internal/remoteproto/`, `cmd/apex-remote/`, `app/internal/envexec/`, `app/internal/shell/env_service.go` | OS sandboxing (`seatbelt`/`bwrap`/`process-isolation`), cross-compiled `apex-remote` helper binary + SHA-256 `checksums.json` bundling & atomic remote bootstrap, authenticated framed JSON-RPC 2.0 (stdio + TLS 1.3 daemon), `local`/`wsl`/`tart`/`vm`/`remote` providers, and `EnvService` lifecycle/helper/sandbox RPCs |
 | Window Management | `app/internal/shell/windows.go` | Main, secondary (`Cmd+Shift+T`), and detached thread windows (`Cmd+Shift+O`), focus & re-dock |
 | State Persistence | `app/internal/shell/state.go`, `bounds.go` | JSON state store under OS user config dir (`workspaces.json`, `threads.json`, `ui_state.json`, transcripts, window bounds) |
 | Apex Integration & MCP | `app/internal/shell/apex.go`, `apex_config.go`, `apexwatch.go`, `mcp.go` | Live `.apex/` (or offloaded) ledger/worker/skill inspection, static config RPCs, watcher fingerprinting, and local MCP broker |
@@ -195,16 +195,47 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
     `0700`/`0600` Vault key & `SSH_ASKPASS` materialization with zero-wipe cleanup (`ZeroAndRemoveAll`, startup
     `SweepStaleTempDir`, and `acp.AgentConfig.OnCleanup` wired on `Start` failure and `Client` exit), and opt-in
     loopback-only `-R 127.0.0.1:<port>:127.0.0.1:<port>` MCP reverse tunnels.
-- **Shell & UI Integration (`env_service.go`, `session.go`, `thread.go`, `files.go`, `prompt_files.go`):** Exposes
-  `EnvService` (8th RPC service: `DiscoverEnvironments`, `GetEnvironmentStatus`, `ListEnvironmentStatuses`,
-  `StartEnvironment`, `StopEnvironment(wsID, force)`, `ProbeEnvironment`, `AttachEnvironmentShell`,
-  `MapEnvironmentPath`, `GetEnvironmentGitStatus`, plus `env:changed`), routes ACP sessions into guest `workDir` with
-  guest-only harness fallback, host account-dir env stripping (`CLAUDE_CONFIG_DIR`/`CODEX_HOME`/`XDG_CONFIG_HOME`),
-  `@file` remote attachment fallback, `WorkspaceService.ListWorkspaceDirectory` / `ReadWorkspaceFilePreview` **Host |
-  Guest** browsing, and Svelte 5 environment controls (**Manage → Environment**, `/env`, Sidebar/ChatCanvas badges,
-  Vault **SSH Keys** tab).
+  - **Shell & UI Integration (`env_service.go`, `session.go`, `thread.go`, `files.go`, `prompt_files.go`):** Exposes
+    `EnvService` (8th RPC service: `DiscoverEnvironments`, `GetEnvironmentStatus`, `ListEnvironmentStatuses`,
+    `StartEnvironment`, `StopEnvironment(wsID, force)`, `ProbeEnvironment`, `AttachEnvironmentShell`,
+    `MapEnvironmentPath`, `GetEnvironmentGitStatus`, `GetHelperBundleStatus`, `BootstrapEnvironmentHelper`,
+    `GetSandboxCapabilities`, plus `env:changed`), routes local sandboxed & remote ACP sessions into their sandbox/guest
+    `workDir` with guest-only harness fallback, host account-dir env stripping, `@file` remote fallback,
+    `WorkspaceService.ListWorkspaceDirectory` / `ReadWorkspaceFilePreview` **Host | Guest** browsing, and Svelte 5
+    environment & sandboxing controls (**Manage → Environment**, `/env`, `/onboard`, Sidebar/ChatCanvas `SBX` badges,
+    Vault **SSH Keys** tab).
 
-### 8. Packaging & Platform Support
+### 8. Bundled Sandboxing & Remote Helper (`internal/sandbox/`, `internal/remoteproto/`, `cmd/apex-remote/`, `app/internal/envexec/helper_*.go`)
+- **Pure-Go OS Sandboxing (`internal/sandbox/`):** Zero-dependency sandboxing layer supporting `off` / `workspace` /
+  `strict` modes and `allow` / `loopback` / `deny` network policies with ambient API key/injection env scrubbing
+  (`BuildScrubbedEnv`), fail-closed validation blocking sensitive host dirs, ApexCode `stateDir` secret artifacts,
+  agent credential files, shell/git dotfiles, and OS persistence dirs (`LaunchAgents`/`systemd`), plus trusted
+  internal `SystemReadOnlyPaths`/`SystemWritablePaths` for managed harnesses, thread account profiles, and `112`
+  offloaded state/workers/skills directories:
+  - **macOS (`seatbelt.go`):** `/usr/bin/sandbox-exec` SBPL `(version 1)(deny default)` with trailing deny rules and
+    isolated `0700` temp dirs cleaned via `OnCleanup`.
+  - **Linux (`linux_bwrap.go`):** `bwrap` (`--die-with-parent --new-session --unshare-pid --unshare-ipc --unshare-uts`,
+    `--unshare-net` on `deny`/`loopback`, `--clearenv`, DNS resolv binds, trailing sensitive path masks; fail-closed
+    unless `allowFallback: true`).
+  - **Windows / Fallback (`windows_sandbox.go`, `job_windows.go`):** Process isolation + scrubbed env + Windows Job
+    Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), failing closed on `strict` unless `allowFallback: true`.
+- **Standalone Helper & Protocol (`internal/remoteproto/`, `cmd/apex-remote/`):** `Content-Length`-framed JSON-RPC 2.0
+  (`MaxFrameBytes = 16 MiB`, constant-time `APEX_REMOTE_TOKEN` auth gate on `remote/hello`, strict symlink-safe
+  `confinePath`, monotonic non-downgradable `tightenSandboxPolicy`, `git -c core.fsmonitor=false --no-textconv`) with
+  `version`, `run` (pure ACP stdio wrapper + `--pass-env`), `stdio`, and `daemon` (TLS 1.3 + `>=32`-char token required
+  on non-loopback, optional mTLS via `--tls-client-ca`, `0600` `--token-file`).
+- **Cross-Compiled Bundling, SHA-256 Bootstrap & MCP/Vault Isolation (`Makefile`, `helper_*.go`, `vaultmcp`, `mcp.go`):**
+  `make remote-helpers` cross-compiles static `darwin/arm64` (ad-hoc codesigned before digesting), `linux/amd64`,
+  `linux/arm64`, and `windows/amd64` binaries + `checksums.json` into `Contents/Resources/helpers/` (`bundle_cef_darwin`
+  re-writes `checksums.json` after signing `apex-remote-darwin-arm64`). `BootstrapHelper` streams verified binaries over
+  hardened SSH/WSL stdin (`umask 077`, guest SHA-256 check before atomic `mv`), and `HelperClient` (`DialHelperStdio` /
+  `DialHelperDaemon` with Vault token resolution) powers `Manager` FS/git/probe/exec operations. Sandboxed and non-local
+  threads are strictly confined across `apexcode-vault` (`vault_run` requires `len(secrets) > 0`, refuses non-local
+  threads, and sandboxes local threads) and `apexcode` MCP (denies `manage_mcp_servers` mutations & `configure_settings`,
+  confines `launch_thread`/`send_message`/`open_file` to the caller's workspace, refuses non-local `delegate_worker`,
+  and confines scratch `cwd`).
+
+### 9. Packaging & Platform Support
 - macOS builds target **Apple Silicon (`darwin/arm64`) only** (`Makefile`, `app/build/darwin/Taskfile.yml`,
   `.github/workflows/release-apexcode.yml`, `scripts/install.sh --with-app`).
 - Ad-hoc code-signed `.app` bundle and `.dmg` produced via `make app-package-darwin`.

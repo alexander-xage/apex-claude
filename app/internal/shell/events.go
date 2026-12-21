@@ -164,6 +164,8 @@ type SessionEvent struct {
 	EnvTarget         string             `json:"envTarget,omitempty"`
 	EnvSummary        string             `json:"envSummary,omitempty"`
 	GuestCwd          string             `json:"guestCwd,omitempty"`
+	SandboxMode       string             `json:"sandboxMode,omitempty"`
+	SandboxBackend    string             `json:"sandboxBackend,omitempty"`
 	PermissionMode    string             `json:"permissionMode,omitempty"`
 	AvailableModes    []SessionMode      `json:"availableModes,omitempty"`
 	ConfigOptions     []ConfigOption     `json:"configOptions,omitempty"`
@@ -247,6 +249,8 @@ type SessionSnapshot struct {
 	EnvTarget          string              `json:"envTarget,omitempty"`
 	EnvSummary         string              `json:"envSummary,omitempty"`
 	GuestCwd           string              `json:"guestCwd,omitempty"`
+	SandboxMode        string              `json:"sandboxMode,omitempty"`
+	SandboxBackend     string              `json:"sandboxBackend,omitempty"`
 	PermissionMode     string              `json:"permissionMode"`
 	AvailableModes     []SessionMode       `json:"availableModes,omitempty"`
 	ConfigOptions      []ConfigOption      `json:"configOptions,omitempty"`
@@ -304,6 +308,8 @@ type ThreadInfo struct {
 	EnvTarget      string      `json:"envTarget,omitempty"`
 	EnvSummary     string      `json:"envSummary,omitempty"`
 	GuestCwd       string      `json:"guestCwd,omitempty"`
+	SandboxMode    string      `json:"sandboxMode,omitempty"`
+	SandboxBackend string      `json:"sandboxBackend,omitempty"`
 	Branch         string      `json:"branch"`
 	State          RunState    `json:"state"`
 	Archived       bool        `json:"archived,omitempty"`
@@ -520,6 +526,7 @@ func eventBytes(ev SessionEvent) int {
 		len(ev.ThreadID) + len(ev.Timestamp) + len(ev.SessionID) + len(ev.Kind) +
 		len(ev.Harness) + len(ev.Model) + len(ev.Branch) + len(ev.Cwd) +
 		len(ev.EnvTarget) + len(ev.EnvSummary) + len(ev.GuestCwd) +
+		len(ev.SandboxMode) + len(ev.SandboxBackend) +
 		len(ev.PermissionMode) + len(ev.Error) + len(ev.Text) +
 		len(ev.ToolCallID) + len(ev.Title) + len(ev.ToolKind) + len(ev.Status) +
 		len(ev.RawInput) + len(ev.RawOutput) +

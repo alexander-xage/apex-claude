@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"apex/app/internal/vault"
+	"apex/internal/sandbox"
 )
 
 const (
@@ -117,6 +118,9 @@ type Options struct {
 	// WorkspaceResolver optionally maps an authenticated internal caller threadID to its workspaceID
 	// for scoping secret injection in vault_run and vault_http. External callers always receive "".
 	WorkspaceResolver func(caller string) string
+	// RunPolicy optionally gates vault_run for internal callers, refusing non-local guest threads
+	// and enforcing workspace OS sandboxing + cwd confinement for local sandboxed threads.
+	RunPolicy func(callerID, cwd string) (allowed bool, sandboxPolicy *sandbox.Policy, reason string)
 }
 
 // VaultListArgs filters vault_list.
@@ -192,6 +196,7 @@ func (l *listenerInstance) shutdown() error {
 type Server struct {
 	backend           Backend
 	workspaceResolver func(caller string) string
+	runPolicy         func(callerID, cwd string) (bool, *sandbox.Policy, string)
 	baseCtx           context.Context
 	baseCancel        context.CancelFunc
 
@@ -239,6 +244,7 @@ func Start(backend Backend, opts Options) (*Server, error) {
 	s := &Server{
 		backend:           backend,
 		workspaceResolver: opts.WorkspaceResolver,
+		runPolicy:         opts.RunPolicy,
 		baseCtx:           baseCtx,
 		baseCancel:        baseCancel,
 		threadTokens:      make(map[string]string),
@@ -851,18 +857,37 @@ func (s *Server) callTool(ctx context.Context, callerID, name string, rawArgs js
 		if strings.TrimSpace(args.Command) == "" {
 			return nil, &rpcError{Code: codeInvalidParams, Message: "vault_run requires command"}
 		}
+		if len(args.Secrets) == 0 {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "vault_run requires at least one secret"}
+		}
 		timeout, err := resolveTimeout(args.TimeoutSeconds, defaultRunTimeout, maxRunTimeout)
 		if err != nil {
 			return nil, &rpcError{Code: codeInvalidParams, Message: "vault_run arguments: " + err.Error()}
 		}
+		var sbxPolicy *sandbox.Policy
+		if s.runPolicy != nil && callerID != "" && callerID != CallerExternalMCP {
+			allowed, pol, reason := s.runPolicy(callerID, args.Cwd)
+			if !allowed {
+				if strings.TrimSpace(reason) == "" {
+					reason = "vault_run is not permitted for this session"
+				}
+				return toolOutcome(nil, errors.New(reason)), nil
+			}
+			sbxPolicy = pol
+		}
+		runCwd := args.Cwd
+		if sbxPolicy != nil && strings.TrimSpace(runCwd) == "" {
+			runCwd = sbxPolicy.WorkspaceRoot
+		}
 		res, err := s.backend.RunWithSecrets(ctx, vault.RunRequest{
-			Command:     args.Command,
-			Args:        args.Args,
-			Cwd:         args.Cwd,
-			Secrets:     args.Secrets,
-			WorkspaceID: s.workspaceForCaller(callerID),
-			Timeout:     timeout,
-			Caller:      callerID,
+			Command:       args.Command,
+			Args:          args.Args,
+			Cwd:           runCwd,
+			Secrets:       args.Secrets,
+			WorkspaceID:   s.workspaceForCaller(callerID),
+			Timeout:       timeout,
+			Caller:        callerID,
+			SandboxPolicy: sbxPolicy,
 		})
 		return toolOutcome(res, err), nil
 

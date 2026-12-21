@@ -18,6 +18,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"apex/internal/config"
+	"apex/internal/sandbox"
 )
 
 func TestRFC6238Vectors(t *testing.T) {
@@ -592,10 +595,20 @@ func TestRunWithSecretsScrubbingAndScope(t *testing.T) {
 		t.Fatal("expected TimedOut=true")
 	}
 
+	// Empty secrets list must be rejected (prevents unsandboxed host command execution).
+	if _, err := store.RunWithSecrets(context.Background(), RunRequest{
+		Command:     "/bin/sh",
+		Args:        []string{"-c", "echo nope"},
+		WorkspaceID: "ws-1",
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for empty Secrets, got %v", err)
+	}
+
 	// Output bound test (256 KiB).
 	bigRes, err := store.RunWithSecrets(context.Background(), RunRequest{
 		Command:     "/bin/sh",
 		Args:        []string{"-c", "dd if=/dev/zero bs=1024 count=320 2>/dev/null | tr '\\0' 'A'"},
+		Secrets:     []string{"stripe"},
 		WorkspaceID: "ws-1",
 	})
 	if err != nil {
@@ -603,6 +616,50 @@ func TestRunWithSecretsScrubbingAndScope(t *testing.T) {
 	}
 	if !strings.Contains(bigRes.Stdout, "[truncated]") || len(bigRes.Stdout) > maxExecOutputBytes+64 {
 		t.Fatalf("expected truncated bounded output, len=%d", len(bigRes.Stdout))
+	}
+
+	// Sandboxed RunWithSecrets enforces OS sandbox policy (blocks out-of-workspace write while injecting & scrubbing secret).
+	wsDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsideDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outsideDir, "escaped.txt")
+	insideFile := filepath.Join(wsDir, "ok.txt")
+	policy := sandbox.Policy{
+		WorkspaceRoot: wsDir,
+		Mode:          config.SandboxWorkspace,
+		Network:       config.NetworkDeny,
+		ScrubEnv:      true,
+		AllowFallback: false,
+	}
+	if runtime.GOOS == "darwin" {
+		if _, lpErr := os.Stat("/usr/bin/sandbox-exec"); lpErr == nil {
+			sbxRes, err := store.RunWithSecrets(context.Background(), RunRequest{
+				Command:       "/bin/sh",
+				Args:          []string{"-c", `printf "%s" "$STRIPE_KEY" > "$1"; touch "$2" 2>&1 || echo BLOCKED`, "_", insideFile, outsideFile},
+				Cwd:           wsDir,
+				Secrets:       []string{"stripe"},
+				WorkspaceID:   "ws-1",
+				SandboxPolicy: &policy,
+			})
+			if err != nil {
+				t.Fatalf("sandboxed RunWithSecrets failed: %v", err)
+			}
+			if !strings.Contains(sbxRes.Stdout, "BLOCKED") {
+				t.Fatalf("expected sandboxed touch outside workspace to be blocked, got stdout=%q stderr=%q", sbxRes.Stdout, sbxRes.Stderr)
+			}
+			if _, statErr := os.Stat(outsideFile); !os.IsNotExist(statErr) {
+				t.Fatalf("sandboxed RunWithSecrets escaped workspace and wrote %s", outsideFile)
+			}
+			gotInside, rerr := os.ReadFile(insideFile)
+			if rerr != nil || string(gotInside) != secretVal {
+				t.Fatalf("expected secret injected inside workspace file, err=%v len=%d", rerr, len(gotInside))
+			}
+		}
 	}
 }
 

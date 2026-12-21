@@ -14,6 +14,8 @@ import (
 	"testing"
 
 	"apex/app/internal/vault"
+	"apex/internal/config"
+	"apex/internal/sandbox"
 )
 
 type fakeBackend struct {
@@ -705,5 +707,90 @@ func TestSSHKeyBlockedOverMCP(t *testing.T) {
 	}
 	if strings.Contains(string(data), "prod-ssh") || strings.Contains(string(data), privKey) || strings.Contains(string(data), passphrase) {
 		t.Fatalf("vault_describe_for_domain unexpectedly included ssh_key: %s", string(data))
+	}
+}
+
+func TestVaultRunEmptySecretsAndRunPolicy(t *testing.T) {
+	fb := &fakeBackend{}
+	var gotPolicyCaller, gotPolicyCwd string
+	wsRoot := t.TempDir()
+	srv, err := Start(fb, Options{
+		InternalEnabled: true,
+		WorkspaceResolver: func(caller string) string {
+			return "ws-1"
+		},
+		RunPolicy: func(callerID, cwd string) (bool, *sandbox.Policy, string) {
+			gotPolicyCaller = callerID
+			gotPolicyCwd = cwd
+			if callerID == "t-remote" {
+				return false, nil, "vault_run disabled for non-local remote threads"
+			}
+			return true, &sandbox.Policy{
+				WorkspaceRoot: wsRoot,
+				Mode:          config.SandboxWorkspace,
+				Network:       config.NetworkLoopback,
+			}, ""
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	endpoint, tokRemote, err := srv.IssueThreadToken("t-remote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tokLocal, err := srv.IssueThreadToken("t-local")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Empty secrets list rejected with -32602.
+	_, data := postRPC(t, endpoint, tokLocal, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{
+			"name":      ToolVaultRun,
+			"arguments": map[string]any{"command": "id", "secrets": []string{}},
+		},
+	})
+	_, rpcErr := decodeCallResult(t, data)
+	if rpcErr == nil || rpcErr.Code != codeInvalidParams {
+		t.Fatalf("expected -32602 for empty secrets, got rpcErr=%+v data=%s", rpcErr, string(data))
+	}
+
+	// 2. RunPolicy denial rejects non-local thread without executing backend.
+	_, data = postRPC(t, endpoint, tokRemote, map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{
+			"name":      ToolVaultRun,
+			"arguments": map[string]any{"command": "id", "secrets": []string{"API_KEY"}},
+		},
+	})
+	res, rpcErr := decodeCallResult(t, data)
+	if rpcErr != nil || !res.IsError || !strings.Contains(res.Content[0].Text, "non-local") {
+		t.Fatalf("expected RunPolicy denial, got rpcErr=%v res=%+v", rpcErr, res)
+	}
+	if fb.lastRunReq.Command != "" {
+		t.Fatalf("backend RunWithSecrets must not be invoked when RunPolicy denies: %+v", fb.lastRunReq)
+	}
+
+	// 3. RunPolicy sandbox policy is propagated onto RunRequest and defaults Cwd to WorkspaceRoot.
+	_, data = postRPC(t, endpoint, tokLocal, map[string]any{
+		"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+		"params": map[string]any{
+			"name":      ToolVaultRun,
+			"arguments": map[string]any{"command": "env", "secrets": []string{"API_KEY"}},
+		},
+	})
+	res, rpcErr = decodeCallResult(t, data)
+	if rpcErr != nil || res.IsError {
+		t.Fatalf("expected sandboxed RunPolicy call to succeed, got rpcErr=%v res=%+v", rpcErr, res)
+	}
+	if gotPolicyCaller != "t-local" || gotPolicyCwd != "" {
+		t.Fatalf("unexpected policy args: caller=%q cwd=%q", gotPolicyCaller, gotPolicyCwd)
+	}
+	if fb.lastRunReq.SandboxPolicy == nil || fb.lastRunReq.SandboxPolicy.WorkspaceRoot != wsRoot || fb.lastRunReq.Cwd != wsRoot {
+		t.Fatalf("expected SandboxPolicy and WorkspaceRoot Cwd on RunRequest, got %+v", fb.lastRunReq)
 	}
 }

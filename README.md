@@ -52,8 +52,12 @@ Wails) for running multiple coding agents side by side over the Agent Client Pro
   **Manage → Environment**) with live distro/VM discovery, Vault-backed scoped SSH key & password transport (ephemeral
   `0600` zero-wiped keyfiles/askpass, `ForwardAgent=no`, `IdentitiesOnly=yes`, `accept-new`/`strict`/`pinned` SHA256
   host key verification), fail-closed `:ro`-default explicit mount boundaries, opt-in loopback-only MCP reverse tunnels,
-  transparent guest ACP/git/`@file` routing, **Host | Guest** File Browser scope toggle, sidebar/chat status badges, and
-  Start/Stop/Probe/Attach lifecycle controls, built-in native in-pane Chromium **Agentic Browser** (`BrowserPane`,
+  transparent guest ACP/git/`@file` routing, **Host | Guest** File Browser scope toggle, sidebar/chat status badges,
+  Start/Stop/Probe/Attach lifecycle controls, and bundled **OS Sandboxing & Remote Helper (`apex-remote`)** (cross-compiled
+  static `darwin/arm64`, `linux/amd64`, `linux/arm64`, `windows/amd64` helper binaries bundled with SHA-256 `checksums.json`,
+  macOS Seatbelt SBPL / Linux `bwrap` / Windows process-isolation sandboxes with `workspace`/`strict` & `allow`/`loopback`/`deny`
+  network policies, 1-click SHA-256-verified remote bootstrap, authenticated framed JSON-RPC 2.0 over SSH/WSL stdio or TLS 1.3
+  daemon, and strict MCP/Vault sandbox isolation), built-in native in-pane Chromium **Agentic Browser** (`BrowserPane`,
   New Tab → **Browser** or `/browser [url]`, real native Chromium embedded directly inside split panes via CEF Views
   `CefOverlayController` + in-process CDP with zero open TCP ports + 1-click native Chromium **DevTools** + Agent/Human
   mode + CAPTCHA/SSO handoff + 1-click blind Vault login/2FA autofill + collapsible DOM Refs/Network/Console & on-demand
@@ -251,9 +255,21 @@ Repo-scoped verbs for inspecting, validating, and mapping paths for configured p
 
 | Verb | Does |
 |---|---|
-| `env status` | prints resolved environment config, mounts (`ro`/`rw`), credential/host-key settings, and host runtime availability (`wsl`, `tart`, `ssh`) |
-| `env check` | validates environment identifiers, `knownHostsPath`, `envAllowlist`, and mount boundaries including symlink traversal checks |
+| `env status` | prints resolved environment config, sandbox policy & host sandbox capabilities, helper mode/path, mounts (`ro`/`rw`), credential/host-key settings, and host runtime availability (`wsl`, `tart`, `ssh`) |
+| `env check` | validates environment identifiers, sandbox policy/paths, helper/daemon config, `knownHostsPath`, `envAllowlist`, and mount boundaries including symlink traversal checks |
 | `env map <path> [--to-guest\|--to-host]` | maps a path between host and guest via explicit mounts, repo `workDir`, or WSL `/mnt/<drive>` rules |
+
+### Standalone Remote & Sandboxing Helper (`apex-remote`)
+
+Zero-dependency cross-compiled helper binary (`cmd/apex-remote`, built for `darwin/arm64`, `linux/amd64`, `linux/arm64`,
+and `windows/amd64` with SHA-256 `checksums.json` via `make remote-helpers` and bundled inside ApexCode):
+
+| Subcommand | Does |
+|---|---|
+| `apex-remote version [--json]` | prints helper version, protocol version, OS/arch, self SHA-256, and detected OS sandbox capabilities (`seatbelt`, `bwrap`, `process-isolation`) |
+| `apex-remote run --root <dir> [--sandbox off\|workspace\|strict] [--network allow\|loopback\|deny] [--pass-env K] -- <cmd> [args...]` | executes a command or ACP harness inside the OS sandbox with pure stdio passthrough and scrubbed ambient keys |
+| `apex-remote stdio --root <dir> [--sandbox ...] [--require-auth]` | serves authenticated `Content-Length`-framed JSON-RPC 2.0 (`remote/hello`, `exec`, `fs.*`, `git.*`, `acp.*`) over SSH/WSL/Tart stdio |
+| `apex-remote daemon --listen <host:port> --root <dir> [--tls-cert p --tls-key p] [--tls-client-ca p] [--token-file p]` | serves authenticated JSON-RPC 2.0 over TCP (non-loopback fails closed without TLS 1.3 + `>=32`-char token; optional mTLS via `--tls-client-ca`) |
 
 ### Exit codes
 

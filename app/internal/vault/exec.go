@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"apex/internal/sandbox"
 )
 
 const (
@@ -125,6 +127,18 @@ func (s *Store) RunWithSecrets(ctx context.Context, req RunRequest) (RunResult, 
 	if command == "" {
 		return RunResult{}, fmt.Errorf("%w: command is required", ErrInvalidInput)
 	}
+	if len(req.Secrets) == 0 {
+		err := fmt.Errorf("%w: at least one secret is required", ErrInvalidInput)
+		s.recordAudit(AuditEntry{
+			Action:      "run",
+			Outcome:     "denied",
+			Caller:      req.Caller,
+			Target:      command,
+			WorkspaceID: req.WorkspaceID,
+			Detail:      err.Error(),
+		})
+		return RunResult{}, err
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -161,11 +175,45 @@ func (s *Store) RunWithSecrets(ctx context.Context, req RunRequest) (RunResult, 
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.CommandContext(runCtx, command, req.Args...)
-	if strings.TrimSpace(req.Cwd) != "" {
-		cmd.Dir = req.Cwd
+	var cmd *exec.Cmd
+	if req.SandboxPolicy != nil {
+		policy := *req.SandboxPolicy
+		extra := make([]string, 0, len(policy.ExtraEnv)+len(envMap))
+		extra = append(extra, policy.ExtraEnv...)
+		for k, v := range envMap {
+			extra = append(extra, k+"="+v)
+		}
+		policy.ExtraEnv = extra
+		prep, prepErr := sandbox.PrepareFor(runtime.GOOS, exec.LookPath, sanitizedEnv(nil), policy, command, req.Args)
+		if prepErr != nil {
+			s.recordAudit(AuditEntry{
+				Action:        "run",
+				Outcome:       "denied",
+				Caller:        req.Caller,
+				CredentialIDs: credIDs,
+				Target:        command,
+				WorkspaceID:   req.WorkspaceID,
+				Detail:        "sandbox prepare failed: " + prepErr.Error(),
+			})
+			return RunResult{}, fmt.Errorf("vault: prepare sandbox for %q: %w", command, prepErr)
+		}
+		if prep.Cleanup != nil {
+			defer prep.Cleanup()
+		}
+		cmd = exec.CommandContext(runCtx, prep.Command, prep.Args...)
+		if strings.TrimSpace(req.Cwd) != "" {
+			cmd.Dir = req.Cwd
+		} else if prep.Dir != "" {
+			cmd.Dir = prep.Dir
+		}
+		cmd.Env = prep.Env
+	} else {
+		cmd = exec.CommandContext(runCtx, command, req.Args...)
+		if strings.TrimSpace(req.Cwd) != "" {
+			cmd.Dir = req.Cwd
+		}
+		cmd.Env = sanitizedEnv(envMap)
 	}
-	cmd.Env = sanitizedEnv(envMap)
 
 	stdoutBuf := &limitedBuffer{limit: maxExecOutputBytes}
 	stderrBuf := &limitedBuffer{limit: maxExecOutputBytes}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -11,17 +12,21 @@ import (
 
 	"apex/app/internal/envexec"
 	"apex/internal/config"
+	"apex/internal/layout"
+	"apex/internal/sandbox"
 )
 
 const (
-	envDiscoverTimeout = 15 * time.Second
-	envStatusTimeout   = 15 * time.Second
-	envStartTimeout    = 2 * time.Minute
-	envStopTimeout     = 60 * time.Second
-	envProbeTimeout    = 30 * time.Second
-	envAttachTimeout   = 20 * time.Second
-	envGitTimeout      = 20 * time.Second
-	envListConcurrency = 6
+	envDiscoverTimeout    = 15 * time.Second
+	envStatusTimeout      = 15 * time.Second
+	envStartTimeout       = 2 * time.Minute
+	envStopTimeout        = 60 * time.Second
+	envProbeTimeout       = 30 * time.Second
+	envAttachTimeout      = 20 * time.Second
+	envGitTimeout         = 20 * time.Second
+	envBootstrapTimeout   = 2 * time.Minute
+	envSandboxCapsTimeout = 20 * time.Second
+	envListConcurrency    = 6
 )
 
 // attachCleanupTTL bounds how long ephemeral interactive-attach credentials remain on disk
@@ -93,21 +98,32 @@ func resolveWorkspaceEnvSpec(reg *WorkspaceRegistry, workspaceID string) (envexe
 			repoRoot = top
 		}
 	}
-	cfg, _, err := config.Load(repoRoot)
+	lay, cfg, _, err := layout.ForRepoChecked(repoRoot)
 	if err != nil {
 		return envexec.WorkspaceSpec{}, fmt.Errorf("load project config: %w", err)
 	}
 	envCfg := config.EnvironmentConfig{Target: config.EnvLocal}
+	resolvedStateDir := lay.StateDir(repoRoot)
+	resolvedSkillsDir := lay.SkillsDir(repoRoot)
+	resolvedWorkersDir := filepath.Join(resolvedStateDir, "workers")
 	if cfg != nil {
 		envCfg = cfg.Environment
 		if strings.TrimSpace(envCfg.Target) == "" {
 			envCfg.Target = config.EnvLocal
 		}
+		wdir, werr := config.ResolvedWorkersDir(repoRoot, cfg)
+		if werr != nil {
+			return envexec.WorkspaceSpec{}, fmt.Errorf("resolve workers dir: %w", werr)
+		}
+		resolvedWorkersDir = wdir
 	}
 	return envexec.WorkspaceSpec{
-		WorkspaceID: wsID,
-		RepoRoot:    repoRoot,
-		Config:      envCfg,
+		WorkspaceID:        wsID,
+		RepoRoot:           repoRoot,
+		Config:             envCfg,
+		ResolvedStateDir:   resolvedStateDir,
+		ResolvedWorkersDir: resolvedWorkersDir,
+		ResolvedSkillsDir:  resolvedSkillsDir,
 	}, nil
 }
 
@@ -495,6 +511,54 @@ func (s *EnvService) GetEnvironmentGitStatus(workspaceID string) (envexec.GitSta
 		res.Files = []envexec.GitStatusEntry{}
 	}
 	return res, err
+}
+
+// GetHelperBundleStatus returns the bundled apex-remote helper inventory and live SHA-256 verification status.
+func (s *EnvService) GetHelperBundleStatus() envexec.HelperBundleInfo {
+	if s == nil || s.manager == nil {
+		return envexec.HelperBundleInfo{
+			Binaries: []envexec.BundledHelperBinary{},
+			Error:    "environment manager unavailable",
+		}
+	}
+	res := s.manager.HelperBundleStatus()
+	if res.Binaries == nil {
+		res.Binaries = []envexec.BundledHelperBinary{}
+	}
+	return res
+}
+
+// BootstrapEnvironmentHelper installs or verifies the matching bundled apex-remote helper binary for workspaceID.
+func (s *EnvService) BootstrapEnvironmentHelper(workspaceID string) (envexec.HelperBootstrapResult, error) {
+	spec, err := s.workspaceSpec(workspaceID)
+	if err != nil {
+		return envexec.HelperBootstrapResult{}, err
+	}
+	if s.manager == nil {
+		return envexec.HelperBootstrapResult{}, errors.New("environment manager unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), envBootstrapTimeout)
+	defer cancel()
+	return s.manager.BootstrapHelper(ctx, spec)
+}
+
+// GetSandboxCapabilities returns OS sandboxing capabilities for workspaceID's environment,
+// or host local capabilities when workspaceID is empty.
+func (s *EnvService) GetSandboxCapabilities(workspaceID string) (sandbox.Capabilities, error) {
+	wsID := strings.TrimSpace(workspaceID)
+	if wsID == "" {
+		return sandbox.DetectCapabilities(), nil
+	}
+	spec, err := s.workspaceSpec(wsID)
+	if err != nil {
+		return sandbox.Capabilities{}, err
+	}
+	if s.manager == nil {
+		return sandbox.Capabilities{}, errors.New("environment manager unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), envSandboxCapsTimeout)
+	defer cancel()
+	return s.manager.SandboxCapabilities(ctx, spec)
 }
 
 // ServiceShutdown sweeps any pending attach cleanups and shuts down the environment manager.

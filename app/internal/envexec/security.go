@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -75,6 +76,44 @@ func ValidateSpec(spec WorkspaceSpec) ([]config.MountSpec, error) {
 	if !config.ValidHostKeyPolicy(cfg.HostKeyPolicy) {
 		return nil, fmt.Errorf("envexec: invalid hostKeyPolicy %q", cfg.HostKeyPolicy)
 	}
+	if !config.ValidHelperMode(cfg.HelperMode) {
+		return nil, fmt.Errorf("envexec: invalid helperMode %q", cfg.HelperMode)
+	}
+	if err := config.ValidateHelperPath(cfg.HelperPath); err != nil {
+		return nil, fmt.Errorf("envexec: %w", err)
+	}
+	if err := config.ValidateRemoteDaemonAddr(cfg.RemoteDaemonAddr); err != nil {
+		return nil, fmt.Errorf("envexec: %w", err)
+	}
+	if cfg.RemoteTLSCACert != "" {
+		if _, err := config.ValidateTLSFilePath(spec.RepoRoot, "environment.remoteTlsCaCert", cfg.RemoteTLSCACert); err != nil {
+			return nil, fmt.Errorf("envexec: %w", err)
+		}
+	}
+	if cfg.Sandbox != nil {
+		if !config.ValidSandboxMode(cfg.Sandbox.Mode) {
+			return nil, fmt.Errorf("envexec: invalid sandbox mode %q", cfg.Sandbox.Mode)
+		}
+		if !config.ValidSandboxNetwork(cfg.Sandbox.Network) {
+			return nil, fmt.Errorf("envexec: invalid sandbox network %q", cfg.Sandbox.Network)
+		}
+		isLocal := normalizedTarget(cfg.Target) == config.EnvLocal
+		for _, p := range cfg.Sandbox.ReadOnlyPaths {
+			if err := validateSandboxListPath("readOnlyPaths", p, spec.RepoRoot, isLocal, false); err != nil {
+				return nil, fmt.Errorf("envexec: %w", err)
+			}
+		}
+		for _, p := range cfg.Sandbox.DenyPaths {
+			if err := validateSandboxListPath("denyPaths", p, spec.RepoRoot, isLocal, false); err != nil {
+				return nil, fmt.Errorf("envexec: %w", err)
+			}
+		}
+		for _, p := range cfg.Sandbox.WritablePaths {
+			if err := validateSandboxListPath("writablePaths", p, spec.RepoRoot, isLocal, true); err != nil {
+				return nil, fmt.Errorf("envexec: %w", err)
+			}
+		}
+	}
 	if cfg.HostKeyPolicy == config.HostKeyPinned {
 		if !fingerprintRe.MatchString(cfg.HostFingerprint) {
 			return nil, errors.New("envexec: pinned hostKeyPolicy requires valid SHA256 hostFingerprint")
@@ -110,6 +149,208 @@ func ValidateSpec(spec WorkspaceSpec) ([]config.MountSpec, error) {
 		}
 	}
 	return mounts, nil
+}
+
+func isSensitiveSandboxPersistenceOrDotfile(candidate string) bool {
+	clean := filepath.Clean(candidate)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cleanHome := filepath.Clean(home)
+		dotfiles := []string{
+			".zshrc", ".zshenv", ".zprofile", ".zlogin",
+			".bashrc", ".bash_profile", ".bash_login", ".profile",
+			".gitconfig",
+		}
+		for _, name := range dotfiles {
+			target := filepath.Join(cleanHome, name)
+			if clean == target || strings.HasPrefix(clean, target+string(filepath.Separator)) {
+				return true
+			}
+		}
+		persistDirs := []string{
+			filepath.Join(cleanHome, "Library", "LaunchAgents"),
+			filepath.Join(cleanHome, ".config", "systemd"),
+			filepath.Join(cleanHome, ".local", "share", "systemd"),
+			filepath.Join(cleanHome, ".config", "autostart"),
+		}
+		for _, d := range persistDirs {
+			if clean == d || strings.HasPrefix(clean, d+string(filepath.Separator)) {
+				return true
+			}
+		}
+	}
+	sysPersist := []string{
+		"/Library/LaunchAgents",
+		"/Library/LaunchDaemons",
+	}
+	for _, d := range sysPersist {
+		if clean == d || strings.HasPrefix(clean, d+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSensitiveSandboxWritePath(candidate string) bool {
+	return config.IsSensitiveHostPath(candidate) || isSensitiveSandboxPersistenceOrDotfile(candidate)
+}
+
+func resolveLocalSandboxPath(repoRoot, raw string) (string, error) {
+	if raw == "" {
+		return "", errors.New("empty sandbox path")
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("sandbox path %q contains control characters", raw)
+		}
+	}
+	if strings.HasPrefix(raw, "-") {
+		return "", fmt.Errorf("sandbox path %q must not start with '-'", raw)
+	}
+	norm := strings.ReplaceAll(raw, `\`, `/`)
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("sandbox path %q must not contain '..'", raw)
+		}
+	}
+	resolved := raw
+	if raw == "~" || strings.HasPrefix(raw, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", fmt.Errorf("cannot resolve '~' in sandbox path %q", raw)
+		}
+		if raw == "~" {
+			resolved = home
+		} else {
+			resolved = filepath.Join(home, filepath.FromSlash(raw[2:]))
+		}
+	} else if !filepath.IsAbs(raw) {
+		if repoRoot == "" {
+			return filepath.Clean(raw), nil
+		}
+		resolved = filepath.Join(repoRoot, filepath.Clean(raw))
+	}
+	return filepath.Clean(resolved), nil
+}
+
+func checkLocalSandboxSymlinks(field, raw, resolved string, isWritable, isDeny bool) error {
+	if !filepath.IsAbs(resolved) || isDeny {
+		return nil
+	}
+	checkSensitive := func(p string) bool {
+		if isWritable {
+			return isSensitiveSandboxWritePath(p)
+		}
+		return config.IsSensitiveHostPath(p)
+	}
+	// 1. Walk prefixes to reject dangling symlinks (without false-positiving on macOS /var -> /private/var).
+	vol := filepath.VolumeName(resolved)
+	rest := strings.TrimPrefix(resolved, vol)
+	parts := strings.Split(strings.TrimPrefix(rest, string(filepath.Separator)), string(filepath.Separator))
+	cur := vol + string(filepath.Separator)
+	var deepestExisting string
+	var missingTail []string
+	for _, part := range parts {
+		if part == "" {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		if len(missingTail) > 0 {
+			missingTail = append(missingTail, part)
+			continue
+		}
+		info, err := os.Lstat(cur)
+		if err != nil {
+			missingTail = append(missingTail, part)
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			if _, rerr := filepath.EvalSymlinks(cur); rerr != nil {
+				return fmt.Errorf("sandbox.%s path %q traverses dangling symlink %q", field, raw, cur)
+			}
+		}
+		deepestExisting = cur
+	}
+	// 2. Check both the cleaned path and the canonical symlink-resolved final path.
+	if checkSensitive(resolved) {
+		return fmt.Errorf("sandbox.%s path %q is sensitive and forbidden", field, raw)
+	}
+	if deepestExisting != "" {
+		if canon, err := filepath.EvalSymlinks(deepestExisting); err == nil {
+			for _, part := range missingTail {
+				canon = filepath.Join(canon, part)
+			}
+			canon = filepath.Clean(canon)
+			if checkSensitive(canon) {
+				return fmt.Errorf("sandbox.%s path %q symlink resolves to sensitive path %q", field, raw, canon)
+			}
+		}
+	}
+	return nil
+}
+
+func validateSandboxListPath(field, raw, repoRoot string, isLocal, rejectSensitive bool) error {
+	if raw == "" {
+		return fmt.Errorf("sandbox.%s contains empty path", field)
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("sandbox.%s path %q contains control characters", field, raw)
+		}
+	}
+	if strings.HasPrefix(raw, "-") {
+		return fmt.Errorf("sandbox.%s path %q must not start with '-'", field, raw)
+	}
+	norm := strings.ReplaceAll(raw, `\`, `/`)
+	clean := filepath.Clean(raw)
+	if clean == "/" || clean == `\` || norm == "/" {
+		return fmt.Errorf("sandbox.%s path %q must not be filesystem root", field, raw)
+	}
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return fmt.Errorf("sandbox.%s path %q must not contain '..'", field, raw)
+		}
+	}
+	isDeny := field == "denyPaths"
+	if isLocal {
+		resolved, err := resolveLocalSandboxPath(repoRoot, raw)
+		if err != nil {
+			return fmt.Errorf("sandbox.%s: %w", field, err)
+		}
+		if resolved == "/" || resolved == `\` {
+			return fmt.Errorf("sandbox.%s path %q must not be filesystem root", field, raw)
+		}
+		if err := checkLocalSandboxSymlinks(field, raw, resolved, rejectSensitive, isDeny); err != nil {
+			return err
+		}
+		return nil
+	}
+	if rejectSensitive {
+		if isSensitiveSandboxWritePath(clean) {
+			return fmt.Errorf("sandbox.%s path %q is sensitive and forbidden", field, raw)
+		}
+	}
+	return nil
+}
+
+func effectiveHelperMode(cfg config.EnvironmentConfig) string {
+	if cfg.HelperMode == "" {
+		return config.HelperModeAuto
+	}
+	return cfg.HelperMode
+}
+
+func isSandboxActive(cfg config.EnvironmentConfig) bool {
+	return cfg.Sandbox != nil && (cfg.Sandbox.Mode == config.SandboxWorkspace || cfg.Sandbox.Mode == config.SandboxStrict)
+}
+
+func effectiveSandboxNetwork(cfg config.EnvironmentConfig) string {
+	if cfg.Sandbox != nil && cfg.Sandbox.Network != "" {
+		return cfg.Sandbox.Network
+	}
+	if cfg.Sandbox != nil && cfg.Sandbox.Mode == config.SandboxStrict {
+		return config.NetworkDeny
+	}
+	return config.NetworkAllow
 }
 
 // validateKnownHostsPath validates and resolves a configured SSH UserKnownHostsFile path:
@@ -505,8 +746,15 @@ func MaterializeCredential(stateDir string, cred vault.EnvCredentialMaterial) (*
 		if err := os.WriteFile(passPath, []byte(secret), 0o600); err != nil {
 			return fmt.Errorf("envexec: write askpass secret: %w", err)
 		}
-		askPassPath := filepath.Join(dir, "askpass")
-		script := "#!/bin/sh\nexec cat " + PosixQuote(passPath) + "\n"
+		var askPassPath string
+		var script string
+		if runtime.GOOS == "windows" {
+			askPassPath = filepath.Join(dir, "askpass.cmd")
+			script = "@echo off\r\ntype \"" + passPath + "\"\r\n"
+		} else {
+			askPassPath = filepath.Join(dir, "askpass")
+			script = "#!/bin/sh\nexec cat " + PosixQuote(passPath) + "\n"
+		}
 		if err := os.WriteFile(askPassPath, []byte(script), 0o700); err != nil {
 			return fmt.Errorf("envexec: write askpass script: %w", err)
 		}

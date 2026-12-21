@@ -16,6 +16,7 @@ import (
 
 	"apex/app/internal/vault"
 	"apex/app/internal/vaultmcp"
+	"apex/internal/config"
 )
 
 type recordedEvent struct {
@@ -466,5 +467,106 @@ func TestVaultManagerResolveEnvCredentialInternalOnly(t *testing.T) {
 	}
 	if _, err := vm.ResolveEnvCredential("env-ssh", "ws-env", "evil.example.com", "envexec"); err == nil {
 		t.Fatal("expected host mismatch denial")
+	}
+}
+
+func TestVaultRunPolicyForNonLocalAndLocalSandboxedThreads(t *testing.T) {
+	rec := &recorder{}
+	reg := NewWorkspaceRegistry(rec)
+	reg.branch = func(string) string { return "" }
+
+	vmDir := realTemp(t)
+	if _, err := config.Save(vmDir, &config.Config{
+		Version: config.CurrentVersion,
+		Environment: config.EnvironmentConfig{
+			Target:  config.EnvVM,
+			Host:    "10.0.0.50",
+			User:    "dev",
+			WorkDir: "/srv/app",
+		},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	vmWS, err := reg.Add(AddWorkspaceRequest{Name: "vm-ws", Roots: []string{vmDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sbxDir := realTemp(t)
+	if _, err := config.Save(sbxDir, &config.Config{
+		Version: config.CurrentVersion,
+		Environment: config.EnvironmentConfig{
+			Target: config.EnvLocal,
+			Sandbox: &config.SandboxConfig{
+				Mode:          config.SandboxWorkspace,
+				Network:       config.NetworkLoopback,
+				AllowFallback: true,
+			},
+		},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	sbxWS, err := reg.Add(AddWorkspaceRequest{Name: "sbx-ws", Roots: []string{sbxDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	plainDir := realTemp(t)
+	plainWS, err := reg.Add(AddWorkspaceRequest{Name: "plain-ws", Roots: []string{plainDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	vm, _ := newTestVaultManager(t, t.TempDir(), rec)
+	if _, err := vm.SaveCredential(vault.CredentialInput{
+		Name:   "GlobalKey",
+		Kind:   vault.KindSecret,
+		Scope:  "global",
+		EnvVar: "GLOBAL_KEY",
+		Value:  "secret-val-12345",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewSessionManager(rec, reg)
+	m.SetVaultManager(vm)
+	t.Cleanup(m.Shutdown)
+
+	vmThread := m.newThread("t-vm", vmWS.ID, "vm")
+	sbxThread := m.newThread("t-sbx", sbxWS.ID, "sbx")
+	sbxThread.cwd = sbxDir
+	plainThread := m.newThread("t-plain", plainWS.ID, "plain")
+	plainThread.cwd = plainDir
+
+	m.regMu.Lock()
+	m.threads[vmThread.id] = vmThread
+	m.threads[sbxThread.id] = sbxThread
+	m.threads[plainThread.id] = plainThread
+	m.order = append(m.order, vmThread, sbxThread, plainThread)
+	m.regMu.Unlock()
+
+	// 1. Non-local VM thread is denied vault_run.
+	allowed, pol, reason := m.vaultRunPolicyForThread(vmThread.id, "")
+	if allowed || pol != nil || !strings.Contains(reason, "non-local") {
+		t.Fatalf("vm thread vaultRunPolicy = (%v, %v, %q), want denied", allowed, pol, reason)
+	}
+
+	// 2. Local sandboxed thread is denied cwd outside workspace roots.
+	outsideDir := realTemp(t)
+	allowed, pol, reason = m.vaultRunPolicyForThread(sbxThread.id, outsideDir)
+	if allowed || pol != nil || !strings.Contains(reason, "outside workspace") {
+		t.Fatalf("sbx thread outside cwd policy = (%v, %v, %q), want denied", allowed, pol, reason)
+	}
+
+	// 3. Local sandboxed thread inside workspace gets active sandbox policy.
+	allowed, pol, reason = m.vaultRunPolicyForThread(sbxThread.id, sbxDir)
+	if !allowed || pol == nil || pol.WorkspaceRoot != sbxDir || pol.Mode != config.SandboxWorkspace {
+		t.Fatalf("sbx thread inside cwd policy = (%v, %+v, %q)", allowed, pol, reason)
+	}
+
+	// 4. Local plain thread is allowed without sandbox policy.
+	allowed, pol, reason = m.vaultRunPolicyForThread(plainThread.id, plainDir)
+	if !allowed || pol != nil || reason != "" {
+		t.Fatalf("plain thread policy = (%v, %+v, %q), want allowed unsandboxed", allowed, pol, reason)
 	}
 }

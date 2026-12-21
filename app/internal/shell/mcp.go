@@ -159,6 +159,15 @@ func (m *SessionManager) SendMessage(_ context.Context, callerThreadID string, a
 	if target.id == caller.id {
 		return mcpbroker.SendMessageResult{}, fmt.Errorf("cannot send_message to self (%s)", caller.id)
 	}
+	if isolated, _, callerWS, callerSbx := m.threadIsolationContext(caller); isolated {
+		targetInfo := target.info()
+		if callerWS == "" || strings.TrimSpace(targetInfo.WorkspaceID) != callerWS {
+			return mcpbroker.SendMessageResult{}, errors.New("send_message cannot target a thread in another workspace from a sandboxed or non-local thread")
+		}
+		if callerSbx != "" && strings.TrimSpace(targetInfo.SandboxMode) == "" {
+			return mcpbroker.SendMessageResult{}, errors.New("send_message cannot target an unsandboxed thread from a sandboxed thread")
+		}
+	}
 
 	callerLabel := caller.displayLabel()
 	targetLabel := target.displayLabel()
@@ -246,7 +255,15 @@ func (m *SessionManager) LaunchThread(ctx context.Context, callerThreadID string
 	}
 
 	workspaceID := strings.TrimSpace(args.WorkspaceID)
-	if workspaceID == "" {
+	if isolated, _, _, _ := m.threadIsolationContext(caller); isolated {
+		if callerWS == "" {
+			return mcpbroker.LaunchThreadResult{}, errors.New("launch_thread denied for isolated thread without workspace")
+		}
+		if workspaceID != "" && workspaceID != callerWS {
+			return mcpbroker.LaunchThreadResult{}, errors.New("launch_thread cannot target a different workspace from a sandboxed or non-local thread")
+		}
+		workspaceID = callerWS
+	} else if workspaceID == "" {
 		workspaceID = callerWS
 	}
 	cwd, err := m.resolveSessionCwd(workspaceID, callerCwd, args.Cwd)
@@ -258,7 +275,12 @@ func (m *SessionManager) LaunchThread(ctx context.Context, callerThreadID string
 	if reqHarness == "" {
 		reqHarness = callerHarness
 	}
-	cfg, err := m.lookup(reqHarness)
+	var cfg acp.AgentConfig
+	if workspaceID == "" {
+		cfg, err = m.resolveAgent(reqHarness, "")
+	} else {
+		cfg, err = m.resolveAgentForWorkspace(workspaceID, reqHarness, "")
+	}
 	if err != nil {
 		return mcpbroker.LaunchThreadResult{}, err
 	}
@@ -413,7 +435,12 @@ func (m *SessionManager) spawnSubagent(ctx context.Context, callerThreadID strin
 	} else if reqHarness == "" {
 		reqHarness = callerHarness
 	}
-	cfg, err := m.lookup(reqHarness)
+	var cfg acp.AgentConfig
+	if workspaceID == "" {
+		cfg, err = m.resolveAgent(reqHarness, "")
+	} else {
+		cfg, err = m.resolveAgentForWorkspace(workspaceID, reqHarness, "")
+	}
 	if err != nil {
 		return mcpbroker.SpawnSubagentResult{}, err
 	}
@@ -589,10 +616,28 @@ func prependSkillsPrompt(skills []string, prompt string) string {
 
 func (m *SessionManager) resolveSessionCwd(workspaceID, callerCwd, reqCwd string) (string, error) {
 	if workspaceID == "" {
-		if c := strings.TrimSpace(reqCwd); c != "" {
-			return canonicalDir(c)
+		c := strings.TrimSpace(reqCwd)
+		if c == "" {
+			return callerCwd, nil
 		}
-		return callerCwd, nil
+		if strings.TrimSpace(callerCwd) == "" {
+			return "", apexErr(CodeOutsideWorkspace, "scratch thread cannot specify cwd %q without a caller root", c)
+		}
+		canonCaller, err := canonicalDir(callerCwd)
+		if err != nil {
+			return "", &ApexError{Code: CodeNotFound, Err: err}
+		}
+		if !filepath.IsAbs(c) {
+			return "", apexErr(CodeUsage, "cwd %q is not an absolute path", c)
+		}
+		dir, err := canonicalDir(c)
+		if err != nil {
+			return "", &ApexError{Code: CodeNotFound, Err: err}
+		}
+		if _, err := withinRoots(dir, []string{canonCaller}); err != nil {
+			return "", apexErr(CodeOutsideWorkspace, "%s is outside scratch thread root %s", c, canonCaller)
+		}
+		return dir, nil
 	}
 	wsRoots, err := m.workspaces.roots(workspaceID)
 	if err != nil {
@@ -653,6 +698,9 @@ func (m *SessionManager) DelegateWorker(ctx context.Context, callerThreadID stri
 	}
 	if callerRole == RoleWorker || callerParent != "" {
 		return mcpbroker.DelegateWorkerResult{}, ErrWorkerCannotDelegate
+	}
+	if _, isNonLocal, _, _ := m.threadIsolationContext(caller); isNonLocal {
+		return mcpbroker.DelegateWorkerResult{}, errors.New("delegate_worker is not supported on non-local environments")
 	}
 
 	slug := strings.TrimSpace(args.Slug)

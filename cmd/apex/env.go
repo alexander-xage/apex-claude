@@ -14,7 +14,14 @@ import (
 	"apex/internal/config"
 	"apex/internal/exit"
 	"apex/internal/repo"
+	"apex/internal/sandbox"
 )
+
+type envSandboxView struct {
+	Mode          string `json:"mode,omitempty"`
+	Network       string `json:"network,omitempty"`
+	AllowFallback bool   `json:"allowFallback,omitempty"`
+}
 
 type envBinaryStatus struct {
 	Name      string `json:"name"`
@@ -23,30 +30,40 @@ type envBinaryStatus struct {
 }
 
 type envStatusView struct {
-	Root            string             `json:"root"`
-	ConfigPath      string             `json:"configPath,omitempty"`
-	Target          string             `json:"target"`
-	Distro          string             `json:"distro,omitempty"`
-	VMName          string             `json:"vmName,omitempty"`
-	Host            string             `json:"host,omitempty"`
-	User            string             `json:"user,omitempty"`
-	Port            int                `json:"port,omitempty"`
-	WorkDir         string             `json:"workDir,omitempty"`
-	CredentialID    string             `json:"credentialId,omitempty"`
-	HostKeyPolicy   string             `json:"hostKeyPolicy,omitempty"`
-	HostFingerprint string             `json:"hostFingerprint,omitempty"`
-	AutoStart       bool               `json:"autoStart,omitempty"`
-	ForwardMCP      *bool              `json:"forwardMcp,omitempty"`
-	Mounts          []config.MountSpec `json:"mounts,omitempty"`
-	Binaries        []envBinaryStatus  `json:"binaries"`
+	Root                string               `json:"root"`
+	ConfigPath          string               `json:"configPath,omitempty"`
+	Target              string               `json:"target"`
+	Distro              string               `json:"distro,omitempty"`
+	VMName              string               `json:"vmName,omitempty"`
+	Host                string               `json:"host,omitempty"`
+	User                string               `json:"user,omitempty"`
+	Port                int                  `json:"port,omitempty"`
+	WorkDir             string               `json:"workDir,omitempty"`
+	CredentialID        string               `json:"credentialId,omitempty"`
+	HostKeyPolicy       string               `json:"hostKeyPolicy,omitempty"`
+	HostFingerprint     string               `json:"hostFingerprint,omitempty"`
+	AutoStart           bool                 `json:"autoStart,omitempty"`
+	ForwardMCP          *bool                `json:"forwardMcp,omitempty"`
+	Sandbox             *envSandboxView      `json:"sandbox,omitempty"`
+	SandboxCapabilities sandbox.Capabilities `json:"sandboxCapabilities"`
+	HelperMode          string               `json:"helperMode,omitempty"`
+	HelperPath          string               `json:"helperPath,omitempty"`
+	RemoteDaemonAddr    string               `json:"remoteDaemonAddr,omitempty"`
+	Mounts              []config.MountSpec   `json:"mounts,omitempty"`
+	Binaries            []envBinaryStatus    `json:"binaries"`
 }
 
 type envCheckView struct {
-	OK         bool               `json:"ok"`
-	Root       string             `json:"root"`
-	ConfigPath string             `json:"configPath,omitempty"`
-	Target     string             `json:"target"`
-	Mounts     []config.MountSpec `json:"mounts,omitempty"`
+	OK                  bool                 `json:"ok"`
+	Root                string               `json:"root"`
+	ConfigPath          string               `json:"configPath,omitempty"`
+	Target              string               `json:"target"`
+	Sandbox             *envSandboxView      `json:"sandbox,omitempty"`
+	SandboxCapabilities sandbox.Capabilities `json:"sandboxCapabilities"`
+	HelperMode          string               `json:"helperMode,omitempty"`
+	HelperPath          string               `json:"helperPath,omitempty"`
+	RemoteDaemonAddr    string               `json:"remoteDaemonAddr,omitempty"`
+	Mounts              []config.MountSpec   `json:"mounts,omitempty"`
 }
 
 type envMapView struct {
@@ -131,25 +148,40 @@ func envCmd(dir string, args []string, stdout io.Writer) error {
 		}
 	}
 
+	var sbView *envSandboxView
+	if envCfg.Sandbox != nil {
+		sbView = &envSandboxView{
+			Mode:          envCfg.Sandbox.Mode,
+			Network:       envCfg.Sandbox.Network,
+			AllowFallback: envCfg.Sandbox.AllowFallback,
+		}
+	}
+	sbCaps := sandbox.DetectCapabilities()
+
 	switch sub {
 	case "status":
 		v := envStatusView{
-			Root:            root,
-			ConfigPath:      cfgPath,
-			Target:          target,
-			Distro:          envCfg.Distro,
-			VMName:          envCfg.VMName,
-			Host:            envCfg.Host,
-			User:            envCfg.User,
-			Port:            envCfg.Port,
-			WorkDir:         envCfg.WorkDir,
-			CredentialID:    envCfg.CredentialID,
-			HostKeyPolicy:   envCfg.HostKeyPolicy,
-			HostFingerprint: envCfg.HostFingerprint,
-			AutoStart:       envCfg.AutoStart,
-			ForwardMCP:      envCfg.ForwardMCP,
-			Mounts:          mounts,
-			Binaries:        probeEnvBinaries(),
+			Root:                root,
+			ConfigPath:          cfgPath,
+			Target:              target,
+			Distro:              envCfg.Distro,
+			VMName:              envCfg.VMName,
+			Host:                envCfg.Host,
+			User:                envCfg.User,
+			Port:                envCfg.Port,
+			WorkDir:             envCfg.WorkDir,
+			CredentialID:        envCfg.CredentialID,
+			HostKeyPolicy:       envCfg.HostKeyPolicy,
+			HostFingerprint:     envCfg.HostFingerprint,
+			AutoStart:           envCfg.AutoStart,
+			ForwardMCP:          envCfg.ForwardMCP,
+			Sandbox:             sbView,
+			SandboxCapabilities: sbCaps,
+			HelperMode:          envCfg.HelperMode,
+			HelperPath:          envCfg.HelperPath,
+			RemoteDaemonAddr:    envCfg.RemoteDaemonAddr,
+			Mounts:              mounts,
+			Binaries:            probeEnvBinaries(),
 		}
 		if *asJSON {
 			return printJSON(stdout, v)
@@ -191,6 +223,28 @@ func envCmd(dir string, args []string, stdout io.Writer) error {
 		if v.ForwardMCP != nil {
 			fmt.Fprintf(stdout, "forwardMcp: %v\n", *v.ForwardMCP)
 		}
+		if v.Sandbox != nil {
+			mode := v.Sandbox.Mode
+			if mode == "" {
+				mode = "off"
+			}
+			netPol := v.Sandbox.Network
+			if netPol == "" {
+				netPol = "default"
+			}
+			fmt.Fprintf(stdout, "sandbox: mode=%s network=%s allowFallback=%v\n", mode, netPol, v.Sandbox.AllowFallback)
+		}
+		fmt.Fprintf(stdout, "sandboxBackend: %s (available=%v, fsReadOnly=%v, networkIsolation=%v)\n",
+			v.SandboxCapabilities.Backend, v.SandboxCapabilities.Available, v.SandboxCapabilities.FSReadOnlyEnforced, v.SandboxCapabilities.NetworkIsolation)
+		if v.HelperMode != "" {
+			fmt.Fprintf(stdout, "helperMode: %s\n", v.HelperMode)
+		}
+		if v.HelperPath != "" {
+			fmt.Fprintf(stdout, "helperPath: %s\n", v.HelperPath)
+		}
+		if v.RemoteDaemonAddr != "" {
+			fmt.Fprintf(stdout, "remoteDaemonAddr: %s\n", v.RemoteDaemonAddr)
+		}
 		for _, m := range v.Mounts {
 			mode := "ro"
 			if !m.ReadOnly {
@@ -213,20 +267,41 @@ func envCmd(dir string, args []string, stdout io.Writer) error {
 				return err
 			}
 		}
+		if err := config.ValidateHelperPath(envCfg.HelperPath); err != nil {
+			return err
+		}
+		if err := config.ValidateRemoteDaemonAddr(envCfg.RemoteDaemonAddr); err != nil {
+			return err
+		}
+		if envCfg.RemoteTLSCACert != "" {
+			if _, err := config.ValidateTLSFilePath(root, "environment.remoteTlsCaCert", envCfg.RemoteTLSCACert); err != nil {
+				return err
+			}
+		}
+		if cfg != nil {
+			if err := cfg.Validate(); err != nil {
+				return err
+			}
+		}
 		v := envCheckView{
-			OK:         true,
-			Root:       root,
-			ConfigPath: cfgPath,
-			Target:     target,
-			Mounts:     mounts,
+			OK:                  true,
+			Root:                root,
+			ConfigPath:          cfgPath,
+			Target:              target,
+			Sandbox:             sbView,
+			SandboxCapabilities: sbCaps,
+			HelperMode:          envCfg.HelperMode,
+			HelperPath:          envCfg.HelperPath,
+			RemoteDaemonAddr:    envCfg.RemoteDaemonAddr,
+			Mounts:              mounts,
 		}
 		if *asJSON {
 			return printJSON(stdout, v)
 		}
 		if cfgPath == "" {
-			fmt.Fprintf(stdout, "ok: no static config (%s, target=%s)\n", root, target)
+			fmt.Fprintf(stdout, "ok: no static config (%s, target=%s, sandboxBackend=%s)\n", root, target, sbCaps.Backend)
 		} else {
-			fmt.Fprintf(stdout, "ok: %s (target=%s, mounts=%d)\n", cfgPath, target, len(mounts))
+			fmt.Fprintf(stdout, "ok: %s (target=%s, mounts=%d, sandboxBackend=%s)\n", cfgPath, target, len(mounts), sbCaps.Backend)
 		}
 		return nil
 

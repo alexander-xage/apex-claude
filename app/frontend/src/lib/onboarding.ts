@@ -1,4 +1,5 @@
 import type {
+  HelperMode,
   HostKeyPolicy,
   ProjectConfig,
   ProjectDefaultsConfig,
@@ -6,11 +7,23 @@ import type {
   ProjectEnvTarget,
   ProjectEnvironmentConfig,
   ProjectMeta,
+  ProjectSandboxConfig,
   ProjectSourceMode,
   ProjectStateMode,
   ProjectWorkflowMode,
+  SandboxMode,
+  SandboxNetworkPolicy,
 } from './types';
-import { isValidHostFingerprint } from './env';
+import {
+  checkHelperPathWarning,
+  checkSandboxDenyPathWarning,
+  checkSandboxReadOnlyPathWarning,
+  checkSandboxWritablePathWarning,
+  isActiveSandboxMode,
+  isNonLocalTarget,
+  isValidHostFingerprint,
+  isValidRemoteDaemonAddr,
+} from './env';
 
 export type ProjectModalMode = 'onboard' | 'manage';
 export type ProjectModalTab = 'config' | 'environment' | 'offload' | 'relocate';
@@ -219,11 +232,21 @@ export function mergeProjectConfigForManage(
         existingEnv.forwardMcp !== undefined ||
         existingEnv.autoStart !== undefined ||
         existingEnv.headless !== undefined ||
+        existingEnv.sandbox ||
+        existingEnv.helperMode ||
+        existingEnv.helperPath ||
+        existingEnv.remoteDaemonAddr ||
+        existingEnv.remoteTlsCaCert ||
         (existingEnv.metadata && Object.keys(existingEnv.metadata).length > 0)),
   );
   const mergedEnv: ProjectEnvironmentConfig | undefined = targetIsLocal
     ? {
         target: 'local',
+        ...(input.environment?.sandbox !== undefined
+          ? { sandbox: input.environment.sandbox }
+          : existingEnv?.sandbox
+            ? { sandbox: { ...existingEnv.sandbox } }
+            : {}),
         ...(input.environment?.metadata !== undefined
           ? { metadata: input.environment.metadata }
           : existingEnv?.metadata && Object.keys(existingEnv.metadata).length > 0
@@ -259,6 +282,21 @@ export function mergeProjectConfigForManage(
             : {}),
           ...(input.environment?.envAllowlist === undefined && existingEnv?.envAllowlist?.length
             ? { envAllowlist: [...existingEnv.envAllowlist] }
+            : {}),
+          ...(input.environment?.sandbox === undefined && existingEnv?.sandbox
+            ? { sandbox: { ...existingEnv.sandbox } }
+            : {}),
+          ...(input.environment?.helperMode === undefined && existingEnv?.helperMode
+            ? { helperMode: existingEnv.helperMode }
+            : {}),
+          ...(input.environment?.helperPath === undefined && existingEnv?.helperPath
+            ? { helperPath: existingEnv.helperPath }
+            : {}),
+          ...(input.environment?.remoteDaemonAddr === undefined && existingEnv?.remoteDaemonAddr
+            ? { remoteDaemonAddr: existingEnv.remoteDaemonAddr }
+            : {}),
+          ...(input.environment?.remoteTlsCaCert === undefined && existingEnv?.remoteTlsCaCert
+            ? { remoteTlsCaCert: existingEnv.remoteTlsCaCert }
             : {}),
           ...(input.environment?.metadata === undefined &&
           existingEnv?.metadata &&
@@ -317,6 +355,58 @@ function isValidHostKeyPolicyValue(value: unknown): value is HostKeyPolicy {
   return value === '' || value === 'accept-new' || value === 'strict' || value === 'pinned';
 }
 
+function isValidSandboxModeValue(value: unknown): value is SandboxMode {
+  return value === '' || value === 'off' || value === 'workspace' || value === 'strict';
+}
+
+function isValidSandboxNetworkValue(value: unknown): value is SandboxNetworkPolicy {
+  return value === '' || value === 'allow' || value === 'loopback' || value === 'deny';
+}
+
+function isValidHelperModeValue(value: unknown): value is HelperMode {
+  return value === '' || value === 'auto' || value === 'required' || value === 'off';
+}
+
+function cleanUniqueStrings(items?: string[]): string[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    if (typeof item !== 'string') continue;
+    const cleaned = item.trim();
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+function normalizeSandboxForPayload(raw?: ProjectSandboxConfig): ProjectSandboxConfig | undefined {
+  if (!raw) return undefined;
+  const rawMode = (raw.mode ?? '').trim().toLowerCase();
+  if (!isValidSandboxModeValue(rawMode) || rawMode === '' || rawMode === 'off') {
+    return undefined;
+  }
+  const sbx: ProjectSandboxConfig = { mode: rawMode };
+  const rawNet = (raw.network ?? '').trim().toLowerCase();
+  if (isValidSandboxNetworkValue(rawNet) && rawNet !== '') {
+    sbx.network = rawNet;
+  }
+  const ro = cleanUniqueStrings(raw.readOnlyPaths);
+  if (ro.length > 0) sbx.readOnlyPaths = ro;
+  const rw = cleanUniqueStrings(raw.writablePaths);
+  if (rw.length > 0) sbx.writablePaths = rw;
+  const deny = cleanUniqueStrings(raw.denyPaths);
+  if (deny.length > 0) sbx.denyPaths = deny;
+  if (typeof raw.scrubEnv === 'boolean') {
+    sbx.scrubEnv = raw.scrubEnv;
+  }
+  if (raw.allowFallback === true) {
+    sbx.allowFallback = true;
+  }
+  return sbx;
+}
+
 export function normalizeEnvForPayload(
   raw?: ProjectEnvironmentConfig,
 ): ProjectEnvironmentConfig | undefined {
@@ -361,21 +451,31 @@ export function normalizeEnvForPayload(
     if (raw.autoStart === true) {
       env.autoStart = true;
     }
-    if (Array.isArray(raw.envAllowlist)) {
-      const seen = new Set<string>();
-      const allow: string[] = [];
-      for (const item of raw.envAllowlist) {
-        const cleaned = item.trim();
-        if (!cleaned || seen.has(cleaned)) continue;
-        seen.add(cleaned);
-        allow.push(cleaned);
-      }
-      if (allow.length > 0) env.envAllowlist = allow;
-    }
+    const allow = cleanUniqueStrings(raw.envAllowlist);
+    if (allow.length > 0) env.envAllowlist = allow;
     if (Array.isArray(raw.mounts)) {
       const mounts = raw.mounts.map((m) => m.trim()).filter(Boolean);
       if (mounts.length > 0) env.mounts = mounts;
     }
+    const rawHelperMode = (raw.helperMode ?? '').trim().toLowerCase();
+    if (isValidHelperModeValue(rawHelperMode) && rawHelperMode) {
+      env.helperMode = rawHelperMode;
+    }
+    if (raw.helperPath?.trim()) {
+      env.helperPath = raw.helperPath.trim();
+    }
+  }
+  if (target === 'remote') {
+    if (raw.remoteDaemonAddr?.trim()) {
+      env.remoteDaemonAddr = raw.remoteDaemonAddr.trim();
+    }
+    if (raw.remoteTlsCaCert?.trim()) {
+      env.remoteTlsCaCert = raw.remoteTlsCaCert.trim();
+    }
+  }
+  const sandbox = normalizeSandboxForPayload(raw.sandbox);
+  if (sandbox) {
+    env.sandbox = sandbox;
   }
   if (raw.metadata && Object.keys(raw.metadata).length > 0) {
     env.metadata = { ...raw.metadata };
@@ -387,7 +487,75 @@ export function formatConfigPreviewJson(cfg: ProjectConfig): string {
   return JSON.stringify(cfg, null, 2);
 }
 
-export interface OnboardingStepValidationInput {
+export interface EnvironmentValidationInput {
+  envTarget: ProjectEnvTarget;
+  envPort?: string | number;
+  envHostKeyPolicy?: HostKeyPolicy;
+  envHostFingerprint?: string;
+  envSandboxMode?: SandboxMode;
+  envSandboxWritablePaths?: string[];
+  envSandboxReadOnlyPaths?: string[];
+  envSandboxDenyPaths?: string[];
+  envHelperMode?: HelperMode;
+  envHelperPath?: string;
+  envRemoteDaemonAddr?: string;
+}
+
+export function validateEnvironmentConfigInput(form: EnvironmentValidationInput): string | null {
+  if (form.envTarget === 'tart' || form.envTarget === 'vm' || form.envTarget === 'remote') {
+    const rawPort = form.envPort;
+    if (rawPort !== undefined && String(rawPort).trim() !== '') {
+      const parsed = Number(rawPort);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+        return 'Environment port must be an integer between 1 and 65535.';
+      }
+    }
+    if (form.envHostKeyPolicy === 'pinned') {
+      const fp = (form.envHostFingerprint ?? '').trim();
+      if (!fp || !isValidHostFingerprint(fp)) {
+        return 'Pinned host key policy requires a valid SHA256:<base64> fingerprint.';
+      }
+    } else if (form.envHostFingerprint && form.envHostFingerprint.trim() !== '') {
+      if (!isValidHostFingerprint(form.envHostFingerprint)) {
+        return 'Host key fingerprint must match SHA256:<base64>.';
+      }
+    }
+  }
+
+  if (isNonLocalTarget(form.envTarget) && form.envHelperPath && form.envHelperPath.trim() !== '') {
+    const helperErr = checkHelperPathWarning(form.envHelperPath);
+    if (helperErr) return helperErr;
+  }
+
+  if (form.envTarget === 'remote') {
+    const daemonAddr = (form.envRemoteDaemonAddr ?? '').trim();
+    if (daemonAddr !== '' && !isValidRemoteDaemonAddr(daemonAddr)) {
+      return 'Remote daemon address must be in host:port format (e.g. dev.internal:8443 or [::1]:8443).';
+    }
+  }
+
+  if (isActiveSandboxMode(form.envSandboxMode)) {
+    if (isNonLocalTarget(form.envTarget) && form.envHelperMode === 'off') {
+      return 'Non-local OS sandboxing requires the remote helper (set Helper Mode to Auto or Required, or set Sandbox Mode to Off).';
+    }
+    for (const p of form.envSandboxWritablePaths ?? []) {
+      const warn = checkSandboxWritablePathWarning(p);
+      if (warn) return warn;
+    }
+    for (const p of form.envSandboxReadOnlyPaths ?? []) {
+      const warn = checkSandboxReadOnlyPathWarning(p);
+      if (warn) return warn;
+    }
+    for (const p of form.envSandboxDenyPaths ?? []) {
+      const warn = checkSandboxDenyPathWarning(p);
+      if (warn) return warn;
+    }
+  }
+
+  return null;
+}
+
+export interface OnboardingStepValidationInput extends EnvironmentValidationInput {
   source: ProjectSourceMode;
   path: string;
   parentDir: string;
@@ -395,10 +563,6 @@ export interface OnboardingStepValidationInput {
   name: string;
   stateMode: ProjectStateMode;
   offloadStateDir: string;
-  envTarget: ProjectEnvTarget;
-  envPort?: string | number;
-  envHostKeyPolicy?: HostKeyPolicy;
-  envHostFingerprint?: string;
 }
 
 export function validateOnboardingStep(
@@ -435,25 +599,7 @@ export function validateOnboardingStep(
   }
 
   if (step === 3) {
-    if (form.envTarget === 'tart' || form.envTarget === 'vm' || form.envTarget === 'remote') {
-      const rawPort = form.envPort;
-      if (rawPort !== undefined && String(rawPort).trim() !== '') {
-        const parsed = Number(rawPort);
-        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
-          return 'Environment port must be an integer between 1 and 65535.';
-        }
-      }
-      if (form.envHostKeyPolicy === 'pinned') {
-        const fp = (form.envHostFingerprint ?? '').trim();
-        if (!fp || !isValidHostFingerprint(fp)) {
-          return 'Pinned host key policy requires a valid SHA256:<base64> fingerprint.';
-        }
-      } else if (form.envHostFingerprint && form.envHostFingerprint.trim() !== '') {
-        if (!isValidHostFingerprint(form.envHostFingerprint)) {
-          return 'Host key fingerprint must match SHA256:<base64>.';
-        }
-      }
-    }
+    return validateEnvironmentConfigInput(form);
   }
 
   return null;

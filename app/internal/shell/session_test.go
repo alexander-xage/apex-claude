@@ -1062,3 +1062,192 @@ func TestResolveAgentForNonLocalWorkspaceGuestFallbackAndEnvStrip(t *testing.T) 
 		t.Fatal("expected remoteReadFile to reject escaping guest cwd")
 	}
 }
+
+func TestSessionManagerLocalSandboxedWorkspaceRoutingVaultAndPersistence(t *testing.T) {
+	stateDir := t.TempDir()
+	store := NewStateStore(stateDir)
+	t.Cleanup(store.Close)
+
+	rec := &recorder{}
+	reg := NewWorkspaceRegistry(rec)
+	reg.branch = func(string) string { return "main" }
+	reg.AttachStore(store)
+
+	// 1. Local workspace with sandbox.mode = "workspace" and AllowFallback = true (for portable fake-agent run).
+	sbxDir := realTemp(t)
+	if _, err := config.Save(sbxDir, &config.Config{
+		Version: config.CurrentVersion,
+		Environment: config.EnvironmentConfig{
+			Target: config.EnvLocal,
+			Sandbox: &config.SandboxConfig{
+				Mode:          config.SandboxWorkspace,
+				AllowFallback: true,
+			},
+		},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	sbxWS, err := reg.Add(AddWorkspaceRequest{Name: "local-sbx", Roots: []string{sbxDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sbxWS.SandboxMode != config.SandboxWorkspace {
+		t.Fatalf("WorkspaceEntry.SandboxMode = %q, want %q", sbxWS.SandboxMode, config.SandboxWorkspace)
+	}
+
+	// 2. Local workspace with sandbox.mode = "off" should NOT route through env launch.
+	offDir := realTemp(t)
+	if _, err := config.Save(offDir, &config.Config{
+		Version: config.CurrentVersion,
+		Environment: config.EnvironmentConfig{
+			Target:  config.EnvLocal,
+			Sandbox: &config.SandboxConfig{Mode: config.SandboxOff},
+		},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	offWS, err := reg.Add(AddWorkspaceRequest{Name: "local-off", Roots: []string{offDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if offWS.SandboxMode != "" {
+		t.Fatalf("WorkspaceEntry.SandboxMode for off = %q, want empty", offWS.SandboxMode)
+	}
+
+	// Vault secret scoped to sbxWS: must NOT be injected directly in t.lookup, MUST pass via PrepareACPLaunch.
+	vStore, err := vault.NewStore(t.TempDir(), vault.NewMemoryKeyProvider())
+	if err != nil {
+		t.Fatal(err)
+	}
+	vMgr, err := NewVaultManagerWithStore("", vStore, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(vMgr.Shutdown)
+	if _, err := vMgr.SaveCredential(vault.CredentialInput{
+		Name:            "sbx-token",
+		Kind:            vault.KindSecret,
+		Scope:           sbxWS.ID,
+		EnvVar:          "SANDBOX_VAULT_TOKEN",
+		Value:           "top-secret-local-sbx",
+		AutoInjectShell: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Runner without OS sandbox binary + AllowFallback=true exercises real sandbox.PrepareFor (process-isolation)
+	// end-to-end with the fake ACP test binary on every host OS.
+	envMgr := envexec.NewManagerWithRunner(stateDir, vMgr, rec, &stubEnvRunner{}, "darwin")
+	t.Cleanup(envMgr.Shutdown)
+
+	m := NewSessionManager(rec, reg)
+	m.AttachStore(store)
+	m.lookup = fakeLookup
+	m.branch = func(string) string { return "main" }
+	m.SetVaultManager(vMgr)
+	m.SetEnvManager(envMgr)
+	t.Cleanup(m.Shutdown)
+
+	if !m.workspaceNeedsEnvLaunch(sbxWS.ID) {
+		t.Fatal("workspaceNeedsEnvLaunch(sbxWS) = false, want true")
+	}
+	if m.workspaceNeedsEnvLaunch(offWS.ID) {
+		t.Fatal("workspaceNeedsEnvLaunch(offWS) = true, want false")
+	}
+
+	// Confirm t.lookup does NOT inject vaultShellEnv directly into host agent.Env for a local sandboxed workspace.
+	probeThread := m.newThread("t-probe", sbxWS.ID, "probe")
+	lookedUp, err := probeThread.lookup("fake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range lookedUp.Env {
+		if strings.HasPrefix(kv, "SANDBOX_VAULT_TOKEN=") {
+			t.Fatalf("vaultShellEnv should pass through PrepareACPLaunch for local sandboxed workspace, not direct lookup: %v", lookedUp.Env)
+		}
+	}
+
+	// Confirm t.prepareLaunch invokes envMgr.PrepareACPLaunch and passes vaultEnv through sandbox scrubbing.
+	prepSpec, err := probeThread.prepareLaunch(context.Background(), lookedUp, sbxDir)
+	if err != nil {
+		t.Fatalf("probeThread.prepareLaunch: %v", err)
+	}
+	if prepSpec.SandboxMode != config.SandboxWorkspace || prepSpec.SandboxBackend == "" {
+		t.Fatalf("prepareLaunch sandbox fields = mode:%q backend:%q", prepSpec.SandboxMode, prepSpec.SandboxBackend)
+	}
+	if prepSpec.AgentConfig.OnCleanup == nil {
+		t.Fatal("expected non-nil OnCleanup from sandboxed PrepareACPLaunch")
+	}
+	hasVaultToken := false
+	for _, kv := range prepSpec.AgentConfig.Env {
+		if kv == "SANDBOX_VAULT_TOKEN=top-secret-local-sbx" {
+			hasVaultToken = true
+		}
+	}
+	if !hasVaultToken {
+		t.Fatalf("expected vaultShellEnv passed through PrepareACPLaunch into scrubbed env, got %v", prepSpec.AgentConfig.Env)
+	}
+	prepSpec.AgentConfig.OnCleanup()
+
+	// End-to-end thread start on local sandboxed workspace: verifies ThreadInfo, SessionSnapshot, EvState,
+	// EvSystem sandbox notice, StateStore persistence across AttachStore, and clean Stop.
+	created := createThread(t, m, CreateThreadRequest{WorkspaceID: sbxWS.ID, Harness: "fake"})
+	waitThreadState(t, m, created.ThreadID, StateIdle)
+
+	snap, err := m.Snapshot(created.ThreadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.EnvTarget != "" || snap.SandboxMode != config.SandboxWorkspace || snap.SandboxBackend == "" {
+		t.Fatalf("snap sandbox fields = envTarget:%q mode:%q backend:%q", snap.EnvTarget, snap.SandboxMode, snap.SandboxBackend)
+	}
+
+	var foundInfo bool
+	for _, ti := range m.Roster().Threads {
+		if ti.ThreadID == created.ThreadID {
+			foundInfo = true
+			if ti.SandboxMode != config.SandboxWorkspace || ti.SandboxBackend != snap.SandboxBackend {
+				t.Fatalf("ThreadInfo sandbox fields = mode:%q backend:%q", ti.SandboxMode, ti.SandboxBackend)
+			}
+		}
+	}
+	if !foundInfo {
+		t.Fatalf("thread %s missing from roster", created.ThreadID)
+	}
+
+	var foundStateEv, foundSandboxNotice bool
+	for _, ev := range rec.threadEvents(created.ThreadID) {
+		if ev.Kind == EvState && ev.State == StateIdle && ev.SandboxMode == config.SandboxWorkspace && ev.SandboxBackend == snap.SandboxBackend {
+			foundStateEv = true
+		}
+		if ev.Kind == EvSystem && strings.HasPrefix(ev.Message, "sandbox active: workspace (") {
+			foundSandboxNotice = true
+		}
+	}
+	if !foundStateEv {
+		t.Fatal("expected EvState with SandboxMode and SandboxBackend")
+	}
+	if !foundSandboxNotice {
+		t.Fatal("expected EvSystem sandbox active notice")
+	}
+
+	if err := m.StopThread(created.ThreadID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reload into a fresh SessionManager and verify SandboxMode / SandboxBackend survive StateStore reload.
+	m2 := NewSessionManager(rec, reg)
+	m2.AttachStore(store)
+	t.Cleanup(m2.Shutdown)
+	restored, err := m2.Snapshot(created.ThreadID)
+	if err != nil {
+		t.Fatalf("restored snapshot: %v", err)
+	}
+	if restored.SandboxMode != config.SandboxWorkspace || restored.SandboxBackend != snap.SandboxBackend {
+		t.Fatalf("restored sandbox fields = mode:%q backend:%q, want mode:%q backend:%q",
+			restored.SandboxMode, restored.SandboxBackend, config.SandboxWorkspace, snap.SandboxBackend)
+	}
+}

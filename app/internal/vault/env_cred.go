@@ -306,6 +306,34 @@ func (s *Store) ResolveEnvCredential(idOrName, workspaceID, targetHost, caller s
 			Password:       rec.Password,
 		}, nil
 
+	case KindSecret:
+		if caller != "envexec:daemon" {
+			return deny(fmt.Errorf("%w: %q is secret, expected ssh_key or password for caller %q", ErrWrongKind, rec.Name, caller))
+		}
+		if rec.AutoInjectShell {
+			return deny(fmt.Errorf("%w: secret %q has autoInjectShell enabled and cannot be used as a daemon auth token", ErrWrongKind, rec.Name))
+		}
+		if rec.Value == "" {
+			return deny(fmt.Errorf("%w: secret credential %q has no value", ErrInvalidInput, rec.Name))
+		}
+		s.recordAudit(AuditEntry{
+			Action:         "env_credential_access",
+			Outcome:        "ok",
+			Caller:         caller,
+			CredentialID:   rec.ID,
+			CredentialName: rec.Name,
+			CredentialKind: rec.Kind,
+			Target:         host,
+			WorkspaceID:    ws,
+			Detail:         "kind=secret",
+		})
+		return EnvCredentialMaterial{
+			CredentialID:   rec.ID,
+			CredentialName: rec.Name,
+			Kind:           KindSecret,
+			SecretToken:    rec.Value,
+		}, nil
+
 	default:
 		return deny(fmt.Errorf("%w: %q is %s, expected ssh_key or password", ErrWrongKind, rec.Name, rec.Kind))
 	}

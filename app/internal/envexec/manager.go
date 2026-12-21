@@ -11,19 +11,22 @@ import (
 
 	"apex/app/internal/acp"
 	"apex/internal/config"
+	"apex/internal/sandbox"
 )
 
 // Manager orchestrates environment discovery, lifecycle, hardened ACP/attach launches,
 // path mapping, and remote workspace filesystem/git operations.
 type Manager struct {
-	stateDir string
-	creds    CredentialResolver
-	emitter  Emitter
-	runner   CommandRunner
-	hostOS   string
+	stateDir   string
+	creds      CredentialResolver
+	emitter    Emitter
+	runner     CommandRunner
+	hostOS     string
+	helpersDir string
 
 	mu       sync.RWMutex
 	statuses map[string]Status
+	helpers  map[string]cachedHelperInfo
 	bgProcs  map[string]ProcessHandle
 	wsLocks  map[string]*sync.Mutex
 }
@@ -49,6 +52,7 @@ func NewManagerWithRunner(stateDir string, creds CredentialResolver, emitter Emi
 		runner:   runner,
 		hostOS:   hostOS,
 		statuses: make(map[string]Status),
+		helpers:  make(map[string]cachedHelperInfo),
 		bgProcs:  make(map[string]ProcessHandle),
 		wsLocks:  make(map[string]*sync.Mutex),
 	}
@@ -94,6 +98,26 @@ func (m *Manager) takeBackgroundProc(key string) ProcessHandle {
 	delete(m.bgProcs, key)
 	m.mu.Unlock()
 	return h
+}
+
+// HasRunningBackgroundProc reports whether a tracked background VM process (e.g. `tart run`)
+// is currently active for workspaceID.
+func (m *Manager) HasRunningBackgroundProc(workspaceID string) bool {
+	if workspaceID == "" {
+		return false
+	}
+	m.mu.RLock()
+	h, ok := m.bgProcs[workspaceID]
+	m.mu.RUnlock()
+	if !ok || h == nil {
+		return false
+	}
+	select {
+	case <-h.Done():
+		return false
+	default:
+		return true
+	}
 }
 
 // Discover inspects the host for WSL distros, Tart VMs, and OpenSSH availability.
@@ -260,9 +284,25 @@ func (m *Manager) Probe(ctx context.Context, spec WorkspaceSpec) (ProbeResult, e
 		return res, fmt.Errorf("envexec: %s", st.Error)
 	}
 
+	if spec.Config.RemoteDaemonAddr != "" {
+		return m.probeViaHelperDaemon(ctx, spec, st, mounts)
+	}
+
 	workDir := spec.Config.WorkDir
+	helperCheck := ""
+	if effectiveHelperMode(spec.Config) != config.HelperModeOff {
+		helperCheck = "\n" + helperShellAssign(spec.Config.HelperPath) + "\n" +
+			`if [ -x "$hp" ]; then` + "\n" +
+			`  printf 'HPATH:%s\n' "$hp"` + "\n" +
+			`  hv=$("$hp" version --json 2>/dev/null || true)` + "\n" +
+			`  if [ -n "$hv" ]; then printf 'HVER:%s\n' "$hv"; fi` + "\n" +
+			`fi`
+	}
 	script := fmt.Sprintf(
 		`echo "OS:$(uname -sr 2>/dev/null || uname -s 2>/dev/null || echo unknown)"
+echo "ARCH:$(uname -m 2>/dev/null || echo unknown)"
+command -v bwrap >/dev/null 2>&1 && echo "SBX:bwrap" || true
+command -v sandbox-exec >/dev/null 2>&1 && echo "SBX:seatbelt" || true
 wd=%s
 if [ -n "$wd" ]; then
   if [ -d "$wd" ]; then
@@ -277,8 +317,9 @@ if [ -n "$wd" ]; then
 fi
 command -v agy >/dev/null 2>&1 && echo "AGENT:agy" || true
 if command -v claude-agent-acp >/dev/null 2>&1 || command -v claude-code-acp >/dev/null 2>&1; then echo "AGENT:claude"; fi
-command -v codex-acp >/dev/null 2>&1 && echo "AGENT:codex" || true`,
+command -v codex-acp >/dev/null 2>&1 && echo "AGENT:codex" || true%s`,
 		PosixQuote(workDir),
+		helperCheck,
 	)
 	eres, execErr := m.execGuestScript(ctx, spec, "", script, nil, 15*time.Second, 16384)
 	if execErr != nil && strings.TrimSpace(eres.Stdout) == "" {
@@ -295,10 +336,20 @@ command -v codex-acp >/dev/null 2>&1 && echo "AGENT:codex" || true`,
 	}
 
 	res.Reachable = true
+	var guestArch string
+	sbxBins := map[string]string{}
+	var helperInfo cachedHelperInfo
 	for _, line := range strings.Split(strings.ReplaceAll(eres.Stdout, "\r\n", "\n"), "\n") {
 		switch {
 		case strings.HasPrefix(line, "OS:"):
 			res.GuestOS = strings.TrimSpace(strings.TrimPrefix(line, "OS:"))
+		case strings.HasPrefix(line, "ARCH:"):
+			guestArch = normalizeGuestArch(strings.TrimPrefix(line, "ARCH:"))
+		case line == "SBX:bwrap":
+			sbxBins["bwrap"] = "bwrap"
+		case line == "SBX:seatbelt":
+			sbxBins["sandbox-exec"] = "sandbox-exec"
+			sbxBins["/usr/bin/sandbox-exec"] = "/usr/bin/sandbox-exec"
 		case line == "WD:ok":
 			res.GuestWorkDirOK = true
 		case line == "WD:missing":
@@ -307,6 +358,40 @@ command -v codex-acp >/dev/null 2>&1 && echo "AGENT:codex" || true`,
 			res.GitBranch = strings.TrimSpace(strings.TrimPrefix(line, "BR:"))
 		case strings.HasPrefix(line, "AGENT:"):
 			res.AvailableAgents = append(res.AvailableAgents, strings.TrimSpace(strings.TrimPrefix(line, "AGENT:")))
+		case strings.HasPrefix(line, "HPATH:"):
+			helperInfo.Path = strings.TrimSpace(strings.TrimPrefix(line, "HPATH:"))
+			helperInfo.Installed = helperInfo.Path != ""
+		case strings.HasPrefix(line, "HVER:"):
+			if vi, ok := parseRemoteVersionJSON(strings.TrimPrefix(line, "HVER:")); ok {
+				helperInfo.Installed = true
+				helperInfo.Version = vi.Version
+				helperInfo.ProtocolVersion = vi.ProtocolVersion
+				helperInfo.SHA256 = vi.SHA256
+				helperInfo.SandboxCaps = vi.SandboxCaps
+			}
+		}
+	}
+	if helperInfo.Installed {
+		m.setCachedHelper(workspaceKey(spec), helperInfo)
+		res.HelperInstalled = true
+		res.HelperVersion = helperInfo.Version
+		res.HelperPath = helperInfo.Path
+		if helperInfo.SandboxCaps != nil {
+			caps := *helperInfo.SandboxCaps
+			res.SandboxCaps = &caps
+		}
+	}
+	if res.SandboxCaps == nil && res.GuestOS != "" {
+		normOS := normalizeGuestOS(res.GuestOS)
+		if normOS == "linux" || normOS == "darwin" {
+			look := func(name string) (string, error) {
+				if p, ok := sbxBins[name]; ok {
+					return p, nil
+				}
+				return "", fmt.Errorf("not found: %s", name)
+			}
+			caps := sandbox.DetectCapabilitiesFor(normOS, guestArch, look)
+			res.SandboxCaps = &caps
 		}
 	}
 	if workDir == "" {
@@ -321,6 +406,10 @@ command -v codex-acp >/dev/null 2>&1 && echo "AGENT:codex" || true`,
 	st.State = StateReady
 	st.Error = ""
 	st.CanAttach = true
+	m.applyStatusMetadata(spec, &st)
+	if res.SandboxCaps != nil && isSandboxActive(spec.Config) {
+		st.SandboxBackend = res.SandboxCaps.Backend
+	}
 	res.Status = st
 	m.setStatus(workspaceKey(spec), st)
 	return res, nil
@@ -336,9 +425,9 @@ func (m *Manager) PrepareACPLaunch(ctx context.Context, spec WorkspaceSpec, agen
 	target := normalizedTarget(spec.Config.Target)
 	switch target {
 	case config.EnvLocal:
-		return m.localPrepareACPLaunch(spec, agent, hostCwd, vaultShellEnv), nil
+		return m.localPrepareACPLaunch(spec, agent, hostCwd, vaultShellEnv)
 	case config.EnvWSL:
-		return m.wslPrepareACPLaunch(spec, mounts, agent, hostCwd, vaultShellEnv)
+		return m.wslPrepareACPLaunch(ctx, spec, mounts, agent, hostCwd, vaultShellEnv)
 	case config.EnvTart:
 		if spec.Config.AutoStart {
 			if _, err := m.tartIP(ctx, spec.Config.VMName); err != nil && spec.Config.Host == "" {
@@ -409,6 +498,13 @@ func (m *Manager) ListDir(ctx context.Context, spec WorkspaceSpec, guestPath str
 		}
 		return localListDir(dir, showHidden)
 	}
+	if client, used, err := m.openHelperClient(ctx, spec); used {
+		if err != nil {
+			return nil, "", err
+		}
+		defer client.Close()
+		return client.ListDir(ctx, guestPath, showHidden)
+	}
 	return m.remoteListDir(ctx, spec, guestPath, showHidden)
 }
 
@@ -419,6 +515,13 @@ func (m *Manager) ReadFile(ctx context.Context, spec WorkspaceSpec, guestPath st
 	}
 	if normalizedTarget(spec.Config.Target) == config.EnvLocal {
 		return localReadFile(guestPath, maxBytes)
+	}
+	if client, used, err := m.openHelperClient(ctx, spec); used {
+		if err != nil {
+			return RemoteFileData{}, err
+		}
+		defer client.Close()
+		return client.ReadFile(ctx, guestPath, maxBytes)
 	}
 	return m.remoteReadFile(ctx, spec, guestPath, maxBytes)
 }
@@ -435,6 +538,13 @@ func (m *Manager) ListFiles(ctx context.Context, spec WorkspaceSpec, guestDir, q
 		}
 		return m.localListFiles(ctx, dir, query, limit)
 	}
+	if client, used, err := m.openHelperClient(ctx, spec); used {
+		if err != nil {
+			return nil, err
+		}
+		defer client.Close()
+		return client.ListFiles(ctx, guestDir, query, limit)
+	}
 	return m.remoteListFiles(ctx, spec, guestDir, query, limit)
 }
 
@@ -449,6 +559,13 @@ func (m *Manager) GitStatus(ctx context.Context, spec WorkspaceSpec, guestDir st
 			dir = spec.RepoRoot
 		}
 		return m.localGitStatus(ctx, dir)
+	}
+	if client, used, err := m.openHelperClient(ctx, spec); used {
+		if err != nil {
+			return GitStatusResult{}, err
+		}
+		defer client.Close()
+		return client.GitStatus(ctx, guestDir)
 	}
 	return m.remoteGitStatus(ctx, spec, guestDir)
 }
@@ -465,7 +582,72 @@ func (m *Manager) GitBranch(ctx context.Context, spec WorkspaceSpec, guestDir st
 		}
 		return m.localGitBranch(ctx, dir)
 	}
+	if client, used, err := m.openHelperClient(ctx, spec); used {
+		if err != nil {
+			return ""
+		}
+		defer client.Close()
+		br, _ := client.GitBranch(ctx, guestDir)
+		return br
+	}
 	return m.remoteGitBranch(ctx, spec, guestDir)
+}
+
+func (m *Manager) probeViaHelperDaemon(ctx context.Context, spec WorkspaceSpec, st Status, mounts []config.MountSpec) (ProbeResult, error) {
+	res := ProbeResult{
+		Status:          st,
+		AvailableAgents: []string{},
+	}
+	client, _, err := m.openHelperClient(ctx, spec)
+	if err != nil {
+		st.State = StateError
+		st.Error = err.Error()
+		res.Status = st
+		res.Error = err.Error()
+		m.setStatus(workspaceKey(spec), st)
+		return res, fmt.Errorf("envexec: daemon probe failed: %w", err)
+	}
+	defer client.Close()
+
+	hello := client.Hello()
+	caps := hello.SandboxCaps
+	m.setCachedHelper(workspaceKey(spec), cachedHelperInfo{
+		Installed:       true,
+		Version:         hello.BinaryVersion,
+		Path:            spec.Config.RemoteDaemonAddr,
+		ProtocolVersion: hello.ProtocolVersion,
+		SandboxCaps:     &caps,
+	})
+	res.Reachable = true
+	res.GuestOS = hello.OS
+	res.GuestWorkDirOK = hello.WorkspaceRoot != ""
+	res.AvailableAgents = append([]string{}, hello.AvailableAgents...)
+	if res.AvailableAgents == nil {
+		res.AvailableAgents = []string{}
+	}
+	res.HelperInstalled = true
+	res.HelperVersion = hello.BinaryVersion
+	res.HelperPath = spec.Config.RemoteDaemonAddr
+	res.SandboxCaps = &caps
+	if br, berr := client.GitBranch(ctx, ""); berr == nil {
+		res.GitBranch = br
+	}
+	if len(res.AvailableAgents) == 0 {
+		res.Warnings = append(res.Warnings, "no ACP agent harnesses (agy, claude-agent-acp, codex-acp) found on daemon PATH")
+	}
+	if len(mounts) > 0 {
+		st.Mounts = mounts
+	}
+	st.State = StateReady
+	st.Error = ""
+	st.GuestWorkDir = hello.WorkspaceRoot
+	m.applyStatusMetadata(spec, &st)
+	if isSandboxActive(spec.Config) {
+		st.SandboxBackend = caps.Backend
+	}
+	res.Status = st
+	m.setStatus(workspaceKey(spec), st)
+	return res, nil
 }
 
 // Shutdown stops all tracked background VM processes and zero-wipes any remaining ephemeral credential files.

@@ -3,6 +3,8 @@ package vault
 import (
 	"errors"
 	"time"
+
+	"apex/internal/sandbox"
 )
 
 // CredentialKind identifies one of the four supported vault credential types.
@@ -231,6 +233,7 @@ type EnvCredentialMaterial struct {
 	PrivateKey     string         `json:"-"` // KindSSHKey PEM material
 	Passphrase     string         `json:"-"` // Optional KindSSHKey passphrase
 	Password       string         `json:"-"` // KindPassword password
+	SecretToken    string         `json:"-"` // KindSecret token (only for envexec:daemon when !AutoInjectShell)
 }
 
 // DomainMatchResult lists metadata-only credentials matching a target URL.
@@ -271,13 +274,14 @@ type VaultStatus struct {
 
 // RunRequest configures Store.RunWithSecrets.
 type RunRequest struct {
-	Command     string        `json:"command"`
-	Args        []string      `json:"args,omitempty"`
-	Cwd         string        `json:"cwd,omitempty"`
-	Secrets     []string      `json:"secrets,omitempty"`
-	WorkspaceID string        `json:"workspaceId,omitempty"`
-	Timeout     time.Duration `json:"timeout,omitempty"`
-	Caller      string        `json:"caller,omitempty"`
+	Command       string          `json:"command"`
+	Args          []string        `json:"args,omitempty"`
+	Cwd           string          `json:"cwd,omitempty"`
+	Secrets       []string        `json:"secrets,omitempty"`
+	WorkspaceID   string          `json:"workspaceId,omitempty"`
+	Timeout       time.Duration   `json:"timeout,omitempty"`
+	Caller        string          `json:"caller,omitempty"`
+	SandboxPolicy *sandbox.Policy `json:"-"`
 }
 
 // RunResult holds bounded, secret-scrubbed output from Store.RunWithSecrets.

@@ -61,6 +61,7 @@ export interface Workspace {
   offloaded?: boolean;
   envTarget?: string;
   envSummary?: string;
+  sandboxMode?: string;
   hasApex?: boolean;
 }
 
@@ -69,9 +70,66 @@ export interface Workspace {
 export type ProjectWorkflowMode = '' | 'mono-harness' | 'multi-harness' | 'multi-agent';
 export type ProjectEnvTarget = '' | 'local' | 'wsl' | 'tart' | 'vm' | 'remote';
 export type HostKeyPolicy = '' | 'accept-new' | 'strict' | 'pinned';
+export type SandboxMode = '' | 'off' | 'workspace' | 'strict';
+export type SandboxNetworkPolicy = '' | 'allow' | 'loopback' | 'deny';
+export type HelperMode = '' | 'auto' | 'required' | 'off';
 export type ProjectSourceMode = 'existing' | 'clone' | 'new';
 export type ProjectStateMode = 'local' | 'offloaded' | 'keep';
 export type RelocateMode = 'move' | 'copy' | 'relink';
+
+export interface ProjectSandboxConfig {
+  mode?: SandboxMode;
+  network?: SandboxNetworkPolicy;
+  readOnlyPaths?: string[];
+  writablePaths?: string[];
+  denyPaths?: string[];
+  scrubEnv?: boolean;
+  allowFallback?: boolean;
+}
+
+export interface SandboxCapabilities {
+  os: string;
+  arch: string;
+  backend: string; // 'seatbelt' | 'bwrap' | 'process-isolation' | 'none'
+  available: boolean;
+  networkIsolation: boolean;
+  fsReadOnlyEnforced: boolean;
+  detail: string;
+}
+
+export interface BundledHelperBinary {
+  os: string;
+  arch: string;
+  filename: string;
+  path?: string;
+  sha256: string;
+  sizeBytes: number;
+  verified: boolean;
+}
+
+export interface HelperBundleInfo {
+  available: boolean;
+  dir?: string;
+  version?: string;
+  protocolVersion?: number;
+  binaries: BundledHelperBinary[];
+  error?: string;
+}
+
+export interface HelperBootstrapResult {
+  workspaceId?: string;
+  target: string;
+  helperPath: string;
+  os: string;
+  arch: string;
+  version: string;
+  protocolVersion: number;
+  sha256: string;
+  uploaded: boolean;
+  verified: boolean;
+  sandboxCaps?: SandboxCapabilities;
+  detail: string;
+}
 
 export interface ProjectMeta {
   name?: string;
@@ -112,6 +170,11 @@ export interface ProjectEnvironmentConfig {
   headless?: boolean;
   envAllowlist?: string[];
   metadata?: Record<string, string>;
+  sandbox?: ProjectSandboxConfig;
+  helperMode?: HelperMode;
+  helperPath?: string;
+  remoteDaemonAddr?: string;
+  remoteTlsCaCert?: string;
 }
 
 // --- Project Environments: WSL, Tart, VM / Remote (Item 113) ---
@@ -160,6 +223,13 @@ export interface EnvironmentStatus {
   canStop: boolean;
   canAttach: boolean;
   checkedAt: string;
+  sandboxMode?: string;
+  sandboxNetwork?: string;
+  sandboxBackend?: string;
+  helperMode?: string;
+  helperInstalled?: boolean;
+  helperVersion?: string;
+  helperPath?: string;
 }
 
 export interface WSLDistroInfo {
@@ -195,6 +265,10 @@ export interface EnvironmentProbeResult {
   availableAgents: string[];
   warnings?: string[];
   error?: string;
+  helperInstalled?: boolean;
+  helperVersion?: string;
+  helperPath?: string;
+  sandboxCaps?: SandboxCapabilities;
 }
 
 export interface EnvAttachResult {
@@ -449,6 +523,8 @@ export interface ThreadInfo {
   envTarget?: string;
   envSummary?: string;
   guestCwd?: string;
+  sandboxMode?: string;
+  sandboxBackend?: string;
 }
 
 export interface ThreadRoster {
@@ -584,6 +660,8 @@ export interface SessionEvent {
   envTarget?: string;
   envSummary?: string;
   guestCwd?: string;
+  sandboxMode?: string;
+  sandboxBackend?: string;
 
   // user_message | agent_chunk | thought_chunk
   text?: string;
@@ -662,6 +740,8 @@ export interface SessionSnapshot {
   envTarget?: string;
   envSummary?: string;
   guestCwd?: string;
+  sandboxMode?: string;
+  sandboxBackend?: string;
 }
 
 // --- CP4: Inherent Apex Environment (ApexService) ---

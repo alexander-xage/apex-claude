@@ -127,13 +127,15 @@ type ChromiumCDPDriver struct {
 	conn       *websocket.Conn
 	writeMu    sync.Mutex
 
-	mu            sync.RWMutex
-	pending       map[uint64]chan cdpMessage
-	tabsByID      map[string]*chromiumTab
-	tabsBySession map[string]*chromiumTab
-	tabsByTarget  map[string]*chromiumTab
-	childSessions map[string]*chromiumTab // child/popup/OOPIF/worker sessionId -> owning chromiumTab
-	childTargets  map[string]*chromiumTab // child/popup/OOPIF/worker targetId -> owning chromiumTab
+	mu                 sync.RWMutex
+	pending            map[uint64]chan cdpMessage
+	tabsByID           map[string]*chromiumTab
+	tabsBySession      map[string]*chromiumTab
+	tabsByTarget       map[string]*chromiumTab
+	childSessions      map[string]*chromiumTab // child/popup/OOPIF/worker sessionId -> owning chromiumTab
+	childTargets       map[string]*chromiumTab // child/popup/OOPIF/worker targetId -> owning chromiumTab
+	sessionTargets     map[string]string       // any attached sessionId -> targetId (prevents auto-attach race)
+	targetAutoSessions map[string][]string     // auto-attached sessionIds per targetId before CreateTab attaches
 
 	nextID       atomic.Uint64
 	eventsMu     sync.RWMutex
@@ -267,10 +269,12 @@ func NewChromiumCDPDriver(cfg ChromiumDriverConfig) (*ChromiumCDPDriver, error) 
 		conn:          conn,
 		pending:       make(map[uint64]chan cdpMessage),
 		tabsByID:      make(map[string]*chromiumTab),
-		tabsBySession: make(map[string]*chromiumTab),
-		tabsByTarget:  make(map[string]*chromiumTab),
-		childSessions: make(map[string]*chromiumTab),
-		childTargets:  make(map[string]*chromiumTab),
+		tabsBySession:      make(map[string]*chromiumTab),
+		tabsByTarget:       make(map[string]*chromiumTab),
+		childSessions:      make(map[string]*chromiumTab),
+		childTargets:       make(map[string]*chromiumTab),
+		sessionTargets:     make(map[string]string),
+		targetAutoSessions: make(map[string][]string),
 		events:        make(chan EngineEvent, 512),
 		done:          make(chan struct{}),
 	}
@@ -632,7 +636,16 @@ func (d *ChromiumCDPDriver) tabBySessionID(sessionID string) *chromiumTab {
 	if ct, ok := d.tabsBySession[sessionID]; ok {
 		return ct
 	}
-	return d.childSessions[sessionID]
+	if ct, ok := d.childSessions[sessionID]; ok {
+		return ct
+	}
+	if tid, ok := d.sessionTargets[sessionID]; ok {
+		if ct, ok := d.tabsByTarget[tid]; ok {
+			return ct
+		}
+		return d.childTargets[tid]
+	}
+	return nil
 }
 
 func (d *ChromiumCDPDriver) mainTabBySessionID(sessionID string) *chromiumTab {
@@ -692,6 +705,22 @@ func (d *ChromiumCDPDriver) handleCDPEvent(sessionID, method string, params json
 		}
 		d.mu.Lock()
 		delete(d.childSessions, p.SessionID)
+		if tid, ok := d.sessionTargets[p.SessionID]; ok {
+			delete(d.sessionTargets, p.SessionID)
+			if sids := d.targetAutoSessions[tid]; len(sids) > 0 {
+				kept := sids[:0]
+				for _, s := range sids {
+					if s != p.SessionID {
+						kept = append(kept, s)
+					}
+				}
+				if len(kept) == 0 {
+					delete(d.targetAutoSessions, tid)
+				} else {
+					d.targetAutoSessions[tid] = kept
+				}
+			}
+		}
 		d.mu.Unlock()
 
 	case "Page.frameNavigated":
@@ -971,6 +1000,12 @@ func (d *ChromiumCDPDriver) handleCDPEvent(sessionID, method string, params json
 			return
 		}
 		d.mu.Lock()
+		delete(d.targetAutoSessions, p.TargetID)
+		for sid, tid := range d.sessionTargets {
+			if tid == p.TargetID {
+				delete(d.sessionTargets, sid)
+			}
+		}
 		if _, isChild := d.childTargets[p.TargetID]; isChild {
 			delete(d.childTargets, p.TargetID)
 			d.mu.Unlock()
@@ -1023,8 +1058,12 @@ func (d *ChromiumCDPDriver) handleAttachedToTarget(parentSessionID string, raw j
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// Check if this target is already a managed main tab (registered by CreateTab).
-	d.mu.RLock()
+	// Check if this target is already a managed main tab (registered by CreateTab),
+	// and always track sessionID -> targetID so tabBySessionID resolves even across races.
+	d.mu.Lock()
+	if p.TargetInfo.TargetID != "" {
+		d.sessionTargets[p.SessionID] = p.TargetInfo.TargetID
+	}
 	mainTab, isMain := d.tabsByTarget[p.TargetInfo.TargetID]
 	ownerTab := d.tabsByTarget[p.TargetInfo.OpenerID]
 	if ownerTab == nil && parentSessionID != "" {
@@ -1033,27 +1072,33 @@ func (d *ChromiumCDPDriver) handleAttachedToTarget(parentSessionID string, raw j
 			ownerTab = d.childSessions[parentSessionID]
 		}
 	}
-	if ownerTab == nil && mainTab == nil && len(d.tabsByTarget) == 1 {
+	// Do not misattribute a brand-new top-level page target (Type=="page" with empty OpenerID)
+	// created by Target.createTarget to an unrelated existing tab.
+	isTopLevelNewPage := p.TargetInfo.Type == "page" && p.TargetInfo.OpenerID == "" && parentSessionID == ""
+	if ownerTab == nil && mainTab == nil && !isTopLevelNewPage && len(d.tabsByTarget) == 1 {
 		for _, t := range d.tabsByTarget {
 			ownerTab = t
 		}
 	}
-	d.mu.RUnlock()
+	if !isMain && isTopLevelNewPage && p.TargetInfo.TargetID != "" {
+		d.targetAutoSessions[p.TargetInfo.TargetID] = append(d.targetAutoSessions[p.TargetInfo.TargetID], p.SessionID)
+	}
+	if !isMain && ownerTab != nil {
+		d.childSessions[p.SessionID] = ownerTab
+		d.childTargets[p.TargetInfo.TargetID] = ownerTab
+	}
+	d.mu.Unlock()
 
 	if isMain {
 		if p.WaitingForDebugger {
 			_ = d.send(ctx, p.SessionID, "Runtime.runIfWaitingForDebugger", nil, nil)
 		}
+		// Detach any duplicate auto-attached session on an already-managed main tab so
+		// only the tab's primary Fetch.enable session intercepts its requests.
+		if p.SessionID != mainTab.sessionID {
+			_ = d.send(ctx, "", "Target.detachFromTarget", map[string]any{"sessionId": p.SessionID}, nil)
+		}
 		return
-	}
-
-	// Register child/popup/OOPIF/worker session mapped to its owning chromiumTab so
-	// Fetch.requestPaused enforces SSRF, self-CDP port, BlockPatterns, and CheckOutbound!
-	if ownerTab != nil {
-		d.mu.Lock()
-		d.childSessions[p.SessionID] = ownerTab
-		d.childTargets[p.TargetInfo.TargetID] = ownerTab
-		d.mu.Unlock()
 	}
 
 	// Immediately enable Fetch interception on the child target BEFORE resuming execution.
@@ -1365,7 +1410,22 @@ func (d *ChromiumCDPDriver) CreateTab(ctx context.Context, opts TabOptions) (Tab
 	d.tabsByID[id] = ct
 	d.tabsBySession[sid] = ct
 	d.tabsByTarget[targetID] = ct
+	d.sessionTargets[sid] = targetID
+	staleAuto := append([]string(nil), d.targetAutoSessions[targetID]...)
+	delete(d.targetAutoSessions, targetID)
 	d.mu.Unlock()
+
+	// Resume and detach any prior auto-attached session on targetID so this tab has exactly one Fetch.enable session.
+	for _, autoSID := range staleAuto {
+		if autoSID != "" && autoSID != sid {
+			_ = d.send(ctx, autoSID, "Runtime.runIfWaitingForDebugger", nil, nil)
+			_ = d.send(ctx, "", "Target.detachFromTarget", map[string]any{"sessionId": autoSID}, nil)
+			d.mu.Lock()
+			delete(d.childSessions, autoSID)
+			delete(d.sessionTargets, autoSID)
+			d.mu.Unlock()
+		}
+	}
 
 	cleanupTab := func() {
 		d.mu.Lock()

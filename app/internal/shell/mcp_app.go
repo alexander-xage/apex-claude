@@ -119,8 +119,12 @@ func (m *SessionManager) GetAppState(_ context.Context, callerThreadID string) (
 // ConfigureSettings implements mcpbroker.Backend. It merges provided fields onto the current UIPrefs, validates,
 // persists, updates native zoom, and broadcasts EventUIPrefsChanged across all open windows.
 func (m *SessionManager) ConfigureSettings(_ context.Context, callerThreadID string, args mcpbroker.ConfigureSettingsArgs) (mcpbroker.ConfigureSettingsResult, error) {
-	if _, err := m.get(callerThreadID); err != nil {
+	caller, err := m.get(callerThreadID)
+	if err != nil {
 		return mcpbroker.ConfigureSettingsResult{}, err
+	}
+	if isolated, _, _, _ := m.threadIsolationContext(caller); isolated {
+		return mcpbroker.ConfigureSettingsResult{}, errors.New("configure_settings is denied for sandboxed or non-local threads")
 	}
 
 	appSvc := m.appService()
@@ -310,7 +314,8 @@ func (m *SessionManager) ManageAppWindow(_ context.Context, callerThreadID strin
 
 // ManageMCPServers implements mcpbroker.Backend.
 func (m *SessionManager) ManageMCPServers(_ context.Context, callerThreadID string, args mcpbroker.ManageMCPServersArgs) (mcpbroker.ManageMCPServersResult, error) {
-	if _, err := m.get(callerThreadID); err != nil {
+	caller, err := m.get(callerThreadID)
+	if err != nil {
 		return mcpbroker.ManageMCPServersResult{}, err
 	}
 	appSvc := m.appService()
@@ -325,6 +330,11 @@ func (m *SessionManager) ManageMCPServers(_ context.Context, callerThreadID stri
 	}
 
 	action := strings.ToLower(strings.TrimSpace(args.Action))
+	if action == "save" || action == "toggle" || action == "delete" {
+		if isolated, _, _, _ := m.threadIsolationContext(caller); isolated {
+			return mcpbroker.ManageMCPServersResult{}, errors.New("manage_mcp_servers mutations are denied for sandboxed or non-local threads")
+		}
+	}
 	switch action {
 	case "list":
 		return mcpbroker.ManageMCPServersResult{
@@ -433,7 +443,52 @@ func (m *SessionManager) OpenFile(_ context.Context, callerThreadID string, args
 	if err != nil {
 		return mcpbroker.OpenFileResult{}, err
 	}
-	return m.OpenFileInUI(args.Path, th.info().Cwd, args.Mode, args.Title, callerThreadID)
+	baseCwd := th.info().Cwd
+	if isolated, _, callerWS, _ := m.threadIsolationContext(th); isolated {
+		if callerWS == "" || m.workspaces == nil {
+			return mcpbroker.OpenFileResult{}, errors.New("open_file denied: isolated thread has no workspace roots")
+		}
+		roots, rerr := m.workspaces.roots(callerWS)
+		if rerr != nil {
+			return mcpbroker.OpenFileResult{}, rerr
+		}
+		if cerr := checkPathWithinWorkspaceRoots(args.Path, baseCwd, roots); cerr != nil {
+			return mcpbroker.OpenFileResult{}, cerr
+		}
+	}
+	return m.OpenFileInUI(args.Path, baseCwd, args.Mode, args.Title, callerThreadID)
+}
+
+func checkPathWithinWorkspaceRoots(rawPath, baseCwd string, roots []string) error {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return errors.New("open_file requires non-empty path")
+	}
+	candidate := trimmed
+	if !filepath.IsAbs(candidate) && candidate != "~" && !strings.HasPrefix(candidate, "~/") && !strings.HasPrefix(candidate, `~\`) {
+		if base := strings.TrimSpace(baseCwd); base != "" {
+			candidate = filepath.Join(base, candidate)
+		}
+	}
+	resolved, err := expandCleanPath(candidate)
+	if err != nil {
+		return err
+	}
+	realPath, err := filepath.EvalSymlinks(resolved)
+	if err != nil {
+		return fmt.Errorf("open_file stat %q: %w", resolved, err)
+	}
+	for _, r := range roots {
+		canonRoot, rerr := canonicalDir(r)
+		if rerr != nil {
+			continue
+		}
+		rel, relErr := filepath.Rel(canonRoot, realPath)
+		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s", ErrCwdOutsideWorkspace, rawPath)
 }
 
 // OpenFileInUI resolves rawPath (relative to baseCwd when not absolute) and emits EventOpenFile to the UI.

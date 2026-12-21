@@ -2736,6 +2736,8 @@
               <span>/clear</span><span>Clear local chat scrollback</span>
               <span>/browser [url]</span><span>Open Chromium Agentic Browser tab</span>
               <span>/vault</span><span>Open Credential Vault (Settings → Vault)</span>
+              <span>/env</span><span>Open Project Environment &amp; Sandbox controls</span>
+              <span>/onboard</span><span>Open Guided Project Onboarding wizard</span>
               <span>/settings</span><span>Open Settings</span>
             </div>
           </section>

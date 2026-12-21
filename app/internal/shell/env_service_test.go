@@ -2,10 +2,14 @@ package shell
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +19,7 @@ import (
 	"apex/app/internal/envexec"
 	"apex/app/internal/vault"
 	"apex/internal/config"
+	"apex/internal/sandbox"
 )
 
 type stubEnvRunner struct {
@@ -509,5 +514,150 @@ func TestWorkspaceServiceGuestBrowseAndPreview(t *testing.T) {
 	}
 	if _, err := wsSvc.ListWorkspaceDirectory(localWS.ID, "", false, "guest"); err == nil {
 		t.Fatal("expected local workspace to reject scope=guest")
+	}
+}
+
+func TestEnvServiceHelperBundleBootstrapAndSandboxCapabilities(t *testing.T) {
+	// 1. Nil manager fails safely with non-nil empty Binaries slice.
+	nilSvc := NewEnvService(nil, nil, nil)
+	nilBundle := nilSvc.GetHelperBundleStatus()
+	if nilBundle.Available || nilBundle.Binaries == nil || len(nilBundle.Binaries) != 0 || nilBundle.Error == "" {
+		t.Fatalf("nil manager GetHelperBundleStatus = %+v", nilBundle)
+	}
+	// Empty workspaceID returns host local sandbox capabilities even without workspace lookup.
+	hostCaps, err := nilSvc.GetSandboxCapabilities("")
+	if err != nil {
+		t.Fatalf("GetSandboxCapabilities(\"\") err = %v", err)
+	}
+	wantHost := sandbox.DetectCapabilities()
+	if hostCaps.OS != wantHost.OS || hostCaps.Arch != wantHost.Arch || hostCaps.Backend != wantHost.Backend {
+		t.Fatalf("GetSandboxCapabilities(\"\") = %+v, want %+v", hostCaps, wantHost)
+	}
+
+	// 2. Build a valid helpers directory with checksums.json for the current host OS/arch.
+	helpersDir := t.TempDir()
+	binName := "apex-remote-" + runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "windows" {
+		binName += ".exe"
+	}
+	binBytes := []byte("#!/bin/sh\necho ok\n")
+	sum := sha256.Sum256(binBytes)
+	sumHex := hex.EncodeToString(sum[:])
+	if err := os.WriteFile(filepath.Join(helpersDir, binName), binBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := map[string]any{
+		"version":         "0.1.0",
+		"protocolVersion": 1,
+		"binaries": []map[string]any{
+			{
+				"os":        runtime.GOOS,
+				"arch":      runtime.GOARCH,
+				"filename":  binName,
+				"sha256":    sumHex,
+				"sizeBytes": len(binBytes),
+			},
+		},
+	}
+	manifestBytes, err := json.Marshal(manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(helpersDir, "checksums.json"), manifestBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := &recorder{}
+	reg := NewWorkspaceRegistry(rec)
+	reg.branch = func(string) string { return "" }
+
+	localDir := realTemp(t)
+	if _, err := config.Save(localDir, &config.Config{
+		Version: config.CurrentVersion,
+		Environment: config.EnvironmentConfig{
+			Target: config.EnvLocal,
+			Sandbox: &config.SandboxConfig{
+				Mode: config.SandboxWorkspace,
+			},
+		},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+	localWS, err := reg.Add(AddWorkspaceRequest{Name: "local-sbx", Roots: []string{localDir}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	versionJSON, err := json.Marshal(map[string]any{
+		"version":         "0.1.0",
+		"protocolVersion": 1,
+		"os":              runtime.GOOS,
+		"arch":            runtime.GOARCH,
+		"sha256":          sumHex,
+		"sandboxCaps": sandbox.Capabilities{
+			OS:                 runtime.GOOS,
+			Arch:               runtime.GOARCH,
+			Backend:            sandbox.BackendSeatbelt,
+			Available:          true,
+			NetworkIsolation:   true,
+			FSReadOnlyEnforced: true,
+			Detail:             "seatbelt ready",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &stubEnvRunner{
+		bins: map[string]string{
+			"sandbox-exec": "/usr/bin/sandbox-exec",
+			"bwrap":        "/usr/bin/bwrap",
+		},
+		runFn: func(ctx context.Context, name string, args []string, dir string, env []string, maxOutput int) (envexec.ExecResult, error) {
+			if strings.Contains(strings.Join(args, " "), "version") {
+				return envexec.ExecResult{Stdout: string(versionJSON) + "\n"}, nil
+			}
+			return envexec.ExecResult{}, nil
+		},
+	}
+
+	envMgr := envexec.NewManagerWithRunner(t.TempDir(), nil, rec, runner, runtime.GOOS)
+	envMgr.SetHelpersDir(helpersDir)
+	t.Cleanup(envMgr.Shutdown)
+
+	svc := NewEnvService(envMgr, reg, nil)
+	t.Cleanup(func() { _ = svc.ServiceShutdown() })
+
+	// GetHelperBundleStatus verifies live SHA-256 against checksums.json.
+	bundle := svc.GetHelperBundleStatus()
+	if !bundle.Available || bundle.Version != "0.1.0" || bundle.ProtocolVersion != 1 || len(bundle.Binaries) != 1 {
+		t.Fatalf("GetHelperBundleStatus = %+v", bundle)
+	}
+	if !bundle.Binaries[0].Verified || bundle.Binaries[0].SHA256 != sumHex {
+		t.Fatalf("bundled binary = %+v, want verified sha %s", bundle.Binaries[0], sumHex)
+	}
+
+	// BootstrapEnvironmentHelper on local workspace verifies bundled helper without uploading.
+	bootRes, err := svc.BootstrapEnvironmentHelper(localWS.ID)
+	if err != nil {
+		t.Fatalf("BootstrapEnvironmentHelper(local) err = %v", err)
+	}
+	if !bootRes.Verified || bootRes.Uploaded || bootRes.SHA256 != sumHex || bootRes.ProtocolVersion != 1 {
+		t.Fatalf("BootstrapEnvironmentHelper(local) = %+v", bootRes)
+	}
+	if _, err := svc.BootstrapEnvironmentHelper("w-missing"); !errors.Is(err, ErrUnknownWorkspace) {
+		t.Fatalf("BootstrapEnvironmentHelper(unknown) err = %v, want ErrUnknownWorkspace", err)
+	}
+
+	// GetSandboxCapabilities on workspace delegates to envMgr.SandboxCapabilities; unknown workspace fails closed.
+	wsCaps, err := svc.GetSandboxCapabilities(localWS.ID)
+	if err != nil {
+		t.Fatalf("GetSandboxCapabilities(localWS) err = %v", err)
+	}
+	if wsCaps.OS != runtime.GOOS || wsCaps.Backend == "" {
+		t.Fatalf("GetSandboxCapabilities(localWS) = %+v", wsCaps)
+	}
+	if _, err := svc.GetSandboxCapabilities("w-missing"); !errors.Is(err, ErrUnknownWorkspace) {
+		t.Fatalf("GetSandboxCapabilities(unknown) err = %v, want ErrUnknownWorkspace", err)
 	}
 }

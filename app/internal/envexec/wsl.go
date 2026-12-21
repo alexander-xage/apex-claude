@@ -134,6 +134,7 @@ func (m *Manager) wslStatus(ctx context.Context, spec WorkspaceSpec, mounts []co
 		Mounts:          mounts,
 		CheckedAt:       nowRFC3339(),
 	}
+	m.applyStatusMetadata(spec, &st)
 	if m.hostOS != "windows" {
 		st.Error = "WSL environments require a Windows host"
 		return st
@@ -314,7 +315,7 @@ func (m *Manager) wslStop(ctx context.Context, spec WorkspaceSpec, mounts []conf
 	return m.wslStatus(ctx, spec, mounts), nil
 }
 
-func (m *Manager) wslPrepareACPLaunch(spec WorkspaceSpec, mounts []config.MountSpec, agent acp.AgentConfig, hostCwd string, vaultShellEnv []string) (LaunchSpec, error) {
+func (m *Manager) wslPrepareACPLaunch(ctx context.Context, spec WorkspaceSpec, mounts []config.MountSpec, agent acp.AgentConfig, hostCwd string, vaultShellEnv []string) (LaunchSpec, error) {
 	if m.hostOS != "windows" {
 		return LaunchSpec{}, errors.New("envexec: WSL requires a Windows host")
 	}
@@ -335,7 +336,7 @@ func (m *Manager) wslPrepareACPLaunch(spec WorkspaceSpec, mounts []config.MountS
 	if err != nil {
 		return LaunchSpec{}, err
 	}
-	body, err := BuildAgentGuestBody(agent)
+	body, helperUsed, sbMode, sbBackend, err := m.maybeWrapGuestAgentWithHelper(ctx, spec, agent, guestWorkDir, guestEnv)
 	if err != nil {
 		return LaunchSpec{}, err
 	}
@@ -364,15 +365,24 @@ func (m *Manager) wslPrepareACPLaunch(spec WorkspaceSpec, mounts []config.MountS
 	notice := ""
 	if !fwd {
 		notice = "MCP forwarding is disabled for this WSL environment."
+	} else if helperUsed {
+		netMode := effectiveSandboxNetwork(spec.Config)
+		if netMode == config.NetworkDeny || netMode == config.NetworkLoopback {
+			fwd = false
+			notice = fmt.Sprintf("MCP forwarding is disabled under WSL sandbox network policy %q; host localhost MCP servers are unreachable.", netMode)
+		}
 	}
 	return LaunchSpec{
-		AgentConfig:  wrapped,
-		HostDir:      hostCwd,
-		GuestWorkDir: guestWorkDir,
-		EnvTarget:    config.EnvWSL,
-		EnvSummary:   wslSummary(spec.Config.Distro),
-		MCPForwarded: fwd,
-		MCPNotice:    notice,
+		AgentConfig:    wrapped,
+		HostDir:        hostCwd,
+		GuestWorkDir:   guestWorkDir,
+		EnvTarget:      config.EnvWSL,
+		EnvSummary:     wslSummary(spec.Config.Distro),
+		MCPForwarded:   fwd,
+		MCPNotice:      notice,
+		SandboxMode:    sbMode,
+		SandboxBackend: sbBackend,
+		HelperUsed:     helperUsed,
 	}, nil
 }
 

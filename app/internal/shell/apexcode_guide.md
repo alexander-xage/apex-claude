@@ -90,12 +90,18 @@ Open a local file (text/code, image, PDF) or directory directly in a File Browse
 - **State offloading & workspace relocation:** Users can offload or restore Apex state between `<root>/.apex` and an
   external directory (copy or move) and relocate single-root workspaces (`move`, `copy`, or `relink`). Relocation
   refuses workspaces with active threads; stopped/archived thread paths update automatically.
-- **Secure WSL, Tart & VM environments (`/env`):** Workspaces can target `local`, `wsl` (Windows Subsystem for Linux),
-  `tart` (macOS Apple Silicon Tart VMs), `vm` (SSH VMs), or `remote` via `.apex/config.json` and **Manage → Environment**
-  (`/env`). Access uses Vault-scoped `ssh_key` or `password` credentials (ephemeral `0600` zero-wiped keyfiles/askpass,
-  `ForwardAgent=no`, `IdentitiesOnly=yes`, `accept-new`/`strict`/`pinned` host key policy), fail-closed `:ro`-default
-  explicit mounts, and opt-in loopback-only MCP reverse tunnels (`forwardMcp`, default off for VMs/SSH). ACP sessions,
-  `@file` lookups, git status, and File Browser (**Host | Guest** toggle) route transparently into the guest workspace.
+- **Secure WSL, Tart & VM environments (`/env`) & OS Sandboxing (`apex-remote`):** Workspaces can target `local`, `wsl`
+  (Windows Subsystem for Linux), `tart` (macOS Apple Silicon Tart VMs), `vm` (SSH VMs), or `remote` via
+  `.apex/config.json` and **Manage → Environment** (`/env`), with optional OS sandboxing (`workspace` / `strict` modes;
+  `allow` / `loopback` / `deny` network policies via macOS Seatbelt, Linux `bwrap`, or Windows process isolation) and the
+  bundled cross-compiled `apex-remote` helper binary (SHA-256 verified bootstrap + authenticated framed JSON-RPC 2.0 over
+  SSH/WSL stdio or TLS 1.3 daemon). Access uses Vault-scoped `ssh_key`, `password`, or daemon `secret` credentials
+  (ephemeral `0600` zero-wiped keyfiles/askpass, `ForwardAgent=no`, `IdentitiesOnly=yes`, `accept-new`/`strict`/`pinned`
+  host key policy), fail-closed `:ro`-default explicit mounts, and opt-in loopback-only MCP reverse tunnels
+  (`forwardMcp`). Sandboxed and non-local sessions are strictly confined across `apexcode` and `apexcode-vault` MCP
+  (`vault_run` is refused for non-local guests and sandboxed for local threads; cross-workspace `launch_thread`,
+  `send_message`, `manage_mcp_servers` mutations, and `configure_settings` are blocked). ACP sessions, `@file` lookups,
+  git status, and File Browser (**Host | Guest** toggle) route transparently into the target workspace.
 
 ---
 

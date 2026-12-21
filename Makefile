@@ -14,7 +14,7 @@ INSTALL_ARGS = $(COMMON) $(call flag,WORKFLOW,--workflow) $(call flag,HARNESS,--
   $(if $(CHECK_PONYTAIL),--check-ponytail) $(if $(YES),--yes) $(call flag,BIN,--bin)
 
 .PHONY: build test install install-custom install-orchestration install-multi-agent uninstall check
-.PHONY: cef-sdk cef-helper
+.PHONY: cef-sdk cef-helper remote-helpers
 .PHONY: app-frontend app-test app-soak app-build app-dev app-package-darwin app-package-linux app-package-windows
 .PHONY: app-canary-build app-canary-install app-active-install
 
@@ -60,6 +60,52 @@ APP_CEF_LDFLAGS = $(if $(filter Darwin,$(shell uname -s)),-mmacosx-version-min=1
 APP_CEF_ENV = CGO_ENABLED=1 $(if $(filter Darwin,$(shell uname -s)),GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=13.0) CGO_CFLAGS='$(APP_CEF_CFLAGS)' CGO_LDFLAGS='$(APP_CEF_LDFLAGS)'
 comma := ,
 
+REMOTE_HELPER_VERSION ?= 0.1.0
+
+# Write checksums.json for all apex-remote binaries in directory $(1).
+define write_helpers_checksums
+	sha256_file() { \
+		if command -v sha256sum >/dev/null 2>&1; then \
+			sha256sum "$$1" | awk '{print $$1}'; \
+		else \
+			shasum -a 256 "$$1" | awk '{print $$1}'; \
+		fi; \
+	}; \
+	{ \
+		printf '{\n  "version": "%s",\n  "protocolVersion": 1,\n  "binaries": [\n' "$(REMOTE_HELPER_VERSION)"; \
+		first=1; \
+		for entry in \
+			"darwin:arm64:apex-remote-darwin-arm64" \
+			"linux:amd64:apex-remote-linux-amd64" \
+			"linux:arm64:apex-remote-linux-arm64" \
+			"windows:amd64:apex-remote-windows-amd64.exe"; do \
+			OS="$${entry%%:*}"; REST="$${entry#*:}"; \
+			ARCH="$${REST%%:*}"; FILE="$${REST#*:}"; \
+			PATH_BIN="$(1)/$$FILE"; \
+			[ -f "$$PATH_BIN" ] || continue; \
+			HASH="$$(sha256_file "$$PATH_BIN")"; \
+			SIZE="$$(wc -c < "$$PATH_BIN" | tr -d ' ')"; \
+			if [ "$$first" -eq 0 ]; then printf ',\n'; fi; \
+			first=0; \
+			printf '    {"os": "%s", "arch": "%s", "filename": "%s", "sha256": "%s", "sizeBytes": %s}' "$$OS" "$$ARCH" "$$FILE" "$$HASH" "$$SIZE"; \
+		done; \
+		printf '\n  ]\n}\n'; \
+	} > "$(1)/checksums.json"
+endef
+
+# Cross-compiled standalone apex-remote helpers bundled with ApexCode.
+remote-helpers:
+	@set -e; \
+	mkdir -p bin/helpers; \
+	GOOS=darwin  GOARCH=arm64 CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags="-w -s -X main.Version=$(REMOTE_HELPER_VERSION)" -o bin/helpers/apex-remote-darwin-arm64 ./cmd/apex-remote; \
+	GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags="-w -s -X main.Version=$(REMOTE_HELPER_VERSION)" -o bin/helpers/apex-remote-linux-amd64 ./cmd/apex-remote; \
+	GOOS=linux   GOARCH=arm64 CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags="-w -s -X main.Version=$(REMOTE_HELPER_VERSION)" -o bin/helpers/apex-remote-linux-arm64 ./cmd/apex-remote; \
+	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags="-w -s -X main.Version=$(REMOTE_HELPER_VERSION)" -o bin/helpers/apex-remote-windows-amd64.exe ./cmd/apex-remote; \
+	if [ "$$(uname -s)" = "Darwin" ]; then \
+		codesign --force --sign - bin/helpers/apex-remote-darwin-arm64; \
+	fi; \
+	$(call write_helpers_checksums,bin/helpers)
+
 # Reusable macOS CEF bundle assembler: $(1)=app_dir $(2)=bundle_name $(3)=bundle_id $(4)=main_bin $(5)=plist_src $(6)=marker(0|1)
 define bundle_cef_darwin
 	mkdir -p "$(1)/Contents/MacOS" "$(1)/Contents/Resources" "$(1)/Contents/Frameworks"; \
@@ -93,11 +139,23 @@ define bundle_cef_darwin
 		printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>CFBundleExecutable</key>\n\t<string>%s</string>\n\t<key>CFBundleIdentifier</key>\n\t<string>%s.%s</string>\n\t<key>CFBundleName</key>\n\t<string>%s</string>\n\t<key>CFBundlePackageType</key>\n\t<string>APPL</string>\n\t<key>CFBundleShortVersionString</key>\n\t<string>1.0.0</string>\n\t<key>CFBundleVersion</key>\n\t<string>1.0.0</string>\n\t<key>LSMinimumSystemVersion</key>\n\t<string>13.0.0</string>\n\t<key>LSUIElement</key>\n\t<true/>\n\t<key>NSSupportsAutomaticGraphicsSwitching</key>\n\t<true/>\n</dict>\n</plist>\n' \
 			"$$HNAME" "$(3)" "$$ID_SFX" "$$HNAME" >"$$HAPP/Contents/Info.plist"; \
 	done; \
+	if [ -d bin/helpers ]; then \
+		mkdir -p "$(1)/Contents/Resources/helpers"; \
+		cp bin/helpers/* "$(1)/Contents/Resources/helpers/"; \
+		for hf in "$(1)/Contents/Resources/helpers/apex-remote-"*; do \
+			[ -f "$$hf" ] || continue; \
+			case "$$hf" in *.exe) ;; *) chmod +x "$$hf" ;; esac; \
+		done; \
+	fi; \
 	xattr -cr "$(1)"; \
 	codesign --force --sign - "$$FW_DEST"; \
 	for spec in "" " (Alerts)" " (GPU)" " (Plugin)" " (Renderer)"; do \
 		codesign --force --sign - "$(1)/Contents/Frameworks/$(2) Helper$${spec}.app"; \
 	done; \
+	if [ -f "$(1)/Contents/Resources/helpers/apex-remote-darwin-arm64" ]; then \
+		codesign --force --sign - "$(1)/Contents/Resources/helpers/apex-remote-darwin-arm64"; \
+		$(call write_helpers_checksums,$(1)/Contents/Resources/helpers); \
+	fi; \
 	codesign --force --sign - "$(1)"; \
 	codesign --verify --deep --strict "$(1)"
 endef
@@ -125,13 +183,13 @@ app-test:
 	cd app && $(APP_DARWIN_ENV) go vet $(APP_GO_TAGS) ./... && $(APP_DARWIN_ENV) go test -race $(APP_GO_TAGS) ./...
 	@if [ -f app/frontend/package.json ]; then cd app/frontend && npm run check && npm test; else echo "skipped frontend checks: app/frontend/package.json missing"; fi
 
-app-build: app-frontend cef-helper
+app-build: app-frontend cef-helper remote-helpers
 	@if [ "$$(uname -s)" = "Darwin" ] && [ "$$(uname -m)" != "arm64" ]; then \
 		echo "ApexCode on macOS requires Apple Silicon (M-series, arm64); Intel Macs are not supported" >&2; exit 1; \
 	fi
 	cd app && $(APP_CEF_ENV) go build -trimpath $(APP_CEF_GO_TAGS) -o ../bin/apexcode .
 
-app-canary-build: app-frontend cef-helper
+app-canary-build: app-frontend cef-helper remote-helpers
 	@if [ "$$(uname -s)" = "Darwin" ] && [ "$$(uname -m)" != "arm64" ]; then \
 		echo "ApexCode Canary on macOS requires Apple Silicon (M-series, arm64); Intel Macs are not supported" >&2; exit 1; \
 	fi
@@ -152,7 +210,7 @@ app-canary-install: app-canary-build
 		open "/Applications/ApexCode Canary.app"; \
 	fi
 
-app-active-install: app-frontend cef-helper
+app-active-install: app-frontend cef-helper remote-helpers
 	@set -e; \
 	if [ "$$(uname -s)" != "Darwin" ]; then echo "app-active-install requires macOS" >&2; exit 1; fi; \
 	CEF_DIR="$$(sh scripts/fetch-cef.sh)"; \
@@ -171,7 +229,7 @@ app-dev: app-build
 	APEXCODE_CEF_DIR="$$(sh scripts/fetch-cef.sh)" ./bin/apexcode
 
 # Platform installer packaging targets (Go + CEF C-API).
-app-package-darwin: app-frontend cef-helper
+app-package-darwin: app-frontend cef-helper remote-helpers
 	@set -e; \
 	if [ "$$(uname -s)" != "Darwin" ]; then \
 		echo "app-package-darwin requires a macOS Apple Silicon (arm64) host (codesign, hdiutil)" >&2; exit 1; \
@@ -188,20 +246,22 @@ app-package-darwin: app-frontend cef-helper
 	cp -R app/bin/ApexCode.app "$$STAGE/ApexCode.app" && ln -s /Applications "$$STAGE/Applications"; \
 	hdiutil create -volname "ApexCode" -srcfolder "$$STAGE" -ov -format UDZO app/bin/ApexCode-darwin-arm64.dmg
 
-app-package-linux: app-frontend cef-helper
+app-package-linux: app-frontend cef-helper remote-helpers
 	@set -e; \
 	SDK="$$(sh scripts/fetch-cef.sh)"; \
 	mkdir -p dist/linux; \
 	(cd app && CEF_DIR="$$SDK" CGO_ENABLED=1 CGO_CFLAGS="-I$$SDK" go build -tags "production,cef" -trimpath -ldflags="-w -s" -o ../dist/linux/apexcode .); \
 	cp bin/apexcode-helper dist/linux/apexcode-helper; \
+	if [ -d bin/helpers ]; then mkdir -p dist/linux/helpers && cp bin/helpers/* dist/linux/helpers/; fi; \
 	cp -R "$$SDK/Release/"* dist/linux/; \
 	cp -R "$$SDK/Resources/"* dist/linux/
 
-app-package-windows: app-frontend cef-helper
+app-package-windows: app-frontend cef-helper remote-helpers
 	@set -e; \
 	SDK="$$(sh scripts/fetch-cef.sh)"; \
 	mkdir -p dist/windows; \
 	(cd app && CEF_DIR="$$SDK" CGO_ENABLED=1 CGO_CFLAGS="-I$$SDK" go build -tags "production,cef" -trimpath -ldflags="-w -s -H=windowsgui" -o ../dist/windows/apexcode.exe .); \
 	cp bin/apexcode-helper.exe dist/windows/apexcode-helper.exe; \
+	if [ -d bin/helpers ]; then mkdir -p dist/windows/helpers && cp bin/helpers/* dist/windows/helpers/; fi; \
 	cp -R "$$SDK/Release/"* dist/windows/; \
 	cp -R "$$SDK/Resources/"* dist/windows/

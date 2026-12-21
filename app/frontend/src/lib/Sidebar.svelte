@@ -4,7 +4,13 @@
   import { harnessBadge, type BackendClient } from './backend';
   import { copyText, openContextMenu, type ContextMenuItem } from './contextMenu';
   import { THREAD_DRAG_MIME } from './layout';
-  import { envStateLabel, envStateTone, isNonLocalTarget } from './env';
+  import {
+    envStateLabel,
+    envStateTone,
+    isActiveSandboxMode,
+    isNonLocalTarget,
+    sandboxModeLabel,
+  } from './env';
   import { formatEnvBadge, type ProjectModalTab } from './onboarding';
   import {
     buildThreadTree,
@@ -887,6 +893,7 @@
           {@const envSt = envStatusByWorkspace[ws.id]}
           {@const envTone = envStateTone(envSt?.state)}
           {@const envRunning = envSt?.state === 'running' || envSt?.state === 'ready'}
+          {@const wsSandboxMode = ws.sandboxMode || envSt?.sandboxMode || ''}
           <li class="ws-item" class:active oncontextmenu={(e) => handleWorkspaceContextMenu(e, ws)}>
             <button
               type="button"
@@ -905,6 +912,20 @@
               {/if}
               <span class="kind-badge kind-{ws.kind}">{workspaceKindBadge(ws)}</span>
             </button>
+            {#if isActiveSandboxMode(wsSandboxMode)}
+              <button
+                type="button"
+                class="ws-meta-badge sbx-badge sbx-btn"
+                class:strict={wsSandboxMode === 'strict'}
+                title={`OS Sandbox: ${sandboxModeLabel(wsSandboxMode)}${envSt?.sandboxBackend ? ` (${envSt.sandboxBackend})` : ''} — click for Environment & Sandbox controls`}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onManageProject?.(ws, 'environment');
+                }}
+              >
+                sbx
+              </button>
+            {/if}
             {#if envBadge}
               <button
                 type="button"
@@ -1141,6 +1162,9 @@
           {@const threadEnvBadge = formatEnvBadge(
             rec.info.envTarget || (rec.info.scratch ? '' : wsObj?.envTarget),
           )}
+          {@const threadSandboxMode = rec.info.sandboxMode || ''}
+          {@const threadSandboxBackend = rec.info.sandboxBackend || ''}
+          {@const threadSandboxActive = isActiveSandboxMode(threadSandboxMode)}
           {@const workerId = rec.info.workerId}
           {@const branch = rec.session.branch || rec.info.branch}
           {@const workerRepoRoot = workerId ? resolveWorkerRepoRoot(rec.info, workspaces) : null}
@@ -1185,7 +1209,7 @@
               <span class="thread-badge">{harnessBadge(rec.info.harness, agents)}</span>
               <span class="thread-meta">
                 <span class="thread-title truncate">{rec.info.title}</span>
-                {#if workerId || row.isOrphan || rec.info.scratch || threadEnvBadge || (threadFilter === 'all' && wsName)}
+                {#if workerId || row.isOrphan || rec.info.scratch || threadEnvBadge || threadSandboxActive || (threadFilter === 'all' && wsName)}
                   <span class="thread-sub-row">
                     {#if rec.info.scratch}
                       <span class="scratch-chip" title="Scratch thread (no workspace)">scratch</span>
@@ -1196,6 +1220,15 @@
                         title={`Environment: ${rec.info.envSummary || wsObj?.envSummary || threadEnvBadge}`}
                       >
                         {threadEnvBadge}
+                      </span>
+                    {/if}
+                    {#if threadSandboxActive}
+                      <span
+                        class="thread-sbx-chip"
+                        class:strict={threadSandboxMode === 'strict'}
+                        title={`OS Sandbox: ${sandboxModeLabel(threadSandboxMode)}${threadSandboxBackend ? ` (${threadSandboxBackend})` : ''}`}
+                      >
+                        sbx
                       </span>
                     {/if}
                     {#if workerId}
@@ -2086,6 +2119,28 @@
     border-color: var(--border-strong);
   }
 
+  .ws-meta-badge.sbx-badge {
+    color: var(--ok);
+    border-color: color-mix(in srgb, var(--ok) 45%, transparent);
+    text-transform: lowercase;
+  }
+
+  .ws-meta-badge.sbx-badge.strict {
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+  }
+
+  .ws-meta-badge.sbx-btn {
+    background: var(--bg);
+    cursor: pointer;
+    padding: 0 4px;
+  }
+
+  .ws-meta-badge.sbx-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--accent);
+  }
+
   .env-state-glyph {
     font-size: 8px;
     line-height: 1;
@@ -2100,6 +2155,22 @@
     color: var(--accent);
     text-transform: lowercase;
     flex-shrink: 0;
+  }
+
+  .thread-sbx-chip {
+    font-size: 9px;
+    line-height: 1;
+    padding: 1px 4px;
+    border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent);
+    border-radius: 2px;
+    color: var(--ok);
+    text-transform: lowercase;
+    flex-shrink: 0;
+  }
+
+  .thread-sbx-chip.strict {
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
   }
 
   .onboard-head-btn {

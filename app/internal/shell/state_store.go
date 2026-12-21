@@ -329,6 +329,8 @@ type persistedThread struct {
 	EnvTarget      string      `json:"envTarget,omitempty"`
 	EnvSummary     string      `json:"envSummary,omitempty"`
 	GuestCwd       string      `json:"guestCwd,omitempty"`
+	SandboxMode    string      `json:"sandboxMode,omitempty"`
+	SandboxBackend string      `json:"sandboxBackend,omitempty"`
 	SessionID      string      `json:"sessionId,omitempty"`
 	Model          string      `json:"model,omitempty"`
 	RequestedModel string      `json:"requestedModel,omitempty"`

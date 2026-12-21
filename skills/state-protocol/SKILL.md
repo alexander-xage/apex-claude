@@ -39,8 +39,8 @@ config file exits `4`.
 
 Use `apex config <show|init|check|offload>` to inspect, create, validate, or offload static per-repo configuration
 (all verbs accept `--json`; `show` and `check` print resolved paths and exit `4` on invalid config), and
-`apex env <status|check|map>` to inspect, validate mount/security boundaries, or map host↔guest paths for configured
-project environments (`local`, `wsl`, `tart`, `vm`, `remote`).
+`apex env <status|check|map>` to inspect, validate mount/sandbox/helper security boundaries, or map host↔guest paths
+for configured project environments (`local`, `wsl`, `tart`, `vm`, `remote`).
 
 ## apex ledger verbs
 

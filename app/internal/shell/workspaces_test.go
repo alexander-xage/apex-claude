@@ -427,3 +427,39 @@ func TestFormatEnvSummary(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkspaceEntrySandboxModeFromStaticConfig(t *testing.T) {
+	cases := []struct {
+		name string
+		sbx  *config.SandboxConfig
+		want string
+	}{
+		{name: "nil", sbx: nil, want: ""},
+		{name: "off", sbx: &config.SandboxConfig{Mode: config.SandboxOff}, want: ""},
+		{name: "workspace", sbx: &config.SandboxConfig{Mode: config.SandboxWorkspace}, want: config.SandboxWorkspace},
+		{name: "strict", sbx: &config.SandboxConfig{Mode: config.SandboxStrict}, want: config.SandboxStrict},
+	}
+
+	reg, _ := newTestRegistry(t)
+	reg.branch = func(string) string { return "" }
+
+	for _, tc := range cases {
+		dir := realTemp(t)
+		if _, err := config.Save(dir, &config.Config{
+			Version: config.CurrentVersion,
+			Environment: config.EnvironmentConfig{
+				Target:  config.EnvLocal,
+				Sandbox: tc.sbx,
+			},
+		}, false); err != nil {
+			t.Fatalf("%s: config.Save: %v", tc.name, err)
+		}
+		entry, err := reg.Add(AddWorkspaceRequest{Name: tc.name, Roots: []string{dir}})
+		if err != nil {
+			t.Fatalf("%s: reg.Add: %v", tc.name, err)
+		}
+		if entry.SandboxMode != tc.want {
+			t.Errorf("%s: WorkspaceEntry.SandboxMode = %q, want %q", tc.name, entry.SandboxMode, tc.want)
+		}
+	}
+}

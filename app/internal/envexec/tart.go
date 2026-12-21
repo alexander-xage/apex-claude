@@ -168,6 +168,7 @@ func (m *Manager) tartStatus(ctx context.Context, spec WorkspaceSpec, mounts []c
 		Mounts:          mounts,
 		CheckedAt:       nowRFC3339(),
 	}
+	m.applyStatusMetadata(spec, &st)
 	if m.hostOS != "darwin" {
 		st.Error = "Tart VMs require a macOS host"
 		return st

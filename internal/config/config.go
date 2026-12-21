@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -41,6 +42,18 @@ const (
 	HostKeyAcceptNew = "accept-new"
 	HostKeyStrict    = "strict"
 	HostKeyPinned    = "pinned"
+
+	SandboxOff       = "off"
+	SandboxWorkspace = "workspace"
+	SandboxStrict    = "strict"
+
+	NetworkAllow    = "allow"
+	NetworkLoopback = "loopback"
+	NetworkDeny     = "deny"
+
+	HelperModeAuto     = "auto"
+	HelperModeRequired = "required"
+	HelperModeOff      = "off"
 )
 
 var (
@@ -113,24 +126,40 @@ type DefaultsConfig struct {
 	Tiers   map[string]string `json:"tiers,omitempty"`
 }
 
+// SandboxConfig configures OS-level sandboxing for commands and agents executed in an environment.
+type SandboxConfig struct {
+	Mode          string   `json:"mode,omitempty"`          // "" | "off" | "workspace" | "strict"
+	Network       string   `json:"network,omitempty"`       // "" | "allow" | "loopback" | "deny"
+	ReadOnlyPaths []string `json:"readOnlyPaths,omitempty"` // extra read-only paths
+	WritablePaths []string `json:"writablePaths,omitempty"` // extra writable paths (strictly checked against IsSensitiveHostPath!)
+	DenyPaths     []string `json:"denyPaths,omitempty"`     // extra denied paths
+	ScrubEnv      *bool    `json:"scrubEnv,omitempty"`      // default true when sandbox active
+	AllowFallback bool     `json:"allowFallback,omitempty"` // fail-closed by default (false) if OS sandbox tool unavailable
+}
+
 type EnvironmentConfig struct {
-	Target          string            `json:"target,omitempty"`
-	Distro          string            `json:"distro,omitempty"`
-	VMName          string            `json:"vmName,omitempty"`
-	Host            string            `json:"host,omitempty"`
-	User            string            `json:"user,omitempty"`
-	Port            int               `json:"port,omitempty"`
-	WorkDir         string            `json:"workDir,omitempty"`
-	Mounts          []string          `json:"mounts,omitempty"`
-	CredentialID    string            `json:"credentialId,omitempty"`
-	HostKeyPolicy   string            `json:"hostKeyPolicy,omitempty"`
-	KnownHostsPath  string            `json:"knownHostsPath,omitempty"`
-	HostFingerprint string            `json:"hostFingerprint,omitempty"`
-	ForwardMCP      *bool             `json:"forwardMcp,omitempty"`
-	AutoStart       bool              `json:"autoStart,omitempty"`
-	Headless        *bool             `json:"headless,omitempty"`
-	EnvAllowlist    []string          `json:"envAllowlist,omitempty"`
-	Metadata        map[string]string `json:"metadata,omitempty"`
+	Target           string            `json:"target,omitempty"`
+	Distro           string            `json:"distro,omitempty"`
+	VMName           string            `json:"vmName,omitempty"`
+	Host             string            `json:"host,omitempty"`
+	User             string            `json:"user,omitempty"`
+	Port             int               `json:"port,omitempty"`
+	WorkDir          string            `json:"workDir,omitempty"`
+	Mounts           []string          `json:"mounts,omitempty"`
+	CredentialID     string            `json:"credentialId,omitempty"`
+	HostKeyPolicy    string            `json:"hostKeyPolicy,omitempty"`
+	KnownHostsPath   string            `json:"knownHostsPath,omitempty"`
+	HostFingerprint  string            `json:"hostFingerprint,omitempty"`
+	ForwardMCP       *bool             `json:"forwardMcp,omitempty"`
+	AutoStart        bool              `json:"autoStart,omitempty"`
+	Headless         *bool             `json:"headless,omitempty"`
+	EnvAllowlist     []string          `json:"envAllowlist,omitempty"`
+	Sandbox          *SandboxConfig    `json:"sandbox,omitempty"`
+	HelperMode       string            `json:"helperMode,omitempty"`       // "" | "auto" | "required" | "off"
+	HelperPath       string            `json:"helperPath,omitempty"`       // optional guest absolute POSIX path to apex-remote
+	RemoteDaemonAddr string            `json:"remoteDaemonAddr,omitempty"` // optional direct mTLS daemon host:port
+	RemoteTLSCACert  string            `json:"remoteTlsCaCert,omitempty"`  // optional CA cert file path for mTLS daemon
+	Metadata         map[string]string `json:"metadata,omitempty"`
 }
 
 type OffloadOptions struct {
@@ -178,6 +207,181 @@ func ValidHostKeyPolicy(p string) bool {
 	default:
 		return false
 	}
+}
+
+// ValidSandboxMode reports whether m is empty or a supported sandbox mode.
+func ValidSandboxMode(m string) bool {
+	switch m {
+	case "", SandboxOff, SandboxWorkspace, SandboxStrict:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidSandboxNetwork reports whether n is empty or a supported sandbox network policy.
+func ValidSandboxNetwork(n string) bool {
+	switch n {
+	case "", NetworkAllow, NetworkLoopback, NetworkDeny:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidHelperMode reports whether m is empty or a supported remote helper mode.
+func ValidHelperMode(m string) bool {
+	switch m {
+	case "", HelperModeAuto, HelperModeRequired, HelperModeOff:
+		return true
+	default:
+		return false
+	}
+}
+
+// ValidateHelperPath validates an optional guest absolute POSIX path to the apex-remote binary.
+func ValidateHelperPath(val string) error {
+	if val == "" {
+		return nil
+	}
+	if err := checkSingleLine("environment.helperPath", val); err != nil {
+		return err
+	}
+	if strings.HasPrefix(val, "-") {
+		return fmt.Errorf("%w: environment.helperPath must not start with '-'", exit.Corrupt)
+	}
+	if !strings.HasPrefix(val, "/") {
+		return fmt.Errorf("%w: environment.helperPath %q must be an absolute POSIX path starting with '/'", exit.Corrupt, val)
+	}
+	for i := 0; i < len(val); i++ {
+		c := val[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			continue
+		}
+		switch c {
+		case '.', '_', '/', '+', '@', '-':
+			continue
+		}
+		return fmt.Errorf("%w: environment.helperPath contains disallowed character %q", exit.Corrupt, c)
+	}
+	for _, seg := range strings.Split(val, "/") {
+		if seg == ".." {
+			return fmt.Errorf("%w: environment.helperPath %q must not contain '..' segments", exit.Corrupt, val)
+		}
+	}
+	if path.Clean(val) == "/" {
+		return fmt.Errorf("%w: environment.helperPath %q must not be bare '/'", exit.Corrupt, val)
+	}
+	return nil
+}
+
+// ValidateRemoteDaemonAddr validates an optional direct mTLS remote daemon host:port address.
+func ValidateRemoteDaemonAddr(val string) error {
+	if val == "" {
+		return nil
+	}
+	if err := checkSingleLine("environment.remoteDaemonAddr", val); err != nil {
+		return err
+	}
+	host, portStr, err := net.SplitHostPort(val)
+	if err != nil {
+		return fmt.Errorf("%w: invalid environment.remoteDaemonAddr %q: %v", exit.Corrupt, val, err)
+	}
+	if host == "" {
+		return fmt.Errorf("%w: environment.remoteDaemonAddr %q must include a host", exit.Corrupt, val)
+	}
+	if err := ValidateEnvIdentifier("environment.remoteDaemonAddr", host); err != nil {
+		return err
+	}
+	if strings.ContainsAny(host, "@ /+~") {
+		return fmt.Errorf("%w: environment.remoteDaemonAddr host %q contains disallowed character", exit.Corrupt, host)
+	}
+	if strings.Contains(host, ":") {
+		if ip := net.ParseIP(host); ip == nil {
+			return fmt.Errorf("%w: environment.remoteDaemonAddr host %q is not a valid IPv6 address", exit.Corrupt, host)
+		}
+	}
+	if portStr == "" {
+		return fmt.Errorf("%w: environment.remoteDaemonAddr %q must include a port", exit.Corrupt, val)
+	}
+	for i := 0; i < len(portStr); i++ {
+		if portStr[i] < '0' || portStr[i] > '9' {
+			return fmt.Errorf("%w: environment.remoteDaemonAddr port %q must be numeric", exit.Corrupt, portStr)
+		}
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("%w: invalid environment.remoteDaemonAddr port %q (want 1..65535)", exit.Corrupt, portStr)
+	}
+	return nil
+}
+
+// ValidateTLSFilePath validates a TLS CA/cert file path (empty allowed).
+// It rejects control characters, leading '-', '"', trailing '\', '..' escaping root, dangling symlinks,
+// filesystem root, bare $HOME, sensitive dotfiles, and sensitive host credential directories.
+func ValidateTLSFilePath(root, field, raw string) (string, error) {
+	if raw == "" {
+		return "", nil
+	}
+	if err := checkSingleLine(field, raw); err != nil {
+		return "", err
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", fmt.Errorf("%w: %s must not be blank", exit.Corrupt, field)
+	}
+	if strings.HasPrefix(s, "-") {
+		return "", fmt.Errorf("%w: %s must not start with '-'", exit.Corrupt, field)
+	}
+	if strings.Contains(s, `"`) {
+		return "", fmt.Errorf("%w: %s must not contain double quotes", exit.Corrupt, field)
+	}
+	if strings.HasSuffix(s, `\`) {
+		return "", fmt.Errorf("%w: %s must not end with backslash", exit.Corrupt, field)
+	}
+	if s == "~" || s == "~/" || s == `~\` {
+		return "", fmt.Errorf("%w: %s must not be bare home directory", exit.Corrupt, field)
+	}
+	if !filepath.IsAbs(s) && !isForeignWindowsPath(s) && !strings.HasPrefix(s, "~/") && !strings.HasPrefix(s, `~\`) {
+		relClean := path.Clean(strings.ReplaceAll(s, `\`, "/"))
+		if relClean == ".." || strings.HasPrefix(relClean, "../") {
+			return "", fmt.Errorf("%w: %s %q escapes repository root", exit.Corrupt, field, raw)
+		}
+	}
+	if isForeignWindowsPath(s) {
+		if isWindowsFSRoot(s) {
+			return "", fmt.Errorf("%w: %s must not be filesystem root", exit.Corrupt, field)
+		}
+		if isSensitiveWindowsPath(s) {
+			return "", fmt.Errorf("%w: %s %q points to a sensitive path", exit.Corrupt, field, raw)
+		}
+		if isSensitiveDotfile(strings.ReplaceAll(s[2:], `\`, "/")) {
+			return "", fmt.Errorf("%w: %s %q points to a sensitive dotfile", exit.Corrupt, field, raw)
+		}
+		return s, nil
+	}
+
+	resolved, err := resolveMountHostPath(root, s)
+	if err != nil {
+		return "", fmt.Errorf("%w: invalid %s: %v", exit.Corrupt, field, err)
+	}
+	if isSensitiveDotfile(resolved) {
+		return "", fmt.Errorf("%w: %s %q points to a sensitive dotfile", exit.Corrupt, field, raw)
+	}
+	if !filepath.IsAbs(resolved) {
+		return resolved, nil
+	}
+	if err := checkNoDanglingSymlinks(resolved); err != nil {
+		return "", fmt.Errorf("%w: invalid %s: %v", exit.Corrupt, field, err)
+	}
+	canon := canonicalPath(resolved)
+	if isSensitiveDotfile(canon) {
+		return "", fmt.Errorf("%w: %s %q resolves to sensitive dotfile %q", exit.Corrupt, field, raw, canon)
+	}
+	if IsSensitiveHostPath(resolved) || IsSensitiveHostPath(canon) {
+		return "", fmt.Errorf("%w: %s %q points to a sensitive path", exit.Corrupt, field, raw)
+	}
+	return resolved, nil
 }
 
 // ValidateEnvIdentifier validates distro, vmName, host, and user fields against leading flags, control characters,
@@ -429,6 +633,31 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
+	if !ValidHelperMode(c.Environment.HelperMode) {
+		return fmt.Errorf("%w: invalid environment.helperMode %q", exit.Corrupt, c.Environment.HelperMode)
+	}
+	if err := ValidateHelperPath(c.Environment.HelperPath); err != nil {
+		return err
+	}
+	if err := ValidateRemoteDaemonAddr(c.Environment.RemoteDaemonAddr); err != nil {
+		return err
+	}
+	if c.Environment.RemoteTLSCACert != "" {
+		if _, err := ValidateTLSFilePath("", "environment.remoteTlsCaCert", c.Environment.RemoteTLSCACert); err != nil {
+			return err
+		}
+	}
+	if c.Environment.Sandbox != nil {
+		if err := validateSandboxConfig("", c.Environment.Sandbox); err != nil {
+			return err
+		}
+		if c.Environment.Target != "" && c.Environment.Target != EnvLocal &&
+			c.Environment.HelperMode == HelperModeOff &&
+			(c.Environment.Sandbox.Mode == SandboxWorkspace || c.Environment.Sandbox.Mode == SandboxStrict) {
+			return fmt.Errorf("%w: environment.helperMode %q is incompatible with active sandbox mode %q on target %q",
+				exit.Corrupt, c.Environment.HelperMode, c.Environment.Sandbox.Mode, c.Environment.Target)
+		}
+	}
 	for i, tag := range c.Project.Tags {
 		if err := checkSingleLine(fmt.Sprintf("project.tags[%d]", i), tag); err != nil {
 			return err
@@ -508,8 +737,177 @@ func (c *Config) validateDirsForRoot(root string) error {
 			return err
 		}
 	}
+	if c.Environment.RemoteTLSCACert != "" {
+		if _, err := ValidateTLSFilePath(root, "environment.remoteTlsCaCert", c.Environment.RemoteTLSCACert); err != nil {
+			return err
+		}
+	}
+	if c.Environment.Sandbox != nil {
+		if err := validateSandboxConfig(root, c.Environment.Sandbox); err != nil {
+			return err
+		}
+	}
 	if _, err := ParseMounts(root, c.Environment.Mounts); err != nil {
 		return err
+	}
+	return nil
+}
+
+func validateSandboxConfig(root string, sb *SandboxConfig) error {
+	if !ValidSandboxMode(sb.Mode) {
+		return fmt.Errorf("%w: invalid environment.sandbox.mode %q", exit.Corrupt, sb.Mode)
+	}
+	if !ValidSandboxNetwork(sb.Network) {
+		return fmt.Errorf("%w: invalid environment.sandbox.network %q", exit.Corrupt, sb.Network)
+	}
+	for i, raw := range sb.ReadOnlyPaths {
+		field := fmt.Sprintf("environment.sandbox.readOnlyPaths[%d]", i)
+		if err := validateSandboxPath(root, field, raw, true, false); err != nil {
+			return err
+		}
+	}
+	for i, raw := range sb.WritablePaths {
+		field := fmt.Sprintf("environment.sandbox.writablePaths[%d]", i)
+		if err := validateSandboxPath(root, field, raw, true, true); err != nil {
+			return err
+		}
+	}
+	for i, raw := range sb.DenyPaths {
+		field := fmt.Sprintf("environment.sandbox.denyPaths[%d]", i)
+		if err := validateSandboxPath(root, field, raw, false, false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var (
+	sandboxDotfiles = []string{
+		".zshrc",
+		".zshenv",
+		".zprofile",
+		".zlogin",
+		".bashrc",
+		".bash_profile",
+		".bash_login",
+		".profile",
+		".gitconfig",
+	}
+	sandboxUserPersistenceDirs = []string{
+		filepath.Join("Library", "LaunchAgents"),
+		filepath.Join(".config", "systemd"),
+		filepath.Join(".local", "share", "systemd"),
+		filepath.Join(".config", "autostart"),
+	}
+	sandboxSystemPersistenceDirs = []string{
+		"/Library/LaunchAgents",
+		"/Library/LaunchDaemons",
+	}
+)
+
+func isPersistenceOrDotfilePath(resolved string) bool {
+	s := strings.TrimSpace(resolved)
+	if s == "" {
+		return false
+	}
+	if isForeignWindowsPath(s) {
+		norm := strings.ToLower(path.Clean(strings.ReplaceAll(s[2:], `\`, "/")))
+		parts := strings.Split(strings.TrimPrefix(norm, "/"), "/")
+		if len(parts) >= 3 && parts[0] == "users" {
+			joined := strings.Join(parts[2:], "/")
+			for _, f := range sandboxDotfiles {
+				if joined == f || strings.HasPrefix(joined, f+"/") {
+					return true
+				}
+			}
+			for _, d := range []string{"library/launchagents", ".config/systemd", ".local/share/systemd", ".config/autostart"} {
+				if joined == d || strings.HasPrefix(joined, d+"/") || strings.HasPrefix(d, joined+"/") {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if !filepath.IsAbs(s) {
+		return false
+	}
+	clean := filepath.Clean(s)
+	canon := canonicalPath(clean)
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		homeClean := filepath.Clean(home)
+		for _, f := range sandboxDotfiles {
+			pClean := filepath.Join(homeClean, f)
+			pCanon := canonicalPath(pClean)
+			if pathsOverlap(pClean, clean) || pathsOverlap(pCanon, canon) {
+				return true
+			}
+		}
+		for _, rel := range sandboxUserPersistenceDirs {
+			pClean := filepath.Join(homeClean, rel)
+			pCanon := canonicalPath(pClean)
+			if pathsOverlap(pClean, clean) || pathsOverlap(pCanon, canon) {
+				return true
+			}
+		}
+	}
+	for _, sys := range sandboxSystemPersistenceDirs {
+		pClean := filepath.Clean(sys)
+		pCanon := canonicalPath(pClean)
+		if pathsOverlap(pClean, clean) || pathsOverlap(pCanon, canon) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateSandboxPath(root, field, raw string, checkSensitive, checkPersistence bool) error {
+	if err := checkSingleLine(field, raw); err != nil {
+		return err
+	}
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return fmt.Errorf("%w: %s must not be blank", exit.Corrupt, field)
+	}
+	if strings.HasPrefix(s, "-") {
+		return fmt.Errorf("%w: %s must not start with '-'", exit.Corrupt, field)
+	}
+	for _, seg := range strings.FieldsFunc(s, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return fmt.Errorf("%w: %s %q must not contain '..' traversal segments", exit.Corrupt, field, raw)
+		}
+	}
+	if isWindowsFSRoot(s) || path.Clean(strings.ReplaceAll(s, `\`, "/")) == "/" {
+		return fmt.Errorf("%w: %s %q must not be filesystem root", exit.Corrupt, field, raw)
+	}
+	if !checkSensitive {
+		if filepath.IsAbs(s) && isFSRoot(filepath.Clean(s)) {
+			return fmt.Errorf("%w: %s %q must not be filesystem root", exit.Corrupt, field, raw)
+		}
+		return nil
+	}
+	resolved, err := resolveMountHostPath(root, s)
+	if err != nil {
+		return fmt.Errorf("%w: invalid %s: %v", exit.Corrupt, field, err)
+	}
+	if !isForeignWindowsPath(resolved) && filepath.IsAbs(resolved) {
+		if err := checkNoDanglingSymlinks(resolved); err != nil {
+			return fmt.Errorf("%w: invalid %s: %v", exit.Corrupt, field, err)
+		}
+	}
+	if IsSensitiveHostPath(resolved) {
+		return fmt.Errorf("%w: %s %q exposes sensitive host path %q", exit.Corrupt, field, raw, resolved)
+	}
+	if checkPersistence && isPersistenceOrDotfilePath(resolved) {
+		return fmt.Errorf("%w: %s %q targets protected dotfile or persistence path %q", exit.Corrupt, field, raw, resolved)
+	}
+	if !isForeignWindowsPath(resolved) && filepath.IsAbs(resolved) {
+		canon := canonicalPath(resolved)
+		if IsSensitiveHostPath(canon) {
+			return fmt.Errorf("%w: %s %q resolves via symlink to sensitive host path %q", exit.Corrupt, field, raw, canon)
+		}
+		if checkPersistence && isPersistenceOrDotfilePath(canon) {
+			return fmt.Errorf("%w: %s %q resolves via symlink to protected dotfile or persistence path %q", exit.Corrupt, field, raw, canon)
+		}
 	}
 	return nil
 }

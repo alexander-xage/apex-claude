@@ -167,3 +167,99 @@ func TestEnvMapWSLAndCheckCorrupt(t *testing.T) {
 		}
 	}
 }
+
+func TestEnvStatusAndCheckSandboxAndHelper(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	caDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPath := filepath.Join(caDir, "ca.pem")
+	if err := os.WriteFile(caPath, []byte("cert-placeholder\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		Version: config.CurrentVersion,
+		Environment: config.EnvironmentConfig{
+			Target:           config.EnvRemote,
+			Host:             "dev.example.com",
+			HelperMode:       config.HelperModeRequired,
+			HelperPath:       "/usr/local/bin/apex-remote",
+			RemoteDaemonAddr: "127.0.0.1:8443",
+			RemoteTLSCACert:  caPath,
+			Sandbox: &config.SandboxConfig{
+				Mode:          config.SandboxStrict,
+				Network:       config.NetworkDeny,
+				AllowFallback: false,
+			},
+		},
+	}
+	if _, err := config.Save(root, cfg, false); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, errs := apex(t, root, "env", "status", "--json")
+	if code != 0 {
+		t.Fatalf("env status sandbox json: exit %d: %s", code, errs)
+	}
+	var st envStatusView
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.Sandbox == nil || st.Sandbox.Mode != config.SandboxStrict || st.Sandbox.Network != config.NetworkDeny {
+		t.Fatalf("unexpected sandbox view: %+v", st.Sandbox)
+	}
+	if st.HelperMode != config.HelperModeRequired || st.HelperPath != "/usr/local/bin/apex-remote" || st.RemoteDaemonAddr != "127.0.0.1:8443" {
+		t.Fatalf("unexpected helper fields: %+v", st)
+	}
+	if st.SandboxCapabilities.OS == "" || st.SandboxCapabilities.Backend == "" {
+		t.Fatalf("missing sandbox capabilities: %+v", st.SandboxCapabilities)
+	}
+
+	code, out, errs = apex(t, root, "env", "status")
+	if code != 0 {
+		t.Fatalf("env status sandbox text: exit %d: %s", code, errs)
+	}
+	for _, want := range []string{
+		"sandbox: mode=strict network=deny allowFallback=false",
+		"sandboxBackend:",
+		"helperMode: required",
+		"helperPath: /usr/local/bin/apex-remote",
+		"remoteDaemonAddr: 127.0.0.1:8443",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("env status text missing %q:\n%s", want, out)
+		}
+	}
+
+	if code, out, errs := apex(t, root, "env", "check", "--json"); code != 0 || !strings.Contains(out, `"ok": true`) {
+		t.Fatalf("env check sandbox valid: exit %d %s\n%s", code, errs, out)
+	}
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{"bad sandbox mode", `{"version":1,"environment":{"sandbox":{"mode":"yolo"}}}`},
+		{"bad sandbox network", `{"version":1,"environment":{"sandbox":{"network":"open"}}}`},
+		{"sensitive writablePath", `{"version":1,"environment":{"sandbox":{"writablePaths":["~/.ssh"]}}}`},
+		{"bad helperPath", `{"version":1,"environment":{"helperPath":"apex-remote;id"}}`},
+		{"bad daemon addr", `{"version":1,"environment":{"remoteDaemonAddr":"host:99999"}}`},
+		{"sensitive tls cert", `{"version":1,"environment":{"remoteTlsCaCert":"~/.ssh/ca.pem"}}`},
+		{"non-local active sandbox helperMode off", `{"version":1,"environment":{"target":"remote","helperMode":"off","sandbox":{"mode":"workspace"}}}`},
+		{"apexcode state dir readOnlyPath", `{"version":1,"environment":{"sandbox":{"readOnlyPaths":["~/Library/Application Support/ApexCode"]}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(filepath.Join(root, ".apex", "config.json"), []byte(tc.raw), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if code, _, errs := apex(t, root, "env", "check"); code != 4 {
+				t.Fatalf("env check(%s): exit %d, want 4 (%s)", tc.name, code, errs)
+			}
+		})
+	}
+}

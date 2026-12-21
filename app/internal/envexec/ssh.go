@@ -210,12 +210,13 @@ func (m *Manager) prepareSSH(ctx context.Context, spec WorkspaceSpec, tc sshTarg
 		args = append(args, "-T")
 	}
 
-	// Isolate from ambient ~/.ssh/config when using vault creds, Tart VMs, or explicit MCP forwards.
-	if mc != nil || tc.isTart || len(tc.mcpPorts) > 0 {
-		args = append(args, "-F", "/dev/null")
-	}
-
+	// Always isolate from ambient ~/.ssh/config so ControlMaster sockets, ProxyCommand,
+	// or PermitLocalCommand cannot bypass pinned/strict host-key verification.
 	args = append(args,
+		"-F", "/dev/null",
+		"-o", "ControlMaster=no",
+		"-o", "ControlPath=none",
+		"-o", "PermitLocalCommand=no",
 		"-o", "ForwardAgent=no",
 		"-o", "ForwardX11=no",
 		"-o", "IdentitiesOnly=yes",
@@ -355,6 +356,12 @@ func (m *Manager) sshStatus(spec WorkspaceSpec, mounts []config.MountSpec) Statu
 		Mounts:          mounts,
 		CheckedAt:       nowRFC3339(),
 	}
+	m.applyStatusMetadata(spec, &st)
+	if cfg.RemoteDaemonAddr != "" {
+		st.Summary = fmt.Sprintf("Daemon (%s)", cfg.RemoteDaemonAddr)
+		st.CanAttach = false
+		return st
+	}
 	if !m.sshHostAvailable() {
 		st.State = StateUnavailable
 		st.Error = "ssh binary not found on PATH"
@@ -438,7 +445,12 @@ func (m *Manager) sshExecScript(ctx context.Context, spec WorkspaceSpec, guestDi
 }
 
 func (m *Manager) sshPrepareACPLaunch(ctx context.Context, spec WorkspaceSpec, agent acp.AgentConfig, hostCwd string, mcpPorts []int, vaultShellEnv []string) (LaunchSpec, error) {
-	tc, err := m.sshTargetFromSpec(ctx, spec, mcpPorts, false)
+	effectivePorts := mcpPorts
+	withholdSandboxMCP := m.shouldWithholdGuestSandboxMCP(spec)
+	if withholdSandboxMCP {
+		effectivePorts = nil
+	}
+	tc, err := m.sshTargetFromSpec(ctx, spec, effectivePorts, false)
 	if err != nil {
 		return LaunchSpec{}, err
 	}
@@ -453,7 +465,7 @@ func (m *Manager) sshPrepareACPLaunch(ctx context.Context, spec WorkspaceSpec, a
 		ps.cleanup()
 		return LaunchSpec{}, err
 	}
-	body, err := BuildAgentGuestBody(agent)
+	body, helperUsed, sbMode, sbBackend, err := m.maybeWrapGuestAgentWithHelper(ctx, spec, agent, guestWorkDir, guestEnv)
 	if err != nil {
 		ps.cleanup()
 		return LaunchSpec{}, err
@@ -478,17 +490,24 @@ func (m *Manager) sshPrepareACPLaunch(ctx context.Context, spec WorkspaceSpec, a
 	mcpNotice := ""
 	if !tc.forwardMCP {
 		mcpNotice = fmt.Sprintf("MCP forwarding is disabled for %s; host localhost MCP servers are not tunneled into the guest.", summary)
+	} else if helperUsed && withholdSandboxMCP {
+		netMode := effectiveSandboxNetwork(spec.Config)
+		mcpForwarded = false
+		mcpNotice = fmt.Sprintf("MCP forwarding is disabled for %s under sandbox network policy %q; host localhost MCP servers are unreachable.", summary, netMode)
 	} else if len(tc.mcpPorts) == 0 && len(mcpPorts) == 0 {
 		mcpForwarded = true // forwarding enabled, no ports needed
 	}
 	return LaunchSpec{
-		AgentConfig:  wrapped,
-		HostDir:      hostCwd,
-		GuestWorkDir: guestWorkDir,
-		EnvTarget:    tc.target,
-		EnvSummary:   summary,
-		MCPForwarded: mcpForwarded,
-		MCPNotice:    mcpNotice,
+		AgentConfig:    wrapped,
+		HostDir:        hostCwd,
+		GuestWorkDir:   guestWorkDir,
+		EnvTarget:      tc.target,
+		EnvSummary:     summary,
+		MCPForwarded:   mcpForwarded,
+		MCPNotice:      mcpNotice,
+		SandboxMode:    sbMode,
+		SandboxBackend: sbBackend,
+		HelperUsed:     helperUsed,
 	}, nil
 }
 

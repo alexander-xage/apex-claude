@@ -8,12 +8,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os/exec"
 	"time"
 
 	"apex/app/internal/acp"
 	"apex/app/internal/vault"
 	"apex/internal/config"
+	"apex/internal/sandbox"
 )
 
 const EventEnvironmentChanged = "env:changed"
@@ -53,6 +55,13 @@ type Status struct {
 	HostKeyPolicy   string             `json:"hostKeyPolicy,omitempty"`
 	ForwardMCP      bool               `json:"forwardMcp"`
 	Mounts          []config.MountSpec `json:"mounts,omitempty"`
+	SandboxMode     string             `json:"sandboxMode,omitempty"`     // "" | "off" | "workspace" | "strict"
+	SandboxNetwork  string             `json:"sandboxNetwork,omitempty"`  // "" | "allow" | "loopback" | "deny"
+	SandboxBackend  string             `json:"sandboxBackend,omitempty"`  // "seatbelt" | "bwrap" | "process-isolation" | "none"
+	HelperMode      string             `json:"helperMode,omitempty"`      // "" | "auto" | "required" | "off"
+	HelperInstalled bool               `json:"helperInstalled,omitempty"`
+	HelperVersion   string             `json:"helperVersion,omitempty"`
+	HelperPath      string             `json:"helperPath,omitempty"`
 	CanStart        bool               `json:"canStart"`
 	CanStop         bool               `json:"canStop"`
 	CanAttach       bool               `json:"canAttach"`
@@ -89,9 +98,13 @@ type ProbeResult struct {
 	GuestOS         string   `json:"guestOs,omitempty"`
 	GuestWorkDirOK  bool     `json:"guestWorkDirOk"`
 	GitBranch       string   `json:"gitBranch,omitempty"`
-	AvailableAgents []string `json:"availableAgents"` // e.g. ["agy", "claude", "codex"]
-	Warnings        []string `json:"warnings,omitempty"`
-	Error           string   `json:"error,omitempty"`
+	AvailableAgents []string              `json:"availableAgents"` // e.g. ["agy", "claude", "codex"]
+	HelperInstalled bool                  `json:"helperInstalled,omitempty"`
+	HelperVersion   string                `json:"helperVersion,omitempty"`
+	HelperPath      string                `json:"helperPath,omitempty"`
+	SandboxCaps     *sandbox.Capabilities `json:"sandboxCaps,omitempty"`
+	Warnings        []string              `json:"warnings,omitempty"`
+	Error           string                `json:"error,omitempty"`
 }
 
 type ExecRequest struct {
@@ -116,8 +129,45 @@ type LaunchSpec struct {
 	GuestWorkDir string          // guest POSIX cwd to pass to ACP session/new and session/load
 	EnvTarget    string
 	EnvSummary   string
-	MCPForwarded bool   // true if host localhost MCP servers are reachable/tunneled inside guest
-	MCPNotice    string // non-empty explanatory system notice if MCP forwarding is disabled
+	MCPForwarded   bool   // true if host localhost MCP servers are reachable/tunneled inside guest
+	MCPNotice      string // non-empty explanatory system notice if MCP forwarding is disabled
+	SandboxMode    string
+	SandboxBackend string
+	HelperUsed     bool
+}
+
+type BundledHelperBinary struct {
+	OS        string `json:"os"`
+	Arch      string `json:"arch"`
+	Filename  string `json:"filename"`
+	Path      string `json:"path,omitempty"`
+	SHA256    string `json:"sha256"`
+	SizeBytes int64  `json:"sizeBytes"`
+	Verified  bool   `json:"verified"`
+}
+
+type HelperBundleInfo struct {
+	Available       bool                  `json:"available"`
+	Dir             string                `json:"dir,omitempty"`
+	Version         string                `json:"version,omitempty"`
+	ProtocolVersion int                   `json:"protocolVersion,omitempty"`
+	Binaries        []BundledHelperBinary `json:"binaries"`
+	Error           string                `json:"error,omitempty"`
+}
+
+type HelperBootstrapResult struct {
+	WorkspaceID     string                `json:"workspaceId,omitempty"`
+	Target          string                `json:"target"`
+	HelperPath      string                `json:"helperPath"`
+	OS              string                `json:"os"`
+	Arch            string                `json:"arch"`
+	Version         string                `json:"version"`
+	ProtocolVersion int                   `json:"protocolVersion"`
+	SHA256          string                `json:"sha256"`
+	Uploaded        bool                  `json:"uploaded"` // false if matching SHA256 already installed
+	Verified        bool                  `json:"verified"`
+	SandboxCaps     *sandbox.Capabilities `json:"sandboxCaps,omitempty"`
+	Detail          string                `json:"detail"`
 }
 
 type RemoteDirEntry struct {
@@ -169,9 +219,12 @@ type Emitter interface {
 }
 
 type WorkspaceSpec struct {
-	WorkspaceID string
-	RepoRoot    string
-	Config      config.EnvironmentConfig
+	WorkspaceID        string
+	RepoRoot           string
+	Config             config.EnvironmentConfig
+	ResolvedStateDir   string
+	ResolvedWorkersDir string
+	ResolvedSkillsDir  string
 }
 
 // ProcessHandle represents a tracked background process (e.g. `tart run`).
@@ -187,19 +240,31 @@ type CommandRunner interface {
 	StartBackground(name string, args []string, env []string) (ProcessHandle, error)
 }
 
+// StdinRunner is an optional extension of CommandRunner that supplies stdin data to subprocesses.
+type StdinRunner interface {
+	RunWithStdin(ctx context.Context, name string, args []string, dir string, env []string, stdin io.Reader, maxOutput int) (ExecResult, error)
+}
+
 type osCommandRunner struct{}
 
 func (osCommandRunner) LookPath(file string) (string, error) {
 	return exec.LookPath(file)
 }
 
-func (osCommandRunner) Run(ctx context.Context, name string, args []string, dir string, env []string, maxOutput int) (ExecResult, error) {
+func (r osCommandRunner) Run(ctx context.Context, name string, args []string, dir string, env []string, maxOutput int) (ExecResult, error) {
+	return r.RunWithStdin(ctx, name, args, dir, env, nil, maxOutput)
+}
+
+func (osCommandRunner) RunWithStdin(ctx context.Context, name string, args []string, dir string, env []string, stdin io.Reader, maxOutput int) (ExecResult, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
 	if env != nil {
 		cmd.Env = env
+	}
+	if stdin != nil {
+		cmd.Stdin = stdin
 	}
 	stdout := &boundedBuffer{limit: maxOutput}
 	stderr := &boundedBuffer{limit: maxOutput}

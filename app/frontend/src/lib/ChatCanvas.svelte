@@ -10,7 +10,12 @@
     resolvePermissionKey,
     shouldSubmitPrompt,
   } from './commands';
-  import { envStateTone, formatThreadEnvBadge } from './env';
+  import {
+    envStateTone,
+    formatSandboxBadge,
+    formatThreadEnvBadge,
+    sandboxModeLabel,
+  } from './env';
   import HighlightedCode from './HighlightedCode.svelte';
   import HighlightedText from './HighlightedText.svelte';
   import { parseMessageSegments, type MessageSegment } from './markdown';
@@ -70,6 +75,7 @@
     onRedockThread?: () => void;
     onOpenSettings?: () => void;
     onOpenEnv?: (workspaceId?: string) => void;
+    onOpenOnboarding?: () => void;
     onOpenSwarm?: (rootThreadId?: string) => void;
     onOpenVault?: () => void;
     onOpenBrowser?: (url?: string) => void;
@@ -98,6 +104,7 @@
     onRedockThread,
     onOpenSettings,
     onOpenEnv,
+    onOpenOnboarding,
     onOpenSwarm,
     onOpenVault,
     onOpenBrowser,
@@ -137,6 +144,7 @@
     { cmd: '/redock', description: 'Re-dock floating window into main window', source: 'builtin', submitImmediately: true },
     { cmd: '/settings', description: 'Open ApexCode Settings', source: 'builtin', submitImmediately: true },
     { cmd: '/env', description: 'Open Project Environment controls (WSL / Tart / VM)', source: 'builtin', submitImmediately: true },
+    { cmd: '/onboard', description: 'Open Guided Project Onboarding wizard', source: 'builtin', submitImmediately: true },
     { cmd: '/browser', usage: '/browser [url]', description: 'Open Mozilla Agentic Browser tab', source: 'builtin' },
     { cmd: '/vault', description: 'Open Credential Vault tab', source: 'builtin', submitImmediately: true },
     { cmd: '/help', description: 'Show commands and shortcuts', source: 'builtin', submitImmediately: true },
@@ -371,6 +379,9 @@
   );
   let envBadgeLabel = $derived(formatThreadEnvBadge(effectiveEnvTarget, effectiveEnvSummary));
   let envTone = $derived(envStateTone(envStatus?.state));
+  let effectiveSandboxMode = $derived(thread.info.sandboxMode || '');
+  let effectiveSandboxBackend = $derived(thread.info.sandboxBackend || '');
+  let sandboxBadgeLabel = $derived(formatSandboxBadge(effectiveSandboxMode));
   let swarmActiveCount = $derived(
     threadHarness === 'agy' && agySwarm?.exists ? agySwarm.workingCount : 0,
   );
@@ -1096,6 +1107,13 @@
             localNotice = 'Environment controls are available in the main workspace window.';
           }
           return;
+        case 'onboard':
+          if (onOpenOnboarding) {
+            onOpenOnboarding();
+          } else {
+            localNotice = 'Project onboarding is available in the main workspace window.';
+          }
+          return;
         case 'vault':
           onOpenVault?.();
           return;
@@ -1361,6 +1379,17 @@
               <span class="env-dot tone-{envTone}" aria-hidden="true"></span>
             {/if}
             <span class="truncate">{envBadgeLabel}</span>
+          </button>
+        {/if}
+        {#if sandboxBadgeLabel}
+          <button
+            type="button"
+            class="sbx-pill"
+            class:strict={effectiveSandboxMode === 'strict'}
+            title={`OS Sandbox: ${sandboxModeLabel(effectiveSandboxMode)}${effectiveSandboxBackend ? `\nBackend: ${effectiveSandboxBackend}` : ''}${onOpenEnv ? '\nClick to open Environment & Sandbox controls' : ''}`}
+            onclick={() => onOpenEnv?.(thread.info.workspaceId || undefined)}
+          >
+            <span class="truncate">{sandboxBadgeLabel}</span>
           </button>
         {/if}
         <span class="head-title truncate" title={thread.info.title}>{thread.info.title}</span>
@@ -2019,6 +2048,37 @@
 
   .env-dot.tone-err {
     background: var(--err);
+  }
+
+  .sbx-pill {
+    display: inline-flex;
+    align-items: center;
+    max-width: 150px;
+    font-size: 10px;
+    padding: 0 5px;
+    border: 1px solid color-mix(in srgb, var(--ok) 50%, transparent);
+    background: color-mix(in srgb, var(--ok) 10%, var(--bg));
+    color: var(--ok);
+    cursor: pointer;
+    flex-shrink: 0;
+    line-height: 1.5;
+    letter-spacing: 0.03em;
+  }
+
+  .sbx-pill:hover {
+    border-color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 18%, var(--bg));
+  }
+
+  .sbx-pill.strict {
+    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+    background: color-mix(in srgb, var(--warn) 10%, var(--bg));
+    color: var(--warn);
+  }
+
+  .sbx-pill.strict:hover {
+    border-color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 18%, var(--bg));
   }
 
   .state-label {

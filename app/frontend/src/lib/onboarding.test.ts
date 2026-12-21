@@ -9,9 +9,11 @@ import {
   formatEnvSummary,
   joinDirPath,
   mergeProjectConfigForManage,
+  normalizeEnvForPayload,
   parseTagsInput,
   slugifyProjectName,
   suggestOffloadPath,
+  validateEnvironmentConfigInput,
   validateOnboardingStep,
 } from './onboarding';
 import { normalizeUIPrefsValue } from './prefs';
@@ -372,5 +374,264 @@ describe('onboarding helpers', () => {
       targetStateDir: '/work/demo/.apex',
       targetWorkersDir: '/work/demo/.apex/workers',
     });
+  });
+
+  it('serializes item 114 sandbox & helper config for local and remote targets and never resurrects cleared fields in Manage mode', () => {
+    // Local workspace with active OS sandbox
+    const localWithSbx = buildPreviewConfig({
+      name: 'local-sbx',
+      environment: {
+        target: 'local',
+        sandbox: {
+          mode: 'strict',
+          network: 'loopback',
+          readOnlyPaths: ['/opt/tools', '/opt/tools'],
+          writablePaths: ['/tmp/build-cache'],
+          denyPaths: ['~/.vault-tokens'],
+          scrubEnv: true,
+          allowFallback: false,
+        },
+        // Non-local helper & daemon fields must be ignored for local target
+        helperMode: 'required',
+        helperPath: '/ignored/helper',
+        remoteDaemonAddr: 'ignored:8443',
+      },
+    });
+    expect(localWithSbx.environment).toEqual({
+      target: 'local',
+      sandbox: {
+        mode: 'strict',
+        network: 'loopback',
+        readOnlyPaths: ['/opt/tools'],
+        writablePaths: ['/tmp/build-cache'],
+        denyPaths: ['~/.vault-tokens'],
+        scrubEnv: true,
+      },
+    });
+
+    // Clearing local sandbox back to 'off' in Manage mode MUST NOT resurrect old sandbox
+    const localClearedSbx = mergeProjectConfigForManage(localWithSbx, {
+      name: 'local-sbx',
+      environment: {
+        target: 'local',
+        sandbox: { mode: 'off' },
+      },
+    });
+    expect(localClearedSbx.environment).toEqual({ target: 'local' });
+    expect(localClearedSbx.environment?.sandbox).toBeUndefined();
+
+    // Preserving local sandbox when saving unrelated project metadata (sandbox omitted/undefined)
+    const localPreservedSbx = mergeProjectConfigForManage(localWithSbx, {
+      name: 'local-sbx-renamed',
+      environment: { target: 'local' },
+    });
+    expect(localPreservedSbx.environment?.sandbox).toEqual(localWithSbx.environment?.sandbox);
+
+    // Remote target with full sandbox, helper, and mTLS daemon settings
+    const remoteCfg = buildPreviewConfig({
+      name: 'remote-sbx',
+      environment: {
+        target: 'remote',
+        host: 'dev.internal',
+        user: 'dev',
+        port: 22,
+        workDir: '/workspace/app',
+        sandbox: {
+          mode: 'workspace',
+          network: 'deny',
+          writablePaths: ['/tmp/out'],
+          readOnlyPaths: ['/opt/sdk'],
+          denyPaths: ['/mnt/secrets'],
+          scrubEnv: false,
+          allowFallback: true,
+        },
+        helperMode: 'required',
+        helperPath: '/home/dev/.apex/bin/apex-remote',
+        remoteDaemonAddr: 'dev.internal:8443',
+        remoteTlsCaCert: '/etc/ssl/apex-ca.pem',
+      },
+    });
+    expect(remoteCfg.environment).toEqual({
+      target: 'remote',
+      host: 'dev.internal',
+      user: 'dev',
+      port: 22,
+      workDir: '/workspace/app',
+      sandbox: {
+        mode: 'workspace',
+        network: 'deny',
+        writablePaths: ['/tmp/out'],
+        readOnlyPaths: ['/opt/sdk'],
+        denyPaths: ['/mnt/secrets'],
+        scrubEnv: false,
+        allowFallback: true,
+      },
+      helperMode: 'required',
+      helperPath: '/home/dev/.apex/bin/apex-remote',
+      remoteDaemonAddr: 'dev.internal:8443',
+      remoteTlsCaCert: '/etc/ssl/apex-ca.pem',
+    });
+
+    // Regression: clearing sandbox paths, helperPath, remoteDaemonAddr, remoteTlsCaCert in Manage mode
+    const clearedSubfields = mergeProjectConfigForManage(remoteCfg, {
+      name: 'remote-sbx',
+      environment: {
+        target: 'remote',
+        host: 'dev.internal',
+        user: 'dev',
+        port: 22,
+        workDir: '/workspace/app',
+        sandbox: {
+          mode: 'workspace',
+          network: '',
+          writablePaths: [],
+          readOnlyPaths: [],
+          denyPaths: [],
+          scrubEnv: true,
+          allowFallback: false,
+        },
+        helperMode: 'auto',
+        helperPath: '',
+        remoteDaemonAddr: '',
+        remoteTlsCaCert: '',
+      },
+    });
+    expect(clearedSubfields.environment?.sandbox).toEqual({
+      mode: 'workspace',
+      scrubEnv: true,
+    });
+    expect(clearedSubfields.environment?.helperMode).toBe('auto');
+    expect(clearedSubfields.environment?.helperPath).toBeUndefined();
+    expect(clearedSubfields.environment?.remoteDaemonAddr).toBeUndefined();
+    expect(clearedSubfields.environment?.remoteTlsCaCert).toBeUndefined();
+
+    // Regression: turning sandbox back to 'off' on non-local target in Manage mode
+    const remoteSbxOff = mergeProjectConfigForManage(remoteCfg, {
+      name: 'remote-sbx',
+      environment: {
+        target: 'remote',
+        host: 'dev.internal',
+        sandbox: { mode: 'off' },
+        helperMode: '',
+        helperPath: '',
+        remoteDaemonAddr: '',
+        remoteTlsCaCert: '',
+      },
+    });
+    expect(remoteSbxOff.environment?.sandbox).toBeUndefined();
+    expect(remoteSbxOff.environment?.helperMode).toBeUndefined();
+    expect(remoteSbxOff.environment?.helperPath).toBeUndefined();
+    expect(remoteSbxOff.environment?.remoteDaemonAddr).toBeUndefined();
+    expect(remoteSbxOff.environment?.remoteTlsCaCert).toBeUndefined();
+
+    // Switching from remote to tart drops remoteDaemonAddr & remoteTlsCaCert cleanly
+    const switchedToTart = normalizeEnvForPayload({
+      target: 'tart',
+      vmName: 'ubuntu-dev',
+      helperMode: 'auto',
+      helperPath: '/usr/local/bin/apex-remote',
+      remoteDaemonAddr: 'dev.internal:8443',
+      remoteTlsCaCert: '/etc/ssl/apex-ca.pem',
+    });
+    expect(switchedToTart).toEqual({
+      target: 'tart',
+      vmName: 'ubuntu-dev',
+      helperMode: 'auto',
+      helperPath: '/usr/local/bin/apex-remote',
+    });
+  });
+
+  it('validates remoteDaemonAddr, helperMode=off + non-local sandbox conflict, and sensitive sandbox writable paths', () => {
+    expect(
+      validateEnvironmentConfigInput({
+        envTarget: 'remote',
+        envRemoteDaemonAddr: 'not-a-host-port',
+      }),
+    ).toMatch(/host:port/i);
+
+    expect(
+      validateEnvironmentConfigInput({
+        envTarget: 'remote',
+        envRemoteDaemonAddr: 'dev.internal:8443',
+      }),
+    ).toBeNull();
+
+    expect(
+      validateEnvironmentConfigInput({
+        envTarget: 'tart',
+        envSandboxMode: 'strict',
+        envHelperMode: 'off',
+      }),
+    ).toMatch(/remote helper/i);
+
+    // Local target with helperMode='off' and active sandbox is valid (local runs directly without remote helper)
+    expect(
+      validateEnvironmentConfigInput({
+        envTarget: 'local',
+        envSandboxMode: 'strict',
+        envHelperMode: 'off',
+      }),
+    ).toBeNull();
+
+    expect(
+      validateEnvironmentConfigInput({
+        envTarget: 'local',
+        envSandboxMode: 'workspace',
+        envSandboxWritablePaths: ['~/.ssh'],
+      }),
+    ).toMatch(/\.ssh/i);
+
+    expect(
+      validateEnvironmentConfigInput({
+        envTarget: 'local',
+        envSandboxMode: 'workspace',
+        envSandboxWritablePaths: ['~/.zshrc'],
+      }),
+    ).toMatch(/\.zshrc/i);
+
+    expect(
+      validateEnvironmentConfigInput({
+        envTarget: 'local',
+        envSandboxMode: 'workspace',
+        envSandboxReadOnlyPaths: ['~/.ssh'],
+      }),
+    ).toMatch(/\.ssh/i);
+
+    expect(
+      validateEnvironmentConfigInput({
+        envTarget: 'local',
+        envSandboxMode: 'workspace',
+        envSandboxDenyPaths: ['--bind'],
+      }),
+    ).toMatch(/cannot start with "-"/i);
+
+    expect(
+      validateEnvironmentConfigInput({
+        envTarget: 'tart',
+        envHelperPath: '~/.apex/bin/apex-remote',
+      }),
+    ).toMatch(/metacharacters|~|absolute/i);
+
+    expect(
+      validateEnvironmentConfigInput({
+        envTarget: 'tart',
+        envHelperPath: '/usr/local/bin/apex-remote',
+      }),
+    ).toBeNull();
+
+    expect(
+      validateOnboardingStep(3, {
+        source: 'existing',
+        path: '/work/demo',
+        parentDir: '',
+        cloneUrl: '',
+        name: 'demo',
+        stateMode: 'local',
+        offloadStateDir: '',
+        envTarget: 'remote',
+        envSandboxMode: 'workspace',
+        envHelperMode: 'off',
+      }),
+    ).toMatch(/remote helper/i);
   });
 });

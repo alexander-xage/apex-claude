@@ -1209,3 +1209,107 @@ func TestThreadPrepareLaunchGuestCwdMCPAndCleanup(t *testing.T) {
 		t.Fatalf("guest prompt blocks = %+v", promptBlocks)
 	}
 }
+
+func TestThreadSandboxMetadataNoticePersistenceAndCleanup(t *testing.T) {
+	// 1. Local sandboxed launch sets SandboxMode/SandboxBackend on Snapshot/ThreadInfo/EvState/persistedMeta,
+	// emits concise EvSystem sandbox notice, and invokes OnCleanup on Stop.
+	th, log := newCustomTestThread(t)
+	var cleaned atomic.Int32
+	th.prepareLaunch = func(ctx context.Context, agent acp.AgentConfig, hostCwd string) (envexec.LaunchSpec, error) {
+		agent.OnCleanup = func() { cleaned.Add(1) }
+		return envexec.LaunchSpec{
+			AgentConfig:    agent,
+			HostDir:        hostCwd,
+			EnvTarget:      "local",
+			SandboxMode:    "workspace",
+			SandboxBackend: "seatbelt",
+			MCPForwarded:   true,
+		}, nil
+	}
+
+	snap := startTest(t, th)
+	if snap.EnvTarget != "" || snap.SandboxMode != "workspace" || snap.SandboxBackend != "seatbelt" {
+		t.Fatalf("snap sandbox metadata = envTarget:%q mode:%q backend:%q", snap.EnvTarget, snap.SandboxMode, snap.SandboxBackend)
+	}
+	info := th.info()
+	if info.SandboxMode != "workspace" || info.SandboxBackend != "seatbelt" {
+		t.Fatalf("info sandbox metadata = mode:%q backend:%q", info.SandboxMode, info.SandboxBackend)
+	}
+	meta := th.persistedMeta()
+	if meta.SandboxMode != "workspace" || meta.SandboxBackend != "seatbelt" {
+		t.Fatalf("persistedMeta sandbox metadata = mode:%q backend:%q", meta.SandboxMode, meta.SandboxBackend)
+	}
+
+	var foundState, foundNotice bool
+	for _, ev := range log.all() {
+		if ev.Kind == EvState && ev.State == StateIdle && ev.SandboxMode == "workspace" && ev.SandboxBackend == "seatbelt" {
+			foundState = true
+		}
+		if ev.Kind == EvSystem && ev.Message == "sandbox active: workspace (seatbelt)" {
+			foundNotice = true
+		}
+	}
+	if !foundState {
+		t.Fatalf("missing EvState with sandbox metadata: %+v", log.all())
+	}
+	if !foundNotice {
+		t.Fatalf("missing sandbox active EvSystem notice: %+v", log.all())
+	}
+
+	th.Stop()
+	if cleaned.Load() != 1 {
+		t.Fatalf("OnCleanup count after Stop = %d, want 1", cleaned.Load())
+	}
+
+	// 2. Local strict sandbox with MCPForwarded=false + MCPNotice withholds localhost MCP servers and emits notice.
+	th2, log2 := newCustomTestThread(t)
+	th2.mcpServer = func(threadID string) (*acp.McpServer, error) {
+		return &acp.McpServer{Type: "http", Name: "apexcode", URL: "http://127.0.0.1:41234/mcp"}, nil
+	}
+	th2.prepareLaunch = func(ctx context.Context, agent acp.AgentConfig, hostCwd string) (envexec.LaunchSpec, error) {
+		agent.Env = append(agent.Env, "APEX_TEST_CUSTOM_HTTP_MCP=1")
+		return envexec.LaunchSpec{
+			AgentConfig:    agent,
+			HostDir:        hostCwd,
+			EnvTarget:      "local",
+			SandboxMode:    "strict",
+			SandboxBackend: "bwrap",
+			MCPForwarded:   false,
+			MCPNotice:      "MCP disabled under sandbox network=deny",
+		}, nil
+	}
+	snap2 := startTest(t, th2)
+	if snap2.SandboxMode != "strict" || snap2.SandboxBackend != "bwrap" {
+		t.Fatalf("strict snap sandbox metadata = mode:%q backend:%q", snap2.SandboxMode, snap2.SandboxBackend)
+	}
+	var foundStrictNotice, foundMCPNotice bool
+	for _, ev := range log2.all() {
+		if ev.Kind == EvSystem && ev.Message == "sandbox active: strict (bwrap)" {
+			foundStrictNotice = true
+		}
+		if ev.Kind == EvSystem && strings.Contains(ev.Message, "sandbox network=deny") {
+			foundMCPNotice = true
+		}
+	}
+	if !foundStrictNotice || !foundMCPNotice {
+		t.Fatalf("expected strict sandbox & MCP notices, events = %+v", log2.all())
+	}
+	if err := th2.SendPrompt("inspect"); err != nil {
+		t.Fatal(err)
+	}
+	snap2 = waitState(t, th2, StateIdle)
+	var wire struct {
+		MCPServers []string `json:"mcpServers"`
+	}
+	for i := len(snap2.Events) - 1; i >= 0; i-- {
+		if snap2.Events[i].Kind == EvAgentChunk {
+			if err := json.Unmarshal([]byte(snap2.Events[i].Text), &wire); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if len(wire.MCPServers) != 0 {
+		t.Fatalf("expected localhost MCP withheld when local sandbox disables MCP forwarding, got %v", wire.MCPServers)
+	}
+}

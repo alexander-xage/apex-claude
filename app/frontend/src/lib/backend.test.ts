@@ -34,19 +34,26 @@ import {
   normalizeAgySwarmSnapshotList,
   normalizeApexChangedEvent,
   normalizeBrowserTabInfo,
+  normalizeEnvironmentProbeResult,
+  normalizeEnvironmentStatus,
   normalizeHarnessHealthList,
+  normalizeHelperBootstrapResult,
+  normalizeHelperBundleInfo,
   normalizeMergeWorkerResult,
   normalizeOffloadApexStateResult,
   normalizeOnboardProjectResult,
   normalizeProjectConfig,
   normalizeProjectConfigSnapshot,
   normalizeProjectInspection,
+  normalizeProjectSandboxConfig,
   normalizeRedockEvent,
   normalizeRelocateWorkspaceResult,
   normalizeRepoOverview,
+  normalizeSandboxCapabilities,
   normalizeSessionEvent,
   normalizeSessionSnapshot,
   normalizeSkillListResult,
+  normalizeThreadInfo,
   normalizeThreadRoster,
   normalizeUIPrefs,
   normalizeUIState,
@@ -57,6 +64,7 @@ import {
   normalizeWindowList,
   normalizeWorkerDiff,
   normalizeWorkerListResult,
+  normalizeWorkspace,
   normalizeWorkspaceList,
   parseApexError,
   rpcCall,
@@ -2428,5 +2436,301 @@ describe('item 113 EnvService, workspace guest FS, and Vault SSH key RPCs', () =
     const guestDir = await client.listWorkspaceDirectory('w-demo', '', false, 'guest');
     expect(guestDir.envScope).toBe('guest');
     expect(guestDir.entries.length).toBeGreaterThan(0);
+
+    const bundle = await client.getHelperBundleStatus();
+    expect(bundle.available).toBe(true);
+    expect(bundle.binaries.length).toBeGreaterThan(0);
+    expect(bundle.binaries.every((b) => b.verified)).toBe(true);
+
+    const hostCaps = await client.getSandboxCapabilities();
+    expect(hostCaps.backend).toBe('seatbelt');
+    const guestCaps = await client.getSandboxCapabilities('w-demo');
+    expect(guestCaps.backend).toBe('bwrap');
+
+    const boot = await client.bootstrapEnvironmentHelper('w-demo');
+    expect(boot.uploaded).toBe(true);
+    expect(boot.verified).toBe(true);
+    expect(boot.sandboxCaps?.backend).toBe('bwrap');
+  });
+});
+
+describe('item 114 sandboxing & remote helper RPCs and normalizers', () => {
+  it('binds exact EnvService FQNs for GetHelperBundleStatus, BootstrapEnvironmentHelper, and GetSandboxCapabilities', async () => {
+    expect(ENV_METHODS.getHelperBundleStatus).toBe(
+      'apex/app/internal/shell.EnvService.GetHelperBundleStatus',
+    );
+    expect(ENV_METHODS.bootstrapEnvironmentHelper).toBe(
+      'apex/app/internal/shell.EnvService.BootstrapEnvironmentHelper',
+    );
+    expect(ENV_METHODS.getSandboxCapabilities).toBe(
+      'apex/app/internal/shell.EnvService.GetSandboxCapabilities',
+    );
+
+    const { adapter, callByName } = makeMockAdapter();
+    const client = createWailsBackend(adapter);
+
+    callByName
+      .mockResolvedValueOnce({
+        available: true,
+        dir: '/opt/apex/helpers',
+        version: '0.2.0',
+        protocolVersion: 1,
+        binaries: [
+          {
+            os: 'linux',
+            arch: 'arm64',
+            filename: 'apex-remote-linux-arm64',
+            path: '/opt/apex/helpers/apex-remote-linux-arm64',
+            sha256: 'deadbeef0123456789',
+            sizeBytes: 4200000,
+            verified: true,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        workspaceId: 'w1',
+        target: 'tart',
+        helperPath: '/home/admin/.apex/bin/apex-remote',
+        os: 'linux',
+        arch: 'arm64',
+        version: '0.2.0',
+        protocolVersion: 1,
+        sha256: 'deadbeef0123456789',
+        uploaded: false,
+        verified: true,
+        sandboxCaps: {
+          os: 'linux',
+          arch: 'arm64',
+          backend: 'bwrap',
+          available: true,
+          networkIsolation: true,
+          fsReadOnlyEnforced: true,
+          detail: 'bwrap ready',
+        },
+        detail: 'Helper already up to date',
+      })
+      .mockResolvedValueOnce({
+        os: 'darwin',
+        arch: 'arm64',
+        backend: 'seatbelt',
+        available: true,
+        networkIsolation: true,
+        fsReadOnlyEnforced: true,
+        detail: 'sandbox-exec ready',
+      })
+      .mockResolvedValueOnce({
+        os: 'linux',
+        arch: 'amd64',
+        backend: 'bwrap',
+        available: true,
+        networkIsolation: true,
+        fsReadOnlyEnforced: true,
+        detail: 'guest bwrap ready',
+      });
+
+    const bundle = await client.getHelperBundleStatus();
+    expect(bundle.available).toBe(true);
+    expect(bundle.version).toBe('0.2.0');
+    expect(bundle.protocolVersion).toBe(1);
+    expect(bundle.binaries).toHaveLength(1);
+    expect(bundle.binaries[0]).toMatchObject({
+      filename: 'apex-remote-linux-arm64',
+      verified: true,
+      sizeBytes: 4200000,
+    });
+
+    const boot = await client.bootstrapEnvironmentHelper('w1');
+    expect(boot.uploaded).toBe(false);
+    expect(boot.verified).toBe(true);
+    expect(boot.sandboxCaps?.backend).toBe('bwrap');
+
+    const localCaps = await client.getSandboxCapabilities();
+    expect(localCaps.backend).toBe('seatbelt');
+
+    const guestCaps = await client.getSandboxCapabilities('w1');
+    expect(guestCaps.backend).toBe('bwrap');
+
+    expect(callByName).toHaveBeenNthCalledWith(1, ENV_METHODS.getHelperBundleStatus);
+    expect(callByName).toHaveBeenNthCalledWith(2, ENV_METHODS.bootstrapEnvironmentHelper, 'w1');
+    expect(callByName).toHaveBeenNthCalledWith(3, ENV_METHODS.getSandboxCapabilities, '');
+    expect(callByName).toHaveBeenNthCalledWith(4, ENV_METHODS.getSandboxCapabilities, 'w1');
+  });
+
+  it('normalizes sandbox & helper fields across ProjectConfig, Workspace, ThreadInfo, Snapshot, Event, EnvironmentStatus, and ProbeResult', () => {
+    expect(normalizeProjectSandboxConfig(null)).toBeUndefined();
+    expect(normalizeHelperBundleInfo({ available: false, binaries: null, error: 'missing dir' })).toEqual({
+      available: false,
+      binaries: [],
+      error: 'missing dir',
+    });
+    expect(normalizeSandboxCapabilities(null)).toEqual({
+      os: '',
+      arch: '',
+      backend: 'none',
+      available: false,
+      networkIsolation: false,
+      fsReadOnlyEnforced: false,
+      detail: '',
+    });
+    expect(normalizeHelperBootstrapResult(null)).toMatchObject({
+      target: '',
+      helperPath: '',
+      uploaded: false,
+      verified: false,
+    });
+
+    const cfg = normalizeProjectConfig({
+      version: 1,
+      environment: {
+        target: 'remote',
+        host: 'dev.internal',
+        sandbox: {
+          mode: 'strict',
+          network: 'deny',
+          readOnlyPaths: ['/opt/sdk'],
+          writablePaths: ['/tmp/out'],
+          denyPaths: ['~/.secret'],
+          scrubEnv: true,
+          allowFallback: false,
+        },
+        helperMode: 'required',
+        helperPath: '/home/dev/.apex/bin/apex-remote',
+        remoteDaemonAddr: 'dev.internal:8443',
+        remoteTlsCaCert: '/etc/ssl/ca.pem',
+      },
+    });
+    expect(cfg.environment?.sandbox).toEqual({
+      mode: 'strict',
+      network: 'deny',
+      readOnlyPaths: ['/opt/sdk'],
+      writablePaths: ['/tmp/out'],
+      denyPaths: ['~/.secret'],
+      scrubEnv: true,
+      allowFallback: false,
+    });
+    expect(cfg.environment?.helperMode).toBe('required');
+    expect(cfg.environment?.helperPath).toBe('/home/dev/.apex/bin/apex-remote');
+    expect(cfg.environment?.remoteDaemonAddr).toBe('dev.internal:8443');
+    expect(cfg.environment?.remoteTlsCaCert).toBe('/etc/ssl/ca.pem');
+
+    const ws = normalizeWorkspace({
+      id: 'w1',
+      name: 'demo',
+      roots: ['/work/demo'],
+      kind: 'single-repo',
+      pinned: false,
+      repos: [],
+      sandboxMode: 'strict',
+    });
+    expect(ws?.sandboxMode).toBe('strict');
+
+    const ti = normalizeThreadInfo({
+      threadId: 't1',
+      title: 'Sandboxed',
+      workspaceId: 'w1',
+      harness: 'claude',
+      state: 'idle',
+      sandboxMode: 'workspace',
+      sandboxBackend: 'seatbelt',
+    });
+    expect(ti?.sandboxMode).toBe('workspace');
+    expect(ti?.sandboxBackend).toBe('seatbelt');
+
+    const snap = normalizeSessionSnapshot({
+      threadId: 't1',
+      workspaceId: 'w1',
+      title: 'Sandboxed',
+      state: 'idle',
+      harness: 'claude',
+      sandboxMode: 'strict',
+      sandboxBackend: 'bwrap',
+    });
+    expect(snap.sandboxMode).toBe('strict');
+    expect(snap.sandboxBackend).toBe('bwrap');
+
+    const ev = normalizeSessionEvent({
+      seq: 9,
+      threadId: 't1',
+      kind: 'state',
+      state: 'running',
+      sandboxMode: 'strict',
+      sandboxBackend: 'bwrap',
+    });
+    expect(ev?.sandboxMode).toBe('strict');
+    expect(ev?.sandboxBackend).toBe('bwrap');
+
+    const evEmpty = normalizeSessionEvent({
+      seq: 10,
+      threadId: 't1',
+      kind: 'state',
+      state: 'idle',
+      sandboxMode: '',
+      sandboxBackend: '',
+    });
+    expect(evEmpty?.sandboxMode).toBeUndefined();
+    expect(evEmpty?.sandboxBackend).toBeUndefined();
+
+    const envStatus = normalizeEnvironmentStatus({
+      workspaceId: 'w1',
+      repoRoot: '/work/demo',
+      target: 'tart',
+      state: 'running',
+      summary: 'tart (ubuntu-dev)',
+      hostOs: 'darwin',
+      supportedOnHost: true,
+      forwardMcp: false,
+      canStart: false,
+      canStop: true,
+      canAttach: true,
+      checkedAt: '2026-12-21T14:00:00Z',
+      sandboxMode: 'strict',
+      sandboxNetwork: 'deny',
+      sandboxBackend: 'bwrap',
+      helperMode: 'required',
+      helperInstalled: true,
+      helperVersion: '0.2.0',
+      helperPath: '/home/admin/.apex/bin/apex-remote',
+    });
+    expect(envStatus).toMatchObject({
+      sandboxMode: 'strict',
+      sandboxNetwork: 'deny',
+      sandboxBackend: 'bwrap',
+      helperMode: 'required',
+      helperInstalled: true,
+      helperVersion: '0.2.0',
+      helperPath: '/home/admin/.apex/bin/apex-remote',
+    });
+
+    const probe = normalizeEnvironmentProbeResult({
+      status: envStatus,
+      reachable: true,
+      guestOs: 'Linux aarch64',
+      guestWorkDirOk: true,
+      availableAgents: ['claude'],
+      helperInstalled: true,
+      helperVersion: '0.2.0',
+      helperPath: '/home/admin/.apex/bin/apex-remote',
+      sandboxCaps: {
+        os: 'linux',
+        arch: 'arm64',
+        backend: 'bwrap',
+        available: true,
+        networkIsolation: true,
+        fsReadOnlyEnforced: true,
+        detail: 'bubblewrap ready',
+      },
+    });
+    expect(probe.helperInstalled).toBe(true);
+    expect(probe.helperVersion).toBe('0.2.0');
+    expect(probe.helperPath).toBe('/home/admin/.apex/bin/apex-remote');
+    expect(probe.sandboxCaps).toEqual({
+      os: 'linux',
+      arch: 'arm64',
+      backend: 'bwrap',
+      available: true,
+      networkIsolation: true,
+      fsReadOnlyEnforced: true,
+      detail: 'bubblewrap ready',
+    });
   });
 });

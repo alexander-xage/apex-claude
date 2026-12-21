@@ -467,3 +467,58 @@ func TestResolveEnvCredentialPolicyAndAudit(t *testing.T) {
 		}
 	}
 }
+
+func TestResolveEnvCredentialDaemonSecretToken(t *testing.T) {
+	store, err := NewStore("", NewMemoryKeyProvider())
+	if err != nil {
+		t.Fatal(err)
+	}
+	daemonTok, err := store.Upsert(CredentialInput{
+		Name:            "daemon-auth",
+		Kind:            KindSecret,
+		Scope:           "ws-remote",
+		EnvVar:          "DAEMON_TOKEN",
+		Value:           "super-secret-daemon-token-1234567890",
+		AutoInjectShell: false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	autoInjectTok, err := store.Upsert(CredentialInput{
+		Name:            "shell-auto-tok",
+		Kind:            KindSecret,
+		Scope:           "ws-remote",
+		EnvVar:          "SHELL_TOK",
+		Value:           "auto-inject-token-999",
+		AutoInjectShell: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Authorized caller "envexec:daemon" with matching scope and !AutoInjectShell succeeds.
+	mat, err := store.ResolveEnvCredential(daemonTok.ID, "ws-remote", "daemon.internal", "envexec:daemon")
+	if err != nil {
+		t.Fatalf("ResolveEnvCredential(envexec:daemon) failed: %v", err)
+	}
+	if mat.Kind != KindSecret || mat.SecretToken != "super-secret-daemon-token-1234567890" {
+		t.Fatalf("unexpected daemon material: %+v", mat)
+	}
+	raw, _ := json.Marshal(mat)
+	if strings.Contains(string(raw), "super-secret-daemon-token") {
+		t.Fatalf("EnvCredentialMaterial JSON leaked SecretToken: %s", string(raw))
+	}
+
+	// Other callers rejected with ErrWrongKind.
+	if _, err := store.ResolveEnvCredential(daemonTok.ID, "ws-remote", "daemon.internal", "envexec"); !errors.Is(err, ErrWrongKind) {
+		t.Fatalf("expected ErrWrongKind for non-daemon caller, got %v", err)
+	}
+	// AutoInjectShell secret rejected even for envexec:daemon.
+	if _, err := store.ResolveEnvCredential(autoInjectTok.ID, "ws-remote", "daemon.internal", "envexec:daemon"); !errors.Is(err, ErrWrongKind) {
+		t.Fatalf("expected ErrWrongKind for AutoInjectShell secret, got %v", err)
+	}
+	// Scope mismatch rejected with ErrScopeDenied.
+	if _, err := store.ResolveEnvCredential(daemonTok.ID, "ws-other", "daemon.internal", "envexec:daemon"); !errors.Is(err, ErrScopeDenied) {
+		t.Fatalf("expected ErrScopeDenied for wrong workspace, got %v", err)
+	}
+}

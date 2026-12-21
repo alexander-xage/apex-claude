@@ -375,9 +375,7 @@ func (s *WorkspaceService) OnboardProject(req OnboardProjectRequest) (OnboardPro
 		if len(req.Tiers) > 0 {
 			cfg.Defaults.Tiers = req.Tiers
 		}
-		if req.Environment.Target != "" || req.Environment.Distro != "" || req.Environment.VMName != "" ||
-			req.Environment.Host != "" || req.Environment.User != "" || req.Environment.Port != 0 ||
-			req.Environment.WorkDir != "" || len(req.Environment.Mounts) > 0 || len(req.Environment.Metadata) > 0 {
+		if isNonEmptyEnvironmentConfig(req.Environment) {
 			cfg.Environment = req.Environment
 		}
 
@@ -470,6 +468,7 @@ func (s *WorkspaceService) RelocateWorkspace(req RelocateWorkspaceRequest) (Relo
 		return RelocateWorkspaceResult{}, fmt.Errorf("relocation only supports single-root workspaces (workspace %s has %d roots)", wsID, len(roots))
 	}
 	oldRoot := filepath.Clean(roots[0])
+	canonOldRoot := canonicalBestEffort(oldRoot)
 
 	if s.sessions != nil {
 		release, rerr := s.sessions.BeginWorkspaceRelocation(wsID)
@@ -477,6 +476,22 @@ func (s *WorkspaceService) RelocateWorkspace(req RelocateWorkspaceRequest) (Relo
 			return RelocateWorkspaceResult{}, rerr
 		}
 		defer release()
+	}
+	if s.env != nil && s.env.HasRunningBackgroundProc(wsID) {
+		return RelocateWorkspaceResult{}, fmt.Errorf("%w: stop running environment VM/process before relocating workspace %s", ErrWorkspaceInUse, wsID)
+	}
+
+	var (
+		preCfg     *config.Config
+		preCfgPath string
+	)
+	if req.UpdateConfig {
+		loaded, lpath, lerr := config.Load(oldRoot)
+		if lerr != nil {
+			return RelocateWorkspaceResult{}, fmt.Errorf("load project config before relocation: %w", lerr)
+		}
+		preCfg = loaded
+		preCfgPath = lpath
 	}
 
 	targetDir, err := expandHomePath(req.TargetDir)
@@ -578,10 +593,27 @@ func (s *WorkspaceService) RelocateWorkspace(req RelocateWorkspaceRequest) (Relo
 	}
 
 	if req.UpdateConfig {
-		if cfg, cfgPath, cerr := config.Load(newRoot); cerr == nil && cfg != nil {
-			if cfg.Directories.ProjectDir != "" {
-				cfg.Directories.ProjectDir = newRoot
-				_, _ = config.Save(newRoot, cfg, filepath.Base(cfgPath) == config.RootRelPath)
+		cfgToSave := preCfg
+		cfgPathToSave := preCfgPath
+		if cfgToSave == nil && mode == "relink" {
+			loaded, lpath, lerr := config.Load(newRoot)
+			if lerr != nil {
+				return RelocateWorkspaceResult{}, fmt.Errorf("load project config at relocated root: %w", lerr)
+			}
+			cfgToSave = loaded
+			cfgPathToSave = lpath
+		}
+		if cfgToSave != nil {
+			if rewriteConfigPathsForRelocation(cfgToSave, canonOldRoot, newRoot) {
+				if _, serr := config.Save(newRoot, cfgToSave, filepath.Base(cfgPathToSave) == config.RootRelPath); serr != nil {
+					return RelocateWorkspaceResult{}, fmt.Errorf("save relocated project config: %w", serr)
+				}
+				for _, w := range s.reg.List() {
+					if w.ID == wsID {
+						entry = w
+						break
+					}
+				}
 			}
 		}
 	}
@@ -611,6 +643,131 @@ func (s *WorkspaceService) RelocateWorkspace(req RelocateWorkspaceRequest) (Relo
 }
 
 // ---- Helpers ----
+
+func isNonEmptyEnvironmentConfig(e config.EnvironmentConfig) bool {
+	return strings.TrimSpace(e.Target) != "" ||
+		strings.TrimSpace(e.Distro) != "" ||
+		strings.TrimSpace(e.VMName) != "" ||
+		strings.TrimSpace(e.Host) != "" ||
+		strings.TrimSpace(e.User) != "" ||
+		e.Port != 0 ||
+		strings.TrimSpace(e.WorkDir) != "" ||
+		len(e.Mounts) > 0 ||
+		len(e.Metadata) > 0 ||
+		strings.TrimSpace(e.CredentialID) != "" ||
+		strings.TrimSpace(e.HostKeyPolicy) != "" ||
+		strings.TrimSpace(e.KnownHostsPath) != "" ||
+		strings.TrimSpace(e.HostFingerprint) != "" ||
+		e.ForwardMCP != nil ||
+		e.Headless != nil ||
+		e.AutoStart ||
+		len(e.EnvAllowlist) > 0 ||
+		e.Sandbox != nil ||
+		strings.TrimSpace(e.HelperMode) != "" ||
+		strings.TrimSpace(e.HelperPath) != "" ||
+		strings.TrimSpace(e.RemoteDaemonAddr) != "" ||
+		strings.TrimSpace(e.RemoteTLSCACert) != ""
+}
+
+func rewritePathPrefixForRelocation(raw, oldRoot, newRoot string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return raw, false
+	}
+	expanded := trimmed
+	if trimmed == "~" || strings.HasPrefix(trimmed, "~/") || strings.HasPrefix(trimmed, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if trimmed == "~" {
+				expanded = home
+			} else {
+				expanded = filepath.Join(home, trimmed[2:])
+			}
+		}
+	}
+	if !filepath.IsAbs(expanded) {
+		return raw, false
+	}
+	cleanOld := canonicalBestEffort(oldRoot)
+	cleanVal := canonicalBestEffort(expanded)
+	rel, err := filepath.Rel(cleanOld, cleanVal)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return raw, false
+	}
+	if rel == "." {
+		return newRoot, newRoot != raw
+	}
+	next := filepath.Join(newRoot, rel)
+	return next, next != raw
+}
+
+func rewriteConfigPathsForRelocation(cfg *config.Config, oldRoot, newRoot string) bool {
+	if cfg == nil {
+		return false
+	}
+	changed := false
+	if strings.TrimSpace(cfg.Directories.ProjectDir) != "" && cfg.Directories.ProjectDir != newRoot {
+		cfg.Directories.ProjectDir = newRoot
+		changed = true
+	}
+	if next, ok := rewritePathPrefixForRelocation(cfg.Directories.StateDir, oldRoot, newRoot); ok {
+		cfg.Directories.StateDir = next
+		changed = true
+	}
+	if next, ok := rewritePathPrefixForRelocation(cfg.Directories.WorkersDir, oldRoot, newRoot); ok {
+		cfg.Directories.WorkersDir = next
+		changed = true
+	}
+	if next, ok := rewritePathPrefixForRelocation(cfg.Directories.SkillsDir, oldRoot, newRoot); ok {
+		cfg.Directories.SkillsDir = next
+		changed = true
+	}
+	if next, ok := rewritePathPrefixForRelocation(cfg.Environment.KnownHostsPath, oldRoot, newRoot); ok {
+		cfg.Environment.KnownHostsPath = next
+		changed = true
+	}
+	if next, ok := rewritePathPrefixForRelocation(cfg.Environment.RemoteTLSCACert, oldRoot, newRoot); ok {
+		cfg.Environment.RemoteTLSCACert = next
+		changed = true
+	}
+	for i, rawMount := range cfg.Environment.Mounts {
+		rawTrim := strings.TrimSpace(rawMount)
+		isWinDrive := len(rawTrim) >= 3 &&
+			((rawTrim[0] >= 'A' && rawTrim[0] <= 'Z') || (rawTrim[0] >= 'a' && rawTrim[0] <= 'z')) &&
+			rawTrim[1] == ':' && (rawTrim[2] == '\\' || rawTrim[2] == '/')
+		isAbsOrHome := strings.HasPrefix(rawTrim, "/") || strings.HasPrefix(rawTrim, `\\`) ||
+			strings.HasPrefix(rawTrim, "~/") || strings.HasPrefix(rawTrim, `~\`) ||
+			isWinDrive
+		if !isAbsOrHome {
+			continue
+		}
+		m, err := config.ParseMountSpec(oldRoot, rawMount)
+		if err != nil {
+			continue
+		}
+		if nextHost, ok := rewritePathPrefixForRelocation(m.HostPath, oldRoot, newRoot); ok {
+			mode := "ro"
+			if !m.ReadOnly {
+				mode = "rw"
+			}
+			cfg.Environment.Mounts[i] = nextHost + ":" + m.GuestPath + ":" + mode
+			changed = true
+		}
+	}
+	if cfg.Environment.Sandbox != nil {
+		rewriteSlice := func(items []string) {
+			for i, p := range items {
+				if next, ok := rewritePathPrefixForRelocation(p, oldRoot, newRoot); ok {
+					items[i] = next
+					changed = true
+				}
+			}
+		}
+		rewriteSlice(cfg.Environment.Sandbox.ReadOnlyPaths)
+		rewriteSlice(cfg.Environment.Sandbox.WritablePaths)
+		rewriteSlice(cfg.Environment.Sandbox.DenyPaths)
+	}
+	return changed
+}
 
 func expandHomePath(raw string) (string, error) {
 	p := strings.TrimSpace(raw)

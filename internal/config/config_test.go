@@ -702,6 +702,213 @@ func TestEnvironmentSecurityValidation(t *testing.T) {
 	}
 }
 
+func TestSandboxAndHelperConfigValidation(t *testing.T) {
+	root := evalTemp(t)
+	extraRW := evalTemp(t)
+	caFile := filepath.Join(evalTemp(t), "ca.pem")
+	writeFile(t, caFile, "cert\n", 0o644)
+	scrub := false
+
+	okCfg := &Config{
+		Version: CurrentVersion,
+		Environment: EnvironmentConfig{
+			Target:           EnvRemote,
+			HelperMode:       HelperModeAuto,
+			HelperPath:       "/opt/apex/bin/apex-remote",
+			RemoteDaemonAddr: "[::1]:8443",
+			RemoteTLSCACert:  caFile,
+			Sandbox: &SandboxConfig{
+				Mode:          SandboxStrict,
+				Network:       NetworkLoopback,
+				ReadOnlyPaths: []string{"/opt/tools"},
+				WritablePaths: []string{extraRW},
+				DenyPaths:     []string{"~/.ssh"},
+				ScrubEnv:      &scrub,
+				AllowFallback: true,
+			},
+		},
+	}
+	if _, err := Save(root, okCfg, false); err != nil {
+		t.Fatalf("Save valid sandbox config: %v", err)
+	}
+	loaded, _, err := Load(root)
+	if err != nil {
+		t.Fatalf("Load valid sandbox config: %v", err)
+	}
+	if loaded.Environment.Sandbox == nil || loaded.Environment.Sandbox.Mode != SandboxStrict || loaded.Environment.Sandbox.Network != NetworkLoopback {
+		t.Fatalf("round-trip sandbox mismatch: %+v", loaded.Environment.Sandbox)
+	}
+	if loaded.Environment.Sandbox.ScrubEnv == nil || *loaded.Environment.Sandbox.ScrubEnv {
+		t.Fatalf("round-trip scrubEnv mismatch: %+v", loaded.Environment.Sandbox.ScrubEnv)
+	}
+
+	// Enum helpers.
+	if !ValidSandboxMode("") || !ValidSandboxMode(SandboxOff) || !ValidSandboxMode(SandboxWorkspace) || !ValidSandboxMode(SandboxStrict) || ValidSandboxMode("full") {
+		t.Fatal("ValidSandboxMode mismatch")
+	}
+	if !ValidSandboxNetwork("") || !ValidSandboxNetwork(NetworkAllow) || !ValidSandboxNetwork(NetworkLoopback) || !ValidSandboxNetwork(NetworkDeny) || ValidSandboxNetwork("none") {
+		t.Fatal("ValidSandboxNetwork mismatch")
+	}
+	if !ValidHelperMode("") || !ValidHelperMode(HelperModeAuto) || !ValidHelperMode(HelperModeRequired) || !ValidHelperMode(HelperModeOff) || ValidHelperMode("maybe") {
+		t.Fatal("ValidHelperMode mismatch")
+	}
+
+	// HelperPath validation.
+	for _, good := range []string{"", "/usr/local/bin/apex-remote", "/opt/apex-1.0/helper"} {
+		if err := ValidateHelperPath(good); err != nil {
+			t.Errorf("ValidateHelperPath(%q) rejected: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"apex-remote", "/", "///", "/a/../b", "-flag", "/bin/a;id", "/bin/a b", "/bin/a\nb", "/bin/$(id)", "/bin/`id`", "/bin/a$b"} {
+		if err := ValidateHelperPath(bad); !errors.Is(err, exit.Corrupt) {
+			t.Errorf("ValidateHelperPath(%q) err = %v, want exit.Corrupt", bad, err)
+		}
+	}
+
+	// RemoteDaemonAddr validation.
+	for _, good := range []string{"", "127.0.0.1:8443", "dev.example.com:443", "[::1]:9000", "[2001:db8::1]:1234"} {
+		if err := ValidateRemoteDaemonAddr(good); err != nil {
+			t.Errorf("ValidateRemoteDaemonAddr(%q) rejected: %v", good, err)
+		}
+	}
+	for _, bad := range []string{"localhost", ":8443", "host:0", "host:65536", "host:-1", "host:+80", "host:abc", "user@host:8443", "host;id:8443", "-host:8443", "host\n:8443", "bad:host:8443"} {
+		if err := ValidateRemoteDaemonAddr(bad); !errors.Is(err, exit.Corrupt) {
+			t.Errorf("ValidateRemoteDaemonAddr(%q) err = %v, want exit.Corrupt", bad, err)
+		}
+	}
+
+	// ValidateTLSFilePath.
+	if _, err := ValidateTLSFilePath(root, "environment.remoteTlsCaCert", ""); err != nil {
+		t.Fatalf("empty TLS path should pass: %v", err)
+	}
+	if _, err := ValidateTLSFilePath(root, "environment.remoteTlsCaCert", caFile); err != nil {
+		t.Fatalf("valid TLS path should pass: %v", err)
+	}
+	for _, bad := range []string{"-flag", `"quoted"`, `trail\`, "/", "~", "~/", "../escape.pem", "~/.ssh/ca.pem", "~/.aws/ca.pem", "~/.gnupg/ca.pem", "bad\n.pem", "~/.zshrc"} {
+		if _, err := ValidateTLSFilePath(root, "environment.remoteTlsCaCert", bad); !errors.Is(err, exit.Corrupt) {
+			t.Errorf("ValidateTLSFilePath(%q) err = %v, want exit.Corrupt", bad, err)
+		}
+	}
+
+	// Config.Validate checks for Sandbox & Helper fields.
+	badConfigs := []struct {
+		name string
+		env  EnvironmentConfig
+	}{
+		{"bad helper mode", EnvironmentConfig{HelperMode: "always"}},
+		{"bad helper path", EnvironmentConfig{HelperPath: "relative/bin"}},
+		{"bad daemon addr", EnvironmentConfig{RemoteDaemonAddr: "host:0"}},
+		{"bad tls cert", EnvironmentConfig{RemoteTLSCACert: "~/.ssh/id_rsa"}},
+		{"bad sandbox mode", EnvironmentConfig{Sandbox: &SandboxConfig{Mode: "invalid"}}},
+		{"bad sandbox network", EnvironmentConfig{Sandbox: &SandboxConfig{Network: "wan"}}},
+		{"ro root", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"/"}}}},
+		{"ro traversal", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"/opt/../etc"}}}},
+		{"ro control char", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"/opt/a\nb"}}}},
+		{"ro leading dash", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"-evil"}}}},
+		{"ro sensitive ssh", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"~/.ssh"}}}},
+		{"ro sensitive etc", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"/etc"}}}},
+		{"ro apexcode state dir", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"~/Library/Application Support/ApexCode"}}}},
+		{"ro apexcode canary state dir", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"~/Library/Application Support/ApexCode Canary"}}}},
+		{"ro apexcode config dir", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"~/.config/ApexCode"}}}},
+		{"ro claude credentials", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"~/.claude/.credentials.json"}}}},
+		{"ro codex auth", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"~/.codex/auth.json"}}}},
+		{"ro gemini oauth", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"~/.gemini/oauth_creds.json"}}}},
+		{"ro gemini accounts", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"~/.gemini/google_accounts.json"}}}},
+		{"ro gemini agy dir", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"~/.gemini/antigravity-cli"}}}},
+		{"non-local active sandbox with helperMode off", EnvironmentConfig{Target: EnvRemote, HelperMode: HelperModeOff, Sandbox: &SandboxConfig{Mode: SandboxWorkspace}}},
+		{"wsl strict sandbox with helperMode off", EnvironmentConfig{Target: EnvWSL, HelperMode: HelperModeOff, Sandbox: &SandboxConfig{Mode: SandboxStrict}}},
+		{"ro bare home", EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"~"}}}},
+		{"rw root", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"/"}}}},
+		{"rw traversal", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"./../out"}}}},
+		{"rw leading dash", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"-evil"}}}},
+		{"rw sensitive ssh", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/.ssh"}}}},
+		{"rw sensitive etc", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"/etc"}}}},
+		{"rw zshrc", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/.zshrc"}}}},
+		{"rw zshenv", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/.zshenv"}}}},
+		{"rw zprofile", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/.zprofile"}}}},
+		{"rw zlogin", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/.zlogin"}}}},
+		{"rw bashrc", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/.bashrc"}}}},
+		{"rw bash_profile", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/.bash_profile"}}}},
+		{"rw bash_login", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/.bash_login"}}}},
+		{"rw profile", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/.profile"}}}},
+		{"rw gitconfig", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/.gitconfig"}}}},
+		{"rw user LaunchAgents", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/Library/LaunchAgents"}}}},
+		{"rw sys LaunchAgents", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"/Library/LaunchAgents"}}}},
+		{"rw sys LaunchDaemons", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"/Library/LaunchDaemons"}}}},
+		{"rw config systemd", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/.config/systemd"}}}},
+		{"rw local systemd", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/.local/share/systemd"}}}},
+		{"rw autostart", EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"~/.config/autostart"}}}},
+		{"deny root", EnvironmentConfig{Sandbox: &SandboxConfig{DenyPaths: []string{"/"}}}},
+		{"deny traversal", EnvironmentConfig{Sandbox: &SandboxConfig{DenyPaths: []string{"/a/../b"}}}},
+		{"deny leading dash", EnvironmentConfig{Sandbox: &SandboxConfig{DenyPaths: []string{"-evil"}}}},
+	}
+	for _, tc := range badConfigs {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{Version: CurrentVersion, Environment: tc.env}
+			if _, err := Parse(mustJSON(t, cfg)); !errors.Is(err, exit.Corrupt) {
+				t.Fatalf("Parse(%s) err = %v, want exit.Corrupt", tc.name, err)
+			}
+		})
+	}
+
+	// Sibling skills dirs under ~/.claude, ~/.codex, ~/.gemini/config MUST remain allowed,
+	// while bare ~/.claude is blocked (overlaps ~/.claude/.credentials.json).
+	if !IsSensitiveHostPath("~/.claude") || !IsSensitiveHostPath("~/.codex") || !IsSensitiveHostPath("~/.gemini") {
+		t.Fatal("bare ~/.claude, ~/.codex, ~/.gemini must be considered sensitive")
+	}
+	for _, skillDir := range []string{"~/.claude/skills", "~/.codex/skills", "~/.gemini/config/skills"} {
+		if IsSensitiveHostPath(skillDir) {
+			t.Errorf("sibling skills dir %q must NOT be marked sensitive", skillDir)
+		}
+	}
+	// APEXCODE_STATE_DIR override must be treated as sensitive.
+	customState := evalTemp(t)
+	t.Setenv("APEXCODE_STATE_DIR", customState)
+	if !IsSensitiveHostPath(customState) || !IsSensitiveHostPath(filepath.Join(customState, "vault.enc")) {
+		t.Fatal("APEXCODE_STATE_DIR and its children must be considered sensitive")
+	}
+	// Local target with helperMode=off + active sandbox is allowed (no remote helper needed locally).
+	localOffCfg := &Config{Version: CurrentVersion, Environment: EnvironmentConfig{Target: EnvLocal, HelperMode: HelperModeOff, Sandbox: &SandboxConfig{Mode: SandboxWorkspace}}}
+	if _, err := Parse(mustJSON(t, localOffCfg)); err != nil {
+		t.Fatalf("local target with helperMode=off and active sandbox should be valid: %v", err)
+	}
+
+	// Symlink-based attacks caught in Load(root) via validateDirsForRoot.
+	if runtime.GOOS != "windows" {
+		linkToSSH := filepath.Join(root, "ssh-link")
+		if err := os.Symlink("/etc", linkToSSH); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Save(root, &Config{Version: CurrentVersion, Environment: EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"./ssh-link"}}}}, false); !errors.Is(err, exit.Corrupt) {
+			t.Fatalf("Save symlink writablePath to /etc err = %v, want exit.Corrupt", err)
+		}
+		dangling := filepath.Join(root, "dangling")
+		if err := os.Symlink(filepath.Join(root, "nope"), dangling); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Save(root, &Config{Version: CurrentVersion, Environment: EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"./dangling"}}}}, false); !errors.Is(err, exit.Corrupt) {
+			t.Fatalf("Save dangling symlink writablePath err = %v, want exit.Corrupt", err)
+		}
+		if _, err := Save(root, &Config{Version: CurrentVersion, Environment: EnvironmentConfig{RemoteTLSCACert: "./dangling"}}, false); !errors.Is(err, exit.Corrupt) {
+			t.Fatalf("Save dangling symlink remoteTlsCaCert err = %v, want exit.Corrupt", err)
+		}
+		if _, err := Save(root, &Config{Version: CurrentVersion, Environment: EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"./ssh-link"}}}}, false); !errors.Is(err, exit.Corrupt) {
+			t.Fatalf("Save symlink readOnlyPath to /etc err = %v, want exit.Corrupt", err)
+		}
+		if _, err := Save(root, &Config{Version: CurrentVersion, Environment: EnvironmentConfig{Sandbox: &SandboxConfig{ReadOnlyPaths: []string{"./dangling"}}}}, false); !errors.Is(err, exit.Corrupt) {
+			t.Fatalf("Save dangling symlink readOnlyPath err = %v, want exit.Corrupt", err)
+		}
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			zshLink := filepath.Join(root, "zsh-link")
+			if err := os.Symlink(filepath.Join(home, ".zshrc"), zshLink); err == nil {
+				if _, err := Save(root, &Config{Version: CurrentVersion, Environment: EnvironmentConfig{Sandbox: &SandboxConfig{WritablePaths: []string{"./zsh-link"}}}}, false); !errors.Is(err, exit.Corrupt) {
+					t.Fatalf("Save symlink writablePath to ~/.zshrc err = %v, want exit.Corrupt", err)
+				}
+			}
+		}
+	}
+}
+
 func writeFile(t *testing.T, p, content string, perm os.FileMode) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {

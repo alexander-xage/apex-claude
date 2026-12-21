@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"syscall"
 	"testing"
 
+	"apex/app/internal/envexec"
 	"apex/internal/config"
 )
 
@@ -584,5 +586,203 @@ func TestOnboardPreservesSeparateWorkersDir(t *testing.T) {
 	}
 	if cfg.Directories.WorkersDir != extWorkers {
 		t.Fatalf("expected existing workersDir preserved (%q), got %q", extWorkers, cfg.Directories.WorkersDir)
+	}
+}
+
+func TestOnboardProjectPreservesSandboxOnlyEnvironmentConfig(t *testing.T) {
+	isolateGit(t)
+	base := realTemp(t)
+	proj := filepath.Join(base, "proj-sbx")
+	gitRepoAt(t, proj)
+
+	reg, rec := newTestRegistry(t)
+	sm := NewSessionManager(rec, reg)
+	t.Cleanup(sm.Shutdown)
+	svc := NewWorkspaceService(reg, sm)
+
+	res, err := svc.OnboardProject(OnboardProjectRequest{
+		Source:      "existing",
+		Path:        proj,
+		WriteConfig: true,
+		Environment: config.EnvironmentConfig{
+			// Target intentionally empty (defaults to local) — Sandbox must NOT be silently dropped!
+			Sandbox: &config.SandboxConfig{
+				Mode:    config.SandboxWorkspace,
+				Network: config.NetworkLoopback,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("OnboardProject: %v", err)
+	}
+	if res.Workspace.SandboxMode != config.SandboxWorkspace {
+		t.Fatalf("WorkspaceEntry.SandboxMode = %q, want %q", res.Workspace.SandboxMode, config.SandboxWorkspace)
+	}
+	cfg, _, err := config.Load(proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg == nil || cfg.Environment.Sandbox == nil || cfg.Environment.Sandbox.Mode != config.SandboxWorkspace || cfg.Environment.Sandbox.Network != config.NetworkLoopback {
+		t.Fatalf("saved config dropped sandbox-only environment: %+v", cfg)
+	}
+}
+
+func TestRelocateWorkspaceRewritesConfigPathsBlocksRunningVMAndPopulatesResolvedDirs(t *testing.T) {
+	isolateGit(t)
+	base := realTemp(t)
+	oldRoot := filepath.Join(base, "old-proj")
+	gitRepoAt(t, oldRoot)
+	mkdir(t, filepath.Join(oldRoot, "certs"))
+	mkdir(t, filepath.Join(oldRoot, "extra-ro"))
+	mkdir(t, filepath.Join(oldRoot, "extra-rw"))
+	mkdir(t, filepath.Join(oldRoot, "custom-state"))
+	mkdir(t, filepath.Join(oldRoot, "custom-workers"))
+	mkdir(t, filepath.Join(oldRoot, "custom-skills"))
+	writeT(t, filepath.Join(oldRoot, "certs", "ca.pem"), "-----BEGIN CERTIFICATE-----\nFAKE\n-----END CERTIFICATE-----\n")
+	writeT(t, filepath.Join(oldRoot, "known_hosts"), "10.0.0.1 ssh-ed25519 AAAA\n")
+
+	if _, err := config.Save(oldRoot, &config.Config{
+		Version: config.CurrentVersion,
+		Directories: config.DirectoriesConfig{
+			ProjectDir: oldRoot,
+			StateDir:   filepath.Join(oldRoot, "custom-state"),
+			WorkersDir: filepath.Join(oldRoot, "custom-workers"),
+			SkillsDir:  filepath.Join(oldRoot, "custom-skills"),
+		},
+		Environment: config.EnvironmentConfig{
+			Target:          config.EnvTart,
+			VMName:          "dev-vm",
+			WorkDir:         "/workspace",
+			Mounts:          []string{oldRoot + ":/workspace:rw", ".:/rel:ro"},
+			KnownHostsPath:  filepath.Join(oldRoot, "known_hosts"),
+			RemoteTLSCACert: filepath.Join(oldRoot, "certs", "ca.pem"),
+			Sandbox: &config.SandboxConfig{
+				Mode:          config.SandboxWorkspace,
+				ReadOnlyPaths: []string{filepath.Join(oldRoot, "extra-ro")},
+				WritablePaths: []string{filepath.Join(oldRoot, "extra-rw")},
+				DenyPaths:     []string{filepath.Join(oldRoot, "secret")},
+			},
+		},
+	}, false); err != nil {
+		t.Fatal(err)
+	}
+
+	reg, rec := newTestRegistry(t)
+	ws, err := reg.Add(AddWorkspaceRequest{Name: "reloc-vm", Roots: []string{oldRoot}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify resolveWorkspaceEnvSpec populates ResolvedStateDir / ResolvedWorkersDir / ResolvedSkillsDir.
+	spec, err := resolveWorkspaceEnvSpec(reg, ws.ID)
+	if err != nil {
+		t.Fatalf("resolveWorkspaceEnvSpec: %v", err)
+	}
+	if spec.ResolvedStateDir != filepath.Join(oldRoot, "custom-state") ||
+		spec.ResolvedWorkersDir != filepath.Join(oldRoot, "custom-workers") ||
+		spec.ResolvedSkillsDir != filepath.Join(oldRoot, "custom-skills") {
+		t.Fatalf("resolved dirs mismatch: state=%q workers=%q skills=%q",
+			spec.ResolvedStateDir, spec.ResolvedWorkersDir, spec.ResolvedSkillsDir)
+	}
+
+	// Start a background Tart VM in envMgr and confirm RelocateWorkspace refuses while VM is running.
+	vmStarted := false
+	runner := &stubEnvRunner{
+		bins: map[string]string{"tart": "/opt/homebrew/bin/tart"},
+		runFn: func(ctx context.Context, name string, args []string, dir string, env []string, maxOutput int) (envexec.ExecResult, error) {
+			joined := strings.Join(args, " ")
+			switch {
+			case strings.Contains(joined, "list"):
+				st := "stopped"
+				if vmStarted {
+					st = "running"
+				}
+				return envexec.ExecResult{Stdout: `[{"Name":"dev-vm","Source":"oci","State":"` + st + `","Disk":20}]`}, nil
+			case strings.HasPrefix(joined, "ip "):
+				return envexec.ExecResult{Stdout: "192.168.64.9\n"}, nil
+			case strings.HasPrefix(joined, "stop "):
+				vmStarted = false
+				return envexec.ExecResult{}, nil
+			default:
+				return envexec.ExecResult{}, nil
+			}
+		},
+		bgFn: func(name string, args []string, env []string) (envexec.ProcessHandle, error) {
+			vmStarted = true
+			done := make(chan struct{})
+			return &stubProcHandle{
+				done: done,
+				stop: func() error {
+					vmStarted = false
+					select {
+					case <-done:
+					default:
+						close(done)
+					}
+					return nil
+				},
+			}, nil
+		},
+	}
+	envMgr := envexec.NewManagerWithRunner(t.TempDir(), nil, rec, runner, "darwin")
+	t.Cleanup(envMgr.Shutdown)
+	if _, err := envMgr.Start(context.Background(), spec); err != nil {
+		t.Fatalf("envMgr.Start: %v", err)
+	}
+
+	sm := NewSessionManager(rec, reg)
+	t.Cleanup(sm.Shutdown)
+	svc := NewWorkspaceService(reg, sm)
+	svc.SetEnvManager(envMgr)
+
+	newRoot := filepath.Join(base, "new-proj")
+	if _, err := svc.RelocateWorkspace(RelocateWorkspaceRequest{
+		WorkspaceID:  ws.ID,
+		TargetDir:    newRoot,
+		Mode:         "move",
+		UpdateConfig: true,
+	}); !errors.Is(err, ErrWorkspaceInUse) {
+		t.Fatalf("expected ErrWorkspaceInUse while background VM running, got %v", err)
+	}
+
+	// Stop the VM, then relocate and confirm every oldRoot-prefixed path was rewritten cleanly!
+	if _, err := envMgr.Stop(context.Background(), spec); err != nil {
+		t.Fatalf("envMgr.Stop: %v", err)
+	}
+	relocRes, err := svc.RelocateWorkspace(RelocateWorkspaceRequest{
+		WorkspaceID:  ws.ID,
+		TargetDir:    newRoot,
+		Mode:         "move",
+		UpdateConfig: true,
+	})
+	if err != nil {
+		t.Fatalf("RelocateWorkspace: %v", err)
+	}
+	if !relocRes.Moved || relocRes.NewRoot != newRoot {
+		t.Fatalf("relocRes = %+v", relocRes)
+	}
+
+	cfg, _, err := config.Load(newRoot)
+	if err != nil {
+		t.Fatalf("config.Load(newRoot): %v", err)
+	}
+	if cfg.Directories.ProjectDir != newRoot ||
+		cfg.Directories.StateDir != filepath.Join(newRoot, "custom-state") ||
+		cfg.Directories.WorkersDir != filepath.Join(newRoot, "custom-workers") ||
+		cfg.Directories.SkillsDir != filepath.Join(newRoot, "custom-skills") {
+		t.Fatalf("rewritten directories = %+v", cfg.Directories)
+	}
+	if cfg.Environment.KnownHostsPath != filepath.Join(newRoot, "known_hosts") ||
+		cfg.Environment.RemoteTLSCACert != filepath.Join(newRoot, "certs", "ca.pem") {
+		t.Fatalf("rewritten env paths: knownHosts=%q tlsCA=%q", cfg.Environment.KnownHostsPath, cfg.Environment.RemoteTLSCACert)
+	}
+	if len(cfg.Environment.Mounts) != 2 || cfg.Environment.Mounts[0] != newRoot+":/workspace:rw" || cfg.Environment.Mounts[1] != ".:/rel:ro" {
+		t.Fatalf("rewritten mounts = %v", cfg.Environment.Mounts)
+	}
+	if cfg.Environment.Sandbox == nil ||
+		cfg.Environment.Sandbox.ReadOnlyPaths[0] != filepath.Join(newRoot, "extra-ro") ||
+		cfg.Environment.Sandbox.WritablePaths[0] != filepath.Join(newRoot, "extra-rw") ||
+		cfg.Environment.Sandbox.DenyPaths[0] != filepath.Join(newRoot, "secret") {
+		t.Fatalf("rewritten sandbox paths = %+v", cfg.Environment.Sandbox)
 	}
 }

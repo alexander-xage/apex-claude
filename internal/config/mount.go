@@ -385,12 +385,31 @@ func IsSensitiveHostPath(resolvedHostPath string) bool {
 			".npmrc",
 			".netrc",
 			".git-credentials",
+			filepath.Join("Library", "Application Support", "ApexCode"),
+			filepath.Join("Library", "Application Support", "ApexCode Canary"),
+			filepath.Join(".config", "ApexCode"),
+			filepath.Join(".config", "ApexCode Canary"),
+			filepath.Join("AppData", "Roaming", "ApexCode"),
+			filepath.Join("AppData", "Roaming", "ApexCode Canary"),
+			filepath.Join(".claude", ".credentials.json"),
+			filepath.Join(".codex", "auth.json"),
+			filepath.Join(".gemini", "oauth_creds.json"),
+			filepath.Join(".gemini", "google_accounts.json"),
+			filepath.Join(".gemini", "antigravity-cli"),
 		} {
 			sensClean := filepath.Join(homeClean, rel)
 			sensCanon := canonicalPath(sensClean)
 			if pathsOverlap(sensClean, clean) || pathsOverlap(sensCanon, canon) {
 				return true
 			}
+		}
+	}
+
+	if stateDir := strings.TrimSpace(os.Getenv("APEXCODE_STATE_DIR")); stateDir != "" && filepath.IsAbs(stateDir) {
+		sensClean := filepath.Clean(stateDir)
+		sensCanon := canonicalPath(sensClean)
+		if pathsOverlap(sensClean, clean) || pathsOverlap(sensCanon, canon) {
+			return true
 		}
 	}
 
@@ -442,6 +461,17 @@ func isSensitiveWindowsPath(p string) bool {
 			".npmrc",
 			".netrc",
 			".git-credentials",
+			"library/application support/apexcode",
+			"library/application support/apexcode canary",
+			".config/apexcode",
+			".config/apexcode canary",
+			"appdata/roaming/apexcode",
+			"appdata/roaming/apexcode canary",
+			".claude/.credentials.json",
+			".codex/auth.json",
+			".gemini/oauth_creds.json",
+			".gemini/google_accounts.json",
+			".gemini/antigravity-cli",
 		} {
 			if joined == rel || strings.HasPrefix(joined, rel+"/") || strings.HasPrefix(rel, joined+"/") {
 				return true

@@ -19,6 +19,7 @@ import (
 	"apex/app/internal/envexec"
 	"apex/app/internal/mcpbroker"
 	"apex/internal/config"
+	"apex/internal/sandbox"
 )
 
 // Thread registry errors; the frontend sees their messages as promise rejections.
@@ -245,6 +246,8 @@ func (m *SessionManager) AttachStore(s *StateStore) {
 			t.envTarget = strings.TrimSpace(lt.Meta.EnvTarget)
 			t.envSummary = strings.TrimSpace(lt.Meta.EnvSummary)
 			t.guestCwd = strings.TrimSpace(lt.Meta.GuestCwd)
+			t.sandboxMode = strings.TrimSpace(lt.Meta.SandboxMode)
+			t.sandboxBackend = strings.TrimSpace(lt.Meta.SandboxBackend)
 			if lt.Meta.Cwd != "" {
 				t.branchName = m.branch(lt.Meta.Cwd)
 			}
@@ -340,6 +343,7 @@ func (m *SessionManager) SetVaultManager(v *VaultManager) {
 	m.regMu.Unlock()
 	if v != nil {
 		v.SetWorkspaceResolver(m.threadWorkspaceID)
+		v.SetRunPolicy(m.vaultRunPolicyForThread)
 	}
 }
 
@@ -349,6 +353,162 @@ func (m *SessionManager) threadWorkspaceID(threadID string) string {
 		return ""
 	}
 	return t.workspaceID
+}
+
+// threadIsolationContext reports whether caller is constrained by an active OS sandbox or non-local environment.
+// Fails closed (isolated=true) if workspace config cannot be loaded.
+func (m *SessionManager) threadIsolationContext(caller *thread) (isolated bool, isNonLocal bool, workspaceID string, sandboxMode string) {
+	if caller == nil {
+		return true, false, "", ""
+	}
+	caller.mu.Lock()
+	wsID := strings.TrimSpace(caller.workspaceID)
+	envTarget := strings.ToLower(strings.TrimSpace(caller.envTarget))
+	sbxMode := strings.ToLower(strings.TrimSpace(caller.sandboxMode))
+	caller.mu.Unlock()
+
+	if envTarget != "" && envTarget != config.EnvLocal {
+		isNonLocal = true
+	}
+	if sbxMode == config.SandboxOff {
+		sbxMode = ""
+	}
+	hasSandbox := sbxMode != ""
+	configErr := false
+
+	if wsID != "" && m.workspaces != nil {
+		spec, err := resolveWorkspaceEnvSpec(m.workspaces, wsID)
+		if err != nil {
+			configErr = true
+		} else {
+			target := strings.ToLower(strings.TrimSpace(spec.Config.Target))
+			if target != "" && target != config.EnvLocal {
+				isNonLocal = true
+			}
+			if workspaceSandboxActive(spec.Config) {
+				hasSandbox = true
+				if sbxMode == "" {
+					sbxMode = strings.ToLower(strings.TrimSpace(spec.Config.Sandbox.Mode))
+				}
+			}
+		}
+	}
+	return configErr || isNonLocal || hasSandbox, isNonLocal, wsID, sbxMode
+}
+
+func resolveLocalSandboxConfigPath(root, raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return ""
+	}
+	if p == "~" || strings.HasPrefix(p, "~/") || strings.HasPrefix(p, `~\`) {
+		if home, err := os.UserHomeDir(); err == nil && home != "" {
+			if p == "~" {
+				p = home
+			} else {
+				p = filepath.Join(home, p[2:])
+			}
+		}
+	} else if !filepath.IsAbs(p) && root != "" {
+		p = filepath.Join(root, p)
+	}
+	return filepath.Clean(p)
+}
+
+func appendExistingDirPath(dst []string, dir string) []string {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." {
+		return dst
+	}
+	fi, err := os.Stat(clean)
+	if err != nil || !fi.IsDir() {
+		return dst
+	}
+	if !slices.Contains(dst, clean) {
+		dst = append(dst, clean)
+	}
+	return dst
+}
+
+// vaultRunPolicyForThread enforces isolation on apexcode-vault's vault_run tool:
+// - Non-local guest threads (wsl/tart/vm/remote) are always denied host command execution.
+// - Local sandboxed threads must keep cwd inside workspace roots and execute inside the workspace's active sandbox.
+func (m *SessionManager) vaultRunPolicyForThread(threadID, rawCwd string) (bool, *sandbox.Policy, string) {
+	t, err := m.get(threadID)
+	if err != nil {
+		return false, nil, "vault_run denied: unknown session"
+	}
+	t.mu.Lock()
+	wsID := strings.TrimSpace(t.workspaceID)
+	envTarget := strings.ToLower(strings.TrimSpace(t.envTarget))
+	sbxMode := strings.ToLower(strings.TrimSpace(t.sandboxMode))
+	threadCwd := strings.TrimSpace(t.cwd)
+	t.mu.Unlock()
+	if sbxMode == config.SandboxOff {
+		sbxMode = ""
+	}
+
+	if envTarget != "" && envTarget != config.EnvLocal {
+		return false, nil, fmt.Sprintf("vault_run is disabled for non-local %s workspace threads to prevent host execution from guests; use vault_http or workspace AutoInjectShell secrets instead", envTarget)
+	}
+	if wsID == "" {
+		if sbxMode != "" {
+			return false, nil, "vault_run denied: sandboxed scratch session has no workspace root"
+		}
+		return true, nil, ""
+	}
+	if m.workspaces == nil {
+		return false, nil, "vault_run denied: workspace registry unavailable"
+	}
+	spec, err := resolveWorkspaceEnvSpec(m.workspaces, wsID)
+	if err != nil {
+		return false, nil, fmt.Sprintf("vault_run denied: failed to load workspace config: %v", err)
+	}
+	target := strings.ToLower(strings.TrimSpace(spec.Config.Target))
+	if target != "" && target != config.EnvLocal {
+		return false, nil, fmt.Sprintf("vault_run is disabled for non-local %s workspace threads to prevent host execution from guests; use vault_http or workspace AutoInjectShell secrets instead", target)
+	}
+
+	if !workspaceSandboxActive(spec.Config) && sbxMode == "" {
+		return true, nil, ""
+	}
+
+	roots, err := m.workspaces.roots(wsID)
+	if err != nil {
+		return false, nil, fmt.Sprintf("vault_run denied: workspace roots unavailable: %v", err)
+	}
+	if strings.TrimSpace(rawCwd) != "" {
+		if _, werr := withinRoots(rawCwd, roots); werr != nil {
+			return false, nil, fmt.Sprintf("vault_run denied: cwd %q is outside workspace roots", rawCwd)
+		}
+	}
+
+	policy := sandbox.PolicyFromConfig(spec.RepoRoot, spec.Config, nil)
+	if policy.Mode == "" || policy.Mode == config.SandboxOff {
+		policy.Mode = sbxMode
+	}
+	for i, p := range policy.ReadOnlyPaths {
+		policy.ReadOnlyPaths[i] = resolveLocalSandboxConfigPath(spec.RepoRoot, p)
+	}
+	for i, p := range policy.WritablePaths {
+		policy.WritablePaths[i] = resolveLocalSandboxConfigPath(spec.RepoRoot, p)
+	}
+	for i, p := range policy.DenyPaths {
+		policy.DenyPaths[i] = resolveLocalSandboxConfigPath(spec.RepoRoot, p)
+	}
+	if home, herr := os.UserHomeDir(); herr == nil && home != "" {
+		policy.SystemReadOnlyPaths = appendExistingDirPath(policy.SystemReadOnlyPaths, filepath.Join(home, ".local", "bin"))
+		policy.SystemReadOnlyPaths = appendExistingDirPath(policy.SystemReadOnlyPaths, filepath.Join(home, ".agents", "skills"))
+	}
+	policy.SystemReadOnlyPaths = appendExistingDirPath(policy.SystemReadOnlyPaths, spec.ResolvedSkillsDir)
+	policy.SystemWritablePaths = appendExistingDirPath(policy.SystemWritablePaths, spec.ResolvedStateDir)
+	policy.SystemWritablePaths = appendExistingDirPath(policy.SystemWritablePaths, spec.ResolvedWorkersDir)
+	if threadCwd != "" {
+		if _, werr := withinRoots(threadCwd, []string{spec.RepoRoot}); werr != nil {
+			policy.SystemWritablePaths = appendExistingDirPath(policy.SystemWritablePaths, threadCwd)
+		}
+	}
+	return true, &policy, ""
 }
 
 func (m *SessionManager) issueVaultMCPServer(threadID string) (acp.McpServer, bool) {
@@ -402,6 +562,14 @@ func (m *SessionManager) envManager() *envexec.Manager {
 	return e
 }
 
+func workspaceSandboxActive(env config.EnvironmentConfig) bool {
+	if env.Sandbox == nil {
+		return false
+	}
+	mode := strings.ToLower(strings.TrimSpace(env.Sandbox.Mode))
+	return mode != "" && mode != config.SandboxOff
+}
+
 func (m *SessionManager) isNonLocalWorkspace(workspaceID string) bool {
 	if strings.TrimSpace(workspaceID) == "" || m.envManager() == nil || m.workspaces == nil {
 		return false
@@ -414,8 +582,26 @@ func (m *SessionManager) isNonLocalWorkspace(workspaceID string) bool {
 	return target != "" && target != config.EnvLocal
 }
 
-// shouldInjectHostVaultEnv reports whether workspaceID is a validated local workspace where
-// vault shell secrets may be appended directly to host agent.Env. Fails closed on config errors.
+// workspaceNeedsEnvLaunch reports whether workspaceID must route ACP launches through envexec.Manager
+// (either because its target is non-local or because OS sandboxing is enabled on a local workspace).
+func (m *SessionManager) workspaceNeedsEnvLaunch(workspaceID string) bool {
+	if strings.TrimSpace(workspaceID) == "" || m.envManager() == nil || m.workspaces == nil {
+		return false
+	}
+	spec, err := resolveWorkspaceEnvSpec(m.workspaces, workspaceID)
+	if err != nil {
+		return false
+	}
+	target := strings.ToLower(strings.TrimSpace(spec.Config.Target))
+	if target != "" && target != config.EnvLocal {
+		return true
+	}
+	return workspaceSandboxActive(spec.Config)
+}
+
+// shouldInjectHostVaultEnv reports whether workspaceID is a validated local non-sandboxed workspace where
+// vault shell secrets may be appended directly to host agent.Env. Fails closed on config errors;
+// non-local and local sandboxed workspaces pass vaultShellEnv through envexec.PrepareACPLaunch instead.
 func (m *SessionManager) shouldInjectHostVaultEnv(workspaceID string) bool {
 	if strings.TrimSpace(workspaceID) == "" || m.envManager() == nil || m.workspaces == nil {
 		return true
@@ -425,7 +611,10 @@ func (m *SessionManager) shouldInjectHostVaultEnv(workspaceID string) bool {
 		return false
 	}
 	target := strings.ToLower(strings.TrimSpace(spec.Config.Target))
-	return target == "" || target == config.EnvLocal
+	if target != "" && target != config.EnvLocal {
+		return false
+	}
+	return !workspaceSandboxActive(spec.Config)
 }
 
 // stripHostAccountEnvDirs removes host-filesystem harness config dir variables so they never
@@ -1380,9 +1569,10 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 		if t.getUltracode() && cfg.ID == "claude" {
 			cfg.Env = append(slices.Clone(cfg.Env), "APEXCODE_CLAUDE_ULTRACODE=1")
 		}
-		// Only inject host vault shell env directly for local workspaces.
-		// Non-local environments receive vaultShellEnv via envexec.PrepareACPLaunch for safe guest forwarding.
-		if m.shouldInjectHostVaultEnv(t.workspaceID) {
+		// Only inject host vault shell env directly for local non-sandboxed workspaces.
+		// Non-local and local sandboxed workspaces receive vaultShellEnv via envexec.PrepareACPLaunch
+		// so guest forwarding and sandbox.BuildScrubbedEnv handle env scrubbing cleanly.
+		if !m.workspaceNeedsEnvLaunch(t.workspaceID) && m.shouldInjectHostVaultEnv(t.workspaceID) {
 			if vaultEnv := m.vaultShellEnv(t.workspaceID); len(vaultEnv) > 0 {
 				cfg.Env = append(slices.Clone(cfg.Env), vaultEnv...)
 			}
@@ -1408,7 +1598,8 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 				return envexec.LaunchSpec{}, err
 			}
 			target := strings.ToLower(strings.TrimSpace(spec.Config.Target))
-			if target == "" || target == config.EnvLocal {
+			isLocal := target == "" || target == config.EnvLocal
+			if isLocal && !workspaceSandboxActive(spec.Config) {
 				return envexec.LaunchSpec{
 					AgentConfig:  agent,
 					HostDir:      hostCwd,
@@ -1416,7 +1607,7 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 					MCPForwarded: true,
 				}, nil
 			}
-			if spec.Config.AutoStart {
+			if !isLocal && spec.Config.AutoStart {
 				st := envMgr.Status(ctx, spec)
 				if st.State == envexec.StateStopped {
 					if _, startErr := envMgr.Start(ctx, spec); startErr != nil {

@@ -159,8 +159,8 @@ func (m *Manager) remoteListFiles(ctx context.Context, spec WorkspaceSpec, guest
 	// Never interpolate query into shell; filter safely in Go after listing.
 	script := fmt.Sprintf(
 		`d=%s
-if command -v git >/dev/null 2>&1 && git -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  git -C "$d" ls-files --cached --others --exclude-standard
+if command -v git >/dev/null 2>&1 && git -c core.fsmonitor=false -C "$d" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  git -c core.fsmonitor=false -C "$d" ls-files --cached --others --exclude-standard
 else
   find "$d" -maxdepth 6 \( -name .git -o -name node_modules \) -prune -o -type f -print 2>/dev/null | while IFS= read -r p; do printf '%%s\n' "${p#"$d"/}"; done
 fi`,
@@ -178,7 +178,7 @@ func (m *Manager) remoteGitBranch(ctx context.Context, spec WorkspaceSpec, guest
 	if err != nil || dir == "/" {
 		return ""
 	}
-	script := fmt.Sprintf(`git -C %s rev-parse --abbrev-ref HEAD 2>/dev/null`, PosixQuote(dir))
+	script := fmt.Sprintf(`git -c core.fsmonitor=false -C %s rev-parse --abbrev-ref HEAD 2>/dev/null`, PosixQuote(dir))
 	res, err := m.execGuestScript(ctx, spec, "", script, nil, 8*time.Second, 4096)
 	if err != nil || res.ExitCode != 0 {
 		return ""
@@ -197,14 +197,14 @@ func (m *Manager) remoteGitStatus(ctx context.Context, spec WorkspaceSpec, guest
 	}
 	out.Branch = m.remoteGitBranch(ctx, spec, dir)
 
-	statusScript := fmt.Sprintf(`git -C %s status --porcelain=v1 -uall`, PosixQuote(dir))
+	statusScript := fmt.Sprintf(`git -c core.fsmonitor=false -C %s status --porcelain=v1 -uall`, PosixQuote(dir))
 	sres, err := m.execGuestScript(ctx, spec, "", statusScript, nil, defaultExecTimeout, defaultExecMaxOutput)
 	if err != nil && sres.ExitCode != 0 {
 		return out, fmt.Errorf("envexec: remote git status failed: %s", strings.TrimSpace(sres.Stderr))
 	}
 	out.Files = parseGitPorcelain(sres.Stdout)
 
-	diffScript := fmt.Sprintf(`git -C %s diff --no-color`, PosixQuote(dir))
+	diffScript := fmt.Sprintf(`git -c core.fsmonitor=false -C %s diff --no-color --no-textconv --no-ext-diff`, PosixQuote(dir))
 	dres, _ := m.execGuestScript(ctx, spec, "", diffScript, nil, defaultExecTimeout, defaultGitDiffMaxByte+1)
 	if len(dres.Stdout) > defaultGitDiffMaxByte {
 		out.Diff = dres.Stdout[:defaultGitDiffMaxByte]
