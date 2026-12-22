@@ -44,6 +44,7 @@
 #include "include/capi/cef_frame_capi.h"
 #include "include/capi/cef_keyboard_handler_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
+#include "include/capi/cef_permission_handler_capi.h"
 #include "include/capi/cef_registration_capi.h"
 #include "include/capi/cef_request_capi.h"
 #include "include/capi/cef_request_context_capi.h"
@@ -1304,6 +1305,123 @@ static apex_drag_handler_t* new_drag_handler(const char* owner_id) {
 }
 
 /* -------------------------------------------------------------------------
+ * PermissionHandler (shell windows ONLY — loopback mic capture for Voice Mode)
+ * ---------------------------------------------------------------------- */
+static int is_shell_rpc_origin(const char* origin, int shell_rpc_port) {
+    if (!origin || !*origin || shell_rpc_port <= 0) {
+        return 0;
+    }
+    char expected_ip[64];
+    char expected_ip_slash[64];
+    char expected_lh[64];
+    char expected_lh_slash[64];
+    snprintf(expected_ip, sizeof(expected_ip), "http://127.0.0.1:%d", shell_rpc_port);
+    snprintf(expected_ip_slash, sizeof(expected_ip_slash), "http://127.0.0.1:%d/", shell_rpc_port);
+    snprintf(expected_lh, sizeof(expected_lh), "http://localhost:%d", shell_rpc_port);
+    snprintf(expected_lh_slash, sizeof(expected_lh_slash), "http://localhost:%d/", shell_rpc_port);
+    return str_eq_ci(origin, expected_ip) ||
+           str_eq_ci(origin, expected_ip_slash) ||
+           str_eq_ci(origin, expected_lh) ||
+           str_eq_ci(origin, expected_lh_slash);
+}
+
+typedef struct apex_perm_handler {
+    cef_permission_handler_t base;
+    cefhost_atomic_t ref_count;
+    char* owner_id;
+} apex_perm_handler_t;
+
+DEFINE_REFCOUNT_METHODS(apex_perm, apex_perm_handler_t, ref_count)
+static int CEF_CALLBACK apex_perm_release(cef_base_ref_counted_t* self) {
+    apex_perm_handler_t* h = (apex_perm_handler_t*)self;
+    int r = atomic_sub(&h->ref_count, 1);
+    if (r == 0) {
+        free(h->owner_id);
+        free(h);
+        return 1;
+    }
+    return 0;
+}
+
+static int CEF_CALLBACK apex_perm_on_request_media_access_permission(
+    cef_permission_handler_t* self,
+    cef_browser_t* browser,
+    cef_frame_t* frame,
+    const cef_string_t* requesting_origin,
+    uint32_t requested_permissions,
+    cef_media_access_callback_t* callback) {
+    (void)self;
+    int allow = 0;
+    if (requested_permissions == CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE &&
+        requesting_origin) {
+        char* origin = str_to_cstr(requesting_origin);
+        if (origin) {
+            allow = is_shell_rpc_origin(origin, g_cfg.shell_rpc_port);
+            free(origin);
+        }
+    }
+    if (callback) {
+        if (allow && callback->cont) {
+            callback->cont(callback, CEF_MEDIA_PERMISSION_DEVICE_AUDIO_CAPTURE);
+        } else if (callback->cancel) {
+            callback->cancel(callback);
+        }
+    }
+    cef_release(browser);
+    cef_release(frame);
+    cef_release(callback);
+    return 1;
+}
+
+static int CEF_CALLBACK apex_perm_on_show_permission_prompt(
+    cef_permission_handler_t* self,
+    cef_browser_t* browser,
+    uint64_t prompt_id,
+    const cef_string_t* requesting_origin,
+    uint32_t requested_permissions,
+    cef_permission_prompt_callback_t* callback) {
+    (void)self;
+    (void)prompt_id;
+    int allow = 0;
+    if (requested_permissions == CEF_PERMISSION_TYPE_MIC_STREAM &&
+        requesting_origin) {
+        char* origin = str_to_cstr(requesting_origin);
+        if (origin) {
+            allow = is_shell_rpc_origin(origin, g_cfg.shell_rpc_port);
+            free(origin);
+        }
+    }
+    if (callback && callback->cont) {
+        callback->cont(callback, allow ? CEF_PERMISSION_RESULT_ACCEPT : CEF_PERMISSION_RESULT_DENY);
+    }
+    cef_release(browser);
+    cef_release(callback);
+    return 1;
+}
+
+static void CEF_CALLBACK apex_perm_on_dismiss_permission_prompt(
+    cef_permission_handler_t* self,
+    cef_browser_t* browser,
+    uint64_t prompt_id,
+    cef_permission_request_result_t result) {
+    (void)self;
+    (void)prompt_id;
+    (void)result;
+    cef_release(browser);
+}
+
+static apex_perm_handler_t* new_perm_handler(const char* owner_id) {
+    apex_perm_handler_t* h = (apex_perm_handler_t*)calloc(1, sizeof(apex_perm_handler_t));
+    if (!h) return NULL;
+    INIT_BASE_REF(h, cef_permission_handler_t, apex_perm, ref_count);
+    h->owner_id = dup_str(owner_id);
+    h->base.on_request_media_access_permission = apex_perm_on_request_media_access_permission;
+    h->base.on_show_permission_prompt = apex_perm_on_show_permission_prompt;
+    h->base.on_dismiss_permission_prompt = apex_perm_on_dismiss_permission_prompt;
+    return h;
+}
+
+/* -------------------------------------------------------------------------
  * KeyboardHandler (embedded tabs — forwards ApexCode shell keybinds to host)
  * ---------------------------------------------------------------------- */
 typedef struct apex_kbd_handler {
@@ -1352,6 +1470,10 @@ static const char* match_embedded_shell_shortcut(
     /* Ctrl+Tab / Ctrl+Shift+Tab cycles workspace tabs on all platforms. */
     if (ctrl && !cmd && !alt && vk == 0x09) {
         return "Tab";
+    }
+    /* Ctrl+` (Ctrl+~) opens the top quick-jump console on all platforms. */
+    if (ctrl && !cmd && !alt && !shift && (vk == 0xC0 || uc == '`' || uc == '~')) {
+        return "`";
     }
 
 #if defined(__APPLE__)
@@ -1492,6 +1614,7 @@ typedef struct apex_client {
     apex_lifespan_handler_t* lifespan;
     apex_display_handler_t* display;
     apex_drag_handler_t* drag;
+    apex_perm_handler_t* permission;
     apex_kbd_handler_t* keyboard;
     apex_req_handler_t* request;
 } apex_client_t;
@@ -1504,6 +1627,7 @@ static int CEF_CALLBACK apex_cli_release(cef_base_ref_counted_t* self) {
         if (c->lifespan) apex_ls_release((cef_base_ref_counted_t*)c->lifespan);
         if (c->display) apex_disp_release((cef_base_ref_counted_t*)c->display);
         if (c->drag) apex_drag_release((cef_base_ref_counted_t*)c->drag);
+        if (c->permission) apex_perm_release((cef_base_ref_counted_t*)c->permission);
         if (c->keyboard) apex_kbd_release((cef_base_ref_counted_t*)c->keyboard);
         if (c->request) apex_req_release((cef_base_ref_counted_t*)c->request);
         free(c);
@@ -1533,6 +1657,13 @@ static cef_drag_handler_t* CEF_CALLBACK apex_cli_get_drag(cef_client_t* self) {
     return &c->drag->base;
 }
 
+static cef_permission_handler_t* CEF_CALLBACK apex_cli_get_permission(cef_client_t* self) {
+    apex_client_t* c = (apex_client_t*)self;
+    if (!c->permission) return NULL;
+    apex_perm_add_ref((cef_base_ref_counted_t*)c->permission);
+    return &c->permission->base;
+}
+
 static cef_keyboard_handler_t* CEF_CALLBACK apex_cli_get_keyboard(cef_client_t* self) {
     apex_client_t* c = (apex_client_t*)self;
     if (!c->keyboard) return NULL;
@@ -1557,11 +1688,13 @@ static apex_client_t* new_client(int is_embedded, const char* owner_id) {
         c->keyboard = new_kbd_handler(owner_id);
     } else {
         c->drag = new_drag_handler(owner_id);
+        c->permission = new_perm_handler(owner_id);
     }
     c->request = new_req_handler(is_embedded, owner_id);
     c->base.get_life_span_handler = apex_cli_get_lifespan;
     c->base.get_display_handler = apex_cli_get_display;
     c->base.get_drag_handler = apex_cli_get_drag;
+    c->base.get_permission_handler = apex_cli_get_permission;
     c->base.get_keyboard_handler = apex_cli_get_keyboard;
     c->base.get_request_handler = apex_cli_get_request;
     return c;

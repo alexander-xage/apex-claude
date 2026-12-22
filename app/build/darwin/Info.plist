@@ -35,5 +35,7 @@
 		<string>true</string>
 		<key>NSHumanReadableCopyright</key>
 		<string>(c) 2026, Apex</string>
+		<key>NSMicrophoneUsageDescription</key>
+		<string>ApexCode uses the microphone for local push-to-talk voice transcription.</string>
 	</dict>
 </plist>
