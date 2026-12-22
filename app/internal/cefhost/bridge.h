@@ -26,7 +26,7 @@ typedef struct cefhost_config {
     int main_has_pos;
     int shell_rpc_port;             /* C-level block for embedded tabs accessing shell RPC */
     uint32_t background_color;      /* ARGB, e.g. 0xFF0D0E10 */
-    int frameless;                  /* 1 on Linux/Windows, 0 on macOS */
+    int frameless;                  /* 1 for custom-titlebar / hidden-inset frameless windows */
     int argc;                       /* process argc (POSIX) */
     char** argv;                    /* process argv (POSIX) */
 } cefhost_config_t;
@@ -98,6 +98,7 @@ void* cefhost_platform_load_lib(const char* explicit_path,
                                 size_t bundle_len);
 void* cefhost_platform_get_sym(void* lib, const char* name);
 void cefhost_platform_init_app(const char* app_name);
+int cefhost_platform_app_is_active(void);
 char* cefhost_platform_pick_folder(const char* title);
 
 /* URL guard helper (exposed for unit tests too). */

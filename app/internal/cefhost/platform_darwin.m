@@ -39,6 +39,20 @@
     }
 }
 
+/* ApexCode must NEVER programmatically steal OS focus from users or agents.
+ * User-initiated clicks, Dock activation, and Cmd+Tab are handled directly by
+ * macOS WindowServer/LaunchServices without invoking these methods.
+ * A future explicit "Notify" mode can gate opt-in activation here. */
+- (void)activateIgnoringOtherApps:(BOOL)flag {
+    (void)flag;
+}
+
+#if defined(MAC_OS_VERSION_14_0) && MAC_OS_X_VERSION_MAX_ALLOWED >= MAC_OS_VERSION_14_0
+- (void)activate {
+    /* Intentional no-op: prevent Chromium/CEF internals from stealing focus. */
+}
+#endif
+
 @end
 
 @interface ApexCEFAppDelegate : NSObject <NSApplicationDelegate>
@@ -107,12 +121,13 @@ static void install_main_menu(const char* app_name) {
     [editMenu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
     [editItem setSubmenu:editMenu];
 
-    /* Window Menu */
+    /* Window Menu (no Cmd+W keyEquivalent here: Cmd+W closes the active tab in the shell
+     * rather than terminating the entire host window). */
     NSMenuItem* winItem = [[NSMenuItem alloc] init];
     [mainMenu addItem:winItem];
     NSMenu* winMenu = [[NSMenu alloc] initWithTitle:@"Window"];
     [winMenu addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
-    [winMenu addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+    [winMenu addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@""];
     [winItem setSubmenu:winMenu];
 
     [NSApp setMainMenu:mainMenu];
@@ -138,10 +153,15 @@ void cefhost_platform_init_app(const char* app_name) {
         }
         [app setDelegate:g_app_delegate];
         install_main_menu(app_name);
-        if (!silent) {
-            [app activateIgnoringOtherApps:YES];
-        }
+        /* Never call [app activateIgnoringOtherApps:YES]: ApexCode must not steal focus. */
     }
+}
+
+int cefhost_platform_app_is_active(void) {
+    if (is_silent_mode()) {
+        return 0;
+    }
+    return [NSApp isActive] ? 1 : 0;
 }
 
 static void copy_str(char* dst, size_t dst_len, const char* src) {

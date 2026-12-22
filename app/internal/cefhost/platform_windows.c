@@ -15,6 +15,18 @@ void cefhost_platform_init_app(const char* app_name) {
     (void)app_name;
 }
 
+int cefhost_platform_app_is_active(void) {
+    const char* bg = getenv("APEXCODE_BACKGROUND");
+    if (bg && strcmp(bg, "1") == 0) return 0;
+    const char* na = getenv("APEXCODE_NO_ACTIVATE");
+    if (na && strcmp(na, "1") == 0) return 0;
+    HWND fg = GetForegroundWindow();
+    if (!fg) return 0;
+    DWORD fg_pid = 0;
+    GetWindowThreadProcessId(fg, &fg_pid);
+    return (fg_pid == GetCurrentProcessId()) ? 1 : 0;
+}
+
 static void copy_str(char* dst, size_t dst_len, const char* src) {
     if (!dst || dst_len == 0) return;
     if (!src) {

@@ -229,9 +229,13 @@ func (h *cefShellHost) CreateEmbeddedTab(_ context.Context, tabID, windowID, pro
 	}
 	cachePath := ""
 	if profile == "workspace" && h.rootCachePath != "" {
-		cachePath = filepath.Join(h.rootCachePath, "profiles", "workspace")
+		// CEF Chrome-runtime requires per-profile cache_path to be a direct child of root_cache_path.
+		cachePath = filepath.Join(h.rootCachePath, "workspace-profile")
 		if err := os.MkdirAll(cachePath, 0700); err != nil {
 			return fmt.Errorf("create workspace cef profile dir: %w", err)
+		}
+		if resolved, err := filepath.EvalSymlinks(cachePath); err == nil && resolved != "" {
+			cachePath = resolved
 		}
 	}
 	return h.cef.CreateEmbeddedTab(tabID, windowID, cachePath, initialURL,

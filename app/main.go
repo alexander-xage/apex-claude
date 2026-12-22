@@ -62,6 +62,8 @@ func main() {
 	cefCacheDir := filepath.Join(stateDir, "cef-cache")
 	if err := os.MkdirAll(cefCacheDir, 0700); err != nil {
 		log.Printf("apexcode: creating cef cache dir: %v", err)
+	} else if resolved, rErr := filepath.EvalSymlinks(cefCacheDir); rErr == nil && resolved != "" {
+		cefCacheDir = resolved
 	}
 
 	stateStore := shell.NewStateStore(stateDir)
@@ -248,7 +250,7 @@ func main() {
 		MainMinHeight:   400,
 		ShellRPCPort:    rpcSrv.Port(),
 		BackgroundColor: backgroundARGB,
-		Frameless:       runtime.GOOS == "linux" || runtime.GOOS == "windows",
+		Frameless:       true,
 	})
 	if runErr != nil {
 		log.Fatal(runErr)

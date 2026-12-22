@@ -30,7 +30,9 @@
 #include "include/capi/cef_command_line_capi.h"
 #include "include/capi/cef_devtools_message_observer_capi.h"
 #include "include/capi/cef_display_handler_capi.h"
+#include "include/capi/cef_drag_handler_capi.h"
 #include "include/capi/cef_frame_capi.h"
+#include "include/capi/cef_keyboard_handler_capi.h"
 #include "include/capi/cef_life_span_handler_capi.h"
 #include "include/capi/cef_registration_capi.h"
 #include "include/capi/cef_request_capi.h"
@@ -41,6 +43,7 @@
 #include "include/capi/views/cef_browser_view_capi.h"
 #include "include/capi/views/cef_browser_view_delegate_capi.h"
 #include "include/capi/views/cef_display_capi.h"
+#include "include/capi/views/cef_fill_layout_capi.h"
 #include "include/capi/views/cef_overlay_controller_capi.h"
 #include "include/capi/views/cef_panel_capi.h"
 #include "include/capi/views/cef_view_capi.h"
@@ -113,6 +116,7 @@ static int (*p_cef_post_task)(cef_thread_id_t, cef_task_t*) = NULL;
 static int (*p_cef_post_delayed_task)(cef_thread_id_t, cef_task_t*, int64_t) = NULL;
 static int (*p_cef_currently_on)(cef_thread_id_t) = NULL;
 static cef_window_t* (*p_cef_window_create_top_level)(cef_window_delegate_t*) = NULL;
+static cef_panel_t* (*p_cef_panel_create)(cef_panel_delegate_t*) = NULL;
 static cef_browser_view_t* (*p_cef_browser_view_create)(
     cef_client_t*, const cef_string_t*, const cef_browser_settings_t*,
     struct _cef_dictionary_value_t*, cef_request_context_t*, cef_browser_view_delegate_t*) = NULL;
@@ -147,6 +151,7 @@ static int resolve_all_symbols(void) {
     RESOLVE_SYM(cef_post_delayed_task);
     RESOLVE_SYM(cef_currently_on);
     RESOLVE_SYM(cef_window_create_top_level);
+    RESOLVE_SYM(cef_panel_create);
     RESOLVE_SYM(cef_browser_view_create);
     RESOLVE_SYM(cef_request_context_create_context);
     RESOLVE_SYM(cef_display_get_count);
@@ -483,6 +488,18 @@ typedef struct ctx_cache_entry {
 static window_entry_t* g_windows = NULL;
 static tab_entry_t* g_tabs = NULL;
 static ctx_cache_entry_t* g_ctx_cache = NULL;
+
+static cef_window_t* retain_window(const char* id);
+static int is_background_mode(void);
+
+static void ui_destroy_overlay_task(void* raw) {
+    cef_overlay_controller_t* ov = (cef_overlay_controller_t*)raw;
+    if (!ov) return;
+    if (ov->is_valid(ov)) {
+        ov->destroy(ov);
+    }
+    ov->base.release((cef_base_ref_counted_t*)ov);
+}
 
 static void ensure_mu(void) {
     if (!g_mu_inited) {
@@ -1052,7 +1069,11 @@ static void CEF_CALLBACK apex_ls_on_before_close(
     mtx_unlock(&g_mu);
 
     if (old_reg) old_reg->base.release((cef_base_ref_counted_t*)old_reg);
-    if (old_ov) old_ov->base.release((cef_base_ref_counted_t*)old_ov);
+    if (old_ov) {
+        if (post_ui_delayed_task(ui_destroy_overlay_task, old_ov, 0) != 0) {
+            old_ov->base.release((cef_base_ref_counted_t*)old_ov);
+        }
+    }
     if (old_b) old_b->base.release((cef_base_ref_counted_t*)old_b);
     if (removed) {
         free_pending_cdp(removed);
@@ -1066,6 +1087,38 @@ static void CEF_CALLBACK apex_ls_on_before_close(
     cef_release(browser);
 }
 
+static int CEF_CALLBACK apex_ls_do_close(
+    cef_life_span_handler_t* self,
+    cef_browser_t* browser) {
+    apex_lifespan_handler_t* h = (apex_lifespan_handler_t*)self;
+    if (h->is_embedded) {
+        /* Defer overlay destruction to the next TID_UI turn to avoid re-entrant
+         * widget teardown inside DoClose(), and return 1 so closing an embedded
+         * tab never forwards a close event to the hosting shell CefWindow. */
+        cef_overlay_controller_t* ov = NULL;
+        mtx_lock(&g_mu);
+        tab_entry_t* t = find_tab_locked(h->owner_id);
+        if (t) {
+            t->closed = 1;
+            ov = t->overlay;
+            t->overlay = NULL;
+        }
+        mtx_unlock(&g_mu);
+        if (ov) {
+            if (ov->is_valid(ov)) {
+                ov->set_visible(ov, 0);
+            }
+            if (post_ui_delayed_task(ui_destroy_overlay_task, ov, 0) != 0) {
+                ov->base.release((cef_base_ref_counted_t*)ov);
+            }
+        }
+        cef_release(browser);
+        return 1;
+    }
+    cef_release(browser);
+    return 0;
+}
+
 static apex_lifespan_handler_t* new_lifespan_handler(int is_embedded, const char* owner_id) {
     apex_lifespan_handler_t* h = (apex_lifespan_handler_t*)calloc(1, sizeof(apex_lifespan_handler_t));
     if (!h) return NULL;
@@ -1074,7 +1127,249 @@ static apex_lifespan_handler_t* new_lifespan_handler(int is_embedded, const char
     h->owner_id = dup_str(owner_id);
     h->base.on_before_popup = apex_ls_on_before_popup;
     h->base.on_after_created = apex_ls_on_after_created;
+    h->base.do_close = apex_ls_do_close;
     h->base.on_before_close = apex_ls_on_before_close;
+    return h;
+}
+
+/* -------------------------------------------------------------------------
+ * DragHandler (shell windows — forwards CSS -webkit-app-region to CefWindow)
+ * ---------------------------------------------------------------------- */
+typedef struct apex_drag_handler {
+    cef_drag_handler_t base;
+    volatile int ref_count;
+    char* owner_id;
+} apex_drag_handler_t;
+
+DEFINE_REFCOUNT_METHODS(apex_drag, apex_drag_handler_t, ref_count)
+static int CEF_CALLBACK apex_drag_release(cef_base_ref_counted_t* self) {
+    apex_drag_handler_t* h = (apex_drag_handler_t*)self;
+    int r = __atomic_sub_fetch(&h->ref_count, 1, __ATOMIC_ACQ_REL);
+    if (r == 0) {
+        free(h->owner_id);
+        free(h);
+        return 1;
+    }
+    return 0;
+}
+
+static int CEF_CALLBACK apex_drag_on_drag_enter(
+    cef_drag_handler_t* self,
+    cef_browser_t* browser,
+    cef_drag_data_t* dragData,
+    cef_drag_operations_mask_t mask) {
+    (void)self;
+    (void)mask;
+    cef_release(browser);
+    cef_release(dragData);
+    return 0;
+}
+
+static void CEF_CALLBACK apex_drag_on_draggable_regions_changed(
+    cef_drag_handler_t* self,
+    cef_browser_t* browser,
+    cef_frame_t* frame,
+    size_t regionsCount,
+    cef_draggable_region_t const* regions) {
+    apex_drag_handler_t* h = (apex_drag_handler_t*)self;
+    cef_window_t* win = retain_window(h->owner_id);
+    if (win) {
+        if (!win->is_closed(win)) {
+            win->set_draggable_regions(win, regionsCount, regions);
+        }
+        cef_release(win);
+    }
+    cef_release(browser);
+    cef_release(frame);
+}
+
+static apex_drag_handler_t* new_drag_handler(const char* owner_id) {
+    apex_drag_handler_t* h = (apex_drag_handler_t*)calloc(1, sizeof(apex_drag_handler_t));
+    if (!h) return NULL;
+    INIT_BASE_REF(h, cef_drag_handler_t, apex_drag, ref_count);
+    h->owner_id = dup_str(owner_id);
+    h->base.on_drag_enter = apex_drag_on_drag_enter;
+    h->base.on_draggable_regions_changed = apex_drag_on_draggable_regions_changed;
+    return h;
+}
+
+/* -------------------------------------------------------------------------
+ * KeyboardHandler (embedded tabs — forwards ApexCode shell keybinds to host)
+ * ---------------------------------------------------------------------- */
+typedef struct apex_kbd_handler {
+    cef_keyboard_handler_t base;
+    volatile int ref_count;
+    char* tab_id;
+} apex_kbd_handler_t;
+
+DEFINE_REFCOUNT_METHODS(apex_kbd, apex_kbd_handler_t, ref_count)
+static int CEF_CALLBACK apex_kbd_release(cef_base_ref_counted_t* self) {
+    apex_kbd_handler_t* h = (apex_kbd_handler_t*)self;
+    int r = __atomic_sub_fetch(&h->ref_count, 1, __ATOMIC_ACQ_REL);
+    if (r == 0) {
+        free(h->tab_id);
+        free(h);
+        return 1;
+    }
+    return 0;
+}
+
+/* Matches ApexCode shell keybinds (commands.ts resolveLayoutShortcut + Cmd/Ctrl+L URL focus)
+ * so an active embedded Chromium tab never swallows app navigation/tab/pane/window keybinds.
+ * Standard web editing keys (Cmd/Ctrl+C/V/X/A/Z/F/R, plain Tab/Shift+Tab, text input) pass through. */
+static const char* match_embedded_shell_shortcut(
+    const cef_key_event_t* ev,
+    int* out_meta,
+    int* out_ctrl,
+    int* out_alt,
+    int* out_shift,
+    int* out_focus_shell) {
+    if (!ev) return NULL;
+    uint32_t mods = ev->modifiers;
+    int shift = (mods & EVENTFLAG_SHIFT_DOWN) != 0;
+    int ctrl = (mods & EVENTFLAG_CONTROL_DOWN) != 0;
+    int alt = (mods & EVENTFLAG_ALT_DOWN) != 0;
+    int cmd = (mods & EVENTFLAG_COMMAND_DOWN) != 0;
+    int vk = ev->windows_key_code;
+    char16_t uc = ev->unmodified_character;
+
+    *out_meta = cmd;
+    *out_ctrl = ctrl;
+    *out_alt = alt;
+    *out_shift = shift;
+    *out_focus_shell = 1;
+
+    /* Ctrl+Tab / Ctrl+Shift+Tab cycles workspace tabs on all platforms. */
+    if (ctrl && !cmd && !alt && vk == 0x09) {
+        return "Tab";
+    }
+
+#if defined(__APPLE__)
+    int primary = cmd && !ctrl;
+    /* Cmd+Option+Arrow moves pane focus without colliding with Option+Arrow word nav. */
+    if (cmd && alt && !ctrl && !shift) {
+        switch (vk) {
+            case 0x25: return "ArrowLeft";
+            case 0x26: return "ArrowUp";
+            case 0x27: return "ArrowRight";
+            case 0x28: return "ArrowDown";
+        }
+    }
+#else
+    int primary = ctrl && !cmd;
+    if (alt && !ctrl && !cmd && !shift) {
+        switch (vk) {
+            case 0x25: return "ArrowLeft";
+            case 0x26: return "ArrowUp";
+            case 0x27: return "ArrowRight";
+            case 0x28: return "ArrowDown";
+        }
+    }
+#endif
+
+    if (!primary || alt) {
+        return NULL;
+    }
+
+    if (!shift && vk == 'W') return "w";
+    if (vk == 'T') return shift ? "T" : "t";
+    if (!shift && vk == 'L') return "l";
+    if (vk == 'D') return shift ? "D" : "d";
+    if (vk == 'B') { *out_focus_shell = 0; return shift ? "B" : "b"; }
+    if (!shift && vk == 'K') return "k";
+    if (shift && vk == 'S') { *out_focus_shell = 0; return "S"; }
+    if (shift && vk == 'O') { *out_focus_shell = 0; return "O"; }
+    if (shift && vk == 0x0D) { *out_focus_shell = 0; return "Enter"; }
+    if (!shift && (vk == 0xBC || uc == ',')) return ",";
+    if (!shift && (vk == 0xDB || uc == '[')) { *out_focus_shell = 0; return "["; }
+    if (!shift && (vk == 0xDD || uc == ']')) { *out_focus_shell = 0; return "]"; }
+    if (vk == 0xBB || uc == '=' || uc == '+') { *out_focus_shell = 0; return "="; }
+    if (vk == 0xBD || uc == '-' || uc == '_') { *out_focus_shell = 0; return "-"; }
+    if (!shift && vk == '0') { *out_focus_shell = 0; return "0"; }
+    if (!shift && vk >= '1' && vk <= '9') {
+        static const char* digits[9] = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
+        return digits[vk - '1'];
+    }
+    return NULL;
+}
+
+static int CEF_CALLBACK apex_kbd_on_pre_key_event(
+    cef_keyboard_handler_t* self,
+    cef_browser_t* browser,
+    const cef_key_event_t* event,
+    cef_event_handle_t os_event,
+    int* is_keyboard_shortcut) {
+    (void)os_event;
+    (void)is_keyboard_shortcut;
+    apex_kbd_handler_t* h = (apex_kbd_handler_t*)self;
+    int handled = 0;
+
+    if (event && (event->type == KEYEVENT_RAWKEYDOWN ||
+                  event->type == KEYEVENT_KEYDOWN ||
+                  event->type == KEYEVENT_CHAR)) {
+        int meta = 0, ctrl = 0, alt = 0, shift = 0, focus_shell = 0;
+        const char* key = match_embedded_shell_shortcut(
+            event, &meta, &ctrl, &alt, &shift, &focus_shell);
+        if (key) {
+            handled = 1;
+            /* Dispatch once on RAWKEYDOWN; swallow matching KEYDOWN/CHAR so the
+             * embedded page never double-processes or beeps. */
+            if (event->type == KEYEVENT_RAWKEYDOWN) {
+                cef_browser_t* shell_br = NULL;
+                mtx_lock(&g_mu);
+                tab_entry_t* t = find_tab_locked(h->tab_id);
+                const char* wid = (t && t->window_id && *t->window_id) ? t->window_id : "main";
+                window_entry_t* w = find_window_locked(wid);
+                if (w && w->browser) {
+                    shell_br = w->browser;
+                    shell_br->base.add_ref((cef_base_ref_counted_t*)shell_br);
+                }
+                mtx_unlock(&g_mu);
+
+                if (shell_br) {
+                    if (focus_shell && !is_background_mode() && cefhost_platform_app_is_active()) {
+                        cef_browser_host_t* shost = shell_br->get_host(shell_br);
+                        if (shost) {
+                            shost->set_focus(shost, 1);
+                            shost->base.release((cef_base_ref_counted_t*)shost);
+                        }
+                    }
+                    cef_frame_t* frame = shell_br->get_main_frame(shell_br);
+                    if (frame) {
+                        char js[384];
+                        snprintf(js, sizeof(js),
+                                 "window.dispatchEvent(new KeyboardEvent('keydown',{"
+                                 "key:'%s',metaKey:%s,ctrlKey:%s,altKey:%s,shiftKey:%s,"
+                                 "bubbles:true,cancelable:true}));",
+                                 key,
+                                 meta ? "true" : "false",
+                                 ctrl ? "true" : "false",
+                                 alt ? "true" : "false",
+                                 shift ? "true" : "false");
+                        cef_string_t code_s, url_s;
+                        str_from_utf8(js, &code_s);
+                        str_from_utf8("", &url_s);
+                        frame->execute_java_script(frame, &code_s, &url_s, 0);
+                        str_clear(&code_s);
+                        str_clear(&url_s);
+                        frame->base.release((cef_base_ref_counted_t*)frame);
+                    }
+                    shell_br->base.release((cef_base_ref_counted_t*)shell_br);
+                }
+            }
+        }
+    }
+
+    cef_release(browser);
+    return handled;
+}
+
+static apex_kbd_handler_t* new_kbd_handler(const char* tab_id) {
+    apex_kbd_handler_t* h = (apex_kbd_handler_t*)calloc(1, sizeof(apex_kbd_handler_t));
+    if (!h) return NULL;
+    INIT_BASE_REF(h, cef_keyboard_handler_t, apex_kbd, ref_count);
+    h->tab_id = dup_str(tab_id);
+    h->base.on_pre_key_event = apex_kbd_on_pre_key_event;
     return h;
 }
 
@@ -1086,6 +1381,8 @@ typedef struct apex_client {
     volatile int ref_count;
     apex_lifespan_handler_t* lifespan;
     apex_display_handler_t* display;
+    apex_drag_handler_t* drag;
+    apex_kbd_handler_t* keyboard;
     apex_req_handler_t* request;
 } apex_client_t;
 
@@ -1096,6 +1393,8 @@ static int CEF_CALLBACK apex_cli_release(cef_base_ref_counted_t* self) {
     if (r == 0) {
         if (c->lifespan) apex_ls_release((cef_base_ref_counted_t*)c->lifespan);
         if (c->display) apex_disp_release((cef_base_ref_counted_t*)c->display);
+        if (c->drag) apex_drag_release((cef_base_ref_counted_t*)c->drag);
+        if (c->keyboard) apex_kbd_release((cef_base_ref_counted_t*)c->keyboard);
         if (c->request) apex_req_release((cef_base_ref_counted_t*)c->request);
         free(c);
         return 1;
@@ -1117,6 +1416,20 @@ static cef_display_handler_t* CEF_CALLBACK apex_cli_get_display(cef_client_t* se
     return &c->display->base;
 }
 
+static cef_drag_handler_t* CEF_CALLBACK apex_cli_get_drag(cef_client_t* self) {
+    apex_client_t* c = (apex_client_t*)self;
+    if (!c->drag) return NULL;
+    apex_drag_add_ref((cef_base_ref_counted_t*)c->drag);
+    return &c->drag->base;
+}
+
+static cef_keyboard_handler_t* CEF_CALLBACK apex_cli_get_keyboard(cef_client_t* self) {
+    apex_client_t* c = (apex_client_t*)self;
+    if (!c->keyboard) return NULL;
+    apex_kbd_add_ref((cef_base_ref_counted_t*)c->keyboard);
+    return &c->keyboard->base;
+}
+
 static cef_request_handler_t* CEF_CALLBACK apex_cli_get_request(cef_client_t* self) {
     apex_client_t* c = (apex_client_t*)self;
     if (!c->request) return NULL;
@@ -1131,10 +1444,15 @@ static apex_client_t* new_client(int is_embedded, const char* owner_id) {
     c->lifespan = new_lifespan_handler(is_embedded, owner_id);
     if (is_embedded) {
         c->display = new_display_handler(owner_id);
+        c->keyboard = new_kbd_handler(owner_id);
+    } else {
+        c->drag = new_drag_handler(owner_id);
     }
     c->request = new_req_handler(is_embedded, owner_id);
     c->base.get_life_span_handler = apex_cli_get_lifespan;
     c->base.get_display_handler = apex_cli_get_display;
+    c->base.get_drag_handler = apex_cli_get_drag;
+    c->base.get_keyboard_handler = apex_cli_get_keyboard;
     c->base.get_request_handler = apex_cli_get_request;
     return c;
 }
@@ -1145,6 +1463,8 @@ static apex_client_t* new_client(int is_embedded, const char* owner_id) {
 typedef struct apex_bv_delegate {
     cef_browser_view_delegate_t base;
     volatile int ref_count;
+    int pref_w;
+    int pref_h;
 } apex_bv_delegate_t;
 
 DEFINE_REFCOUNT_METHODS(apex_bvd, apex_bv_delegate_t, ref_count)
@@ -1156,6 +1476,15 @@ static int CEF_CALLBACK apex_bvd_release(cef_base_ref_counted_t* self) {
         return 1;
     }
     return 0;
+}
+
+static cef_size_t CEF_CALLBACK apex_bvd_get_preferred_size(
+    cef_view_delegate_t* self,
+    cef_view_t* view) {
+    apex_bv_delegate_t* d = (apex_bv_delegate_t*)self;
+    cef_size_t sz = {d->pref_w > 0 ? d->pref_w : 1280, d->pref_h > 0 ? d->pref_h : 800};
+    cef_release(view);
+    return sz;
 }
 
 static cef_runtime_style_t CEF_CALLBACK apex_bvd_get_runtime_style(cef_browser_view_delegate_t* self) {
@@ -1175,13 +1504,22 @@ static int CEF_CALLBACK apex_bvd_on_popup_created(
     return is_devtools ? 0 : 1;
 }
 
-static apex_bv_delegate_t* new_bv_delegate(void) {
+static apex_bv_delegate_t* new_bv_delegate_sized(int pref_w, int pref_h) {
     apex_bv_delegate_t* d = (apex_bv_delegate_t*)calloc(1, sizeof(apex_bv_delegate_t));
     if (!d) return NULL;
     INIT_SUB_BASE_REF(d, cef_browser_view_delegate_t, apex_bvd, ref_count);
+    d->pref_w = pref_w;
+    d->pref_h = pref_h;
+    if (pref_w > 0 && pref_h > 0) {
+        d->base.base.get_preferred_size = apex_bvd_get_preferred_size;
+    }
     d->base.get_browser_runtime_style = apex_bvd_get_runtime_style;
     d->base.on_popup_browser_view_created = apex_bvd_on_popup_created;
     return d;
+}
+
+static apex_bv_delegate_t* new_bv_delegate(void) {
+    return new_bv_delegate_sized(0, 0);
 }
 
 /* -------------------------------------------------------------------------
@@ -1408,8 +1746,36 @@ static int CEF_CALLBACK apex_wd_is_frameless(cef_window_delegate_t* self, cef_wi
 static int CEF_CALLBACK apex_wd_with_std_buttons(cef_window_delegate_t* self, cef_window_t* window) {
     (void)self;
     cef_release(window);
+#if defined(__APPLE__)
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+#if defined(__APPLE__)
+static int CEF_CALLBACK apex_wd_get_titlebar_height(
+    cef_window_delegate_t* self,
+    cef_window_t* window,
+    float* titlebar_height) {
+    (void)self;
+    cef_release(window);
+    if (titlebar_height) {
+        /* Matches prefs.ts --topbar-min-height (48pt) so macOS traffic lights center vertically
+         * inside the integrated topbar at 48 / 2 = 24pt. */
+        *titlebar_height = 48.0f;
+    }
     return 1;
 }
+
+static cef_state_t CEF_CALLBACK apex_wd_accepts_first_mouse(
+    cef_window_delegate_t* self,
+    cef_window_t* window) {
+    (void)self;
+    cef_release(window);
+    return STATE_ENABLED;
+}
+#endif
 
 static int CEF_CALLBACK apex_wd_true(cef_window_delegate_t* self, cef_window_t* window) {
     (void)self;
@@ -1490,6 +1856,10 @@ static void ui_open_window(void* raw) {
     wd->base.get_initial_show_state = apex_wd_get_initial_show_state;
     wd->base.is_frameless = apex_wd_is_frameless;
     wd->base.with_standard_window_buttons = apex_wd_with_std_buttons;
+#if defined(__APPLE__)
+    wd->base.get_titlebar_height = apex_wd_get_titlebar_height;
+    wd->base.accepts_first_mouse = apex_wd_accepts_first_mouse;
+#endif
     wd->base.can_resize = apex_wd_true;
     wd->base.can_maximize = apex_wd_true;
     wd->base.can_minimize = apex_wd_true;
@@ -1549,11 +1919,12 @@ static void ui_focus_window(void* raw) {
     win_str_arg_t* a = (win_str_arg_t*)raw;
     cef_window_t* win = retain_window(a->id);
     if (win) {
-        if (!win->is_closed(win) && !is_background_mode()) {
+        /* Never steal OS focus from other apps/agents; only raise/activate among
+         * ApexCode's own windows when the user already has ApexCode active. */
+        if (!win->is_closed(win) && !is_background_mode() && cefhost_platform_app_is_active()) {
             if (win->is_minimized(win)) win->restore(win);
             win->show(win);
             win->activate(win);
-            win->bring_to_top(win);
         }
         cef_base_ref_counted_t* wb = (cef_base_ref_counted_t*)win;
         wb->release(wb);
@@ -1780,7 +2151,15 @@ static cef_request_context_t* get_or_create_embedded_ctx(const char* cache_path)
     cs.persist_session_cookies = 1;
     cef_request_context_t* ctx = p_cef_request_context_create_context(&cs, NULL);
     str_clear(&cs.cache_path);
-    if (!ctx) return NULL;
+    if (!ctx) {
+        /* NEVER return NULL (which would share the shell's global RequestContext):
+         * fall back to an isolated incognito RequestContext. */
+        ceflog("cefhost: failed to create profile RequestContext at %s; falling back to incognito", cache_path);
+        cef_request_context_settings_t incog;
+        memset(&incog, 0, sizeof(incog));
+        incog.size = sizeof(incog);
+        return p_cef_request_context_create_context(&incog, NULL);
+    }
 
     mtx_lock(&g_mu);
     ctx_cache_entry_t* e = (ctx_cache_entry_t*)calloc(1, sizeof(ctx_cache_entry_t));
@@ -1861,7 +2240,9 @@ static void ui_create_embedded_tab(void* raw) {
 
     cef_request_context_t* rctx = get_or_create_embedded_ctx(a->cache_path);
     apex_client_t* client = new_client(1, a->tab_id);
-    apex_bv_delegate_t* bvd = new_bv_delegate();
+    int pref_w = a->w > 0 ? a->w : 1280;
+    int pref_h = a->h > 0 ? a->h : 800;
+    apex_bv_delegate_t* bvd = new_bv_delegate_sized(pref_w, pref_h);
 
     cef_string_t url_s;
     str_from_utf8(init_url, &url_s);
@@ -1872,8 +2253,18 @@ static void ui_create_embedded_tab(void* raw) {
 
     cef_browser_view_t* bv = p_cef_browser_view_create(
         &client->base, &url_s, &bs, NULL, rctx, &bvd->base);
-    str_clear(&url_s);
     /* CEF consumes client's, bvd's, and rctx's refs on entry (Wrap/Unwrap semantics). */
+
+    if (!bv && a->cache_path && *a->cache_path) {
+        ceflog("cefhost: browser_view_create failed with profile %s for tab %s; retrying incognito",
+               a->cache_path, a->tab_id);
+        cef_request_context_t* incog_ctx = get_or_create_embedded_ctx("");
+        apex_client_t* client2 = new_client(1, a->tab_id);
+        apex_bv_delegate_t* bvd2 = new_bv_delegate_sized(pref_w, pref_h);
+        bv = p_cef_browser_view_create(
+            &client2->base, &url_s, &bs, NULL, incog_ctx, &bvd2->base);
+    }
+    str_clear(&url_s);
 
     if (!bv) {
         ceflog("cefhost: failed to create embedded browser_view for tab %s", a->tab_id);
@@ -1883,16 +2274,27 @@ static void ui_create_embedded_tab(void* raw) {
         return;
     }
 
-    /* Attach as high z-order custom overlay on target window.
-     * CEF consumes bv's ref on entry (CToCpp_Unwrap semantics). */
-    cef_overlay_controller_t* ov = win->add_overlay_view(
-        win, &bv->base, CEF_DOCKING_MODE_CUSTOM, 1);
+    /* Wrap BrowserView inside a FillLayout CefPanel before attaching as an overlay so
+     * CefOverlayViewHost hosts a plain container view rather than directly observing a
+     * CefBrowserView. Never allow activation in background mode. */
+    int bg = is_background_mode();
+    int can_activate = bg ? 0 : 1;
+    cef_overlay_controller_t* ov = NULL;
+    cef_panel_t* holder = p_cef_panel_create ? p_cef_panel_create(NULL) : NULL;
+    if (holder) {
+        cef_fill_layout_t* fl = holder->set_to_fill_layout(holder);
+        cef_release(fl);
+        holder->add_child_view(holder, &bv->base); /* CEF consumes bv ref */
+        ov = win->add_overlay_view(win, &holder->base, CEF_DOCKING_MODE_CUSTOM, can_activate);
+    } else {
+        ov = win->add_overlay_view(win, &bv->base, CEF_DOCKING_MODE_CUSTOM, can_activate);
+    }
 
     if (ov) {
         if (a->w > 0 && a->h > 0) {
             cef_rect_t r = {a->x, a->y, a->w, a->h};
             ov->set_bounds(ov, &r);
-            ov->set_visible(ov, a->visible ? 1 : 0);
+            ov->set_visible(ov, (!bg && a->visible) ? 1 : 0);
         } else {
             ov->set_visible(ov, 0);
         }
@@ -1910,6 +2312,9 @@ static void ui_create_embedded_tab(void* raw) {
             ov->base.release((cef_base_ref_counted_t*)ov);
         }
         mtx_unlock(&g_mu);
+    } else {
+        ceflog("cefhost: add_overlay_view returned NULL for tab %s", a->tab_id);
+        remove_and_free_tab(a->tab_id);
     }
 
     cef_base_ref_counted_t* wb = (cef_base_ref_counted_t*)win;
@@ -1920,25 +2325,48 @@ static void ui_create_embedded_tab(void* raw) {
 static void ui_sync_embedded_bounds(void* raw) {
     win_str_arg_t* a = (win_str_arg_t*)raw;
     cef_overlay_controller_t* ov = NULL;
+    cef_browser_t* shell_br = NULL;
     mtx_lock(&g_mu);
     tab_entry_t* t = find_tab_locked(a->id);
     if (t && !t->closed && t->overlay) {
         ov = t->overlay;
         ov->base.add_ref((cef_base_ref_counted_t*)ov);
+        const char* wid = (t->window_id && *t->window_id) ? t->window_id : "main";
+        window_entry_t* w = find_window_locked(wid);
+        if (w && w->browser) {
+            shell_br = w->browser;
+            shell_br->base.add_ref((cef_base_ref_counted_t*)shell_br);
+        }
     }
     mtx_unlock(&g_mu);
 
     if (ov) {
         if (ov->is_valid(ov)) {
+            int bg = is_background_mode();
+            int want_visible = (!bg && a->flag && a->w > 0 && a->h > 0) ? 1 : 0;
+            int was_visible = ov->is_visible(ov) ? 1 : 0;
             if (a->w > 0 && a->h > 0) {
                 cef_rect_t r = {a->x, a->y, a->w, a->h};
                 ov->set_bounds(ov, &r);
-                ov->set_visible(ov, a->flag ? 1 : 0);
-            } else {
-                ov->set_visible(ov, 0);
+            }
+            if (want_visible != was_visible) {
+                ov->set_visible(ov, want_visible);
+                /* Showing a can_activate overlay widget on macOS can steal keyboard focus
+                 * from the shell WebView (e.g. BrowserPane's URL bar). Keep focus on the
+                 * shell until the user explicitly clicks inside the embedded page. */
+                if (want_visible && shell_br && !bg && cefhost_platform_app_is_active()) {
+                    cef_browser_host_t* shost = shell_br->get_host(shell_br);
+                    if (shost) {
+                        shost->set_focus(shost, 1);
+                        shost->base.release((cef_base_ref_counted_t*)shost);
+                    }
+                }
             }
         }
         ov->base.release((cef_base_ref_counted_t*)ov);
+    }
+    if (shell_br) {
+        shell_br->base.release((cef_base_ref_counted_t*)shell_br);
     }
     free_win_str_arg(a);
 }
@@ -1952,32 +2380,49 @@ static void ui_close_embedded_tab(void* raw) {
     tab_entry_t* t = find_tab_locked(a->id);
     if (t) {
         t->closed = 1;
-        ov = t->overlay;
-        t->overlay = NULL;
         br = t->browser;
-        if (br) br->base.add_ref((cef_base_ref_counted_t*)br);
+        if (br) {
+            br->base.add_ref((cef_base_ref_counted_t*)br);
+            /* Hide overlay immediately; apex_ls_do_close / on_before_close tears it down
+             * cleanly once close_browser finishes without racing widget destruction. */
+            if (t->overlay) {
+                ov = t->overlay;
+                ov->base.add_ref((cef_base_ref_counted_t*)ov);
+            }
+        } else {
+            /* Browser never finished creating; destroy overlay now. */
+            ov = t->overlay;
+            t->overlay = NULL;
+        }
     }
     mtx_unlock(&g_mu);
 
-    if (ov) {
-        if (ov->is_valid(ov)) {
-            ov->destroy(ov);
-        }
-        ov->base.release((cef_base_ref_counted_t*)ov);
-    }
     if (br) {
+        if (ov) {
+            if (ov->is_valid(ov)) ov->set_visible(ov, 0);
+            ov->base.release((cef_base_ref_counted_t*)ov);
+        }
         cef_browser_host_t* host = br->get_host(br);
         if (host) {
             host->close_browser(host, 1);
             host->base.release((cef_base_ref_counted_t*)host);
         }
         br->base.release((cef_base_ref_counted_t*)br);
+    } else if (ov) {
+        if (ov->is_valid(ov)) {
+            ov->destroy(ov);
+        }
+        ov->base.release((cef_base_ref_counted_t*)ov);
     }
     free_win_str_arg(a);
 }
 
 static void ui_focus_embedded_tab(void* raw) {
     win_str_arg_t* a = (win_str_arg_t*)raw;
+    if (is_background_mode()) {
+        free_win_str_arg(a);
+        return;
+    }
     cef_overlay_controller_t* ov = NULL;
     cef_browser_t* br = NULL;
 
@@ -1999,11 +2444,15 @@ static void ui_focus_embedded_tab(void* raw) {
         if (ov->is_valid(ov)) ov->set_visible(ov, 1);
         ov->base.release((cef_base_ref_counted_t*)ov);
     }
+    /* Only grant keyboard focus when ApexCode is already the active app so agent actions
+     * never steal OS focus from the user. */
     if (br) {
-        cef_browser_host_t* host = br->get_host(br);
-        if (host) {
-            host->set_focus(host, 1);
-            host->base.release((cef_base_ref_counted_t*)host);
+        if (cefhost_platform_app_is_active()) {
+            cef_browser_host_t* host = br->get_host(br);
+            if (host) {
+                host->set_focus(host, 1);
+                host->base.release((cef_base_ref_counted_t*)host);
+            }
         }
         br->base.release((cef_base_ref_counted_t*)br);
     }
@@ -2012,6 +2461,10 @@ static void ui_focus_embedded_tab(void* raw) {
 
 static void ui_toggle_devtools(void* raw) {
     win_str_arg_t* a = (win_str_arg_t*)raw;
+    if (is_background_mode()) {
+        free_win_str_arg(a);
+        return;
+    }
     cef_browser_t* br = NULL;
 
     mtx_lock(&g_mu);
@@ -2634,6 +3087,7 @@ int cefhost_create_embedded_tab(const char* tab_id, const char* window_id, const
     a->initial_url = dup_str(initial_url);
     a->x = x; a->y = y; a->w = w; a->h = h; a->visible = visible;
     if (post_ui_task(ui_create_embedded_tab, a) != 0) {
+        remove_and_free_tab(tab_id);
         free(a->tab_id); free(a->window_id); free(a->cache_path); free(a->initial_url); free(a);
         return -1;
     }

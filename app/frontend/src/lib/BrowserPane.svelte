@@ -45,8 +45,10 @@
 
   let tab = $state<BrowserTabInfo | null>(null);
   let hasHydratedTab = $state(false);
+  let urlInputEl = $state<HTMLInputElement | null>(null);
   let urlDraft = $state('');
   let urlFocused = $state(false);
+  let autoFocusedBlankTabId = '';
   let navigating = $state(false);
   let actionBusy = $state(false);
   let paneError = $state<string | null>(null);
@@ -274,7 +276,8 @@
       snapshotEpoch = next.snapshotEpoch;
     }
     if (!urlFocused) {
-      urlDraft = next.committedUrl || next.url || '';
+      const nextRaw = next.committedUrl || next.url || '';
+      urlDraft = nextRaw.toLowerCase() === 'about:blank' ? '' : nextRaw;
     }
     if (next.state === 'awaiting_human') {
       humanBannerReason = next.humanReason || humanBannerReason || 'Verification required';
@@ -598,6 +601,37 @@
     };
   });
 
+  // Auto-focus URL bar once when a brand-new blank browser tab opens, so the user can type a URL right away.
+  $effect(() => {
+    const curId = tabId;
+    const blank = !effectiveUrl || effectiveUrl.toLowerCase() === 'about:blank';
+    if (curId && isActiveTab && focused && hasHydratedTab && !tabNotFound && blank && urlInputEl) {
+      if (autoFocusedBlankTabId !== curId) {
+        autoFocusedBlankTabId = curId;
+        urlInputEl.focus();
+        urlInputEl.select();
+      }
+    }
+  });
+
+  // Cmd+L (macOS) / Ctrl+L (Linux/Windows) focuses & selects the URL bar (works even when the
+  // embedded Chromium view previously held focus, via bridge.c's KeyboardHandler).
+  $effect(() => {
+    if (!isActiveTab || tabNotFound || typeof window === 'undefined') return;
+    const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
+    const onKeyDown = (e: KeyboardEvent): void => {
+      const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (!mod || e.altKey || e.shiftKey) return;
+      if (e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        urlInputEl?.focus();
+        urlInputEl?.select();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   // Close Vault popover on outside click / Escape.
   $effect(() => {
     if (!vaultPopoverOpen) return;
@@ -639,10 +673,13 @@
     if (action === 'goto' && !cleanUrl) return;
     navigating = true;
     paneError = null;
+    if (action === 'goto') {
+      urlInputEl?.blur();
+    }
     try {
       const res = await client.navigate(tabId, action, cleanUrl);
-      if (!urlFocused && res.committedUrl) {
-        urlDraft = res.committedUrl;
+      if (res.committedUrl && (action === 'goto' || !urlFocused)) {
+        urlDraft = res.committedUrl.toLowerCase() === 'about:blank' ? '' : res.committedUrl;
       }
       if (res.snapshotEpoch > 0) {
         snapshotEpoch = res.snapshotEpoch;
@@ -880,8 +917,12 @@
       </button>
     </div>
 
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <form
       class="url-form"
+      onpointerdown={() => {
+        if (!tabNotFound) urlInputEl?.focus();
+      }}
       onsubmit={(e) => {
         e.preventDefault();
         void handleNavigate('goto', urlDraft);
@@ -895,15 +936,26 @@
         {urlSecurity.glyph}
       </span>
       <input
+        bind:this={urlInputEl}
         type="text"
         class="url-input"
         bind:value={urlDraft}
-        placeholder="https://… (Enter to navigate)"
+        placeholder="Enter URL (e.g. example.com) and press Enter…"
         aria-label="Browser URL"
+        spellcheck="false"
+        autocomplete="off"
         disabled={tabNotFound}
         onfocus={() => (urlFocused = true)}
         onblur={() => (urlFocused = false)}
       />
+      <button
+        type="submit"
+        class="url-go-btn"
+        title="Navigate to URL (Enter)"
+        disabled={navigating || tabNotFound || !urlDraft.trim()}
+      >
+        Go
+      </button>
     </form>
 
     <div class="chrome-tools">
@@ -1772,6 +1824,28 @@
     font-size: 11.5px;
     padding: 2px 0;
     outline: none;
+  }
+
+  .url-go-btn {
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--fg-muted);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    padding: 1px 7px;
+    line-height: 1.4;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .url-go-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+
+  .url-go-btn:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
   }
 
   .engine-pill {

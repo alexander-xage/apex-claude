@@ -586,6 +586,30 @@
     return list.filter((w) => w.id !== popout.windowId);
   }
 
+  function collectBrowserTabIds(strip: TabStripState): Set<string> {
+    const ids = new Set<string>();
+    for (const wsTab of strip.tabs) {
+      const byId = wsTab.layout.tabsById ?? {};
+      for (const meta of Object.values(byId)) {
+        if (meta?.kind === 'browser' && meta.tabId) {
+          ids.add(meta.tabId);
+        }
+      }
+    }
+    return ids;
+  }
+
+  function applyTabStripMutation(next: TabStripState): void {
+    const prevIds = collectBrowserTabIds(tabStrip);
+    const nextIds = collectBrowserTabIds(next);
+    tabStrip = next;
+    for (const removedId of prevIds) {
+      if (!nextIds.has(removedId)) {
+        void client.closeTab(removedId).catch(() => {});
+      }
+    }
+  }
+
   function updateLayout(updater: (prev: LayoutState) => LayoutState): void {
     tabStrip = updateActiveTabLayout(tabStrip, updater);
   }
@@ -1623,7 +1647,7 @@
         return;
       }
       case 'close_tab':
-        tabStrip = closeActiveInTabStrip(tabStrip);
+        applyTabStripMutation(closeActiveInTabStrip(tabStrip));
         return;
       case 'swap_next':
         updateLayout((l) => swapActiveWithNext(l));
@@ -1695,7 +1719,7 @@
         shortcut: `${mod}W`,
         danger: true,
         action: () => {
-          tabStrip = closeWorkspaceTab(tabStrip, tabId);
+          applyTabStripMutation(closeWorkspaceTab(tabStrip, tabId));
         },
       },
     );
@@ -1706,7 +1730,7 @@
         action: () => {
           const keep = tabStrip.tabs.find((t) => t.id === tabId);
           if (keep) {
-            tabStrip = { ...tabStrip, tabs: [keep], activeTabId: keep.id };
+            applyTabStripMutation({ ...tabStrip, tabs: [keep], activeTabId: keep.id });
           }
         },
       });
@@ -1837,7 +1861,7 @@
             aria-label={`Close ${singleLabel}`}
             onclick={(e) => {
               e.stopPropagation();
-              tabStrip = closeWorkspaceTab(tabStrip, tab.id);
+              applyTabStripMutation(closeWorkspaceTab(tabStrip, tab.id));
             }}
           >
             ×
@@ -2272,6 +2296,7 @@
     box-shadow: 0 1px 6px rgba(0, 0, 0, 0.22);
     flex-shrink: 0;
     --wails-draggable: drag;
+    -webkit-app-region: drag;
   }
 
   :global([data-color-scheme='light']) .topbar {
@@ -2293,6 +2318,7 @@
   .ghostty-tab-track,
   .ghostty-tab {
     --wails-draggable: no-drag;
+    -webkit-app-region: no-drag;
   }
 
   .ghostty-tab-track {
@@ -2489,6 +2515,7 @@
     gap: 2px;
     margin-left: 4px;
     --wails-draggable: no-drag;
+    -webkit-app-region: no-drag;
   }
 
   .win-ctrl-btn {
