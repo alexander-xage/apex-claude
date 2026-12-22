@@ -1,4 +1,10 @@
-//go:build cef
+//go:build cef && !windows
+
+#if defined(_MSC_VER)
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+#endif
 
 #include <ctype.h>
 #include <errno.h>
@@ -7,6 +13,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -52,9 +62,105 @@
 
 #include "bridge.h"
 
+/* Compile-time ABI layout checks matching cef_runtime_windows.go on 64-bit Windows. */
+#if defined(_WIN64)
+typedef char cefhost_abi_check_display_size[(sizeof(cefhost_display_t) == 32) ? 1 : -1];
+typedef char cefhost_abi_check_display_x[(offsetof(cefhost_display_t, x) == 8) ? 1 : -1];
+typedef char cefhost_abi_check_display_prim[(offsetof(cefhost_display_t, is_primary) == 24) ? 1 : -1];
+typedef char cefhost_abi_check_config_size[(sizeof(cefhost_config_t) == 120) ? 1 : -1];
+typedef char cefhost_abi_check_config_mainx[(offsetof(cefhost_config_t, main_x) == 64) ? 1 : -1];
+typedef char cefhost_abi_check_config_bg[(offsetof(cefhost_config_t, background_color) == 96) ? 1 : -1];
+typedef char cefhost_abi_check_config_argv[(offsetof(cefhost_config_t, argv) == 112) ? 1 : -1];
+#ifdef CEFHOST_BUILD_DLL
+typedef char cefhost_abi_check_cb_size[(sizeof(cefhost_callbacks_t) == 64) ? 1 : -1];
+#endif
+#endif
+
+#ifdef CEFHOST_BUILD_DLL
+static cefhost_callbacks_t g_callbacks;
+
+CEFHOST_API void cefhost_set_callbacks(const cefhost_callbacks_t* cb) {
+    if (cb) {
+        g_callbacks = *cb;
+    } else {
+        memset(&g_callbacks, 0, sizeof(g_callbacks));
+    }
+}
+
+static void goCEFOnStarted(void) {
+    if (g_callbacks.on_started) g_callbacks.on_started();
+}
+static void goCEFOnWindowClosing(char* window_id) {
+    if (g_callbacks.on_window_closing) g_callbacks.on_window_closing(window_id);
+}
+static void goCEFOnWindowBoundsChanged(char* window_id, int x, int y, int w, int h, int64_t display_id) {
+    if (g_callbacks.on_window_bounds_changed) {
+        g_callbacks.on_window_bounds_changed(window_id, x, y, w, h, display_id);
+    }
+}
+static void goCEFOnDevToolsMessage(char* tab_id, void* data, int len) {
+    if (g_callbacks.on_devtools_message) g_callbacks.on_devtools_message(tab_id, data, len);
+}
+static void goCEFOnNavigation(char* tab_id, char* url, char* title) {
+    if (g_callbacks.on_navigation) g_callbacks.on_navigation(tab_id, url, title);
+}
+static void goCEFOnTabClosed(char* tab_id) {
+    if (g_callbacks.on_tab_closed) g_callbacks.on_tab_closed(tab_id);
+}
+static int goCEFOnBeforeResourceLoad(char* tab_id, char* url, char* method, int is_nav) {
+    if (g_callbacks.on_before_resource_load) {
+        return g_callbacks.on_before_resource_load(tab_id, url, method, is_nav);
+    }
+    return 0;
+}
+static void goCEFLog(char* msg) {
+    if (g_callbacks.on_log) {
+        g_callbacks.on_log(msg);
+    } else if (msg) {
+        fprintf(stderr, "apexcode: %s\n", msg);
+    }
+}
+#endif
+
 /* -------------------------------------------------------------------------
- * Portable synchronization primitives
+ * Portable atomics & synchronization primitives
  * ---------------------------------------------------------------------- */
+#if defined(_MSC_VER)
+typedef volatile long cefhost_atomic_t;
+static inline int atomic_add(cefhost_atomic_t* p, int delta) {
+    return (int)(InterlockedExchangeAdd(p, (LONG)delta) + delta);
+}
+static inline int atomic_sub(cefhost_atomic_t* p, int delta) {
+    return (int)(InterlockedExchangeAdd(p, -(LONG)delta) - delta);
+}
+static inline int atomic_load(cefhost_atomic_t* p) {
+    return (int)InterlockedCompareExchange(p, 0, 0);
+}
+static inline void atomic_store(cefhost_atomic_t* p, int v) {
+    (void)InterlockedExchange(p, (LONG)v);
+}
+static inline int atomic_xchg(cefhost_atomic_t* p, int v) {
+    return (int)InterlockedExchange(p, (LONG)v);
+}
+#else
+typedef volatile int cefhost_atomic_t;
+static inline int atomic_add(cefhost_atomic_t* p, int delta) {
+    return __atomic_add_fetch(p, delta, __ATOMIC_ACQ_REL);
+}
+static inline int atomic_sub(cefhost_atomic_t* p, int delta) {
+    return __atomic_sub_fetch(p, delta, __ATOMIC_ACQ_REL);
+}
+static inline int atomic_load(cefhost_atomic_t* p) {
+    return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+}
+static inline void atomic_store(cefhost_atomic_t* p, int v) {
+    __atomic_store_n(p, v, __ATOMIC_RELEASE);
+}
+static inline int atomic_xchg(cefhost_atomic_t* p, int v) {
+    return __atomic_exchange_n(p, v, __ATOMIC_ACQ_REL);
+}
+#endif
+
 #if defined(_WIN32)
 typedef CRITICAL_SECTION cefhost_mutex_t;
 typedef CONDITION_VARIABLE cefhost_cond_t;
@@ -126,7 +232,7 @@ static size_t (*p_cef_display_get_count)(void) = NULL;
 static void (*p_cef_display_get_alls)(size_t*, cef_display_t**) = NULL;
 static cef_display_t* (*p_cef_display_get_primary)(void) = NULL;
 static int (*p_cef_string_utf8_to_utf16)(const char*, size_t, cef_string_utf16_t*) = NULL;
-static int (*p_cef_string_utf16_to_utf8)(const char16_t*, size_t, cef_string_utf8_t*) = NULL;
+static int (*p_cef_string_utf16_to_utf8)(const cef_char_t*, size_t, cef_string_utf8_t*) = NULL;
 static void (*p_cef_string_utf16_clear)(cef_string_utf16_t*) = NULL;
 static void (*p_cef_string_utf8_clear)(cef_string_utf8_t*) = NULL;
 static void (*p_cef_string_userfree_utf16_free)(cef_string_userfree_utf16_t) = NULL;
@@ -181,15 +287,23 @@ static void str_clear(cef_string_t* s) {
     }
 }
 
+static char* dup_str(const char* s) {
+#if defined(_MSC_VER)
+    return _strdup(s ? s : "");
+#else
+    return strdup(s ? s : "");
+#endif
+}
+
 static char* str_to_cstr(const cef_string_t* s) {
     if (!s || !s->str || s->length == 0) {
-        return strdup("");
+        return dup_str("");
     }
     cef_string_utf8_t u8;
     memset(&u8, 0, sizeof(u8));
     if (!p_cef_string_utf16_to_utf8(s->str, s->length, &u8) || !u8.str) {
         p_cef_string_utf8_clear(&u8);
-        return strdup("");
+        return dup_str("");
     }
     char* out = (char*)malloc(u8.length + 1);
     if (out) {
@@ -202,15 +316,11 @@ static char* str_to_cstr(const cef_string_t* s) {
 
 static char* userfree_to_cstr(cef_string_userfree_t ufs) {
     if (!ufs) {
-        return strdup("");
+        return dup_str("");
     }
     char* out = str_to_cstr((const cef_string_t*)ufs);
     p_cef_string_userfree_utf16_free(ufs);
     return out;
-}
-
-static char* dup_str(const char* s) {
-    return strdup(s ? s : "");
 }
 
 /* -------------------------------------------------------------------------
@@ -283,7 +393,7 @@ static int str_eq_ci(const char* a, const char* b) {
     return *a == *b;
 }
 
-int cefhost_is_blocked_shell_url(const char* url, int shell_rpc_port) {
+CEFHOST_API int cefhost_is_blocked_shell_url(const char* url, int shell_rpc_port) {
     if (!url || !*url || shell_rpc_port <= 0) return 0;
 
     const char* scheme_end = strstr(url, "://");
@@ -404,7 +514,7 @@ int cefhost_is_blocked_shell_url(const char* url, int shell_rpc_port) {
  * Atomic reference counting helpers
  * ---------------------------------------------------------------------- */
 typedef struct ref_obj {
-    volatile int count;
+    cefhost_atomic_t count;
     void (*destroy)(void* owner);
     void* owner;
 } ref_obj_t;
@@ -412,15 +522,15 @@ typedef struct ref_obj {
 #define DEFINE_REFCOUNT_METHODS(PREFIX, STRUCT_TYPE, REF_FIELD)                       \
     static void CEF_CALLBACK PREFIX##_add_ref(cef_base_ref_counted_t* self) {         \
         STRUCT_TYPE* obj = (STRUCT_TYPE*)self;                                        \
-        __atomic_add_fetch(&obj->REF_FIELD, 1, __ATOMIC_RELAXED);                     \
+        atomic_add(&obj->REF_FIELD, 1);                                               \
     }                                                                                 \
     static int CEF_CALLBACK PREFIX##_has_one_ref(cef_base_ref_counted_t* self) {      \
         STRUCT_TYPE* obj = (STRUCT_TYPE*)self;                                        \
-        return __atomic_load_n(&obj->REF_FIELD, __ATOMIC_ACQUIRE) == 1;               \
+        return atomic_load(&obj->REF_FIELD) == 1;                                     \
     }                                                                                 \
     static int CEF_CALLBACK PREFIX##_has_at_least_one_ref(cef_base_ref_counted_t* self) { \
         STRUCT_TYPE* obj = (STRUCT_TYPE*)self;                                        \
-        return __atomic_load_n(&obj->REF_FIELD, __ATOMIC_ACQUIRE) > 0;                \
+        return atomic_load(&obj->REF_FIELD) > 0;                                      \
     }
 
 #define INIT_BASE_REF(PTR, CEF_STRUCT_TYPE, PREFIX, REF_FIELD)                        \
@@ -442,9 +552,9 @@ typedef struct ref_obj {
  * ---------------------------------------------------------------------- */
 static cefhost_mutex_t g_mu;
 static int g_mu_inited = 0;
-static volatile int g_initialized = 0;
-static volatile int g_shutting_down = 0;
-static volatile int g_open_browsers = 0;
+static cefhost_atomic_t g_initialized = 0;
+static cefhost_atomic_t g_shutting_down = 0;
+static cefhost_atomic_t g_open_browsers = 0;
 static double g_zoom_level = 0.0;
 static cefhost_config_t g_cfg;
 static char* g_root_cache_path = NULL;
@@ -542,7 +652,7 @@ typedef void (*task_fn_t)(void* arg);
 
 typedef struct apex_task {
     cef_task_t base;
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
     task_fn_t fn;
     void* arg;
 } apex_task_t;
@@ -550,7 +660,7 @@ typedef struct apex_task {
 DEFINE_REFCOUNT_METHODS(apex_task, apex_task_t, ref_count)
 static int CEF_CALLBACK apex_task_release(cef_base_ref_counted_t* self) {
     apex_task_t* t = (apex_task_t*)self;
-    int r = __atomic_sub_fetch(&t->ref_count, 1, __ATOMIC_ACQ_REL);
+    int r = atomic_sub(&t->ref_count, 1);
     if (r == 0) {
         free(t);
         return 1;
@@ -571,7 +681,7 @@ static int post_ui_task(task_fn_t fn, void* arg) {
         fn(arg);
         return 0;
     }
-    if (__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE)) {
+    if (atomic_load(&g_shutting_down)) {
         return -1;
     }
     apex_task_t* t = (apex_task_t*)calloc(1, sizeof(apex_task_t));
@@ -613,7 +723,7 @@ static inline void cef_release(void* p) {
  * ---------------------------------------------------------------------- */
 typedef struct apex_res_handler {
     cef_resource_request_handler_t base;
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
     char* tab_id;
     int is_top_nav;
 } apex_res_handler_t;
@@ -621,7 +731,7 @@ typedef struct apex_res_handler {
 DEFINE_REFCOUNT_METHODS(apex_res, apex_res_handler_t, ref_count)
 static int CEF_CALLBACK apex_res_release(cef_base_ref_counted_t* self) {
     apex_res_handler_t* h = (apex_res_handler_t*)self;
-    int r = __atomic_sub_fetch(&h->ref_count, 1, __ATOMIC_ACQ_REL);
+    int r = atomic_sub(&h->ref_count, 1);
     if (r == 0) {
         free(h->tab_id);
         free(h);
@@ -674,7 +784,7 @@ static apex_res_handler_t* new_res_handler(const char* tab_id, int is_top_nav) {
  * ---------------------------------------------------------------------- */
 typedef struct apex_req_handler {
     cef_request_handler_t base;
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
     int is_embedded;
     char* owner_id;
 } apex_req_handler_t;
@@ -682,7 +792,7 @@ typedef struct apex_req_handler {
 DEFINE_REFCOUNT_METHODS(apex_req, apex_req_handler_t, ref_count)
 static int CEF_CALLBACK apex_req_release(cef_base_ref_counted_t* self) {
     apex_req_handler_t* h = (apex_req_handler_t*)self;
-    int r = __atomic_sub_fetch(&h->ref_count, 1, __ATOMIC_ACQ_REL);
+    int r = atomic_sub(&h->ref_count, 1);
     if (r == 0) {
         free(h->owner_id);
         free(h);
@@ -760,14 +870,14 @@ static apex_req_handler_t* new_req_handler(int is_embedded, const char* owner_id
  * ---------------------------------------------------------------------- */
 typedef struct apex_dt_observer {
     cef_dev_tools_message_observer_t base;
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
     char* tab_id;
 } apex_dt_observer_t;
 
 DEFINE_REFCOUNT_METHODS(apex_dt, apex_dt_observer_t, ref_count)
 static int CEF_CALLBACK apex_dt_release(cef_base_ref_counted_t* self) {
     apex_dt_observer_t* o = (apex_dt_observer_t*)self;
-    int r = __atomic_sub_fetch(&o->ref_count, 1, __ATOMIC_ACQ_REL);
+    int r = atomic_sub(&o->ref_count, 1);
     if (r == 0) {
         free(o->tab_id);
         free(o);
@@ -803,14 +913,14 @@ static apex_dt_observer_t* new_dt_observer(const char* tab_id) {
  * ---------------------------------------------------------------------- */
 typedef struct apex_display_handler {
     cef_display_handler_t base;
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
     char* tab_id;
 } apex_display_handler_t;
 
 DEFINE_REFCOUNT_METHODS(apex_disp, apex_display_handler_t, ref_count)
 static int CEF_CALLBACK apex_disp_release(cef_base_ref_counted_t* self) {
     apex_display_handler_t* d = (apex_display_handler_t*)self;
-    int r = __atomic_sub_fetch(&d->ref_count, 1, __ATOMIC_ACQ_REL);
+    int r = atomic_sub(&d->ref_count, 1);
     if (r == 0) {
         free(d->tab_id);
         free(d);
@@ -880,7 +990,7 @@ static apex_display_handler_t* new_display_handler(const char* tab_id) {
  * ---------------------------------------------------------------------- */
 typedef struct apex_lifespan_handler {
     cef_life_span_handler_t base;
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
     int is_embedded;
     char* owner_id;
 } apex_lifespan_handler_t;
@@ -888,7 +998,7 @@ typedef struct apex_lifespan_handler {
 DEFINE_REFCOUNT_METHODS(apex_ls, apex_lifespan_handler_t, ref_count)
 static int CEF_CALLBACK apex_ls_release(cef_base_ref_counted_t* self) {
     apex_lifespan_handler_t* h = (apex_lifespan_handler_t*)self;
-    int r = __atomic_sub_fetch(&h->ref_count, 1, __ATOMIC_ACQ_REL);
+    int r = atomic_sub(&h->ref_count, 1);
     if (r == 0) {
         free(h->owner_id);
         free(h);
@@ -937,7 +1047,7 @@ static void CEF_CALLBACK apex_ls_on_after_created(
     cef_browser_t* browser) {
     apex_lifespan_handler_t* h = (apex_lifespan_handler_t*)self;
     if (!browser) return;
-    __atomic_add_fetch(&g_open_browsers, 1, __ATOMIC_RELAXED);
+    atomic_add(&g_open_browsers, 1);
 
     if (!h->is_embedded) {
         browser->base.add_ref((cef_base_ref_counted_t*)browser);
@@ -1028,7 +1138,7 @@ static void CEF_CALLBACK apex_ls_on_before_close(
     cef_life_span_handler_t* self,
     cef_browser_t* browser) {
     apex_lifespan_handler_t* h = (apex_lifespan_handler_t*)self;
-    __atomic_sub_fetch(&g_open_browsers, 1, __ATOMIC_RELAXED);
+    atomic_sub(&g_open_browsers, 1);
 
     if (!h->is_embedded) {
         cef_browser_t* old_b = NULL;
@@ -1137,14 +1247,14 @@ static apex_lifespan_handler_t* new_lifespan_handler(int is_embedded, const char
  * ---------------------------------------------------------------------- */
 typedef struct apex_drag_handler {
     cef_drag_handler_t base;
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
     char* owner_id;
 } apex_drag_handler_t;
 
 DEFINE_REFCOUNT_METHODS(apex_drag, apex_drag_handler_t, ref_count)
 static int CEF_CALLBACK apex_drag_release(cef_base_ref_counted_t* self) {
     apex_drag_handler_t* h = (apex_drag_handler_t*)self;
-    int r = __atomic_sub_fetch(&h->ref_count, 1, __ATOMIC_ACQ_REL);
+    int r = atomic_sub(&h->ref_count, 1);
     if (r == 0) {
         free(h->owner_id);
         free(h);
@@ -1198,14 +1308,14 @@ static apex_drag_handler_t* new_drag_handler(const char* owner_id) {
  * ---------------------------------------------------------------------- */
 typedef struct apex_kbd_handler {
     cef_keyboard_handler_t base;
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
     char* tab_id;
 } apex_kbd_handler_t;
 
 DEFINE_REFCOUNT_METHODS(apex_kbd, apex_kbd_handler_t, ref_count)
 static int CEF_CALLBACK apex_kbd_release(cef_base_ref_counted_t* self) {
     apex_kbd_handler_t* h = (apex_kbd_handler_t*)self;
-    int r = __atomic_sub_fetch(&h->ref_count, 1, __ATOMIC_ACQ_REL);
+    int r = atomic_sub(&h->ref_count, 1);
     if (r == 0) {
         free(h->tab_id);
         free(h);
@@ -1231,7 +1341,7 @@ static const char* match_embedded_shell_shortcut(
     int alt = (mods & EVENTFLAG_ALT_DOWN) != 0;
     int cmd = (mods & EVENTFLAG_COMMAND_DOWN) != 0;
     int vk = ev->windows_key_code;
-    char16_t uc = ev->unmodified_character;
+    cef_char_t uc = ev->unmodified_character;
 
     *out_meta = cmd;
     *out_ctrl = ctrl;
@@ -1378,7 +1488,7 @@ static apex_kbd_handler_t* new_kbd_handler(const char* tab_id) {
  * ---------------------------------------------------------------------- */
 typedef struct apex_client {
     cef_client_t base;
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
     apex_lifespan_handler_t* lifespan;
     apex_display_handler_t* display;
     apex_drag_handler_t* drag;
@@ -1389,7 +1499,7 @@ typedef struct apex_client {
 DEFINE_REFCOUNT_METHODS(apex_cli, apex_client_t, ref_count)
 static int CEF_CALLBACK apex_cli_release(cef_base_ref_counted_t* self) {
     apex_client_t* c = (apex_client_t*)self;
-    int r = __atomic_sub_fetch(&c->ref_count, 1, __ATOMIC_ACQ_REL);
+    int r = atomic_sub(&c->ref_count, 1);
     if (r == 0) {
         if (c->lifespan) apex_ls_release((cef_base_ref_counted_t*)c->lifespan);
         if (c->display) apex_disp_release((cef_base_ref_counted_t*)c->display);
@@ -1462,7 +1572,7 @@ static apex_client_t* new_client(int is_embedded, const char* owner_id) {
  * ---------------------------------------------------------------------- */
 typedef struct apex_bv_delegate {
     cef_browser_view_delegate_t base;
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
     int pref_w;
     int pref_h;
 } apex_bv_delegate_t;
@@ -1470,7 +1580,7 @@ typedef struct apex_bv_delegate {
 DEFINE_REFCOUNT_METHODS(apex_bvd, apex_bv_delegate_t, ref_count)
 static int CEF_CALLBACK apex_bvd_release(cef_base_ref_counted_t* self) {
     apex_bv_delegate_t* d = (apex_bv_delegate_t*)self;
-    int r = __atomic_sub_fetch(&d->ref_count, 1, __ATOMIC_ACQ_REL);
+    int r = atomic_sub(&d->ref_count, 1);
     if (r == 0) {
         free(d);
         return 1;
@@ -1527,7 +1637,7 @@ static apex_bv_delegate_t* new_bv_delegate(void) {
  * ---------------------------------------------------------------------- */
 typedef struct apex_win_delegate {
     cef_window_delegate_t base;
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
     char* id;
     char* title;
     cef_browser_view_t* browser_view;
@@ -1539,7 +1649,7 @@ typedef struct apex_win_delegate {
 DEFINE_REFCOUNT_METHODS(apex_wd, apex_win_delegate_t, ref_count)
 static int CEF_CALLBACK apex_wd_release(cef_base_ref_counted_t* self) {
     apex_win_delegate_t* d = (apex_win_delegate_t*)self;
-    int r = __atomic_sub_fetch(&d->ref_count, 1, __ATOMIC_ACQ_REL);
+    int r = atomic_sub(&d->ref_count, 1);
     if (r == 0) {
         if (d->browser_view) {
             cef_base_ref_counted_t* vb = (cef_base_ref_counted_t*)d->browser_view;
@@ -1615,6 +1725,10 @@ static void CEF_CALLBACK apex_wd_on_window_created(cef_window_delegate_t* self, 
     str_from_utf8(d->title, &st);
     window->set_title(window, &st);
     str_clear(&st);
+
+#if defined(_WIN32)
+    cefhost_platform_configure_window((void*)window->get_window_handle(window));
+#endif
 
     if (d->has_pos) {
         cef_rect_t rect = {d->x, d->y, d->width, d->height};
@@ -1800,7 +1914,7 @@ typedef struct open_win_arg {
 
 static void ui_open_window(void* raw) {
     open_win_arg_t* a = (open_win_arg_t*)raw;
-    if (!a || __atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE)) {
+    if (!a || atomic_load(&g_shutting_down)) {
         if (a) { free(a->id); free(a->title); free(a->url); free(a); }
         return;
     }
@@ -2056,7 +2170,7 @@ static void ui_exec_js(void* raw) {
 #define CEFHOST_MAX_DISPLAYS 32
 
 typedef struct get_displays_arg {
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
     cefhost_display_t results[CEFHOST_MAX_DISPLAYS];
     int max_count;
     int count;
@@ -2067,7 +2181,7 @@ typedef struct get_displays_arg {
 
 static void get_displays_arg_release(get_displays_arg_t* a) {
     if (!a) return;
-    if (__atomic_sub_fetch(&a->ref_count, 1, __ATOMIC_ACQ_REL) == 0) {
+    if (atomic_sub(&a->ref_count, 1) == 0) {
         cnd_destroy(&a->cond);
         mtx_destroy(&a->mu);
         free(a);
@@ -2216,7 +2330,7 @@ static void remove_and_free_tab(const char* tab_id) {
 static void ui_create_embedded_tab(void* raw) {
     create_tab_arg_t* a = (create_tab_arg_t*)raw;
     if (!a) return;
-    if (__atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE)) {
+    if (atomic_load(&g_shutting_down)) {
         remove_and_free_tab(a->tab_id);
         free(a->tab_id); free(a->window_id); free(a->cache_path); free(a->initial_url); free(a);
         return;
@@ -2484,10 +2598,21 @@ static void ui_toggle_devtools(void* raw) {
                 cef_window_info_t wi;
                 memset(&wi, 0, sizeof(wi));
                 wi.size = sizeof(wi);
+#if defined(_WIN32)
+                wi.style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | WS_VISIBLE;
+                wi.bounds.x = CW_USEDEFAULT;
+                wi.bounds.y = CW_USEDEFAULT;
+                wi.bounds.width = CW_USEDEFAULT;
+                wi.bounds.height = CW_USEDEFAULT;
+                str_from_utf8("DevTools", &wi.window_name);
+#endif
                 cef_browser_settings_t bs;
                 memset(&bs, 0, sizeof(bs));
                 bs.size = sizeof(bs);
                 host->show_dev_tools(host, &wi, NULL, &bs, NULL);
+#if defined(_WIN32)
+                str_clear(&wi.window_name);
+#endif
             }
             host->base.release((cef_base_ref_counted_t*)host);
         }
@@ -2550,7 +2675,7 @@ static int g_quit_attempts = 0;
 
 static void ui_wait_and_quit(void* arg) {
     (void)arg;
-    int open = __atomic_load_n(&g_open_browsers, __ATOMIC_ACQUIRE);
+    int open = atomic_load(&g_open_browsers);
     if (open <= 0 || g_quit_attempts >= 15) {
         /* Release cached request contexts prior to cef_shutdown(). */
         mtx_lock(&g_mu);
@@ -2648,13 +2773,13 @@ static void ui_begin_shutdown(void* arg) {
  * ---------------------------------------------------------------------- */
 typedef struct apex_bph {
     cef_browser_process_handler_t base;
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
 } apex_bph_t;
 
 DEFINE_REFCOUNT_METHODS(apex_bph, apex_bph_t, ref_count)
 static int CEF_CALLBACK apex_bph_release(cef_base_ref_counted_t* self) {
     apex_bph_t* b = (apex_bph_t*)self;
-    int r = __atomic_sub_fetch(&b->ref_count, 1, __ATOMIC_ACQ_REL);
+    int r = atomic_sub(&b->ref_count, 1);
     if (r == 0) {
         free(b);
         return 1;
@@ -2683,14 +2808,14 @@ static void CEF_CALLBACK apex_bph_on_context_initialized(cef_browser_process_han
 
 typedef struct apex_app {
     cef_app_t base;
-    volatile int ref_count;
+    cefhost_atomic_t ref_count;
     apex_bph_t* bph;
 } apex_app_t;
 
 DEFINE_REFCOUNT_METHODS(apex_app, apex_app_t, ref_count)
 static int CEF_CALLBACK apex_app_release(cef_base_ref_counted_t* self) {
     apex_app_t* a = (apex_app_t*)self;
-    int r = __atomic_sub_fetch(&a->ref_count, 1, __ATOMIC_ACQ_REL);
+    int r = atomic_sub(&a->ref_count, 1);
     if (r == 0) {
         if (a->bph) apex_bph_release((cef_base_ref_counted_t*)a->bph);
         free(a);
@@ -2749,12 +2874,143 @@ static apex_app_t* new_apex_app(void) {
     return a;
 }
 
+#if defined(_WIN32)
+static int win_file_exists_w(const wchar_t* path) {
+    if (!path || !*path) return 0;
+    DWORD attr = GetFileAttributesW(path);
+    return (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
+}
+
+static int win_dir_exists_w(const wchar_t* path) {
+    if (!path || !*path) return 0;
+    DWORD attr = GetFileAttributesW(path);
+    return (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) ? 1 : 0;
+}
+
+static int win_module_dir_w(HMODULE mod, wchar_t* out, size_t out_cap) {
+    if (!out || out_cap == 0) return 0;
+    DWORD len = GetModuleFileNameW(mod, out, (DWORD)out_cap);
+    if (len == 0 || len >= (DWORD)out_cap) {
+        out[0] = L'\0';
+        return 0;
+    }
+    wchar_t* sep = wcsrchr(out, L'\\');
+    wchar_t* fsep = wcsrchr(out, L'/');
+    if (fsep && (!sep || fsep > sep)) sep = fsep;
+    if (!sep) {
+        out[0] = L'\0';
+        return 0;
+    }
+    *sep = L'\0';
+    return 1;
+}
+
+static int win_wstr_to_utf8(const wchar_t* src, char* dst, size_t dst_cap) {
+    if (!src || !dst || dst_cap == 0) return 0;
+    int n = WideCharToMultiByte(CP_UTF8, 0, src, -1, dst, (int)dst_cap, NULL, NULL);
+    if (n <= 0) {
+        dst[0] = '\0';
+        return 0;
+    }
+    return 1;
+}
+
+static int win_resolve_full_w(const wchar_t* rel, wchar_t* out, size_t out_cap) {
+    DWORD n = GetFullPathNameW(rel, (DWORD)out_cap, out, NULL);
+    return (n > 0 && n < (DWORD)out_cap) ? 1 : 0;
+}
+
+static int win_find_helper_utf8(char* out, size_t out_cap) {
+    wchar_t exe_dir[MAX_PATH * 4];
+    wchar_t cand[MAX_PATH * 4];
+    wchar_t full[MAX_PATH * 4];
+    if (win_module_dir_w(NULL, exe_dir, sizeof(exe_dir) / sizeof(exe_dir[0]))) {
+        _snwprintf(cand, sizeof(cand) / sizeof(cand[0]) - 1, L"%ls\\apexcode-helper.exe", exe_dir);
+        cand[sizeof(cand) / sizeof(cand[0]) - 1] = L'\0';
+        if (win_file_exists_w(cand) && win_resolve_full_w(cand, full, sizeof(full) / sizeof(full[0]))) {
+            return win_wstr_to_utf8(full, out, out_cap);
+        }
+        _snwprintf(cand, sizeof(cand) / sizeof(cand[0]) - 1, L"%ls\\..\\bin\\apexcode-helper.exe", exe_dir);
+        cand[sizeof(cand) / sizeof(cand[0]) - 1] = L'\0';
+        if (win_resolve_full_w(cand, full, sizeof(full) / sizeof(full[0])) && win_file_exists_w(full)) {
+            return win_wstr_to_utf8(full, out, out_cap);
+        }
+    }
+    wchar_t env_hp[MAX_PATH * 4];
+    DWORD elen = GetEnvironmentVariableW(L"APEXCODE_HELPER_PATH", env_hp, (DWORD)(sizeof(env_hp) / sizeof(env_hp[0])));
+    if (elen > 0 && elen < sizeof(env_hp) / sizeof(env_hp[0])) {
+        if (win_resolve_full_w(env_hp, full, sizeof(full) / sizeof(full[0])) && win_file_exists_w(full)) {
+            return win_wstr_to_utf8(full, out, out_cap);
+        }
+    }
+    return 0;
+}
+
+static int win_find_resources_dir_utf8(char* res_out, size_t res_cap, char* loc_out, size_t loc_cap) {
+    res_out[0] = '\0';
+    loc_out[0] = '\0';
+
+    wchar_t exe_dir[MAX_PATH * 4];
+    wchar_t check[MAX_PATH * 4];
+    /* Packaged layout: resources.pak sits next to ApexCode.exe; CEF default lookup works directly. */
+    if (win_module_dir_w(NULL, exe_dir, sizeof(exe_dir) / sizeof(exe_dir[0]))) {
+        _snwprintf(check, sizeof(check) / sizeof(check[0]) - 1, L"%ls\\resources.pak", exe_dir);
+        check[sizeof(check) / sizeof(check[0]) - 1] = L'\0';
+        if (win_file_exists_w(check)) {
+            return 0;
+        }
+    }
+
+    /* Dev / SDK layout: locate Resources relative to loaded libcef.dll or APEXCODE_CEF_DIR. */
+    wchar_t candidates[3][MAX_PATH * 4];
+    int ncand = 0;
+    wchar_t cef_dir[MAX_PATH * 4];
+    if (g_cef_lib && win_module_dir_w((HMODULE)g_cef_lib, cef_dir, sizeof(cef_dir) / sizeof(cef_dir[0]))) {
+        _snwprintf(candidates[ncand], MAX_PATH * 4 - 1, L"%ls", cef_dir);
+        candidates[ncand][MAX_PATH * 4 - 1] = L'\0';
+        ncand++;
+        _snwprintf(candidates[ncand], MAX_PATH * 4 - 1, L"%ls\\..\\Resources", cef_dir);
+        candidates[ncand][MAX_PATH * 4 - 1] = L'\0';
+        ncand++;
+    }
+    wchar_t env_dir[MAX_PATH * 4];
+    DWORD elen = GetEnvironmentVariableW(L"APEXCODE_CEF_DIR", env_dir, (DWORD)(sizeof(env_dir) / sizeof(env_dir[0])));
+    if (elen > 0 && elen < sizeof(env_dir) / sizeof(env_dir[0])) {
+        _snwprintf(candidates[ncand], MAX_PATH * 4 - 1, L"%ls\\Resources", env_dir);
+        candidates[ncand][MAX_PATH * 4 - 1] = L'\0';
+        ncand++;
+    }
+
+    for (int i = 0; i < ncand; i++) {
+        wchar_t full_dir[MAX_PATH * 4];
+        if (!win_resolve_full_w(candidates[i], full_dir, sizeof(full_dir) / sizeof(full_dir[0]))) {
+            continue;
+        }
+        _snwprintf(check, sizeof(check) / sizeof(check[0]) - 1, L"%ls\\resources.pak", full_dir);
+        check[sizeof(check) / sizeof(check[0]) - 1] = L'\0';
+        if (win_file_exists_w(check)) {
+            if (win_wstr_to_utf8(full_dir, res_out, res_cap)) {
+                wchar_t loc_dir[MAX_PATH * 4];
+                _snwprintf(loc_dir, sizeof(loc_dir) / sizeof(loc_dir[0]) - 1, L"%ls\\locales", full_dir);
+                loc_dir[sizeof(loc_dir) / sizeof(loc_dir[0]) - 1] = L'\0';
+                if (win_dir_exists_w(loc_dir)) {
+                    win_wstr_to_utf8(loc_dir, loc_out, loc_cap);
+                }
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+#endif
+
 /* -------------------------------------------------------------------------
  * Public C entry points
  * ---------------------------------------------------------------------- */
-int cefhost_run(const cefhost_config_t* cfg) {
+CEFHOST_API int cefhost_run(const cefhost_config_t* cfg) {
     if (!cfg) return -1;
     ensure_mu();
+    atomic_store(&g_shutting_down, 0);
 
     g_cfg = *cfg;
     free(g_app_name); g_app_name = dup_str(cfg->app_name);
@@ -2887,6 +3143,36 @@ int cefhost_run(const cefhost_config_t* cfg) {
             str_from_utf8(hp, &settings.browser_subprocess_path);
         }
     }
+#elif defined(_WIN32)
+    else {
+        char hp[PATH_MAX];
+        if (win_find_helper_utf8(hp, sizeof(hp))) {
+            str_from_utf8(hp, &settings.browser_subprocess_path);
+        } else {
+            ceflog("cefhost: warning: apexcode-helper.exe not found next to exe or in ../bin");
+        }
+    }
+
+    char res_dir[PATH_MAX];
+    char loc_dir[PATH_MAX];
+    if (win_find_resources_dir_utf8(res_dir, sizeof(res_dir), loc_dir, sizeof(loc_dir))) {
+        if (res_dir[0]) {
+            str_from_utf8(res_dir, &settings.resources_dir_path);
+        }
+        if (loc_dir[0]) {
+            str_from_utf8(loc_dir, &settings.locales_dir_path);
+        }
+    }
+
+    if (g_root_cache_path && *g_root_cache_path) {
+        char log_path[PATH_MAX];
+        snprintf(log_path, sizeof(log_path), "%s\\cef-debug.log", g_root_cache_path);
+        str_from_utf8(log_path, &settings.log_file);
+    }
+
+    if (FindResourceW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(101), MAKEINTRESOURCEW(14) /* RT_GROUP_ICON */) != NULL) {
+        settings.chrome_app_icon_id = 101;
+    }
 #endif
 
     apex_app_add_ref((cef_base_ref_counted_t*)app);
@@ -2896,6 +3182,9 @@ int cefhost_run(const cefhost_config_t* cfg) {
     str_clear(&settings.framework_dir_path);
     str_clear(&settings.main_bundle_path);
     str_clear(&settings.browser_subprocess_path);
+    str_clear(&settings.resources_dir_path);
+    str_clear(&settings.locales_dir_path);
+    str_clear(&settings.log_file);
 
     if (!init_ok) {
         ceflog("cefhost: cef_initialize failed");
@@ -2909,9 +3198,9 @@ int cefhost_run(const cefhost_config_t* cfg) {
         return -1;
     }
 
-    __atomic_store_n(&g_initialized, 1, __ATOMIC_RELEASE);
+    atomic_store(&g_initialized, 1);
     p_cef_run_message_loop();
-    __atomic_store_n(&g_initialized, 0, __ATOMIC_RELEASE);
+    atomic_store(&g_initialized, 0);
 
     p_cef_shutdown();
     apex_app_release((cef_base_ref_counted_t*)app);
@@ -2924,9 +3213,9 @@ int cefhost_run(const cefhost_config_t* cfg) {
     return 0;
 }
 
-void cefhost_quit(void) {
-    if (!__atomic_load_n(&g_initialized, __ATOMIC_ACQUIRE)) return;
-    if (__atomic_exchange_n(&g_shutting_down, 1, __ATOMIC_ACQ_REL)) return;
+CEFHOST_API void cefhost_quit(void) {
+    if (!atomic_load(&g_initialized)) return;
+    if (atomic_xchg(&g_shutting_down, 1)) return;
     if (p_cef_currently_on && p_cef_currently_on(TID_UI)) {
         ui_begin_shutdown(NULL);
     } else if (p_cef_post_task) {
@@ -2941,9 +3230,9 @@ void cefhost_quit(void) {
     }
 }
 
-int cefhost_open_window(const char* id, const char* title, const char* url,
-                        int x, int y, int width, int height, int min_w, int min_h, int has_pos) {
-    if (!__atomic_load_n(&g_initialized, __ATOMIC_ACQUIRE)) return -1;
+CEFHOST_API int cefhost_open_window(const char* id, const char* title, const char* url,
+                                    int x, int y, int width, int height, int min_w, int min_h, int has_pos) {
+    if (!atomic_load(&g_initialized)) return -1;
     open_win_arg_t* a = (open_win_arg_t*)calloc(1, sizeof(open_win_arg_t));
     if (!a) return -1;
     a->id = dup_str(id);
@@ -2960,7 +3249,7 @@ int cefhost_open_window(const char* id, const char* title, const char* url,
 
 static int dispatch_win_str(task_fn_t fn, const char* id, const char* val,
                             int x, int y, int w, int h, int flag, double dval) {
-    if (!__atomic_load_n(&g_initialized, __ATOMIC_ACQUIRE)) return -1;
+    if (!atomic_load(&g_initialized)) return -1;
     win_str_arg_t* a = (win_str_arg_t*)calloc(1, sizeof(win_str_arg_t));
     if (!a) return -1;
     a->id = dup_str(id);
@@ -2973,43 +3262,48 @@ static int dispatch_win_str(task_fn_t fn, const char* id, const char* val,
     return 0;
 }
 
-int cefhost_close_window(const char* id) {
+CEFHOST_API int cefhost_close_window(const char* id) {
     return dispatch_win_str(ui_close_window, id, NULL, 0, 0, 0, 0, 0, 0.0);
 }
 
-int cefhost_focus_window(const char* id) {
+CEFHOST_API int cefhost_focus_window(const char* id) {
     return dispatch_win_str(ui_focus_window, id, NULL, 0, 0, 0, 0, 0, 0.0);
 }
 
-int cefhost_set_window_title(const char* id, const char* title) {
+CEFHOST_API int cefhost_set_window_title(const char* id, const char* title) {
     return dispatch_win_str(ui_set_title, id, title, 0, 0, 0, 0, 0, 0.0);
 }
 
-int cefhost_minimize_window(const char* id) {
+CEFHOST_API int cefhost_minimize_window(const char* id) {
     return dispatch_win_str(ui_minimize, id, NULL, 0, 0, 0, 0, 0, 0.0);
 }
 
-int cefhost_toggle_maximize_window(const char* id) {
+CEFHOST_API int cefhost_toggle_maximize_window(const char* id) {
     return dispatch_win_str(ui_toggle_maximize, id, NULL, 0, 0, 0, 0, 0, 0.0);
 }
 
-int cefhost_set_window_bounds(const char* id, int x, int y, int width, int height, int has_pos) {
+CEFHOST_API int cefhost_set_window_bounds(const char* id, int x, int y, int width, int height, int has_pos) {
     return dispatch_win_str(ui_set_bounds, id, NULL, x, y, width, height, has_pos, 0.0);
 }
 
-void cefhost_set_all_zoom(double zoom_level) {
+CEFHOST_API void cefhost_set_all_zoom(double zoom_level) {
     (void)dispatch_win_str(ui_set_all_zoom, NULL, NULL, 0, 0, 0, 0, 0, zoom_level);
 }
 
-int cefhost_exec_js(const char* window_id, const char* script) {
+CEFHOST_API void cefhost_set_all_zoom_ptr(const double* zoom_level) {
+    if (!zoom_level) return;
+    cefhost_set_all_zoom(*zoom_level);
+}
+
+CEFHOST_API int cefhost_exec_js(const char* window_id, const char* script) {
     if (!script) return -1;
     return dispatch_win_str(ui_exec_js, (window_id && *window_id) ? window_id : "main",
                             script, 0, 0, 0, 0, 0, 0.0);
 }
 
-int cefhost_get_displays(cefhost_display_t* out, int max_count) {
-    if (!__atomic_load_n(&g_initialized, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&g_shutting_down, __ATOMIC_ACQUIRE) ||
+CEFHOST_API int cefhost_get_displays(cefhost_display_t* out, int max_count) {
+    if (!atomic_load(&g_initialized) ||
+        atomic_load(&g_shutting_down) ||
         !out || max_count <= 0) {
         return 0;
     }
@@ -3050,13 +3344,17 @@ int cefhost_get_displays(cefhost_display_t* out, int max_count) {
     return n;
 }
 
-char* cefhost_pick_folder(const char* title) {
+CEFHOST_API char* cefhost_pick_folder(const char* title) {
     return cefhost_platform_pick_folder(title);
 }
 
-int cefhost_create_embedded_tab(const char* tab_id, const char* window_id, const char* cache_path,
-                                const char* initial_url, int x, int y, int w, int h, int visible) {
-    if (!__atomic_load_n(&g_initialized, __ATOMIC_ACQUIRE) || !tab_id || !*tab_id) return -1;
+CEFHOST_API void cefhost_free(void* ptr) {
+    free(ptr);
+}
+
+CEFHOST_API int cefhost_create_embedded_tab(const char* tab_id, const char* window_id, const char* cache_path,
+                                            const char* initial_url, int x, int y, int w, int h, int visible) {
+    if (!atomic_load(&g_initialized) || !tab_id || !*tab_id) return -1;
     ensure_mu();
 
     /* Register tab_entry synchronously so early SendDevToolsMessage / SyncEmbeddedBounds find it. */
@@ -3094,29 +3392,29 @@ int cefhost_create_embedded_tab(const char* tab_id, const char* window_id, const
     return 0;
 }
 
-int cefhost_sync_embedded_bounds(const char* tab_id, const char* window_id,
-                                 int x, int y, int w, int h, int visible) {
+CEFHOST_API int cefhost_sync_embedded_bounds(const char* tab_id, const char* window_id,
+                                             int x, int y, int w, int h, int visible) {
     if (!tab_id || !*tab_id) return -1;
     return dispatch_win_str(ui_sync_embedded_bounds, tab_id, window_id, x, y, w, h, visible, 0.0);
 }
 
-int cefhost_close_embedded_tab(const char* tab_id) {
+CEFHOST_API int cefhost_close_embedded_tab(const char* tab_id) {
     if (!tab_id || !*tab_id) return -1;
     return dispatch_win_str(ui_close_embedded_tab, tab_id, NULL, 0, 0, 0, 0, 0, 0.0);
 }
 
-int cefhost_focus_embedded_tab(const char* tab_id) {
+CEFHOST_API int cefhost_focus_embedded_tab(const char* tab_id) {
     if (!tab_id || !*tab_id) return -1;
     return dispatch_win_str(ui_focus_embedded_tab, tab_id, NULL, 0, 0, 0, 0, 0, 0.0);
 }
 
-int cefhost_toggle_devtools(const char* tab_id) {
+CEFHOST_API int cefhost_toggle_devtools(const char* tab_id) {
     if (!tab_id || !*tab_id) return -1;
     return dispatch_win_str(ui_toggle_devtools, tab_id, NULL, 0, 0, 0, 0, 0, 0.0);
 }
 
-int cefhost_send_devtools_message(const char* tab_id, const void* json_bytes, size_t len) {
-    if (!__atomic_load_n(&g_initialized, __ATOMIC_ACQUIRE) || !tab_id || !*tab_id || !json_bytes || len == 0) {
+CEFHOST_API int cefhost_send_devtools_message(const char* tab_id, const void* json_bytes, size_t len) {
+    if (!atomic_load(&g_initialized) || !tab_id || !*tab_id || !json_bytes || len == 0) {
         return -1;
     }
     cdp_send_arg_t* a = (cdp_send_arg_t*)calloc(1, sizeof(cdp_send_arg_t));

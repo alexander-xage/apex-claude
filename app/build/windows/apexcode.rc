@@ -1,0 +1,55 @@
+#include <winver.h>
+
+#ifndef APEXCODE_PRODUCT_NAME
+#define APEXCODE_PRODUCT_NAME "ApexCode"
+#endif
+#ifndef APEXCODE_FILE_DESC
+#define APEXCODE_FILE_DESC "Native desktop shell for Apex"
+#endif
+#ifndef APEXCODE_INTERNAL_NAME
+#define APEXCODE_INTERNAL_NAME "ApexCode"
+#endif
+#ifndef APEXCODE_ORIG_FILENAME
+#define APEXCODE_ORIG_FILENAME "ApexCode.exe"
+#endif
+#ifndef APEXCODE_VERSION_CSV
+#define APEXCODE_VERSION_CSV 0,1,0,0
+#endif
+#ifndef APEXCODE_VERSION_STR
+#define APEXCODE_VERSION_STR "0.1.0"
+#endif
+
+// Application icon (ID 101 matches CEF's chrome_app_icon_id / IDR_MAINFRAME).
+101 ICON "icon.ico"
+
+// Application manifest (ID 1 = CREATEPROCESS_MANIFEST_RESOURCE_ID, type 24 = RT_MANIFEST).
+1 24 "apexcode.exe.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     APEXCODE_VERSION_CSV
+PRODUCTVERSION  APEXCODE_VERSION_CSV
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0x0L
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Apex"
+            VALUE "FileDescription",  APEXCODE_FILE_DESC
+            VALUE "FileVersion",      APEXCODE_VERSION_STR
+            VALUE "InternalName",     APEXCODE_INTERNAL_NAME
+            VALUE "LegalCopyright",   "(c) 2026, Apex"
+            VALUE "OriginalFilename", APEXCODE_ORIG_FILENAME
+            VALUE "ProductName",      APEXCODE_PRODUCT_NAME
+            VALUE "ProductVersion",   APEXCODE_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

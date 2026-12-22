@@ -1,4 +1,4 @@
-//go:build cef
+//go:build cef && !windows
 
 package cefhost
 
@@ -6,7 +6,7 @@ package cefhost
 #cgo darwin CFLAGS: -mmacosx-version-min=13.0
 #cgo darwin LDFLAGS: -framework Cocoa -framework AppKit -ldl -mmacosx-version-min=13.0
 #cgo linux LDFLAGS: -ldl -lpthread
-#cgo windows LDFLAGS: -lole32 -luuid
+#cgo windows LDFLAGS: -lole32 -luuid -lws2_32 -luser32 -lshell32 -ldwmapi -lgdi32
 #include <stdlib.h>
 #include "bridge.h"
 */
@@ -115,9 +115,15 @@ func (h *Host) Run(cfg Config) error {
 	if cfg.MainBounds != nil {
 		ccfg.main_x = C.int(cfg.MainBounds.X)
 		ccfg.main_y = C.int(cfg.MainBounds.Y)
-		ccfg.main_width = C.int(cfg.MainBounds.Width)
-		ccfg.main_height = C.int(cfg.MainBounds.Height)
-		ccfg.main_has_pos = 1
+		if cfg.MainBounds.Width > 0 {
+			ccfg.main_width = C.int(cfg.MainBounds.Width)
+		}
+		if cfg.MainBounds.Height > 0 {
+			ccfg.main_height = C.int(cfg.MainBounds.Height)
+		}
+		if cfg.MainBounds.X != 0 || cfg.MainBounds.Y != 0 {
+			ccfg.main_has_pos = 1
+		}
 	}
 
 	args := os.Args
