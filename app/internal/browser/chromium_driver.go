@@ -20,7 +20,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/coder/websocket"
@@ -169,6 +168,9 @@ func NewChromiumCDPDriver(cfg ChromiumDriverConfig) (*ChromiumCDPDriver, error) 
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-background-networking",
+		"--disable-background-timer-throttling",
+		"--disable-backgrounding-occluded-windows",
+		"--disable-renderer-backgrounding",
 		"--disable-sync",
 		"--password-store=basic",
 		"--use-mock-keychain",
@@ -180,7 +182,7 @@ func NewChromiumCDPDriver(cfg ChromiumDriverConfig) (*ChromiumCDPDriver, error) 
 	args = append(args, "about:blank")
 
 	cmd := exec.Command(cfg.BinaryPath, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureBrowserProcAttr(cmd)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -205,10 +207,7 @@ func NewChromiumCDPDriver(cfg ChromiumDriverConfig) (*ChromiumCDPDriver, error) 
 	}
 
 	pid := cmd.Process.Pid
-	pgid := pid
-	if g, err := syscall.Getpgid(pid); err == nil && g > 0 {
-		pgid = g
-	}
+	pgid := processGroupID(pid)
 
 	cleanupProcess := func() {
 		killProcessGroup(cmd, pgid)
@@ -316,40 +315,6 @@ func prepareChromiumProfile(stateDir, profile string) (dir string, ephemeral boo
 		return "", false, err
 	}
 	return dir, true, nil
-}
-
-func killProcessGroup(cmd *exec.Cmd, pgid int) {
-	if cmd == nil || cmd.Process == nil {
-		return
-	}
-	done := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(done)
-	}()
-
-	if pgid > 0 {
-		_ = syscall.Kill(-pgid, syscall.SIGTERM)
-	} else {
-		_ = cmd.Process.Signal(syscall.SIGTERM)
-	}
-
-	select {
-	case <-done:
-		return
-	case <-time.After(2 * time.Second):
-	}
-
-	if pgid > 0 {
-		_ = syscall.Kill(-pgid, syscall.SIGKILL)
-	} else {
-		_ = cmd.Process.Kill()
-	}
-
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-	}
 }
 
 // parseIPv4Lenient detects decimal-integer, hex, octal, and short-form dotted IPv4 literals
@@ -2473,6 +2438,9 @@ func (d *ChromiumCDPDriver) ReadFrame(ctx context.Context, tab TabHandle) (Frame
 	if err != nil {
 		return FrameBufferView{}, err
 	}
+	// Ensure the target tab is active/composited so Page.captureScreenshot never stalls
+	// if a popup or sibling tab became foregrounded (e.g. after window.open on Windows Chrome).
+	_ = d.send(ctx, ct.sessionID, "Page.bringToFront", nil, nil)
 	var shot struct {
 		Data string `json:"data"`
 	}

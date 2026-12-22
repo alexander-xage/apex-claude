@@ -187,33 +187,58 @@ func TestHelperBundleStatusVerificationAndSecurity(t *testing.T) {
 			t.Fatal(err)
 		}
 		sum := sha256.Sum256(outsideData)
-		dir := t.TempDir()
-		if err := os.Symlink(outside, filepath.Join(dir, "sym-bin")); err != nil {
-			t.Fatal(err)
-		}
-		manifest := map[string]any{
+
+		// Traversal filename check always runs on all platforms.
+		travDir := t.TempDir()
+		travManifest := map[string]any{
 			"version":         "0.1.0",
 			"protocolVersion": 1,
 			"binaries": []map[string]any{
-				{"os": "linux", "arch": "amd64", "filename": "sym-bin", "sha256": hex.EncodeToString(sum[:]), "sizeBytes": len(outsideData)},
 				{"os": "darwin", "arch": "arm64", "filename": "../escape", "sha256": hex.EncodeToString(sum[:]), "sizeBytes": len(outsideData)},
 			},
 		}
-		raw, _ := json.Marshal(manifest)
-		if err := os.WriteFile(filepath.Join(dir, "checksums.json"), raw, 0o644); err != nil {
+		travRaw, _ := json.Marshal(travManifest)
+		if err := os.WriteFile(filepath.Join(travDir, "checksums.json"), travRaw, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		mgr := NewManagerWithRunner(t.TempDir(), nil, nil, newFakeRunner(), "darwin")
-		mgr.SetHelpersDir(dir)
+		mgr.SetHelpersDir(travDir)
 		info := mgr.HelperBundleStatus()
 		if info.Available {
-			t.Fatalf("expected symlink & traversal bundle unavailable: %+v", info)
+			t.Fatalf("expected traversal bundle unavailable: %+v", info)
 		}
 		for _, b := range info.Binaries {
 			if b.Verified {
 				t.Fatalf("binary %q must not verify", b.Filename)
 			}
 		}
+
+		t.Run("symlink binary", func(t *testing.T) {
+			dir := t.TempDir()
+			createTestSymlink(t, outside, filepath.Join(dir, "sym-bin"))
+			manifest := map[string]any{
+				"version":         "0.1.0",
+				"protocolVersion": 1,
+				"binaries": []map[string]any{
+					{"os": "linux", "arch": "amd64", "filename": "sym-bin", "sha256": hex.EncodeToString(sum[:]), "sizeBytes": len(outsideData)},
+				},
+			}
+			raw, _ := json.Marshal(manifest)
+			if err := os.WriteFile(filepath.Join(dir, "checksums.json"), raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			mgrSym := NewManagerWithRunner(t.TempDir(), nil, nil, newFakeRunner(), "darwin")
+			mgrSym.SetHelpersDir(dir)
+			symInfo := mgrSym.HelperBundleStatus()
+			if symInfo.Available {
+				t.Fatalf("expected symlink bundle unavailable: %+v", symInfo)
+			}
+			for _, b := range symInfo.Binaries {
+				if b.Verified {
+					t.Fatalf("binary %q must not verify", b.Filename)
+				}
+			}
+		})
 	})
 
 	t.Run("symlink manifest rejected", func(t *testing.T) {
@@ -226,9 +251,7 @@ func TestHelperBundleStatusVerificationAndSecurity(t *testing.T) {
 			{osName: "linux", arch: "amd64", filename: "apex-remote-linux-amd64", data: []byte("ok")},
 		}, 1)
 		dir := t.TempDir()
-		if err := os.Symlink(filepath.Join(realDir, "checksums.json"), filepath.Join(dir, "checksums.json")); err != nil {
-			t.Fatal(err)
-		}
+		createTestSymlink(t, filepath.Join(realDir, "checksums.json"), filepath.Join(dir, "checksums.json"))
 		mgr := NewManagerWithRunner(t.TempDir(), nil, nil, newFakeRunner(), "darwin")
 		mgr.SetHelpersDir(dir)
 		info := mgr.HelperBundleStatus()
@@ -813,15 +836,15 @@ func TestCarbonAuditRegressions(t *testing.T) {
 		if _, err := mgr.DialHelperStdio(context.Background(), spec, "relative/apex-remote"); err == nil || !strings.Contains(err.Error(), "absolute") {
 			t.Fatalf("expected relative local helperPath rejected, got %v", err)
 		}
-		target := filepath.Join(t.TempDir(), "real-bin")
-		_ = os.WriteFile(target, []byte("#!/bin/sh\n"), 0o755)
-		sym := filepath.Join(t.TempDir(), "sym-bin")
-		if err := os.Symlink(target, sym); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := mgr.DialHelperStdio(context.Background(), spec, sym); err == nil || !strings.Contains(err.Error(), "non-symlink") {
-			t.Fatalf("expected symlink local helperPath rejected, got %v", err)
-		}
+		t.Run("symlink helperPath", func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), "real-bin")
+			_ = os.WriteFile(target, []byte("#!/bin/sh\n"), 0o755)
+			sym := filepath.Join(t.TempDir(), "sym-bin")
+			createTestSymlink(t, target, sym)
+			if _, err := mgr.DialHelperStdio(context.Background(), spec, sym); err == nil || !strings.Contains(err.Error(), "non-symlink") {
+				t.Fatalf("expected symlink local helperPath rejected, got %v", err)
+			}
+		})
 	})
 
 	t.Run("C2 HelperExec ignores untrusted repo helperPath on local target", func(t *testing.T) {
@@ -856,9 +879,7 @@ func TestCarbonAuditRegressions(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer os.Chdir(origWD)
-		if err := os.Symlink(filepath.Join(home, ".ssh", "known_hosts"), "rel-ca.pem"); err != nil {
-			t.Skip("symlink unavailable")
-		}
+		createTestSymlink(t, filepath.Join(home, ".ssh", "known_hosts"), "rel-ca.pem")
 		_, derr := DialHelperDaemon(context.Background(), "127.0.0.1:44443", "rel-ca.pem", "tok")
 		if derr == nil {
 			t.Fatal("expected relative symlink TLS CA pointing into ~/.ssh to be rejected")
@@ -962,9 +983,7 @@ func TestCarbonAuditRegressions(t *testing.T) {
 	t.Run("C3 ValidateSpec rejects dangling symlink in ReadOnlyPaths and WritablePaths", func(t *testing.T) {
 		repo := t.TempDir()
 		dangling := filepath.Join(repo, "dangling")
-		if err := os.Symlink(filepath.Join(repo, "missing"), dangling); err != nil {
-			t.Fatal(err)
-		}
+		createTestSymlink(t, filepath.Join(repo, "missing"), dangling)
 		for _, spec := range []WorkspaceSpec{
 			{RepoRoot: repo, Config: config.EnvironmentConfig{Target: config.EnvLocal, Sandbox: &config.SandboxConfig{WritablePaths: []string{"dangling"}}}},
 			{RepoRoot: repo, Config: config.EnvironmentConfig{Target: config.EnvLocal, Sandbox: &config.SandboxConfig{ReadOnlyPaths: []string{"dangling"}}}},

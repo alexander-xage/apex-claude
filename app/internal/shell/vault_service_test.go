@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -264,14 +265,19 @@ func TestVaultMCPConfigPersistenceAndRotation(t *testing.T) {
 		t.Fatalf("EventVaultConfigChanged must redact ExternalToken and reflect running state: %#v", ev.payload)
 	}
 
-	// vault_mcp.json exists with mode 0600.
+	// vault_mcp.json exists with mode 0600 (on Unix).
 	cfgPath := filepath.Join(dir, vaultMCPConfigFileName)
 	info, err := os.Stat(cfgPath)
 	if err != nil {
 		t.Fatalf("stat vault_mcp.json: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("vault_mcp.json perm = %o, want 0600", perm)
+	if !info.Mode().IsRegular() {
+		t.Fatalf("vault_mcp.json mode = %v, want regular file", info.Mode())
+	}
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("vault_mcp.json perm = %o, want 0600", perm)
+		}
 	}
 
 	// External token authenticates against live external listener.

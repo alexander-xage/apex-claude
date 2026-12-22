@@ -3,12 +3,15 @@ package shell
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -109,8 +112,17 @@ func TestGetAgySwarmParseSortMentionsAndScreenshots(t *testing.T) {
 
 	// Disallowed symlink inside worker-1's brain dir pointing outside.
 	symlinkShotPath := filepath.Join(w1BrainDir, "escape.png")
-	if err := os.Symlink(outsideShotPath, symlinkShotPath); err != nil {
-		t.Fatalf("symlink: %v", err)
+	hasSymlink := false
+	var symlinkErr error
+	if err := os.Symlink(outsideShotPath, symlinkShotPath); err == nil {
+		hasSymlink = true
+	} else {
+		var errno syscall.Errno
+		if runtime.GOOS == "windows" && ((errors.As(err, &errno) && errno == 1314) || strings.Contains(strings.ToLower(err.Error()), "privilege")) {
+			symlinkErr = err
+		} else {
+			t.Fatalf("symlink: %v", err)
+		}
 	}
 
 	// Disallowed traversal path inside post text.
@@ -193,21 +205,26 @@ func TestGetAgySwarmParseSortMentionsAndScreenshots(t *testing.T) {
 		"threads": [{ "id": "t-1", "title": "Core", "goal": "Go + TS", "tasks": ["worker-1", "worker-2"] }]
 	}`))
 
+	shotLines := []string{
+		"Done with UI check. Email me at user@example.com or a.b@worker-2; ping @all and @worker-2 and @worker and café@worker-1 and (@coordinator).",
+		"Screenshot: " + validShotPath + " | Main panel",
+		"Screenshot: " + outsideShotPath + " | Should reject outside",
+	}
+	if hasSymlink {
+		shotLines = append(shotLines, "Screenshot: "+symlinkShotPath+" | Should reject symlink")
+	}
+	shotLines = append(shotLines,
+		"Screenshot: "+traversalPath+" | Should reject traversal",
+		"Screenshot: "+txtPath+" | Should reject txt",
+		"Screenshot: "+bigShotPath+" | Oversized valid path",
+	)
 	boardLines := []string{
 		// Deliberately out of seq order and includes a malformed partial line.
 		mustJSON(t, map[string]any{
 			"seq":   2,
 			"agent": "worker-1",
 			"time":  "2026-12-17 19:42:00",
-			"text": strings.Join([]string{
-				"Done with UI check. Email me at user@example.com or a.b@worker-2; ping @all and @worker-2 and @worker and café@worker-1 and (@coordinator).",
-				"Screenshot: " + validShotPath + " | Main panel",
-				"Screenshot: " + outsideShotPath + " | Should reject outside",
-				"Screenshot: " + symlinkShotPath + " | Should reject symlink",
-				"Screenshot: " + traversalPath + " | Should reject traversal",
-				"Screenshot: " + txtPath + " | Should reject txt",
-				"Screenshot: " + bigShotPath + " | Oversized valid path",
-			}, "\n"),
+			"text":  strings.Join(shotLines, "\n"),
 		}),
 		`{"seq":999, "agent":"broken`, // malformed line must be skipped
 		mustJSON(t, map[string]any{
@@ -294,6 +311,11 @@ func TestGetAgySwarmParseSortMentionsAndScreenshots(t *testing.T) {
 	}
 	if snap.Screenshots[1].Caption != "Oversized valid path" || snap.Screenshots[1].DataURL != "" {
 		t.Fatalf("expected oversized screenshot with empty DataURL, got %+v", snap.Screenshots[1])
+	}
+	if !hasSymlink {
+		t.Run("symlink_screenshot_rejected", func(t *testing.T) {
+			t.Skipf("skipping symlink escape assertion on Windows without symlink privilege: %v", symlinkErr)
+		})
 	}
 }
 

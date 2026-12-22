@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -726,7 +727,14 @@ func TestRelocateWorkspaceRewritesConfigPathsBlocksRunningVMAndPopulatesResolved
 	}
 	envMgr := envexec.NewManagerWithRunner(t.TempDir(), nil, rec, runner, "darwin")
 	t.Cleanup(envMgr.Shutdown)
-	if _, err := envMgr.Start(context.Background(), spec); err != nil {
+	startSpec := spec
+	if runtime.GOOS == "windows" {
+		// Tart is macOS-only and forbids ':' (Windows drive letters) in mount host paths;
+		// omit mounts for the mocked start/stop lifecycle calls while keeping mounts in
+		// config.json so relocation rewriting is still verified below.
+		startSpec.Config.Mounts = nil
+	}
+	if _, err := envMgr.Start(context.Background(), startSpec); err != nil {
 		t.Fatalf("envMgr.Start: %v", err)
 	}
 
@@ -746,7 +754,7 @@ func TestRelocateWorkspaceRewritesConfigPathsBlocksRunningVMAndPopulatesResolved
 	}
 
 	// Stop the VM, then relocate and confirm every oldRoot-prefixed path was rewritten cleanly!
-	if _, err := envMgr.Stop(context.Background(), spec); err != nil {
+	if _, err := envMgr.Stop(context.Background(), startSpec); err != nil {
 		t.Fatalf("envMgr.Stop: %v", err)
 	}
 	relocRes, err := svc.RelocateWorkspace(RelocateWorkspaceRequest{
@@ -784,5 +792,24 @@ func TestRelocateWorkspaceRewritesConfigPathsBlocksRunningVMAndPopulatesResolved
 		cfg.Environment.Sandbox.WritablePaths[0] != filepath.Join(newRoot, "extra-rw") ||
 		cfg.Environment.Sandbox.DenyPaths[0] != filepath.Join(newRoot, "secret") {
 		t.Fatalf("rewritten sandbox paths = %+v", cfg.Environment.Sandbox)
+	}
+}
+
+func TestDeriveRepoNameFromURL(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{"https://github.com/org/apex-claude.git", "apex-claude"},
+		{"git@github.com:org/apex-claude.git", "apex-claude"},
+		{"file:///tmp/upstream/", "upstream"},
+		{`file://C:\Users\dev\Temp\upstream`, "upstream"},
+		{`file://C:\Users\dev\Temp\upstream.git\`, "upstream"},
+		{`C:\work\my-repo\`, "my-repo"},
+	}
+	for _, tc := range cases {
+		if got := deriveRepoNameFromURL(tc.raw); got != tc.want {
+			t.Errorf("deriveRepoNameFromURL(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
 	}
 }

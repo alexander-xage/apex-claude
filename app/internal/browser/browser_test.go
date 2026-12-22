@@ -12,6 +12,8 @@ import (
 	"image/png"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -802,6 +804,53 @@ func TestDiscoverEnginesCustomBinaryClassification(t *testing.T) {
 	d2 := DiscoverEngines("", chPath)
 	if d2.ChromiumBinary != chPath {
 		t.Errorf("expected my-custom-browser to classify as ChromiumBinary, got %+v", d2)
+	}
+}
+
+func TestDiscoverEnginesWindowsPaths(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-specific discovery paths")
+	}
+	tmp := t.TempDir()
+	localAppData := filepath.Join(tmp, "LocalAppData")
+	progFiles := filepath.Join(tmp, "ProgramFiles")
+	progFiles86 := filepath.Join(tmp, "ProgramFilesX86")
+
+	t.Setenv("APEXCODE_CHROMIUM_BIN", "")
+	t.Setenv("APEXCODE_GECKO_BIN", "")
+	t.Setenv("LOCALAPPDATA", localAppData)
+	t.Setenv("LocalAppData", localAppData)
+	t.Setenv("ProgramFiles", progFiles)
+	t.Setenv("ProgramFiles(x86)", progFiles86)
+	t.Setenv("PATH", "")
+
+	// 1) Playwright cache under %LOCALAPPDATA%\ms-playwright\chromium-* takes precedence over standard installs.
+	pwChrome := filepath.Join(localAppData, "ms-playwright", "chromium-1200", "chrome-win", "chrome.exe")
+	stdChrome := filepath.Join(progFiles, "Google", "Chrome", "Application", "chrome.exe")
+	stdFirefox := filepath.Join(progFiles, "Mozilla Firefox", "firefox.exe")
+	for _, p := range []string{pwChrome, stdChrome, stdFirefox} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("fake"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d1 := DiscoverEngines("", "")
+	if d1.ChromiumBinary != pwChrome {
+		t.Fatalf("expected Playwright chrome %q, got %q", pwChrome, d1.ChromiumBinary)
+	}
+	if d1.GeckoBinary != stdFirefox {
+		t.Fatalf("expected standard Firefox %q, got %q", stdFirefox, d1.GeckoBinary)
+	}
+
+	// 2) Removing Playwright falls back to standard Chrome path.
+	if err := os.Remove(pwChrome); err != nil {
+		t.Fatal(err)
+	}
+	d2 := DiscoverEngines("", "")
+	if d2.ChromiumBinary != stdChrome {
+		t.Fatalf("expected standard Chrome %q, got %q", stdChrome, d2.ChromiumBinary)
 	}
 }
 

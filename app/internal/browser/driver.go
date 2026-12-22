@@ -93,6 +93,13 @@ func DiscoverEngines(_ string, customBinary string) DiscoveredEngines {
 		}
 	}
 
+	appendEnvPath := func(dst []string, envKey string, elems ...string) []string {
+		if base := strings.TrimSpace(os.Getenv(envKey)); base != "" {
+			return append(dst, filepath.Join(append([]string{base}, elems...)...))
+		}
+		return dst
+	}
+
 	// Discover Chromium first.
 	if res.ChromiumBinary == "" {
 		chromiumCandidates := []string{}
@@ -100,19 +107,24 @@ func DiscoverEngines(_ string, customBinary string) DiscoveredEngines {
 		if env := strings.TrimSpace(os.Getenv("APEXCODE_CHROMIUM_BIN")); env != "" {
 			chromiumCandidates = append(chromiumCandidates, env)
 		}
-		// 3) Playwright cached Chromium under ~/Library/Caches/ms-playwright/chromium-*/.
+		// 3) Playwright cached Chromium (macOS ~/Library/Caches, Linux ~/.cache, Windows %LOCALAPPDATA%).
+		var pwRoots []string
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			pwRoots := []string{
-				filepath.Join(home, "Library", "Caches", "ms-playwright", "chromium-*"),
-			}
+			pwRoots = append(pwRoots, filepath.Join(home, "Library", "Caches", "ms-playwright", "chromium-*"))
 			if runtime.GOOS == "linux" {
 				pwRoots = append(pwRoots, filepath.Join(home, ".cache", "ms-playwright", "chromium-*"))
 			}
+		}
+		if runtime.GOOS == "windows" {
+			pwRoots = appendEnvPath(pwRoots, "LOCALAPPDATA", "ms-playwright", "chromium-*")
+		}
+		if len(pwRoots) > 0 {
 			relBins := []string{
 				filepath.Join("chrome-mac-arm64", "Google Chrome for Testing.app", "Contents", "MacOS", "Google Chrome for Testing"),
 				filepath.Join("chrome-mac", "Chromium.app", "Contents", "MacOS", "Chromium"),
 				filepath.Join("chrome-linux", "chrome"),
 				filepath.Join("chrome-win", "chrome.exe"),
+				filepath.Join("chrome-win64", "chrome.exe"),
 			}
 			for _, root := range pwRoots {
 				if matches, err := filepath.Glob(root); err == nil {
@@ -126,8 +138,9 @@ func DiscoverEngines(_ string, customBinary string) DiscoveredEngines {
 				}
 			}
 		}
-		// 4) Standard macOS applications.
-		if runtime.GOOS == "darwin" {
+		// 4) Standard OS applications.
+		switch runtime.GOOS {
+		case "darwin":
 			chromiumCandidates = append(chromiumCandidates,
 				"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 				"/Applications/Chromium.app/Contents/MacOS/Chromium",
@@ -135,6 +148,16 @@ func DiscoverEngines(_ string, customBinary string) DiscoveredEngines {
 				"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 				"/Applications/Arc.app/Contents/MacOS/Arc",
 			)
+		case "windows":
+			chromiumCandidates = appendEnvPath(chromiumCandidates, "ProgramFiles", "Google", "Chrome", "Application", "chrome.exe")
+			chromiumCandidates = appendEnvPath(chromiumCandidates, "ProgramFiles(x86)", "Google", "Chrome", "Application", "chrome.exe")
+			chromiumCandidates = appendEnvPath(chromiumCandidates, "LocalAppData", "Google", "Chrome", "Application", "chrome.exe")
+			chromiumCandidates = appendEnvPath(chromiumCandidates, "ProgramFiles(x86)", "Microsoft", "Edge", "Application", "msedge.exe")
+			chromiumCandidates = appendEnvPath(chromiumCandidates, "ProgramFiles", "Microsoft", "Edge", "Application", "msedge.exe")
+			chromiumCandidates = appendEnvPath(chromiumCandidates, "ProgramFiles", "BraveSoftware", "Brave-Browser", "Application", "brave.exe")
+			chromiumCandidates = appendEnvPath(chromiumCandidates, "LocalAppData", "BraveSoftware", "Brave-Browser", "Application", "brave.exe")
+			chromiumCandidates = appendEnvPath(chromiumCandidates, "LocalAppData", "Chromium", "Application", "chrome.exe")
+			chromiumCandidates = appendEnvPath(chromiumCandidates, "ProgramFiles", "Chromium", "Application", "chrome.exe")
 		}
 		// 5) PATH lookup.
 		for _, bin := range []string{
@@ -167,7 +190,8 @@ func DiscoverEngines(_ string, customBinary string) DiscoveredEngines {
 		if env := strings.TrimSpace(os.Getenv("APEXCODE_GECKO_BIN")); env != "" {
 			geckoCandidates = append(geckoCandidates, env)
 		}
-		if runtime.GOOS == "darwin" {
+		switch runtime.GOOS {
+		case "darwin":
 			geckoCandidates = append(geckoCandidates,
 				"/Applications/Firefox Developer Edition.app/Contents/MacOS/firefox",
 				"/Applications/Firefox.app/Contents/MacOS/firefox",
@@ -175,6 +199,10 @@ func DiscoverEngines(_ string, customBinary string) DiscoveredEngines {
 				"/Applications/Waterfox.app/Contents/MacOS/waterfox",
 				"/Applications/Camoufox.app/Contents/MacOS/camoufox",
 			)
+		case "windows":
+			geckoCandidates = appendEnvPath(geckoCandidates, "ProgramFiles", "Mozilla Firefox", "firefox.exe")
+			geckoCandidates = appendEnvPath(geckoCandidates, "ProgramFiles(x86)", "Mozilla Firefox", "firefox.exe")
+			geckoCandidates = appendEnvPath(geckoCandidates, "LocalAppData", "Mozilla Firefox", "firefox.exe")
 		}
 		for _, bin := range []string{"firefox", "librewolf", "waterfox", "camoufox"} {
 			if p, err := exec.LookPath(bin); err == nil {

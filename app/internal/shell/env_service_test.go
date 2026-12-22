@@ -100,6 +100,12 @@ func TestEnvServiceLifecycleStopGuardAttachAndMapping(t *testing.T) {
 	reg.branch = func(string) string { return "" }
 
 	wsDir := realTemp(t)
+	var tartMounts []string
+	if runtime.GOOS != "windows" {
+		// Tart is macOS-only and forbids ':' (Windows drive letters) in mount host paths;
+		// on Windows, WorkDir <-> RepoRoot still exercises MapEnvironmentPath cleanly.
+		tartMounts = []string{wsDir + ":/workspace:rw"}
+	}
 	if _, err := config.Save(wsDir, &config.Config{
 		Version: config.CurrentVersion,
 		Environment: config.EnvironmentConfig{
@@ -108,7 +114,7 @@ func TestEnvServiceLifecycleStopGuardAttachAndMapping(t *testing.T) {
 			User:         "admin",
 			WorkDir:      "/workspace",
 			CredentialID: "cred-ssh-1",
-			Mounts:       []string{wsDir + ":/workspace:rw"},
+			Mounts:       tartMounts,
 		},
 	}, false); err != nil {
 		t.Fatal(err)

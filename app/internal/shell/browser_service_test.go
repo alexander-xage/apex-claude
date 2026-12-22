@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -176,14 +177,19 @@ func TestBrowserMCPConfigPersistenceSeedRedactionAndRotation(t *testing.T) {
 		t.Fatalf("EventBrowserConfigChanged must strip ExternalToken and keep running status: %#v", ev.payload)
 	}
 
-	// browser_mcp.json exists with strict 0600 permissions.
+	// browser_mcp.json exists with strict 0600 permissions (on Unix).
 	cfgPath := filepath.Join(dir, browserMCPConfigFileName)
 	info, err := os.Stat(cfgPath)
 	if err != nil {
 		t.Fatalf("stat browser_mcp.json: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
-		t.Fatalf("browser_mcp.json perm = %o, want 0600", perm)
+	if !info.Mode().IsRegular() {
+		t.Fatalf("browser_mcp.json mode = %v, want regular file", info.Mode())
+	}
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("browser_mcp.json perm = %o, want 0600", perm)
+		}
 	}
 
 	// External token authenticates against live external browser MCP listener.

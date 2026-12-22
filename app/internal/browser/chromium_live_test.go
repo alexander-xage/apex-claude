@@ -14,7 +14,6 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -455,7 +454,7 @@ func TestChromiumCDPDriverLiveSmoke(t *testing.T) {
 	}
 	time.Sleep(300 * time.Millisecond)
 	if chromiumPID > 0 {
-		if err := syscall.Kill(chromiumPID, 0); err == nil {
+		if isProcessAlive(chromiumPID) {
 			t.Fatalf("orphan Chromium process %d still alive after Close()", chromiumPID)
 		}
 	}

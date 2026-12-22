@@ -133,9 +133,9 @@ func cloneGitRepo(rawURL, parentDir, name string) (string, error) {
 }
 
 func deriveRepoNameFromURL(rawURL string) string {
-	trimmed := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	trimmed := strings.TrimRight(strings.TrimSpace(rawURL), `/\`)
 	trimmed = strings.TrimSuffix(trimmed, ".git")
-	if idx := strings.LastIndexAny(trimmed, "/:"); idx >= 0 && idx+1 < len(trimmed) {
+	if idx := strings.LastIndexAny(trimmed, `/\:`); idx >= 0 && idx+1 < len(trimmed) {
 		trimmed = trimmed[idx+1:]
 	}
 	trimmed = strings.TrimSpace(trimmed)

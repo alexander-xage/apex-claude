@@ -515,6 +515,7 @@ func TestCreateThreadRacingShutdown(t *testing.T) {
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		var created []ThreadInfo
+		firstCreated := make(chan struct{}, 1)
 		for i := range 6 {
 			wg.Add(1)
 			go func() {
@@ -533,9 +534,22 @@ func TestCreateThreadRacingShutdown(t *testing.T) {
 				mu.Lock()
 				created = append(created, info)
 				mu.Unlock()
+				select {
+				case firstCreated <- struct{}{}:
+				default:
+				}
 			}()
 		}
-		time.Sleep(time.Duration(round) * 5 * time.Millisecond)
+		if round == 4 && total == 0 {
+			// Ensure at least one CreateThread wins the race before Shutdown even on slower process startup (e.g. Windows),
+			// while the remaining concurrent CreateThread calls (including "hang") still race Shutdown.
+			select {
+			case <-firstCreated:
+			case <-time.After(3 * time.Second):
+			}
+		} else {
+			time.Sleep(time.Duration(round) * 5 * time.Millisecond)
+		}
 		m.Shutdown()
 		wg.Wait()
 		m.Shutdown() // idempotent

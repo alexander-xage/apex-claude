@@ -8,9 +8,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"unicode/utf16"
 
@@ -140,6 +142,21 @@ func encodeUTF16LE(s string, withBOM bool) []byte {
 
 func boolPtr(b bool) *bool { return &b }
 
+func createTestSymlink(t *testing.T, target, link string) {
+	t.Helper()
+	err := os.Symlink(target, link)
+	if err == nil {
+		return
+	}
+	if runtime.GOOS == "windows" {
+		var errno syscall.Errno
+		if (errors.As(err, &errno) && errno == 1314) || strings.Contains(strings.ToLower(err.Error()), "privilege") {
+			t.Skipf("skipping symlink test on Windows without symlink privilege: %v", err)
+		}
+	}
+	t.Fatal(err)
+}
+
 func TestPosixQuoteAndGuestScript(t *testing.T) {
 	got := PosixQuote("hello 'world' $(id)")
 	want := `'hello '\''world'\'' $(id)'`
@@ -227,16 +244,34 @@ func TestMaterializeCredentialZeroWipeAndSweep(t *testing.T) {
 		t.Fatal(err)
 	}
 	dirInfo, err := os.Stat(mc.dir)
-	if err != nil || dirInfo.Mode().Perm() != 0o700 {
-		t.Fatalf("temp dir mode = %v, err=%v", dirInfo.Mode().Perm(), err)
+	if err != nil {
+		t.Fatalf("stat temp dir: %v", err)
+	}
+	if !dirInfo.IsDir() {
+		t.Fatalf("expected temp dir %q to be a directory", mc.dir)
+	}
+	if runtime.GOOS != "windows" && dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("temp dir mode = %v", dirInfo.Mode().Perm())
 	}
 	keyInfo, err := os.Stat(mc.keyPath)
-	if err != nil || keyInfo.Mode().Perm() != 0o600 {
-		t.Fatalf("key file mode = %v, err=%v", keyInfo.Mode().Perm(), err)
+	if err != nil {
+		t.Fatalf("stat key file: %v", err)
+	}
+	if !keyInfo.Mode().IsRegular() || keyInfo.Size() == 0 {
+		t.Fatalf("expected non-empty regular key file, mode=%v size=%d", keyInfo.Mode(), keyInfo.Size())
+	}
+	if runtime.GOOS != "windows" && keyInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("key file mode = %v", keyInfo.Mode().Perm())
 	}
 	askInfo, err := os.Stat(mc.askPassPath)
-	if err != nil || askInfo.Mode().Perm() != 0o700 {
-		t.Fatalf("askpass mode = %v, err=%v", askInfo.Mode().Perm(), err)
+	if err != nil {
+		t.Fatalf("stat askpass file: %v", err)
+	}
+	if !askInfo.Mode().IsRegular() || askInfo.Size() == 0 {
+		t.Fatalf("expected non-empty regular askpass file, mode=%v size=%d", askInfo.Mode(), askInfo.Size())
+	}
+	if runtime.GOOS != "windows" && askInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("askpass mode = %v", askInfo.Mode().Perm())
 	}
 	mc.Cleanup()
 	if _, err := os.Stat(mc.dir); !errors.Is(err, os.ErrNotExist) {
@@ -491,6 +526,13 @@ func TestTartDiscoveryLifecycleAndMounts(t *testing.T) {
 	}
 
 	repo := t.TempDir()
+	mountHost := repo
+	if runtime.GOOS == "windows" {
+		// Tart is macOS-only and forbids ':' in host mount paths (--dir delimiter), so
+		// Windows drive-prefixed TempDir paths (C:\...) are rightly rejected.
+		repo = ""
+		mountHost = "share"
+	}
 	fr := newFakeRunner()
 	fr.handler = func(_ string, args []string, _ []string) (ExecResult, error) {
 		if len(args) >= 1 && args[0] == "list" {
@@ -510,7 +552,7 @@ func TestTartDiscoveryLifecycleAndMounts(t *testing.T) {
 			Target:  config.EnvTart,
 			VMName:  "dev-vm",
 			WorkDir: "/workspace",
-			Mounts:  []string{repo + ":/workspace:ro"},
+			Mounts:  []string{mountHost + ":/workspace:ro"},
 		},
 	}
 	if _, err := mgr.Start(context.Background(), spec); err != nil {
@@ -520,7 +562,7 @@ func TestTartDiscoveryLifecycleAndMounts(t *testing.T) {
 		t.Fatalf("expected 1 background tart run call, got %d", len(fr.bgCalls))
 	}
 	runArgs := strings.Join(fr.bgCalls[0].args, " ")
-	if !strings.Contains(runArgs, "--no-graphics") || !strings.Contains(runArgs, "--dir=workspace:"+repo+":ro") {
+	if !strings.Contains(runArgs, "--no-graphics") || !strings.Contains(runArgs, "--dir=workspace:"+mountHost+":ro") {
 		t.Fatalf("unexpected tart run args: %s", runArgs)
 	}
 	if _, err := mgr.Stop(context.Background(), spec); err != nil {
@@ -661,16 +703,6 @@ func TestSecurityAuditRegressions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Dangling symlink in repo
-		dangling := filepath.Join(repo, "dangling_kh")
-		if err := os.Symlink(filepath.Join(repo, "nonexistent_target"), dangling); err != nil {
-			t.Fatal(err)
-		}
-		// Symlink to ~/.ssh/known_hosts must also be rejected
-		symKH := filepath.Join(repo, "sym_kh")
-		if err := os.Symlink(filepath.Join(home, ".ssh", "known_hosts"), symKH); err != nil {
-			t.Fatal(err)
-		}
 		for _, bad := range []string{
 			"~/.ssh/authorized_keys",
 			"~/.ssh/config",
@@ -678,8 +710,6 @@ func TestSecurityAuditRegressions(t *testing.T) {
 			`-oProxyCommand=id`,
 			`bad"quote`,
 			`trailing\`,
-			dangling,
-			symKH,
 			"../escape",
 		} {
 			if _, err := validateKnownHostsPath(repo, bad); err == nil {
@@ -693,6 +723,19 @@ func TestSecurityAuditRegressions(t *testing.T) {
 				t.Fatalf("expected ~/.ssh/known_hosts allowed, got %v", err)
 			}
 		}
+		t.Run("symlinks", func(t *testing.T) {
+			// Dangling symlink in repo
+			dangling := filepath.Join(repo, "dangling_kh")
+			createTestSymlink(t, filepath.Join(repo, "nonexistent_target"), dangling)
+			// Symlink to ~/.ssh/known_hosts must also be rejected
+			symKH := filepath.Join(repo, "sym_kh")
+			createTestSymlink(t, filepath.Join(home, ".ssh", "known_hosts"), symKH)
+			for _, bad := range []string{dangling, symKH} {
+				if _, err := validateKnownHostsPath(repo, bad); err == nil {
+					t.Fatalf("expected KnownHostsPath %q to be rejected", bad)
+				}
+			}
+		})
 	})
 
 	t.Run("Bracketed IPv6 host stripped for ssh and ssh-keyscan with double dash", func(t *testing.T) {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -151,6 +152,25 @@ func ValidateSpec(spec WorkspaceSpec) ([]config.MountSpec, error) {
 	return mounts, nil
 }
 
+func isPOSIXRootedPath(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	if strings.HasPrefix(raw, "/") {
+		return true
+	}
+	return strings.HasPrefix(raw, `\`) && !strings.HasPrefix(raw, `\\`)
+}
+
+func sameOrUnderHostPath(clean, target string) bool {
+	sep := string(filepath.Separator)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(clean, target) ||
+			(len(clean) > len(target) && strings.EqualFold(clean[:len(target)], target) && clean[len(target)] == filepath.Separator)
+	}
+	return clean == target || strings.HasPrefix(clean, target+sep)
+}
+
 func isSensitiveSandboxPersistenceOrDotfile(candidate string) bool {
 	clean := filepath.Clean(candidate)
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -162,7 +182,7 @@ func isSensitiveSandboxPersistenceOrDotfile(candidate string) bool {
 		}
 		for _, name := range dotfiles {
 			target := filepath.Join(cleanHome, name)
-			if clean == target || strings.HasPrefix(clean, target+string(filepath.Separator)) {
+			if sameOrUnderHostPath(clean, target) {
 				return true
 			}
 		}
@@ -173,17 +193,20 @@ func isSensitiveSandboxPersistenceOrDotfile(candidate string) bool {
 			filepath.Join(cleanHome, ".config", "autostart"),
 		}
 		for _, d := range persistDirs {
-			if clean == d || strings.HasPrefix(clean, d+string(filepath.Separator)) {
+			if sameOrUnderHostPath(clean, d) {
 				return true
 			}
 		}
 	}
+	slashClean := path.Clean(strings.ReplaceAll(candidate, `\`, `/`))
 	sysPersist := []string{
 		"/Library/LaunchAgents",
 		"/Library/LaunchDaemons",
+		"/System/Library/LaunchAgents",
+		"/System/Library/LaunchDaemons",
 	}
 	for _, d := range sysPersist {
-		if clean == d || strings.HasPrefix(clean, d+string(filepath.Separator)) {
+		if slashClean == d || strings.HasPrefix(slashClean, d+"/") {
 			return true
 		}
 	}
@@ -224,6 +247,9 @@ func resolveLocalSandboxPath(repoRoot, raw string) (string, error) {
 			resolved = filepath.Join(home, filepath.FromSlash(raw[2:]))
 		}
 	} else if !filepath.IsAbs(raw) {
+		if runtime.GOOS == "windows" && isPOSIXRootedPath(raw) {
+			return path.Clean(strings.ReplaceAll(raw, `\`, `/`)), nil
+		}
 		if repoRoot == "" {
 			return filepath.Clean(raw), nil
 		}
@@ -319,6 +345,14 @@ func validateSandboxListPath(field, raw, repoRoot string, isLocal, rejectSensiti
 		if resolved == "/" || resolved == `\` {
 			return fmt.Errorf("sandbox.%s path %q must not be filesystem root", field, raw)
 		}
+		if !isDeny {
+			if rejectSensitive && isSensitiveSandboxWritePath(resolved) {
+				return fmt.Errorf("sandbox.%s path %q is sensitive and forbidden", field, raw)
+			}
+			if !rejectSensitive && config.IsSensitiveHostPath(resolved) {
+				return fmt.Errorf("sandbox.%s path %q is sensitive and forbidden", field, raw)
+			}
+		}
 		if err := checkLocalSandboxSymlinks(field, raw, resolved, rejectSensitive, isDeny); err != nil {
 			return err
 		}
@@ -383,7 +417,12 @@ func validateKnownHostsPath(repoRoot, raw string) (string, error) {
 		}
 		resolved = filepath.Join(home, filepath.FromSlash(raw[2:]))
 	} else if !filepath.IsAbs(raw) {
-		if repoRoot != "" {
+		if runtime.GOOS == "windows" && isPOSIXRootedPath(raw) {
+			resolved = path.Clean(strings.ReplaceAll(raw, `\`, `/`))
+			if resolved == "/" {
+				return "", fmt.Errorf("knownHostsPath %q must not be filesystem root", raw)
+			}
+		} else if repoRoot != "" {
 			cleanRel := filepath.Clean(raw)
 			if cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
 				return "", fmt.Errorf("knownHostsPath %q escapes repository root", raw)
@@ -398,7 +437,9 @@ func validateKnownHostsPath(repoRoot, raw string) (string, error) {
 			return raw, nil
 		}
 	}
-	resolved = filepath.Clean(resolved)
+	if !(runtime.GOOS == "windows" && isPOSIXRootedPath(resolved)) {
+		resolved = filepath.Clean(resolved)
+	}
 
 	// Allowlist exact non-symlinked ~/.ssh/known_hosts and ~/.ssh/known_hosts2.
 	isAllowedSSHFile := func(candidate string) bool {

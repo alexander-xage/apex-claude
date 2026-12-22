@@ -74,6 +74,7 @@ type geckoTab struct {
 type GeckoBiDiDriver struct {
 	cfg        GeckoDriverConfig
 	cmd        *exec.Cmd
+	pgid       int
 	profileDir string
 	ephemeral  bool
 	conn       *websocket.Conn
@@ -118,6 +119,7 @@ func NewGeckoBiDiDriver(cfg GeckoDriverConfig) (*GeckoBiDiDriver, error) {
 	}
 
 	cmd := exec.Command(cfg.BinaryPath, args...)
+	configureBrowserProcAttr(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		if ephemeral {
@@ -139,6 +141,7 @@ func NewGeckoBiDiDriver(cfg GeckoDriverConfig) (*GeckoBiDiDriver, error) {
 		}
 		return nil, fmt.Errorf("%w: start Gecko (%s): %v", ErrEngineUnavailable, cfg.BinaryPath, err)
 	}
+	pgid := processGroupID(cmd.Process.Pid)
 
 	wsURLCh := make(chan string, 1)
 	scanForWS := func(r io.Reader) {
@@ -164,8 +167,7 @@ func NewGeckoBiDiDriver(cfg GeckoDriverConfig) (*GeckoBiDiDriver, error) {
 	select {
 	case wsURL = <-wsURLCh:
 	case <-time.After(20 * time.Second):
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		killProcessGroup(cmd, pgid)
 		if ephemeral {
 			_ = os.RemoveAll(profileDir)
 		}
@@ -176,8 +178,7 @@ func NewGeckoBiDiDriver(cfg GeckoDriverConfig) (*GeckoBiDiDriver, error) {
 	conn, _, err := websocket.Dial(dialCtx, wsURL, nil)
 	dialCancel()
 	if err != nil {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		killProcessGroup(cmd, pgid)
 		if ephemeral {
 			_ = os.RemoveAll(profileDir)
 		}
@@ -188,6 +189,7 @@ func NewGeckoBiDiDriver(cfg GeckoDriverConfig) (*GeckoBiDiDriver, error) {
 	d := &GeckoBiDiDriver{
 		cfg:        cfg,
 		cmd:        cmd,
+		pgid:       pgid,
 		profileDir: profileDir,
 		ephemeral:  ephemeral,
 		conn:       conn,
@@ -1354,19 +1356,7 @@ func (d *GeckoBiDiDriver) Close() error {
 	if d.conn != nil {
 		_ = d.conn.Close(websocket.StatusNormalClosure, "closing")
 	}
-	if d.cmd != nil && d.cmd.Process != nil {
-		done := make(chan struct{})
-		go func() {
-			_ = d.cmd.Wait()
-			close(done)
-		}()
-		select {
-		case <-done:
-		case <-time.After(3 * time.Second):
-			_ = d.cmd.Process.Kill()
-			<-done
-		}
-	}
+	killProcessGroup(d.cmd, d.pgid)
 	if d.ephemeral && d.profileDir != "" {
 		_ = os.RemoveAll(d.profileDir)
 	}
