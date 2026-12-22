@@ -326,15 +326,72 @@ button:hover:not(:disabled) {
   border-color: var(--border-strong);
 }
 
+button:focus,
+a:focus,
+input:focus,
+select:focus,
+textarea:focus,
+[role='tab']:focus,
+[role='option']:focus,
+[role='menuitem']:focus,
+[role='radio']:focus,
+[role='checkbox']:focus,
+[role='switch']:focus,
+[role='treeitem']:focus,
+[role='separator']:focus,
+[tabindex='0']:focus,
+:root[data-tui-focus='true'] button:focus,
+:root[data-tui-focus='true'] a:focus,
+:root[data-tui-focus='true'] input:focus,
+:root[data-tui-focus='true'] select:focus,
+:root[data-tui-focus='true'] textarea:focus,
+:root[data-tui-focus='true'] [role='tab']:focus,
+:root[data-tui-focus='true'] [role='option']:focus,
+:root[data-tui-focus='true'] [role='menuitem']:focus,
+:root[data-tui-focus='true'] [role='radio']:focus,
+:root[data-tui-focus='true'] [role='checkbox']:focus,
+:root[data-tui-focus='true'] [role='switch']:focus,
+:root[data-tui-focus='true'] [role='treeitem']:focus,
+:root[data-tui-focus='true'] [role='separator']:focus,
+:root[data-tui-focus='true'] [tabindex='0']:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+}
+
+button:focus,
+a:focus,
+[role='tab']:focus,
+[role='option']:focus,
+[role='menuitem']:focus,
+[role='radio']:focus,
+[role='checkbox']:focus,
+[role='switch']:focus,
+[role='treeitem']:focus {
+  background-color: color-mix(in srgb, var(--accent) 14%, var(--bg-hover));
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+  border-color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent) 5%, var(--bg));
+}
+
 button:focus-visible,
+a:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
 select:focus-visible,
 [role='tab']:focus-visible,
+[role='option']:focus-visible,
 [role='menuitem']:focus-visible,
+[role='radio']:focus-visible,
+[role='checkbox']:focus-visible,
+[role='switch']:focus-visible,
+[role='treeitem']:focus-visible,
 [role='separator']:focus-visible,
 [tabindex]:focus-visible {
-  outline: 1px solid var(--accent);
+  outline: 2px solid var(--accent);
   outline-offset: -1px;
 }
 

@@ -8,6 +8,7 @@
   import { shouldSubmitPrompt } from './commands';
   import { buildAgySwarmCommand, isSwarmBoardCommand } from './swarm';
   import { copyText, openContextMenu } from './contextMenu';
+  import { findSpatialNeighbor, listFocusableElements } from './tuiNav';
   import {
     defaultEffortForHarness,
     defaultModelForAccount,
@@ -79,6 +80,7 @@
     onCloseThread,
   }: Props = $props();
 
+  let launcherEl = $state<HTMLDivElement | null>(null);
   let promptEl = $state<HTMLTextAreaElement | null>(null);
   let promptText = $state('');
   let launchMode = $state<'workspace' | 'scratch'>('workspace');
@@ -132,14 +134,19 @@
       : '',
   );
 
-  // Auto-focus prompt when New Tab is active.
+  // Auto-focus prompt when New Tab mounts or becomes active.
+  let wasFocused = false;
   $effect(() => {
-    if (focused && promptEl && !wsMenuOpen) {
+    const nowFocused = focused;
+    if (nowFocused && promptEl && !wsMenuOpen) {
       const active = document.activeElement;
-      if (!active || active === document.body) {
+      const focusLost = !active || active === document.body || active === document.documentElement;
+      const justActivated = !wasFocused && !(launcherEl && active && launcherEl.contains(active));
+      if (focusLost || justActivated) {
         promptEl.focus();
       }
     }
+    wasFocused = nowFocused;
   });
 
   // Sync selected workspace from activeWorkspaceId.
@@ -1069,16 +1076,28 @@
 
   function handleHarnessKeydown(event: KeyboardEvent, index: number): void {
     if (providerEntries.length === 0) return;
-    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const targetBtn = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    const group = targetBtn?.parentElement;
+
+    if (event.key === 'ArrowRight' && index + 1 < providerEntries.length) {
       event.preventDefault();
-      const next = providerEntries[(index + 1) % providerEntries.length];
+      const nextIdx = index + 1;
+      const next = providerEntries[nextIdx];
+      userOverrodeHarness = true;
       selectedHarness = next.harnessId;
       selectedAccountId = next.accountId;
-    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      const nextBtn = group?.querySelectorAll<HTMLButtonElement>('button')[nextIdx];
+      nextBtn?.focus();
+    } else if (event.key === 'ArrowLeft' && index - 1 >= 0) {
       event.preventDefault();
-      const prev = providerEntries[(index - 1 + providerEntries.length) % providerEntries.length];
+      const prevIdx = index - 1;
+      const prev = providerEntries[prevIdx];
+      userOverrodeHarness = true;
       selectedHarness = prev.harnessId;
       selectedAccountId = prev.accountId;
+      const prevBtn = group?.querySelectorAll<HTMLButtonElement>('button')[prevIdx];
+      prevBtn?.focus();
     }
   }
 
@@ -1153,6 +1172,40 @@
       }
     }
 
+    if (
+      slashMenuItems.length === 0 &&
+      promptEl &&
+      launcherEl &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey
+    ) {
+      const selStart = promptEl.selectionStart ?? 0;
+      const selEnd = promptEl.selectionEnd ?? 0;
+      if (event.key === 'ArrowUp' && selStart === 0 && selEnd === 0) {
+        const next = findSpatialNeighbor(promptEl, 'ArrowUp', listFocusableElements(launcherEl));
+        if (next) {
+          event.preventDefault();
+          next.focus();
+          next.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+          return;
+        }
+      } else if (
+        event.key === 'ArrowDown' &&
+        selStart === promptText.length &&
+        selEnd === promptText.length
+      ) {
+        const next = findSpatialNeighbor(promptEl, 'ArrowDown', listFocusableElements(launcherEl));
+        if (next) {
+          event.preventDefault();
+          next.focus();
+          next.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+          return;
+        }
+      }
+    }
+
     if (shouldSubmitPrompt(event)) {
       event.preventDefault();
       void submitLaunch();
@@ -1160,7 +1213,7 @@
   }
 </script>
 
-<div class="launcher">
+<div class="launcher" bind:this={launcherEl}>
   <div class="launcher-inner">
     <div class="tab-type-bar" role="tablist" aria-label="New tab type">
       <button type="button" role="tab" aria-selected="true" class="tab-type-btn selected">
@@ -1212,7 +1265,8 @@
           bind:this={promptEl}
           bind:value={promptText}
           rows="2"
-          placeholder="Message… (or /acp, /model, /effort, /ultracode, /swarm, /skill, /browser, /files, /vault, /settings)"
+          placeholder=""
+          data-tui-autofocus
           aria-label="Prompt"
           disabled={launching}
           oninput={() => {
@@ -1759,6 +1813,13 @@
     gap: 8px;
   }
 
+  .prompt-card:focus-within {
+    border-color: var(--accent);
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+    background: color-mix(in srgb, var(--accent) 4%, var(--bg-elevated));
+  }
+
   .prompt-input-row {
     display: flex;
     align-items: flex-start;
@@ -1781,6 +1842,12 @@
     padding: 3px 0;
     font: inherit;
     outline: none;
+  }
+
+  textarea:focus {
+    outline: none;
+    border-color: transparent;
+    background: transparent;
   }
 
   .slash-menu {

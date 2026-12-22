@@ -214,10 +214,24 @@ export function shouldSubmitPrompt(event: {
 
 export interface ShortcutKeyEvent {
   key: string;
+  code?: string;
   altKey: boolean;
   ctrlKey: boolean;
   metaKey: boolean;
   shiftKey: boolean;
+}
+
+/**
+ * Matches Ctrl+` / Ctrl+~ across all platforms and keyboard layouts so the
+ * top quick-jump console works uniformly everywhere (even inside text inputs).
+ */
+export function isQuickConsoleShortcut(event: ShortcutKeyEvent): boolean {
+  return (
+    event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    (event.code === 'Backquote' || event.key === '`' || event.key === '~')
+  );
 }
 
 function detectMac(): boolean {
@@ -228,6 +242,11 @@ export function resolveLayoutShortcut(
   event: ShortcutKeyEvent,
   isMac: boolean = detectMac(),
 ): LayoutShortcut | null {
+  // Ctrl+` / Ctrl+~ opens the VS Code-style top quick-jump console on all platforms.
+  if (isQuickConsoleShortcut(event)) {
+    return { kind: 'open_palette' };
+  }
+
   const mod = event.metaKey || event.ctrlKey;
   const tabWindowMod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey || event.metaKey;
 
@@ -366,7 +385,8 @@ export const HELP_TEXT = [
   'commands: /mode <id> · /model <id> · /effort <level> · /ultracode [on|off] · /swarm [task|board] · /browser [url] · /vault · /env · /onboard · /rename <title> · /resume · /restart · /stop · /cancel · /clear · /detach · /redock · /settings · /help',
   'prompt: Enter send · Shift+Enter newline · / command & skill menu · Esc/Ctrl+C cancel turn',
   'tabs & windows: Cmd/Ctrl+T new tab · Cmd/Ctrl+Shift+T new window · Cmd/Ctrl+W close tab · Cmd/Ctrl+Shift+O pop out / re-dock',
-  'sidebars & settings: Cmd/Ctrl+[ or B left sidebar · Cmd/Ctrl+] or Shift+B right sidebar · Cmd/Ctrl+, settings · Cmd/Ctrl+K palette · Cmd/Ctrl+=/-/0 zoom',
+  'sidebars & settings: Cmd/Ctrl+[ or B left sidebar · Cmd/Ctrl+] or Shift+B right sidebar · Cmd/Ctrl+, settings · Ctrl+~ quick console · Cmd/Ctrl+K palette · Cmd/Ctrl+=/-/0 zoom',
+  'voice: Hold Spacebar push-to-talk dictation',
   'panes: Shift+Tab next split pane · Ctrl+Tab / Ctrl+Shift+Tab cycle tabs · Alt/Cmd+Opt+Arrow focus · Cmd/Ctrl+D split right · Cmd/Ctrl+Shift+D split down · Cmd/Ctrl+Shift+Enter zoom · Cmd/Ctrl+Shift+S swap',
   'stream: j/k or ↑/↓ focus block · Space/Enter toggle block · i or / focus prompt',
   'permission: y allow once · a allow session · n/Esc deny',

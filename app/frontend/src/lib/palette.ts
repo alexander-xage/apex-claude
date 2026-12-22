@@ -15,6 +15,9 @@ import type { ThreadsState } from './threads';
 import type { AgentInfo, LedgerItem, UIPrefs, UITheme, Workspace } from './types';
 
 export type PaletteCategory =
+  | 'window'
+  | 'tab'
+  | 'nav'
   | 'workspace'
   | 'thread'
   | 'launch'
@@ -24,6 +27,16 @@ export type PaletteCategory =
   | 'health';
 
 export type PaletteAction =
+  | { kind: 'focus-window'; windowId: string }
+  | { kind: 'new-window' }
+  | { kind: 'new-tab' }
+  | { kind: 'focus-tab'; paneId: string; tabId: string }
+  | { kind: 'open-settings'; tab?: string }
+  | { kind: 'open-files' }
+  | { kind: 'open-browser' }
+  | { kind: 'open-vault' }
+  | { kind: 'open-onboarding' }
+  | { kind: 'toggle-voice' }
   | { kind: 'switch-workspace'; workspaceId: string }
   | { kind: 'launch-thread'; workspaceId: string; harness: string }
   | { kind: 'focus-thread'; threadId: string }
@@ -55,6 +68,21 @@ export interface PaletteLedgerEntry {
   item: LedgerItem;
 }
 
+export interface PaletteWindowEntry {
+  id: string;
+  title: string;
+  kind?: string;
+  active?: boolean;
+}
+
+export interface PaletteTabEntry {
+  id: string;
+  paneId: string;
+  title: string;
+  kind: string;
+  active?: boolean;
+}
+
 export interface PaletteContext {
   workspaces: Workspace[];
   activeWorkspaceId: string;
@@ -62,6 +90,8 @@ export interface PaletteContext {
   agents: AgentInfo[];
   ledgerEntries: PaletteLedgerEntry[];
   prefs: UIPrefs;
+  windows?: PaletteWindowEntry[];
+  tabs?: PaletteTabEntry[];
 }
 
 export interface FuzzyMatchResult {
@@ -79,6 +109,62 @@ export interface HighlightCharSpan {
   text: string;
   matched: boolean;
 }
+
+const SETTINGS_SUBTABS: ReadonlyArray<{
+  tab: string;
+  label: string;
+  subtitle: string;
+  keywords: string;
+}> = [
+  {
+    tab: 'general',
+    label: 'Settings: General',
+    subtitle: 'Appearance, default harness, theme & font scale',
+    keywords: 'settings general appearance theme font scale default harness preferences',
+  },
+  {
+    tab: 'voice',
+    label: 'Settings: Voice',
+    subtitle: 'Voice dictation, push-to-talk hotkey & microphone setup',
+    keywords: 'settings voice audio mic microphone dictation speech spacebar',
+  },
+  {
+    tab: 'vault',
+    label: 'Settings: Vault',
+    subtitle: 'Credential Vault, secrets, passwords & 2FA',
+    keywords: 'settings vault credentials secrets passwords 2fa totp autofill',
+  },
+  {
+    tab: 'harnesses',
+    label: 'Settings: Harnesses',
+    subtitle: 'Managed ACP harnesses (agy, claude, codex) & auth status',
+    keywords: 'settings harnesses acp agy claude codex install auth providers',
+  },
+  {
+    tab: 'models',
+    label: 'Settings: Models',
+    subtitle: 'Model catalog, defaults & reasoning effort levels',
+    keywords: 'settings models llm effort catalog discovery accounts',
+  },
+  {
+    tab: 'mcp',
+    label: 'Settings: MCP',
+    subtitle: 'Model Context Protocol servers & tool integrations',
+    keywords: 'settings mcp servers tools integrations protocol',
+  },
+  {
+    tab: 'browser',
+    label: 'Settings: Browser',
+    subtitle: 'Built-in browser settings, permissions & Vault autofill',
+    keywords: 'settings browser web chromium mozilla autofill',
+  },
+  {
+    tab: 'environments',
+    label: 'Settings: Environments',
+    subtitle: 'WSL, Tart, VM, remote & OS sandbox environments',
+    keywords: 'settings environments env wsl tart vm remote sandbox',
+  },
+];
 
 function isWordBoundary(text: string, index: number): boolean {
   if (index === 0) return true;
@@ -186,23 +272,164 @@ export function splitMatchedIndices(text: string, indices: number[]): HighlightC
   return spans;
 }
 
+/**
+ * Computes the inline ghost autofill suffix for the quick-jump console input.
+ * - Direct prefix match (`"sett"`, `"Settings"`) -> `"ings"`
+ * - Exact match (`"Settings"`, `"Settings"`) -> `""`
+ * - Fuzzy / non-prefix match (`"stt"`, `"Open Settings"`) -> `" → Open Settings"`
+ */
+export function computeAutofillHint(query: string, topTitle: string): string {
+  const trimmed = query.trim();
+  if (!trimmed || !topTitle) return '';
+
+  const lowerTitle = topTitle.toLowerCase();
+  const lowerTrimmed = trimmed.toLowerCase();
+  if (lowerTitle === lowerTrimmed) {
+    return '';
+  }
+
+  // Only emit direct suffix completion when query has no leading whitespace and
+  // is a true prefix of topTitle so monospace inline overlay aligns character-for-character.
+  if (query === query.trimStart() && lowerTitle.startsWith(query.toLowerCase())) {
+    return topTitle.slice(query.length);
+  }
+
+  return ` → ${topTitle}`;
+}
+
 export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
   const items: PaletteItem[] = [];
   const activeWs =
     ctx.workspaces.find((w) => w.id === ctx.activeWorkspaceId) ?? ctx.workspaces[0] ?? null;
 
-  // 1. Harness Health & Appearance view
+  // 1. Open Windows (jump directly by window title)
+  for (const win of ctx.windows ?? []) {
+    const kindLabel = win.kind ? ` · ${win.kind}` : '';
+    items.push({
+      id: `window:${win.id}`,
+      category: 'window',
+      badge: 'WINDOW',
+      title: win.title,
+      subtitle: `${win.active ? 'Current window' : 'Jump to window'}${kindLabel}`,
+      keywords: `window focus jump switch ${win.title} ${win.id} ${win.kind ?? ''}`,
+      active: win.active,
+      action: { kind: 'focus-window', windowId: win.id },
+    });
+  }
+
+  // 2. Open Tabs (jump directly by tab title)
+  for (const tab of ctx.tabs ?? []) {
+    items.push({
+      id: `tab:${tab.paneId}:${tab.id}`,
+      category: 'tab',
+      badge: 'TAB',
+      title: tab.title,
+      subtitle: `Jump to ${tab.kind} tab · ${tab.paneId}${tab.active ? ' · active' : ''}`,
+      keywords: `tab jump focus switch ${tab.title} ${tab.kind} ${tab.paneId}`,
+      active: tab.active,
+      action: { kind: 'focus-tab', paneId: tab.paneId, tabId: tab.id },
+    });
+  }
+
+  // 3. Quick Navigation & Top-Level App Destinations
+  items.push({
+    id: 'nav:settings',
+    category: 'nav',
+    badge: 'SET',
+    title: 'Settings',
+    subtitle: 'Open Settings (General, Voice, Vault, Harnesses, Models, MCP, Browser)',
+    keywords: 'open settings preferences config options',
+    action: { kind: 'open-settings' },
+  });
+  items.push({
+    id: 'nav:new-tab',
+    category: 'nav',
+    badge: 'TAB',
+    title: 'New Tab',
+    subtitle: 'Open a new tab (Cmd/Ctrl+T)',
+    keywords: 'new tab open launcher create tab',
+    action: { kind: 'new-tab' },
+  });
+  items.push({
+    id: 'nav:new-window',
+    category: 'window',
+    badge: 'WIN',
+    title: 'New Window',
+    subtitle: 'Open a new external window (Cmd/Ctrl+Shift+T)',
+    keywords: 'new window open external secondary spawn window',
+    action: { kind: 'new-window' },
+  });
+  items.push({
+    id: 'nav:files',
+    category: 'nav',
+    badge: 'FILES',
+    title: 'Files',
+    subtitle: 'Open File Browser in active pane',
+    keywords: 'files file browser explorer directory folder open files',
+    action: { kind: 'open-files' },
+  });
+  items.push({
+    id: 'nav:browser',
+    category: 'nav',
+    badge: 'WEB',
+    title: 'Browser',
+    subtitle: 'Open built-in Browser tab',
+    keywords: 'browser web url open browser',
+    action: { kind: 'open-browser' },
+  });
+  items.push({
+    id: 'nav:vault',
+    category: 'nav',
+    badge: 'VAULT',
+    title: 'Vault',
+    subtitle: 'Open Credential Vault (secrets, passwords, 2FA)',
+    keywords: 'vault credentials secrets passwords 2fa totp open vault',
+    action: { kind: 'open-vault' },
+  });
+  items.push({
+    id: 'nav:voice',
+    category: 'nav',
+    badge: 'VOICE',
+    title: 'Voice Mode',
+    subtitle: 'Toggle voice dictation (Hold Spacebar push-to-talk)',
+    keywords: 'voice mode mic microphone dictation speech push to talk spacebar toggle voice',
+    action: { kind: 'toggle-voice' },
+  });
+  items.push({
+    id: 'nav:onboarding',
+    category: 'nav',
+    badge: 'INIT',
+    title: 'Onboarding',
+    subtitle: 'Open Guided Project Onboarding wizard',
+    keywords: 'onboarding onboard wizard setup new project clone init',
+    action: { kind: 'open-onboarding' },
+  });
+
+  // Settings sub-tabs for direct deep-jumping
+  for (const st of SETTINGS_SUBTABS) {
+    items.push({
+      id: `nav:settings:${st.tab}`,
+      category: 'nav',
+      badge: 'SET',
+      title: st.label,
+      subtitle: st.subtitle,
+      keywords: st.keywords,
+      action: { kind: 'open-settings', tab: st.tab },
+    });
+  }
+
+  // 4. Harness Health & Appearance view
   items.push({
     id: 'health:open',
     category: 'health',
     badge: 'HEALTH',
     title: 'Open Harness Health & Appearance',
     subtitle: 'Check agy, claude, codex status · theme & font settings',
-    keywords: 'harness health status auth settings preferences appearance version',
+    keywords: 'harness health status auth appearance version',
     action: { kind: 'open-health' },
   });
 
-  // 2. Focus / Resume threads
+  // 5. Focus / Resume threads
   for (const tid of ctx.threads.order) {
     const rec = ctx.threads.byId[tid];
     if (!rec) continue;
@@ -233,7 +460,7 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     });
   }
 
-  // 3. Launch new thread in active workspace
+  // 6. Launch new thread in active workspace
   if (activeWs) {
     const harnessList: Array<{ id: string; name: string; badge: string; available: boolean }> =
       ctx.agents.length > 0
@@ -256,7 +483,7 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     }
   }
 
-  // 4. Switch workspace
+  // 7. Switch workspace
   for (const ws of ctx.workspaces) {
     const isCurrent = ws.id === ctx.activeWorkspaceId;
     items.push({
@@ -271,7 +498,7 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     });
   }
 
-  // 5. Open ledger item
+  // 8. Open ledger item
   for (const entry of ctx.ledgerEntries) {
     const num = formatLedgerId(entry.item.id);
     const label = `#${num} ${entry.item.title}`;
@@ -292,7 +519,7 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     });
   }
 
-  // 6. Toggle / select theme
+  // 9. Toggle / select theme
   for (const theme of UI_THEMES) {
     const isCurrent = ctx.prefs.theme === theme;
     items.push({
@@ -307,7 +534,7 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     });
   }
 
-  // 7. Adjust font size
+  // 10. Adjust font size
   items.push({
     id: 'font:increase',
     category: 'font',
@@ -336,7 +563,7 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     action: { kind: 'reset-font' },
   });
 
-  // 8. Adjust UI scale (4K / HiDPI native WebView zoom)
+  // 11. Adjust UI scale (4K / HiDPI native WebView zoom)
   const scalePct = formatUIScalePercent(ctx.prefs.uiScale);
   items.push({
     id: 'scale:in',

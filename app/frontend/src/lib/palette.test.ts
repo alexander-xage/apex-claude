@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildPaletteItems,
+  computeAutofillHint,
   filterPaletteItems,
   fuzzyMatch,
   splitMatchedIndices,
@@ -177,5 +178,63 @@ describe('buildPaletteItems & filterPaletteItems', () => {
     expect(stepPaletteIndex(0, 4, -1)).toBe(3);
     expect(stepPaletteIndex(3, 4, 1)).toBe(0);
     expect(stepPaletteIndex(0, 0, 1)).toBe(-1);
+  });
+
+  it('populates and top-ranks quick-jump destinations (windows, tabs, settings, files, voice, vault, browser)', () => {
+    const ctx: PaletteContext = {
+      ...makeContext(),
+      windows: [
+        { id: 'main', title: 'ApexCode Main', kind: 'main', active: true },
+        { id: 'win-2', title: 'Backend Logs', kind: 'secondary' },
+      ],
+      tabs: [
+        { id: 'tab-1', paneId: 'pane-1', title: 'Files: frontend', kind: 'files', active: true },
+        { id: 'tab-2', paneId: 'pane-2', title: 'Release Notes', kind: 'browser' },
+      ],
+    };
+    const items = buildPaletteItems(ctx);
+
+    expect(filterPaletteItems(items, 'settings')[0]?.item.action).toEqual({
+      kind: 'open-settings',
+    });
+    expect(filterPaletteItems(items, 'settings voice')[0]?.item.action).toEqual({
+      kind: 'open-settings',
+      tab: 'voice',
+    });
+    expect(filterPaletteItems(items, 'settings mcp')[0]?.item.action).toEqual({
+      kind: 'open-settings',
+      tab: 'mcp',
+    });
+    expect(filterPaletteItems(items, 'new tab')[0]?.item.action).toEqual({ kind: 'new-tab' });
+    expect(filterPaletteItems(items, 'new window')[0]?.item.action).toEqual({ kind: 'new-window' });
+    expect(filterPaletteItems(items, 'backend logs')[0]?.item.action).toEqual({
+      kind: 'focus-window',
+      windowId: 'win-2',
+    });
+    expect(filterPaletteItems(items, 'release notes')[0]?.item.action).toEqual({
+      kind: 'focus-tab',
+      paneId: 'pane-2',
+      tabId: 'tab-2',
+    });
+    expect(filterPaletteItems(items, 'voice')[0]?.item.action).toEqual({ kind: 'toggle-voice' });
+    expect(filterPaletteItems(items, 'vault')[0]?.item.action).toEqual({ kind: 'open-vault' });
+    expect(filterPaletteItems(items, 'files')[0]?.item.action).toEqual({ kind: 'open-files' });
+    expect(filterPaletteItems(items, 'browser')[0]?.item.action).toEqual({ kind: 'open-browser' });
+    expect(filterPaletteItems(items, 'onboarding')[0]?.item.action).toEqual({
+      kind: 'open-onboarding',
+    });
+  });
+});
+
+describe('computeAutofillHint', () => {
+  it('returns direct ghost suffix on prefix matches and arrow smart hint on fuzzy matches', () => {
+    expect(computeAutofillHint('', 'Settings')).toBe('');
+    expect(computeAutofillHint('   ', 'Settings')).toBe('');
+    expect(computeAutofillHint('sett', '')).toBe('');
+    expect(computeAutofillHint('sett', 'Settings')).toBe('ings');
+    expect(computeAutofillHint('SETT', 'Settings')).toBe('ings');
+    expect(computeAutofillHint('Settings', 'Settings')).toBe('');
+    expect(computeAutofillHint('stt', 'Open Settings')).toBe(' → Open Settings');
+    expect(computeAutofillHint('logs', 'Backend Logs')).toBe(' → Backend Logs');
   });
 });

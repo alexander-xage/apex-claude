@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   HELP_TEXT,
+  isQuickConsoleShortcut,
   parseSlashCommand,
   permissionOptionHotkey,
   resolveDetachedShortcut,
@@ -54,6 +55,8 @@ describe('parseSlashCommand', () => {
     expect(HELP_TEXT).toContain('/env');
     expect(HELP_TEXT).toContain('/onboard');
     expect(HELP_TEXT).toContain('/browser');
+    expect(HELP_TEXT).toContain('Ctrl+~');
+    expect(HELP_TEXT).toContain('Spacebar');
   });
 
   it('marks unknown slash commands and returns null for normal prompts', () => {
@@ -251,6 +254,43 @@ describe('resolveLayoutShortcut', () => {
     expect(resolveLayoutShortcut({ ...base, ctrlKey: true, key: 'w' }, false)).toEqual({
       kind: 'close_tab',
     });
+  });
+
+  it('maps Ctrl+` and Ctrl+~ to open_palette on all platforms', () => {
+    expect(isQuickConsoleShortcut({ ...base, ctrlKey: true, key: '`', code: 'Backquote' })).toBe(
+      true,
+    );
+    expect(
+      isQuickConsoleShortcut({
+        ...base,
+        ctrlKey: true,
+        shiftKey: true,
+        key: '~',
+        code: 'Backquote',
+      }),
+    ).toBe(true);
+    expect(
+      resolveLayoutShortcut({ ...base, ctrlKey: true, key: '`', code: 'Backquote' }, true),
+    ).toEqual({ kind: 'open_palette' });
+    expect(
+      resolveLayoutShortcut(
+        { ...base, ctrlKey: true, shiftKey: true, key: '~', code: 'Backquote' },
+        false,
+      ),
+    ).toEqual({ kind: 'open_palette' });
+    expect(resolveLayoutShortcut({ ...base, ctrlKey: true, key: '`' }, false)).toEqual({
+      kind: 'open_palette',
+    });
+    expect(resolveLayoutShortcut({ ...base, ctrlKey: true, key: '~' }, true)).toEqual({
+      kind: 'open_palette',
+    });
+    // Must not fire when Alt or Meta is also pressed.
+    expect(
+      resolveLayoutShortcut({ ...base, ctrlKey: true, altKey: true, key: '`', code: 'Backquote' }),
+    ).toBeNull();
+    expect(
+      resolveLayoutShortcut({ ...base, ctrlKey: true, metaKey: true, key: '`', code: 'Backquote' }),
+    ).toBeNull();
   });
 });
 

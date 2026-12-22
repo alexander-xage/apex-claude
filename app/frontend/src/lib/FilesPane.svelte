@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { formatError, type BackendClient } from './backend';
   import { copyTextToClipboard } from './clipboard';
   import { isNonLocalTarget } from './env';
   import HighlightedCode from './HighlightedCode.svelte';
+  import { isTextEntryElement } from './tuiNav';
   import type { DirEntry, DirListing, FilePreview, Workspace } from './types';
 
   interface Props {
@@ -12,6 +14,7 @@
     workspaceId?: string;
     initialScope?: 'host' | 'guest';
     workspaces?: Workspace[];
+    focused?: boolean;
     onLabelChange?: (label: string) => void;
   }
 
@@ -22,8 +25,16 @@
     workspaceId = '',
     initialScope,
     workspaces = [],
+    focused = true,
     onLabelChange,
   }: Props = $props();
+
+  let paneRootEl = $state<HTMLDivElement | null>(null);
+  let listEl = $state<HTMLDivElement | null>(null);
+  let pathInputEl = $state<HTMLInputElement | null>(null);
+  let filterInputEl = $state<HTMLInputElement | null>(null);
+  let viewerHeadEl = $state<HTMLElement | null>(null);
+  let viewerStageEl = $state<HTMLDivElement | null>(null);
 
   let currentDir = $state('');
   let listing = $state<DirListing | null>(null);
@@ -35,6 +46,13 @@
   let editingPath = $state(false);
   let selectedWorkspaceId = $state('');
   let fileScope = $state<'host' | 'guest'>('host');
+
+  // Explorer navigation history
+  let backHistory = $state<string[]>([]);
+  let forwardHistory = $state<string[]>([]);
+  let canGoBack = $derived(backHistory.length > 0);
+  let canGoForward = $derived(forwardHistory.length > 0);
+  let canGoUp = $derived(Boolean(listing?.parent));
 
   let selectedFilePath = $state('');
   let preview = $state<FilePreview | null>(null);
@@ -51,6 +69,16 @@
     const q = filterText.trim().toLowerCase();
     if (!q) return entries;
     return entries.filter((e) => e.name.toLowerCase().includes(q));
+  });
+
+  // Clamp focusedIdx when filter shrinks/clears entries.
+  $effect(() => {
+    const len = filteredEntries.length;
+    if (len === 0) {
+      focusedIdx = -1;
+    } else if (focusedIdx < 0 || focusedIdx >= len) {
+      focusedIdx = 0;
+    }
   });
 
   let breadcrumbs = $derived.by(() => {
@@ -153,8 +181,66 @@
   let dirReqSeq = 0;
   let previewReqSeq = 0;
 
-  async function loadDir(targetPath: string, scopeOverride?: 'host' | 'guest'): Promise<void> {
+  function focusEntryRow(idx: number): void {
+    if (!listEl || idx < 0) return;
+    const btn = listEl.querySelector<HTMLButtonElement>(`button[data-entry-idx="${idx}"]`);
+    if (btn) {
+      try {
+        btn.focus({ preventScroll: true });
+      } catch {
+        btn.focus();
+      }
+      btn.scrollIntoView({ block: 'nearest' });
+    }
+  }
+
+  function focusPreviewPanel(): void {
+    if (viewerStageEl) {
+      try {
+        viewerStageEl.focus({ preventScroll: true });
+      } catch {
+        viewerStageEl.focus();
+      }
+      return;
+    }
+    const headBtn = viewerHeadEl?.querySelector<HTMLButtonElement>('button:not(:disabled)');
+    if (headBtn) {
+      try {
+        headBtn.focus({ preventScroll: true });
+      } catch {
+        headBtn.focus();
+      }
+    }
+  }
+
+  function shouldAutoFocusRow(): boolean {
+    if (typeof document === 'undefined') return false;
+    const active = document.activeElement;
+    if (!active || active === document.body || active === document.documentElement) {
+      return focused;
+    }
+    if (active === filterInputEl || active === pathInputEl) {
+      return false;
+    }
+    return Boolean(paneRootEl && paneRootEl.contains(active));
+  }
+
+  interface LoadDirOptions {
+    scopeOverride?: 'host' | 'guest';
+    historyMode?: 'push' | 'none' | 'reset';
+    focusRow?: boolean;
+    selectChildPath?: string;
+  }
+
+  async function loadDir(targetPath: string, opts: LoadDirOptions = {}): Promise<void> {
+    const {
+      scopeOverride,
+      historyMode = 'push',
+      focusRow = false,
+      selectChildPath = '',
+    } = opts;
     const seq = ++dirReqSeq;
+    const prevDir = currentDir;
     dirLoading = true;
     dirError = null;
     const ws = resolvedWorkspace;
@@ -165,14 +251,40 @@
           ? await client.listWorkspaceDirectory(ws.id, targetPath, showHidden, activeScope)
           : await client.listDirectory(targetPath, showHidden);
       if (seq !== dirReqSeq) return;
+
+      if (historyMode === 'reset') {
+        backHistory = [];
+        forwardHistory = [];
+      } else if (historyMode === 'push' && prevDir && prevDir !== res.path) {
+        backHistory = [...backHistory, prevDir];
+        forwardHistory = [];
+      }
+
       listing = res;
       currentDir = res.path;
       pathDraft = res.path;
-      focusedIdx = res.entries.length > 0 ? 0 : -1;
+
+      let nextIdx = res.entries.length > 0 ? 0 : -1;
+      if (selectChildPath) {
+        const matchIdx = res.entries.findIndex((e) => e.path === selectChildPath);
+        if (matchIdx >= 0) nextIdx = matchIdx;
+      } else if (selectedFilePath) {
+        const selIdx = res.entries.findIndex((e) => e.path === selectedFilePath);
+        if (selIdx >= 0) nextIdx = selIdx;
+      }
+      focusedIdx = nextIdx;
+
       if (!selectedFilePath) {
         const dirName = res.path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || res.path;
         const suffix = res.envScope === 'guest' ? ' (guest)' : '';
         onLabelChange?.(`Files: ${dirName}${suffix}`);
+      }
+
+      if (nextIdx >= 0 && (focusRow || shouldAutoFocusRow())) {
+        await tick();
+        if (seq === dirReqSeq) {
+          focusEntryRow(nextIdx);
+        }
       }
     } catch (err) {
       if (seq !== dirReqSeq) return;
@@ -184,7 +296,10 @@
     }
   }
 
-  async function openFile(filePath: string): Promise<void> {
+  async function openFile(
+    filePath: string,
+    opts: { focusPreview?: boolean } = {},
+  ): Promise<void> {
     const seq = ++previewReqSeq;
     selectedFilePath = filePath;
     previewLoading = true;
@@ -200,6 +315,12 @@
       if (seq !== previewReqSeq) return;
       preview = res;
       onLabelChange?.(res.name || filePath.split(/[\\/]/).pop() || 'Files');
+      if (opts.focusPreview) {
+        await tick();
+        if (seq === previewReqSeq) {
+          focusPreviewPanel();
+        }
+      }
     } catch (err) {
       if (seq !== previewReqSeq) return;
       previewError = formatError(err);
@@ -208,6 +329,55 @@
       if (seq === previewReqSeq) {
         previewLoading = false;
       }
+    }
+  }
+
+  function goBack(): void {
+    if (backHistory.length === 0) return;
+    const target = backHistory[backHistory.length - 1];
+    const prev = currentDir;
+    backHistory = backHistory.slice(0, -1);
+    if (prev && prev !== target) {
+      forwardHistory = [...forwardHistory, prev];
+    }
+    filterText = '';
+    void loadDir(target, { historyMode: 'none', focusRow: true, selectChildPath: prev });
+  }
+
+  function goForward(): void {
+    if (forwardHistory.length === 0) return;
+    const target = forwardHistory[forwardHistory.length - 1];
+    const prev = currentDir;
+    forwardHistory = forwardHistory.slice(0, -1);
+    if (prev && prev !== target) {
+      backHistory = [...backHistory, prev];
+    }
+    filterText = '';
+    void loadDir(target, { historyMode: 'none', focusRow: true });
+  }
+
+  function goUp(): boolean {
+    if (!listing?.parent) return false;
+    const prev = currentDir;
+    filterText = '';
+    void loadDir(listing.parent, {
+      historyMode: 'push',
+      focusRow: true,
+      selectChildPath: prev,
+    });
+    return true;
+  }
+
+  function goHome(): void {
+    filterText = '';
+    if (hasGuestEnv && fileScope === 'guest') {
+      void loadDir('', { scopeOverride: 'guest', historyMode: 'push', focusRow: true });
+    } else {
+      void loadDir(resolvedWorkspace?.roots[0] || rootPath, {
+        scopeOverride: 'host',
+        historyMode: 'push',
+        focusRow: true,
+      });
     }
   }
 
@@ -223,18 +393,27 @@
     selectedFilePath = '';
     preview = null;
     previewError = null;
+    backHistory = [];
+    forwardHistory = [];
     if (nextScope === 'guest') {
-      void loadDir('', 'guest');
+      void loadDir('', { scopeOverride: 'guest', historyMode: 'reset', focusRow: true });
     } else {
-      void loadDir(resolvedWorkspace?.roots[0] || rootPath, 'host');
+      void loadDir(resolvedWorkspace?.roots[0] || rootPath, {
+        scopeOverride: 'host',
+        historyMode: 'reset',
+        focusRow: true,
+      });
     }
   }
 
   function reloadCurrentDir(): void {
     if (hasGuestEnv && fileScope === 'guest') {
-      void loadDir(currentDir || '', 'guest');
+      void loadDir(currentDir || '', { scopeOverride: 'guest', historyMode: 'none' });
     } else {
-      void loadDir(currentDir || resolvedWorkspace?.roots[0] || rootPath, 'host');
+      void loadDir(currentDir || resolvedWorkspace?.roots[0] || rootPath, {
+        scopeOverride: 'host',
+        historyMode: 'none',
+      });
     }
   }
 
@@ -250,20 +429,45 @@
     const startScope: 'host' | 'guest' = initialScope === 'guest' ? 'guest' : 'host';
     fileScope = startScope;
     const effectiveStartDir = startScope === 'guest' ? '' : startDir;
-    void loadDir(effectiveStartDir, startScope).then(() => {
+    void loadDir(effectiveStartDir, {
+      scopeOverride: startScope,
+      historyMode: 'reset',
+      focusRow: true,
+      selectChildPath: startFile,
+    }).then(() => {
       if (startFile) {
         void openFile(startFile);
       }
     });
   });
 
-  function handleSelectEntry(entry: DirEntry, idx: number): void {
+  // Auto-focus active file row when the pane becomes focused.
+  let wasFocused = false;
+  $effect(() => {
+    const nowFocused = focused;
+    if (nowFocused && !wasFocused && filteredEntries.length > 0) {
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const alreadyInside = Boolean(paneRootEl && active && paneRootEl.contains(active));
+      if (!alreadyInside) {
+        const targetIdx = focusedIdx >= 0 ? focusedIdx : 0;
+        focusedIdx = targetIdx;
+        void tick().then(() => focusEntryRow(targetIdx));
+      }
+    }
+    wasFocused = nowFocused;
+  });
+
+  function handleSelectEntry(
+    entry: DirEntry,
+    idx: number,
+    opts: { focusPreview?: boolean } = {},
+  ): void {
     focusedIdx = idx;
     if (entry.isDir) {
       filterText = '';
-      void loadDir(entry.path);
+      void loadDir(entry.path, { historyMode: 'push', focusRow: true });
     } else {
-      void openFile(entry.path);
+      void openFile(entry.path, { focusPreview: opts.focusPreview });
     }
   }
 
@@ -278,11 +482,20 @@
       if (picked) {
         fileScope = 'host';
         filterText = '';
-        void loadDir(picked, 'host');
+        void loadDir(picked, { scopeOverride: 'host', historyMode: 'push', focusRow: true });
       }
     } catch (err) {
       dirError = formatError(err);
     }
+  }
+
+  function startEditingPath(): void {
+    pathDraft = currentDir;
+    editingPath = true;
+    void tick().then(() => {
+      pathInputEl?.focus();
+      pathInputEl?.select();
+    });
   }
 
   function handlePathSubmit(event: SubmitEvent): void {
@@ -291,25 +504,169 @@
     const target = pathDraft.trim();
     if (target) {
       filterText = '';
-      void loadDir(target);
+      void loadDir(target, { historyMode: 'push', focusRow: true });
+    }
+  }
+
+  function handlePaneKeydown(event: KeyboardEvent): void {
+    // Alt+ArrowLeft / Alt+ArrowRight -> Back / Forward navigation history.
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      if (event.key === 'ArrowLeft' && canGoBack) {
+        event.preventDefault();
+        event.stopPropagation();
+        goBack();
+        return;
+      }
+      if (event.key === 'ArrowRight' && canGoForward) {
+        event.preventDefault();
+        event.stopPropagation();
+        goForward();
+        return;
+      }
+    }
+
+    // Pressing "/" outside a text input jumps to filter box.
+    if (
+      event.key === '/' &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !isTextEntryElement(event.target)
+    ) {
+      event.preventDefault();
+      filterInputEl?.focus();
+      filterInputEl?.select();
+    }
+  }
+
+  function handlePaneMouseDown(event: MouseEvent): void {
+    if (event.button === 3 || event.button === 4) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
+
+  function handlePaneMouseUp(event: MouseEvent): void {
+    if (event.button === 3) {
+      event.preventDefault();
+      event.stopPropagation();
+      goBack();
+    } else if (event.button === 4) {
+      event.preventDefault();
+      event.stopPropagation();
+      goForward();
+    }
+  }
+
+  function handleFilterKeydown(event: KeyboardEvent): void {
+    if (event.key === 'ArrowDown' || event.key === 'Enter') {
+      if (filteredEntries.length > 0) {
+        event.preventDefault();
+        focusedIdx = 0;
+        focusEntryRow(0);
+      }
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      if (filterText) {
+        filterText = '';
+      }
+      if (filteredEntries.length > 0) {
+        const idx = focusedIdx >= 0 ? focusedIdx : 0;
+        focusedIdx = idx;
+        focusEntryRow(idx);
+      }
     }
   }
 
   function handleListKeydown(event: KeyboardEvent): void {
-    if (filteredEntries.length === 0) return;
-    if (event.key === 'ArrowDown') {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const len = filteredEntries.length;
+
+    if (event.key === 'ArrowDown' || (event.key === 'j' && !event.shiftKey)) {
+      if (len === 0) return;
       event.preventDefault();
-      focusedIdx = Math.min(filteredEntries.length - 1, focusedIdx + 1);
-    } else if (event.key === 'ArrowUp') {
+      const nextIdx = focusedIdx < 0 ? 0 : Math.min(len - 1, focusedIdx + 1);
+      focusedIdx = nextIdx;
+      focusEntryRow(nextIdx);
+      return;
+    }
+
+    if (event.key === 'ArrowUp' || (event.key === 'k' && !event.shiftKey)) {
+      if (len === 0) return;
+      if (focusedIdx > 0) {
+        event.preventDefault();
+        const prevIdx = focusedIdx - 1;
+        focusedIdx = prevIdx;
+        focusEntryRow(prevIdx);
+        return;
+      }
+      if (event.key === 'k') {
+        event.preventDefault();
+        return;
+      }
+      // At index 0 with ArrowUp: allow global spatial nav to step smoothly up to filter/toolbar.
+      return;
+    }
+
+    if (event.key === 'Home' && len > 0) {
       event.preventDefault();
-      focusedIdx = Math.max(0, focusedIdx - 1);
-    } else if (event.key === 'Enter' && focusedIdx >= 0 && focusedIdx < filteredEntries.length) {
+      focusedIdx = 0;
+      focusEntryRow(0);
+      return;
+    }
+
+    if (event.key === 'End' && len > 0) {
       event.preventDefault();
-      handleSelectEntry(filteredEntries[focusedIdx], focusedIdx);
-    } else if (event.key === 'Backspace' && listing?.parent) {
+      focusedIdx = len - 1;
+      focusEntryRow(len - 1);
+      return;
+    }
+
+    if (
+      (event.key === 'ArrowRight' || event.key === 'Enter' || event.key === 'l') &&
+      focusedIdx >= 0 &&
+      focusedIdx < len
+    ) {
       event.preventDefault();
-      filterText = '';
-      void loadDir(listing.parent);
+      handleSelectEntry(filteredEntries[focusedIdx], focusedIdx, { focusPreview: true });
+      return;
+    }
+
+    if (event.key === 'ArrowLeft' || event.key === 'Backspace' || event.key === 'h') {
+      if (canGoUp) {
+        event.preventDefault();
+        goUp();
+        return;
+      }
+      if (canGoBack) {
+        event.preventDefault();
+        goBack();
+        return;
+      }
+      if (event.key === 'Backspace' || event.key === 'h') {
+        event.preventDefault();
+      }
+    }
+  }
+
+  function handleViewerStageKeydown(event: KeyboardEvent): void {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === 'ArrowLeft' || event.key === 'Escape') {
+      event.preventDefault();
+      const idx = focusedIdx >= 0 && focusedIdx < filteredEntries.length ? focusedIdx : 0;
+      focusedIdx = idx;
+      focusEntryRow(idx);
+      return;
+    }
+    if (viewerStageEl && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      const delta = event.key === 'ArrowDown' ? 56 : -56;
+      const canScrollDown =
+        viewerStageEl.scrollTop + viewerStageEl.clientHeight < viewerStageEl.scrollHeight - 2;
+      const canScrollUp = viewerStageEl.scrollTop > 2;
+      if ((delta > 0 && canScrollDown) || (delta < 0 && canScrollUp)) {
+        event.preventDefault();
+        viewerStageEl.scrollBy({ top: delta });
+      }
     }
   }
 
@@ -342,41 +699,166 @@
     if (entry.kind === 'binary') return 'BIN';
     return entry.ext ? entry.ext.slice(0, 4).toUpperCase() : 'TXT';
   }
+
+  function entryGlyph(entry: DirEntry): string {
+    if (entry.isDir) return '▸';
+    if (entry.kind === 'image') return '▣';
+    if (entry.kind === 'pdf') return '▤';
+    if (entry.kind === 'binary') return '◆';
+    return '·';
+  }
 </script>
 
-<div class="files-pane">
-  <!-- Left: Directory Browser -->
-  <aside class="browser-col" aria-label="Directory browser">
-    <div class="browser-toolbar">
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div
+  class="files-pane"
+  bind:this={paneRootEl}
+  role="region"
+  aria-label="File Explorer"
+  onkeydown={handlePaneKeydown}
+  onmousedown={handlePaneMouseDown}
+  onmouseup={handlePaneMouseUp}
+>
+  <!-- Unified Top Explorer Navigation & Breadcrumb Bar -->
+  <header class="explorer-topbar" aria-label="Explorer navigation">
+    <div class="nav-group" role="group" aria-label="History and directory controls">
       <button
         type="button"
-        class="tool-btn"
-        title="Parent directory"
-        disabled={!listing?.parent}
-        onclick={() => listing?.parent && void loadDir(listing.parent)}
+        class="tool-btn nav-btn"
+        title="Back (Alt+←)"
+        aria-label="Back"
+        disabled={!canGoBack}
+        onclick={goBack}
+      >
+        ←
+      </button>
+      <button
+        type="button"
+        class="tool-btn nav-btn"
+        title="Forward (Alt+→)"
+        aria-label="Forward"
+        disabled={!canGoForward}
+        onclick={goForward}
+      >
+        →
+      </button>
+      <button
+        type="button"
+        class="tool-btn nav-btn"
+        title="Parent directory (Backspace)"
+        aria-label="Up to parent directory"
+        disabled={!canGoUp}
+        onclick={() => void goUp()}
       >
         ↑
       </button>
       <button
         type="button"
-        class="tool-btn"
+        class="tool-btn nav-btn"
         title="Reset to root folder"
-        onclick={() => {
-          filterText = '';
-          if (hasGuestEnv && fileScope === 'guest') {
-            void loadDir('', 'guest');
-          } else {
-            void loadDir(resolvedWorkspace?.roots[0] || rootPath, 'host');
-          }
-        }}
+        aria-label="Home root folder"
+        onclick={goHome}
       >
         ⌂
       </button>
       <button
         type="button"
+        class="tool-btn nav-btn"
+        title="Refresh directory"
+        aria-label="Refresh directory"
+        onclick={reloadCurrentDir}
+      >
+        ↻
+      </button>
+    </div>
+
+    <div class="path-bar">
+      {#if editingPath}
+        <form class="path-form" onsubmit={handlePathSubmit}>
+          <input
+            bind:this={pathInputEl}
+            type="text"
+            class="path-input"
+            bind:value={pathDraft}
+            aria-label="Directory path"
+            onblur={() => (editingPath = false)}
+            onkeydown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                editingPath = false;
+                focusEntryRow(focusedIdx >= 0 ? focusedIdx : 0);
+              }
+            }}
+          />
+        </form>
+      {:else}
+        <div
+          class="breadcrumbs"
+          role="navigation"
+          aria-label="Breadcrumb path"
+          ondblclick={startEditingPath}
+        >
+          {#each breadcrumbs as crumb, idx (crumb.path)}
+            {#if idx > 0 && crumb.label !== '/'}
+              <span class="crumb-sep" aria-hidden="true">/</span>
+            {/if}
+            <button
+              type="button"
+              class="crumb-btn"
+              class:current={idx === breadcrumbs.length - 1}
+              onclick={() => {
+                filterText = '';
+                void loadDir(crumb.path, { historyMode: 'push', focusRow: true });
+              }}
+            >
+              {crumb.label}
+            </button>
+          {/each}
+        </div>
+        <button
+          type="button"
+          class="tool-btn path-edit-btn"
+          title="Edit directory path"
+          aria-label="Edit directory path"
+          onclick={startEditingPath}
+        >
+          ✎
+        </button>
+      {/if}
+    </div>
+
+    <div class="topbar-actions">
+      {#if hasGuestEnv && resolvedWorkspace}
+        <div class="scope-group" role="radiogroup" aria-label="Filesystem scope">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={fileScope === 'host'}
+            class="scope-btn"
+            class:active={fileScope === 'host'}
+            onclick={() => handleSwitchScope('host')}
+          >
+            Host
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={fileScope === 'guest'}
+            class="scope-btn"
+            class:active={fileScope === 'guest'}
+            title={`Browse guest filesystem (${resolvedWorkspace.envSummary || resolvedWorkspace.envTarget})`}
+            onclick={() => handleSwitchScope('guest')}
+          >
+            Guest · {(resolvedWorkspace.envTarget ?? '').toUpperCase()}
+          </button>
+        </div>
+      {/if}
+      <button
+        type="button"
         class="tool-btn"
         class:active={showHidden}
         title={showHidden ? 'Hide dotfiles' : 'Show dotfiles'}
+        aria-pressed={showHidden}
         onclick={handleToggleHidden}
       >
         .*
@@ -384,293 +866,302 @@
       <button
         type="button"
         class="tool-btn"
-        title="Refresh directory"
-        onclick={reloadCurrentDir}
-      >
-        ↻
-      </button>
-      <button
-        type="button"
-        class="tool-btn"
         title="Choose folder…"
+        aria-label="Choose folder"
         onclick={() => void handlePickFolder()}
       >
         …
       </button>
-      <span class="entry-count">
+      <span class="entry-count" title="Visible items in directory">
         {filteredEntries.length}{listing?.truncated ? '+' : ''}
+        {filteredEntries.length === 1 ? 'item' : 'items'}
       </span>
     </div>
+  </header>
 
-    {#if hasGuestEnv && resolvedWorkspace}
-      <div class="scope-bar" role="radiogroup" aria-label="Filesystem scope">
-        <button
-          type="button"
-          role="radio"
-          aria-checked={fileScope === 'host'}
-          class="scope-btn"
-          class:active={fileScope === 'host'}
-          onclick={() => handleSwitchScope('host')}
-        >
-          Host
-        </button>
-        <button
-          type="button"
-          role="radio"
-          aria-checked={fileScope === 'guest'}
-          class="scope-btn"
-          class:active={fileScope === 'guest'}
-          title={`Browse guest filesystem (${resolvedWorkspace.envSummary || resolvedWorkspace.envTarget})`}
-          onclick={() => handleSwitchScope('guest')}
-        >
-          Guest · {(resolvedWorkspace.envTarget ?? '').toUpperCase()}
-        </button>
-      </div>
-    {/if}
-
-    {#if workspaces.length > 0}
-      <div class="ws-strip" aria-label="Workspace shortcuts">
-        {#each workspaces as ws (ws.id)}
-          {#if ws.roots[0]}
-            <button
-              type="button"
-              class="ws-chip"
-              class:active={resolvedWorkspace?.id === ws.id ||
-                currentDir === ws.roots[0] ||
-                currentDir.startsWith(ws.roots[0] + '/')}
-              title={ws.roots[0]}
-              onclick={() => {
-                filterText = '';
-                selectedWorkspaceId = ws.id;
-                listing = null;
-                currentDir = '';
-                pathDraft = '';
-                dirError = null;
-                focusedIdx = -1;
-                if (isNonLocalTarget(ws.envTarget) && fileScope === 'guest') {
-                  void loadDir('', 'guest');
-                } else {
-                  fileScope = 'host';
-                  void loadDir(ws.roots[0], 'host');
-                }
-              }}
-            >
-              {ws.name}
-            </button>
-          {/if}
-        {/each}
-      </div>
-    {/if}
-
-    <div class="path-bar">
-      {#if editingPath}
-        <form class="path-form" onsubmit={handlePathSubmit}>
-          <input
-            type="text"
-            class="path-input"
-            bind:value={pathDraft}
-            aria-label="Directory path"
-            onblur={() => (editingPath = false)}
-          />
-        </form>
-      {:else}
-        <div
-          class="breadcrumbs"
-          role="button"
-          tabindex="0"
-          title="Double-click to edit path"
-          ondblclick={() => {
-            pathDraft = currentDir;
-            editingPath = true;
-          }}
-          onkeydown={(e) => {
-            if (e.key === 'Enter') {
-              pathDraft = currentDir;
-              editingPath = true;
-            }
-          }}
-        >
-          {#each breadcrumbs as crumb, idx (crumb.path)}
-            {#if idx > 0 && crumb.label !== '/'}
-              <span class="crumb-sep">/</span>
+  <div class="explorer-body">
+    <!-- Left: Directory Browser -->
+    <aside class="browser-col" aria-label="Directory browser">
+      {#if workspaces.length > 0}
+        <div class="ws-strip" aria-label="Workspace shortcuts">
+          {#each workspaces as ws (ws.id)}
+            {#if ws.roots[0]}
+              <button
+                type="button"
+                class="ws-chip"
+                class:active={resolvedWorkspace?.id === ws.id ||
+                  currentDir === ws.roots[0] ||
+                  currentDir.startsWith(ws.roots[0] + '/') ||
+                  currentDir.startsWith(ws.roots[0] + '\\')}
+                title={ws.roots[0]}
+                onclick={() => {
+                  filterText = '';
+                  selectedWorkspaceId = ws.id;
+                  dirError = null;
+                  if (isNonLocalTarget(ws.envTarget) && fileScope === 'guest') {
+                    void loadDir('', {
+                      scopeOverride: 'guest',
+                      historyMode: 'push',
+                      focusRow: true,
+                    });
+                  } else {
+                    fileScope = 'host';
+                    void loadDir(ws.roots[0], {
+                      scopeOverride: 'host',
+                      historyMode: 'push',
+                      focusRow: true,
+                    });
+                  }
+                }}
+              >
+                {ws.name}
+              </button>
             {/if}
-            <button
-              type="button"
-              class="crumb-btn"
-              onclick={(e) => {
-                e.stopPropagation();
-                filterText = '';
-                void loadDir(crumb.path);
-              }}
-            >
-              {crumb.label}
-            </button>
           {/each}
         </div>
       {/if}
-    </div>
 
-    <div class="filter-bar">
-      <input
-        type="text"
-        class="filter-input"
-        bind:value={filterText}
-        placeholder="Filter files…"
-        aria-label="Filter files in directory"
-      />
-    </div>
-
-    {#if dirError}
-      <div class="status-err">[err] {dirError}</div>
-    {/if}
-
-    <div
-      class="entry-list"
-      role="listbox"
-      tabindex="0"
-      aria-label="Files and folders"
-      onkeydown={handleListKeydown}
-    >
-      {#if dirLoading && !listing}
-        <div class="status-muted">Loading…</div>
-      {:else if filteredEntries.length === 0}
-        <div class="status-muted">{filterText ? 'No matching files' : 'Empty directory'}</div>
-      {:else}
-        {#each filteredEntries as entry, idx (entry.path)}
+      <div class="filter-bar">
+        <input
+          bind:this={filterInputEl}
+          type="text"
+          class="filter-input"
+          bind:value={filterText}
+          placeholder="Filter files… (/)"
+          aria-label="Filter files in directory"
+          onkeydown={handleFilterKeydown}
+        />
+        {#if filterText}
           <button
             type="button"
-            role="option"
-            aria-selected={entry.path === selectedFilePath}
-            class="entry-row"
-            class:is-dir={entry.isDir}
-            class:selected={entry.path === selectedFilePath}
-            class:focused={idx === focusedIdx}
-            onclick={() => handleSelectEntry(entry, idx)}
+            class="filter-clear-btn"
+            title="Clear filter"
+            aria-label="Clear filter"
+            onclick={() => {
+              filterText = '';
+              focusEntryRow(0);
+            }}
           >
-            <span class="entry-badge kind-{entry.kind}">{entryBadge(entry)}</span>
-            <span class="entry-name" title={entry.name}>
-              {entry.name}{entry.isDir ? '/' : ''}
-            </span>
-            {#if !entry.isDir}
-              <span class="entry-size">{formatSize(entry.size)}</span>
-            {/if}
+            ×
           </button>
-        {/each}
-      {/if}
-    </div>
-  </aside>
-
-  <!-- Right: File Viewer -->
-  <section class="viewer-col" aria-label="File preview">
-    {#if previewLoading}
-      <div class="viewer-empty">Loading preview…</div>
-    {:else if previewError}
-      <div class="viewer-empty err-text">[err] {previewError}</div>
-    {:else if !preview}
-      <div class="viewer-empty">
-        <div class="empty-title">File Browser</div>
-        <div class="empty-hint">Select a text/code file, image, or PDF from the list to preview it.</div>
+        {/if}
       </div>
-    {:else}
-      <header class="viewer-head">
-        <div class="viewer-meta">
-          <span class="viewer-name">{preview.name}</span>
-          <span class="viewer-badge">{preview.kind.toUpperCase()}</span>
-          {#if preview.envScope === 'guest'}
-            <span class="viewer-badge scope-guest">
-              GUEST{preview.envTarget ? ` · ${preview.envTarget.toUpperCase()}` : ''}
-            </span>
-          {/if}
-          <span class="viewer-size">{formatSize(preview.size)}</span>
-          <span class="viewer-path" title={preview.path}>{preview.path}</span>
-        </div>
-        <div class="viewer-actions">
-          {#if preview.kind === 'text'}
-            <button
-              type="button"
-              class="tool-btn"
-              class:active={wrapLines}
-              onclick={() => (wrapLines = !wrapLines)}
-            >
-              Wrap
-            </button>
-            <button
-              type="button"
-              class="tool-btn"
-              onclick={() => void copyValue('content', preview?.text ?? '')}
-            >
-              {copiedFeedback === 'content' ? 'Copied' : 'Copy'}
-            </button>
-          {:else if preview.kind === 'image'}
-            <button type="button" class="tool-btn" onclick={() => stepZoom(-0.25)}>−</button>
-            <button
-              type="button"
-              class="tool-btn"
-              class:active={imageZoom === 'fit'}
-              onclick={() => (imageZoom = 'fit')}
-            >
-              {imageZoom === 'fit' ? 'Fit' : `${Math.round(imageZoom * 100)}%`}
-            </button>
-            <button type="button" class="tool-btn" onclick={() => stepZoom(0.25)}>+</button>
-          {:else if preview.kind === 'pdf'}
-            <button
-              type="button"
-              class="tool-btn"
-              onclick={() => preview && void openFile(preview.path)}
-            >
-              Reload
-            </button>
-          {/if}
-          <button
-            type="button"
-            class="tool-btn"
-            onclick={() => preview && void copyValue('path', preview.path)}
-          >
-            {copiedFeedback === 'path' ? 'Path Copied' : 'Copy Path'}
-          </button>
-        </div>
-      </header>
 
-      {#if preview.truncated && preview.message}
-        <div class="trunc-banner">[notice] {preview.message}</div>
+      <div class="list-col-header" aria-hidden="true">
+        <span>NAME</span>
+        <span>SIZE</span>
+      </div>
+
+      {#if dirError}
+        <div class="status-err">[err] {dirError}</div>
       {/if}
 
-      {#if preview.kind === 'text'}
-        <div class="code-viewer" class:wrap={wrapLines}>
-          <pre class="line-gutter" aria-hidden="true">{textLineNumbers}</pre>
-          <pre class="code-content"><code><HighlightedCode
-                code={preview.text ?? ''}
-                lang={preview.lang ?? ''}
-              /></code></pre>
-        </div>
-      {:else if preview.kind === 'image' && imageDataUrl}
-        <div class="image-stage">
-          <img
-            src={imageDataUrl}
-            alt={preview.name}
-            class="preview-img"
-            class:fit={imageZoom === 'fit'}
-            style={imageZoom === 'fit' ? undefined : `transform: scale(${imageZoom}); transform-origin: center top;`}
-          />
-        </div>
-      {:else if preview.kind === 'pdf' && pdfBlobUrl}
-        <div class="pdf-stage">
-          <iframe class="pdf-frame" src={pdfBlobUrl} title={preview.name}></iframe>
+      <div
+        class="entry-list"
+        bind:this={listEl}
+        data-tui-arrow-scope
+        role="listbox"
+        tabindex="-1"
+        aria-label="Files and folders"
+        onkeydown={handleListKeydown}
+      >
+        {#if dirLoading && !listing}
+          <div class="status-muted">Loading…</div>
+        {:else if filteredEntries.length === 0}
+          <div class="status-muted">{filterText ? 'No matching files' : 'Empty directory'}</div>
+        {:else}
+          {#each filteredEntries as entry, idx (entry.path)}
+            {@const isSelected = entry.path === selectedFilePath}
+            {@const isFocused = idx === focusedIdx}
+            <button
+              type="button"
+              role="option"
+              aria-selected={isSelected}
+              data-entry-idx={idx}
+              data-tui-autofocus={isFocused ? '' : undefined}
+              class="entry-row"
+              class:is-dir={entry.isDir}
+              class:selected={isSelected}
+              class:focused={isFocused}
+              onfocus={() => (focusedIdx = idx)}
+              onclick={() => handleSelectEntry(entry, idx)}
+            >
+              <span class="entry-glyph" class:dir-glyph={entry.isDir} aria-hidden="true">
+                {entryGlyph(entry)}
+              </span>
+              <span class="entry-badge kind-{entry.kind}">{entryBadge(entry)}</span>
+              <span class="entry-name" title={entry.name}>
+                {entry.name}
+              </span>
+              {#if entry.isDir}
+                <span class="entry-chevron" aria-hidden="true">›</span>
+              {:else}
+                <span class="entry-size">{formatSize(entry.size)}</span>
+              {/if}
+            </button>
+          {/each}
+        {/if}
+      </div>
+
+      <footer class="browser-hints" aria-hidden="true">
+        <span>↑↓ move</span>
+        <span>·</span>
+        <span>→/↵ open</span>
+        <span>·</span>
+        <span>←/⌫ up</span>
+        <span>·</span>
+        <span>Alt+←/→ hist</span>
+      </footer>
+    </aside>
+
+    <!-- Right: File Viewer -->
+    <section class="viewer-col" aria-label="File preview">
+      {#if previewLoading}
+        <div class="viewer-empty">Loading preview…</div>
+      {:else if previewError}
+        <div class="viewer-empty err-text">[err] {previewError}</div>
+      {:else if !preview}
+        <div class="viewer-empty">
+          <div class="empty-title">File Explorer</div>
+          <div class="empty-hint">
+            Use ↑/↓ to browse, → or Enter to open folders and preview text, code, images, or PDFs.
+          </div>
+          <div class="empty-meta">← / Backspace goes up · Alt+← / Alt+→ navigates history</div>
         </div>
       {:else}
-        <div class="viewer-empty">
-          <div class="empty-title">{preview.name}</div>
-          <div class="empty-hint">{preview.message || 'Binary file preview is not supported.'}</div>
-          <div class="empty-meta">{preview.mime} · {formatSize(preview.size)}</div>
-        </div>
+        <header class="viewer-head" bind:this={viewerHeadEl}>
+          <div class="viewer-meta">
+            <span class="viewer-name">{preview.name}</span>
+            <span class="viewer-badge">{preview.kind.toUpperCase()}</span>
+            {#if preview.envScope === 'guest'}
+              <span class="viewer-badge scope-guest">
+                GUEST{preview.envTarget ? ` · ${preview.envTarget.toUpperCase()}` : ''}
+              </span>
+            {/if}
+            <span class="viewer-size">{formatSize(preview.size)}</span>
+            <span class="viewer-path" title={preview.path}>{preview.path}</span>
+          </div>
+          <div class="viewer-actions">
+            {#if preview.kind === 'text'}
+              <button
+                type="button"
+                class="tool-btn"
+                class:active={wrapLines}
+                onclick={() => (wrapLines = !wrapLines)}
+              >
+                Wrap
+              </button>
+              <button
+                type="button"
+                class="tool-btn"
+                onclick={() => void copyValue('content', preview?.text ?? '')}
+              >
+                {copiedFeedback === 'content' ? 'Copied' : 'Copy'}
+              </button>
+            {:else if preview.kind === 'image'}
+              <button type="button" class="tool-btn" onclick={() => stepZoom(-0.25)}>−</button>
+              <button
+                type="button"
+                class="tool-btn"
+                class:active={imageZoom === 'fit'}
+                onclick={() => (imageZoom = 'fit')}
+              >
+                {imageZoom === 'fit' ? 'Fit' : `${Math.round(imageZoom * 100)}%`}
+              </button>
+              <button type="button" class="tool-btn" onclick={() => stepZoom(0.25)}>+</button>
+            {:else if preview.kind === 'pdf'}
+              <button
+                type="button"
+                class="tool-btn"
+                onclick={() => preview && void openFile(preview.path)}
+              >
+                Reload
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="tool-btn"
+              onclick={() => preview && void copyValue('path', preview.path)}
+            >
+              {copiedFeedback === 'path' ? 'Path Copied' : 'Copy Path'}
+            </button>
+          </div>
+        </header>
+
+        {#if preview.truncated && preview.message}
+          <div class="trunc-banner">[notice] {preview.message}</div>
+        {/if}
+
+        {#if preview.kind === 'text'}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+          <div
+            class="code-viewer"
+            class:wrap={wrapLines}
+            bind:this={viewerStageEl}
+            tabindex="0"
+            role="region"
+            aria-label={`Preview of ${preview.name}`}
+            onkeydown={handleViewerStageKeydown}
+          >
+            <pre class="line-gutter" aria-hidden="true">{textLineNumbers}</pre>
+            <pre class="code-content"><code><HighlightedCode
+                  code={preview.text ?? ''}
+                  lang={preview.lang ?? ''}
+                /></code></pre>
+          </div>
+        {:else if preview.kind === 'image' && imageDataUrl}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+          <div
+            class="image-stage"
+            bind:this={viewerStageEl}
+            tabindex="0"
+            role="region"
+            aria-label={`Image preview of ${preview.name}`}
+            onkeydown={handleViewerStageKeydown}
+          >
+            <img
+              src={imageDataUrl}
+              alt={preview.name}
+              class="preview-img"
+              class:fit={imageZoom === 'fit'}
+              style={imageZoom === 'fit'
+                ? undefined
+                : `transform: scale(${imageZoom}); transform-origin: center top;`}
+            />
+          </div>
+        {:else if preview.kind === 'pdf' && pdfBlobUrl}
+          <div class="pdf-stage" bind:this={viewerStageEl}>
+            <iframe class="pdf-frame" src={pdfBlobUrl} title={preview.name}></iframe>
+          </div>
+        {:else}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+          <div
+            class="viewer-empty"
+            bind:this={viewerStageEl}
+            tabindex="0"
+            role="region"
+            aria-label={`Binary file info for ${preview.name}`}
+            onkeydown={handleViewerStageKeydown}
+          >
+            <div class="empty-title">{preview.name}</div>
+            <div class="empty-hint">
+              {preview.message || 'Binary file preview is not supported.'}
+            </div>
+            <div class="empty-meta">{preview.mime} · {formatSize(preview.size)}</div>
+          </div>
+        {/if}
       {/if}
-    {/if}
-  </section>
+    </section>
+  </div>
 </div>
 
 <style>
   .files-pane {
     display: flex;
+    flex-direction: column;
     flex: 1;
     min-width: 0;
     min-height: 0;
@@ -679,31 +1170,117 @@
     color: var(--fg);
   }
 
-  .browser-col {
-    width: 270px;
-    min-width: 200px;
-    max-width: 45%;
-    flex-shrink: 0;
+  .explorer-topbar {
     display: flex;
-    flex-direction: column;
-    border-right: 1px solid var(--border);
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
     background: var(--bg-elevated);
-    min-height: 0;
+    flex-shrink: 0;
+    min-width: 0;
   }
 
-  .browser-toolbar {
+  .nav-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+
+  .nav-btn {
+    min-width: 26px;
+    text-align: center;
+    font-weight: 600;
+  }
+
+  .path-bar {
+    flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--border);
+    padding: 2px 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    min-height: 26px;
+  }
+
+  .path-form {
+    flex: 1;
+    display: flex;
+    min-width: 0;
+  }
+
+  .path-input {
+    width: 100%;
+    font-size: 11.5px;
+    padding: 1px 4px;
+    border: none;
+    background: transparent;
+    color: var(--fg);
+  }
+
+  .breadcrumbs {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 2px;
+    font-size: 11.5px;
+    scrollbar-width: none;
+  }
+
+  .breadcrumbs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .crumb-btn {
+    padding: 1px 5px;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+
+  .crumb-btn.current {
+    color: var(--fg);
+    font-weight: 600;
+  }
+
+  .crumb-btn:hover {
+    color: var(--accent);
+    background: var(--bg-hover);
+    border-color: var(--border);
+  }
+
+  .crumb-sep {
+    color: var(--fg-dim);
+    user-select: none;
+    flex-shrink: 0;
+  }
+
+  .path-edit-btn {
+    padding: 1px 5px;
+    border-color: transparent;
+    background: transparent;
+    flex-shrink: 0;
+  }
+
+  .topbar-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     flex-shrink: 0;
   }
 
   .tool-btn {
     padding: 2px 7px;
     font-size: 11px;
-    line-height: 1.3;
+    line-height: 1.35;
     border: 1px solid var(--border);
     background: var(--bg);
     color: var(--fg-muted);
@@ -723,32 +1300,27 @@
   }
 
   .entry-count {
-    margin-left: auto;
     font-size: 11px;
     color: var(--fg-dim);
+    padding: 0 4px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
 
-  .scope-bar {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 4px;
-    padding: 5px 8px;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg);
-    flex-shrink: 0;
+  .scope-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
   }
 
   .scope-btn {
     padding: 2px 6px;
     font-size: 10.5px;
     border: 1px solid var(--border);
-    background: var(--bg-elevated);
+    background: var(--bg);
     color: var(--fg-muted);
     cursor: pointer;
-    text-align: center;
     white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .scope-btn:hover {
@@ -763,17 +1335,31 @@
     font-weight: 600;
   }
 
-  .viewer-badge.scope-guest {
-    color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  .explorer-body {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    overflow: hidden;
+  }
+
+  .browser-col {
+    width: 300px;
+    min-width: 220px;
+    max-width: 45%;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    border-right: 1px solid var(--border);
+    background: var(--bg-elevated);
+    min-height: 0;
   }
 
   .ws-strip {
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
-    padding: 5px 8px;
+    padding: 6px 8px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
   }
@@ -784,7 +1370,7 @@
     border: 1px solid var(--border);
     background: transparent;
     color: var(--fg-muted);
-    max-width: 120px;
+    max-width: 128px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -796,64 +1382,47 @@
     background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
 
-  .path-bar {
-    padding: 4px 8px;
+  .filter-bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 8px;
     border-bottom: 1px solid var(--border);
-    background: var(--bg);
     flex-shrink: 0;
   }
 
-  .path-form {
-    display: flex;
-  }
-
-  .path-input,
   .filter-input {
+    flex: 1;
+    min-width: 0;
     width: 100%;
-    font-size: 11px;
-    padding: 3px 6px;
+    font-size: 11.5px;
+    padding: 3px 7px;
     border: 1px solid var(--border);
     background: var(--bg);
     color: var(--fg);
   }
 
-  .breadcrumbs {
+  .filter-clear-btn {
+    padding: 2px 6px;
+    font-size: 11px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg-muted);
+    flex-shrink: 0;
+  }
+
+  .list-col-header {
     display: flex;
     align-items: center;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    gap: 2px;
-    font-size: 11px;
-    scrollbar-width: none;
-  }
-
-  .breadcrumbs::-webkit-scrollbar {
-    display: none;
-  }
-
-  .crumb-btn {
-    padding: 1px 3px;
-    border: none;
-    background: transparent;
-    color: var(--fg-muted);
-    font-size: 11px;
-    white-space: nowrap;
-  }
-
-  .crumb-btn:hover {
-    color: var(--accent);
-    background: var(--bg-hover);
-  }
-
-  .crumb-sep {
+    justify-content: space-between;
+    padding: 4px 10px;
+    font-size: 10px;
+    letter-spacing: 0.06em;
     color: var(--fg-dim);
-    user-select: none;
-  }
-
-  .filter-bar {
-    padding: 5px 8px;
     border-bottom: 1px solid var(--border);
+    background: var(--bg);
     flex-shrink: 0;
+    user-select: none;
   }
 
   .status-err {
@@ -865,7 +1434,7 @@
   }
 
   .status-muted {
-    padding: 12px 10px;
+    padding: 14px 10px;
     font-size: 12px;
     color: var(--fg-dim);
   }
@@ -877,8 +1446,7 @@
     display: flex;
     flex-direction: column;
     padding: 4px;
-    gap: 1px;
-    outline: none;
+    gap: 2px;
   }
 
   .entry-row {
@@ -887,8 +1455,9 @@
     gap: 6px;
     width: 100%;
     text-align: left;
-    padding: 4px 6px;
+    padding: 4px 7px;
     border: 1px solid transparent;
+    border-left: 2px solid transparent;
     background: transparent;
     color: var(--fg);
     font-size: 12px;
@@ -897,38 +1466,55 @@
 
   .entry-row:hover {
     background: var(--bg-hover);
-  }
-
-  .entry-row.focused {
     border-color: var(--border);
   }
 
+  .entry-row.focused {
+    border-left-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--bg-hover));
+  }
+
   .entry-row.selected {
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
     border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    border-left-color: var(--accent);
     color: var(--fg);
+  }
+
+  .entry-glyph {
+    width: 10px;
+    text-align: center;
+    flex-shrink: 0;
+    color: var(--fg-dim);
+    font-size: 11px;
+  }
+
+  .entry-glyph.dir-glyph {
+    color: var(--accent);
   }
 
   .entry-badge {
     flex-shrink: 0;
-    min-width: 32px;
+    min-width: 34px;
     text-align: center;
     font-size: 9px;
     letter-spacing: 0.04em;
-    padding: 1px 3px;
+    padding: 1px 4px;
     border: 1px solid var(--border);
+    background: var(--bg);
     color: var(--fg-dim);
   }
 
   .entry-badge.kind-dir {
     color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--bg));
   }
 
   .entry-badge.kind-image,
   .entry-badge.kind-pdf {
-    color: var(--fg-muted);
-    border-color: var(--border-strong);
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 45%, transparent);
   }
 
   .entry-name {
@@ -941,12 +1527,34 @@
 
   .entry-row.is-dir .entry-name {
     font-weight: 500;
+    color: var(--fg);
+  }
+
+  .entry-chevron {
+    flex-shrink: 0;
+    color: var(--fg-dim);
+    font-size: 12px;
   }
 
   .entry-size {
     flex-shrink: 0;
-    font-size: 10px;
+    font-size: 10.5px;
     color: var(--fg-dim);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .browser-hints {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 8px;
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg-dim);
+    font-size: 10px;
+    flex-shrink: 0;
+    overflow: hidden;
+    white-space: nowrap;
   }
 
   /* Right viewer */
@@ -993,10 +1601,17 @@
     flex-shrink: 0;
   }
 
+  .viewer-badge.scope-guest {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+
   .viewer-size {
     font-size: 11px;
     color: var(--fg-dim);
     flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
   }
 
   .viewer-path {
