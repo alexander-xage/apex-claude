@@ -173,7 +173,10 @@ cef-helper:
 	elif [ "$$(uname -s)" = "Linux" ]; then \
 		cc -O2 -I"$$SDK" -o bin/apexcode-helper app/cmd/cef-helper/main.c -ldl; \
 	else \
-		cc -O2 -I"$$SDK" -o bin/apexcode-helper.exe app/cmd/cef-helper/main.c; \
+		CC_BIN="$${CC:-gcc}"; \
+		command -v "$$CC_BIN" >/dev/null 2>&1 || CC_BIN=clang; \
+		command -v "$$CC_BIN" >/dev/null 2>&1 || CC_BIN=cc; \
+		"$$CC_BIN" -O2 -mwindows -I"$$SDK" -o bin/apexcode-helper.exe app/cmd/cef-helper/main.c; \
 	fi
 
 app-frontend:
@@ -256,12 +259,28 @@ app-package-linux: app-frontend cef-helper remote-helpers
 	cp -R "$$SDK/Release/"* dist/linux/; \
 	cp -R "$$SDK/Resources/"* dist/linux/
 
-app-package-windows: app-frontend cef-helper remote-helpers
+app-package-windows:
 	@set -e; \
-	SDK="$$(sh scripts/fetch-cef.sh)"; \
-	mkdir -p dist/windows; \
-	(cd app && CEF_DIR="$$SDK" CGO_ENABLED=1 CGO_CFLAGS="-I$$SDK" go build -tags "production,cef" -trimpath -ldflags="-w -s -H=windowsgui" -o ../dist/windows/apexcode.exe .); \
-	cp bin/apexcode-helper.exe dist/windows/apexcode-helper.exe; \
-	if [ -d bin/helpers ]; then mkdir -p dist/windows/helpers && cp bin/helpers/* dist/windows/helpers/; fi; \
-	cp -R "$$SDK/Release/"* dist/windows/; \
-	cp -R "$$SDK/Resources/"* dist/windows/
+	if command -v pwsh >/dev/null 2>&1; then \
+		pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-apexcode-windows.ps1 -Channel active -OutDir dist/windows -RemoteHelperVersion "$(REMOTE_HELPER_VERSION)" $(if $(filter-out file undefined default,$(origin CEF_DIR)),-CefDir "$(CEF_DIR)"); \
+	elif command -v powershell.exe >/dev/null 2>&1; then \
+		powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-apexcode-windows.ps1 -Channel active -OutDir dist/windows -RemoteHelperVersion "$(REMOTE_HELPER_VERSION)" $(if $(filter-out file undefined default,$(origin CEF_DIR)),-CefDir "$(CEF_DIR)"); \
+	else \
+		$(MAKE) app-frontend cef-helper remote-helpers; \
+		SDK="$$(sh scripts/fetch-cef.sh)"; \
+		CC_BIN="$${CC:-gcc}"; \
+		command -v "$$CC_BIN" >/dev/null 2>&1 || CC_BIN=clang; \
+		command -v "$$CC_BIN" >/dev/null 2>&1 || CC_BIN=cc; \
+		mkdir -p dist/windows; \
+		"$$CC_BIN" -O2 -shared -DCEFHOST_BUILD_DLL -I"$$SDK" app/internal/cefhost/bridge.c app/internal/cefhost/platform_windows.c -o dist/windows/apexcode-cef.dll -luser32 -lole32 -luuid -lws2_32 -lshell32 -ldwmapi -lgdi32; \
+		(cd app && CGO_ENABLED=0 GOWORK= go build -tags "production,cef" -trimpath -ldflags="-w -s -H=windowsgui" -o ../dist/windows/ApexCode.exe .); \
+		cp bin/apexcode-helper.exe dist/windows/apexcode-helper.exe; \
+		if [ -d bin/helpers ]; then mkdir -p dist/windows/helpers && cp bin/helpers/* dist/windows/helpers/; fi; \
+		for f in "$$SDK/Release/"*.dll "$$SDK/Release/"*.bin "$$SDK/Release/"*.dat "$$SDK/Release/"*.json; do \
+			[ -f "$$f" ] || continue; \
+			case "$$(basename "$$f")" in libcef_dll_wrapper*) continue ;; esac; \
+			cp "$$f" dist/windows/; \
+		done; \
+		cp -R "$$SDK/Resources/"* dist/windows/; \
+		if [ -f app/build/windows/icon.ico ]; then cp app/build/windows/icon.ico dist/windows/icon.ico; fi; \
+	fi

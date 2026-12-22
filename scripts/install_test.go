@@ -778,7 +778,18 @@ func TestRealRepoConsistency(t *testing.T) {
 			}
 		}
 	}
-	for _, n := range []string{"workflows.conf", "apex-install-common.sh", "install.sh", "uninstall.sh", "apex-install-common.ps1", "install.ps1", "uninstall.ps1"} {
+	for _, n := range []string{
+		"workflows.conf",
+		"apex-install-common.sh",
+		"install.sh",
+		"uninstall.sh",
+		"apex-install-common.ps1",
+		"install.ps1",
+		"uninstall.ps1",
+		"build-apexcode-windows.ps1",
+		"install-apexcode.ps1",
+		"uninstall-apexcode.ps1",
+	} {
 		b, err := os.ReadFile(filepath.Join(dir, n))
 		if err != nil {
 			t.Errorf("missing scripts/%s", n)
@@ -874,4 +885,485 @@ func TestWithAppAppleSiliconChecks(t *testing.T) {
 			t.Fatalf("uninstall left marked %s behind", unmarked)
 		}
 	})
+}
+
+func psRunners(t *testing.T) []runner {
+	t.Helper()
+	var rs []runner
+	for _, n := range []string{"pwsh", "powershell"} {
+		if p, err := exec.LookPath(n); err == nil {
+			rs = append(rs, runner{n, p, true})
+		}
+	}
+	if len(rs) == 0 {
+		t.Skip("no pwsh or powershell on PATH")
+	}
+	return rs
+}
+
+func runPSScript(t *testing.T, r runner, scriptPath string, env []string, args ...string) (int, string) {
+	t.Helper()
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" }
+	words := []string{"&", quote(scriptPath)}
+	for _, a := range args {
+		if strings.HasPrefix(a, "-") {
+			words = append(words, a)
+		} else {
+			words = append(words, quote(a))
+		}
+	}
+	cmdText := strings.Join(words, " ") + "; if (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 } }; exit 0"
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, r.exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", cmdText)
+	cmd.Dir = filepath.Dir(scriptPath)
+	cmd.Env = env
+	out, err := cmd.CombinedOutput()
+	code := 0
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		code = ee.ExitCode()
+	} else if err != nil {
+		t.Fatalf("running %s with %s: %v", filepath.Base(scriptPath), r.name, err)
+	}
+	return code, string(out)
+}
+
+func isolatedWinEnv(root string) []string {
+	home := filepath.Join(root, "home")
+	localAppData := filepath.Join(root, "localappdata")
+	appData := filepath.Join(root, "appdata")
+	var env []string
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		switch strings.ToUpper(k) {
+		case "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env,
+		"HOME="+home,
+		"USERPROFILE="+home,
+		"LOCALAPPDATA="+localAppData,
+		"APPDATA="+appData,
+	)
+}
+
+func TestScriptsPowerShellSyntax(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows PowerShell syntax test")
+	}
+	dir := scriptsDir(t)
+	files, err := filepath.Glob(filepath.Join(dir, "*.ps1"))
+	must(t, err)
+	if len(files) == 0 {
+		t.Fatalf("no .ps1 files found in %s", dir)
+	}
+	for _, r := range psRunners(t) {
+		r := r
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			parseExpr := `$errs = @(); foreach ($p in Get-ChildItem -LiteralPath '` +
+				strings.ReplaceAll(dir, "'", "''") +
+				`' -Filter '*.ps1') { $tok = $null; $e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($p.FullName, [ref]$tok, [ref]$e); foreach ($err in $e) { $errs += "$($p.Name):$($err.Extent.StartLineNumber): $($err.Message)" } }; if ($errs.Count -gt 0) { $errs -join [Environment]::NewLine | Write-Error; exit 1 }; exit 0`
+			cmd := exec.Command(r.exe, "-NoProfile", "-NonInteractive", "-Command", parseExpr)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("PowerShell parse errors (%s):\n%s", r.name, out)
+			}
+		})
+	}
+}
+
+func TestWindowsApexCodeInstaller(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows PowerShell ApexCode installer test")
+	}
+	dir := scriptsDir(t)
+	installScript := filepath.Join(dir, "install-apexcode.ps1")
+	uninstallScript := filepath.Join(dir, "uninstall-apexcode.ps1")
+
+	makeBundle := func(t *testing.T, root, exeName string) string {
+		t.Helper()
+		b := filepath.Join(root, "bundle")
+		write(t, filepath.Join(b, exeName), "fake-exe-"+exeName)
+		write(t, filepath.Join(b, "apexcode-cef.dll"), "fake-cef-bridge")
+		write(t, filepath.Join(b, "apexcode-helper.exe"), "fake-cef-helper")
+		write(t, filepath.Join(b, "libcef.dll"), "fake-libcef")
+		write(t, filepath.Join(b, "icudtl.dat"), "fake-icu")
+		write(t, filepath.Join(b, "resources.pak"), "fake-resources")
+		write(t, filepath.Join(b, "locales", "en-US.pak"), "fake-locale")
+		write(t, filepath.Join(b, "helpers", "checksums.json"), `{"version":"0.1.0","protocolVersion":1,"binaries":[]}`+"\n")
+		write(t, filepath.Join(b, "helpers", "apex-remote-windows-amd64.exe"), "fake-remote")
+		return b
+	}
+
+	for _, r := range psRunners(t) {
+		r := r
+		t.Run("active-bundle/"+r.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			env := isolatedWinEnv(root)
+			must(t, os.MkdirAll(filepath.Join(root, "home"), 0o755))
+			bundle := makeBundle(t, root, "ApexCode.exe")
+			installDir := filepath.Join(root, "install-active")
+			startMenu := filepath.Join(root, "startmenu")
+			desktop := filepath.Join(root, "desktop")
+
+			code, out := runPSScript(t, r, installScript, env,
+				"-Channel", "active",
+				"-BundleDir", bundle,
+				"-InstallDir", installDir,
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-DesktopShortcut",
+				"-NoUninstallEntry",
+			)
+			if code != 0 {
+				t.Fatalf("install active failed (%d):\n%s", code, out)
+			}
+			if strings.Contains(strings.ToLower(out), "webview2") {
+				t.Fatalf("obsolete WebView2 warning still present:\n%s", out)
+			}
+			for _, rel := range []string{
+				"ApexCode.exe",
+				"apexcode-cef.dll",
+				"apexcode-helper.exe",
+				"libcef.dll",
+				"icudtl.dat",
+				"resources.pak",
+				filepath.Join("locales", "en-US.pak"),
+				filepath.Join("helpers", "checksums.json"),
+				filepath.Join("helpers", "apex-remote-windows-amd64.exe"),
+				"uninstall.ps1",
+				".apex-installed",
+			} {
+				if !exists(filepath.Join(installDir, rel)) {
+					t.Fatalf("missing installed file %s", rel)
+				}
+			}
+			if !exists(filepath.Join(startMenu, "ApexCode.lnk")) || !exists(filepath.Join(desktop, "ApexCode.lnk")) {
+				t.Fatalf("missing Active shortcuts")
+			}
+
+			// Upgrade clears stale files and avoids nested locales/locales/.
+			stale := filepath.Join(installDir, "stale-old.dll")
+			write(t, stale, "stale")
+			code, out = runPSScript(t, r, installScript, env,
+				"-Channel", "active",
+				"-BundleDir", bundle,
+				"-InstallDir", installDir,
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-NoUninstallEntry",
+			)
+			if code != 0 {
+				t.Fatalf("upgrade active failed (%d):\n%s", code, out)
+			}
+			if exists(stale) {
+				t.Fatalf("stale file survived bundle upgrade")
+			}
+			if exists(filepath.Join(installDir, "locales", "locales")) {
+				t.Fatalf("duplicate nested locales/locales created on upgrade")
+			}
+
+			// Uninstall removes install dir and both shortcuts cleanly; second run is idempotent.
+			for i := 0; i < 2; i++ {
+				code, out = runPSScript(t, r, uninstallScript, env,
+					"-Channel", "active",
+					"-InstallDir", installDir,
+					"-StartMenuDir", startMenu,
+					"-DesktopDir", desktop,
+					"-NoUninstallEntry",
+				)
+				if code != 0 {
+					t.Fatalf("uninstall active pass %d failed (%d):\n%s", i+1, code, out)
+				}
+			}
+			if exists(installDir) || exists(filepath.Join(startMenu, "ApexCode.lnk")) || exists(filepath.Join(desktop, "ApexCode.lnk")) {
+				t.Fatalf("active uninstall left files or shortcuts behind")
+			}
+		})
+
+		t.Run("canary-bundle-and-purge-state/"+r.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			env := isolatedWinEnv(root)
+			must(t, os.MkdirAll(filepath.Join(root, "home"), 0o755))
+			activeState := filepath.Join(root, "appdata", "ApexCode", "keep.txt")
+			canaryState := filepath.Join(root, "appdata", "ApexCode Canary", "state.json")
+			write(t, activeState, "active-user-data")
+			write(t, canaryState, "{}")
+
+			bundle := makeBundle(t, root, "ApexCode Canary.exe")
+			installDir := filepath.Join(root, "install-canary")
+			startMenu := filepath.Join(root, "startmenu")
+			desktop := filepath.Join(root, "desktop")
+
+			code, out := runPSScript(t, r, installScript, env,
+				"-Channel", "canary",
+				"-BundleDir", bundle,
+				"-InstallDir", installDir,
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-DesktopShortcut",
+				"-NoUninstallEntry",
+			)
+			if code != 0 {
+				t.Fatalf("install canary failed (%d):\n%s", code, out)
+			}
+			for _, rel := range []string{
+				"ApexCode Canary.exe",
+				"apexcode-cef.dll",
+				"apexcode-helper.exe",
+				"libcef.dll",
+				filepath.Join("locales", "en-US.pak"),
+				filepath.Join("helpers", "checksums.json"),
+				"uninstall.ps1",
+				".apex-installed",
+			} {
+				if !exists(filepath.Join(installDir, rel)) {
+					t.Fatalf("missing canary installed file %s", rel)
+				}
+			}
+			if !exists(filepath.Join(startMenu, "ApexCode Canary.lnk")) || !exists(filepath.Join(desktop, "ApexCode Canary.lnk")) {
+				t.Fatalf("missing Canary shortcuts")
+			}
+			if exists(filepath.Join(startMenu, "ApexCode.lnk")) {
+				t.Fatalf("canary install wrote active shortcut")
+			}
+
+			code, out = runPSScript(t, r, uninstallScript, env,
+				"-Channel", "canary",
+				"-InstallDir", installDir,
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-NoUninstallEntry",
+				"-PurgeState",
+			)
+			if code != 0 {
+				t.Fatalf("uninstall canary failed (%d):\n%s", code, out)
+			}
+			if exists(installDir) || exists(filepath.Join(startMenu, "ApexCode Canary.lnk")) || exists(filepath.Join(desktop, "ApexCode Canary.lnk")) {
+				t.Fatalf("canary uninstall left files or shortcuts behind")
+			}
+			if exists(filepath.Dir(canaryState)) {
+				t.Fatalf("canary -PurgeState did not remove %s", filepath.Dir(canaryState))
+			}
+			if !exists(activeState) {
+				t.Fatalf("canary -PurgeState touched active state %s", activeState)
+			}
+		})
+
+		t.Run("bin-compat-and-side-by-side/"+r.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			env := isolatedWinEnv(root)
+			must(t, os.MkdirAll(filepath.Join(root, "home"), 0o755))
+
+			srcDir := filepath.Join(root, "bin-src")
+			binPath := filepath.Join(srcDir, "apexcode.exe")
+			write(t, binPath, "fake-bin")
+			write(t, filepath.Join(srcDir, "apexcode-cef.dll"), "fake-dll")
+			write(t, filepath.Join(srcDir, "apexcode-helper.exe"), "fake-helper")
+			write(t, filepath.Join(srcDir, "libcef.dll"), "fake-libcef")
+			write(t, filepath.Join(srcDir, "locales", "en-US.pak"), "fake-locale")
+			write(t, filepath.Join(srcDir, "helpers", "checksums.json"), "{}\n")
+			write(t, filepath.Join(srcDir, "unrelated.txt"), "do-not-copy")
+
+			activeDir := filepath.Join(root, "active-dir")
+			canaryDir := filepath.Join(root, "canary-dir")
+			startMenu := filepath.Join(root, "startmenu")
+			desktop := filepath.Join(root, "desktop")
+
+			code, out := runPSScript(t, r, installScript, env,
+				"-Channel", "active",
+				"-Bin", binPath,
+				"-InstallDir", activeDir,
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-NoUninstallEntry",
+			)
+			if code != 0 {
+				t.Fatalf("install active -Bin failed (%d):\n%s", code, out)
+			}
+			code, out = runPSScript(t, r, installScript, env,
+				"-Channel", "canary",
+				"-Bin", binPath,
+				"-InstallDir", canaryDir,
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-NoUninstallEntry",
+			)
+			if code != 0 {
+				t.Fatalf("install canary -Bin failed (%d):\n%s", code, out)
+			}
+
+			for _, check := range []struct {
+				dir string
+				exe string
+			}{
+				{activeDir, "ApexCode.exe"},
+				{canaryDir, "ApexCode Canary.exe"},
+			} {
+				for _, rel := range []string{check.exe, "apexcode-cef.dll", "apexcode-helper.exe", "libcef.dll", filepath.Join("locales", "en-US.pak"), filepath.Join("helpers", "checksums.json")} {
+					if !exists(filepath.Join(check.dir, rel)) {
+						t.Fatalf("missing %s in %s", rel, check.dir)
+					}
+				}
+				if exists(filepath.Join(check.dir, "unrelated.txt")) {
+					t.Fatalf("unrelated.txt was copied into %s", check.dir)
+				}
+			}
+			if !exists(filepath.Join(startMenu, "ApexCode.lnk")) || !exists(filepath.Join(startMenu, "ApexCode Canary.lnk")) {
+				t.Fatalf("side-by-side shortcuts missing")
+			}
+
+			// Removing canary leaves active completely intact.
+			code, out = runPSScript(t, r, uninstallScript, env,
+				"-Channel", "canary",
+				"-InstallDir", canaryDir,
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-NoUninstallEntry",
+			)
+			if code != 0 {
+				t.Fatalf("uninstall canary failed (%d):\n%s", code, out)
+			}
+			if exists(canaryDir) || exists(filepath.Join(startMenu, "ApexCode Canary.lnk")) {
+				t.Fatalf("canary files left behind")
+			}
+			if !exists(filepath.Join(activeDir, "ApexCode.exe")) || !exists(filepath.Join(startMenu, "ApexCode.lnk")) {
+				t.Fatalf("uninstalling canary affected active install")
+			}
+		})
+
+		t.Run("ownership-guard-and-defaults/"+r.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			env := isolatedWinEnv(root)
+			must(t, os.MkdirAll(filepath.Join(root, "home"), 0o755))
+
+			unmarkedDir := filepath.Join(root, "user-folder")
+			mine := filepath.Join(unmarkedDir, "mine.txt")
+			write(t, mine, "keep-me")
+			fakeBin := filepath.Join(root, "fake.exe")
+			write(t, fakeBin, "exe")
+			startMenu := filepath.Join(root, "startmenu")
+			desktop := filepath.Join(root, "desktop")
+
+			code, out := runPSScript(t, r, installScript, env,
+				"-Channel", "active",
+				"-Bin", fakeBin,
+				"-InstallDir", unmarkedDir,
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-NoUninstallEntry",
+			)
+			if code != 1 {
+				t.Fatalf("unmarked dir install: got exit %d, want 1:\n%s", code, out)
+			}
+			if b, _ := os.ReadFile(mine); string(b) != "keep-me" {
+				t.Fatalf("unmarked dir modified: %q", b)
+			}
+			if exists(filepath.Join(unmarkedDir, ".apex-installed")) || exists(filepath.Join(startMenu, "ApexCode.lnk")) {
+				t.Fatalf("failed preflight wrote marker or shortcut")
+			}
+
+			// Uninstall skips unmarked dir without deleting user files.
+			code, out = runPSScript(t, r, uninstallScript, env,
+				"-Channel", "active",
+				"-InstallDir", unmarkedDir,
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-NoUninstallEntry",
+			)
+			if code != 0 {
+				t.Fatalf("uninstall unmarked dir failed (%d):\n%s", code, out)
+			}
+			if !exists(mine) {
+				t.Fatalf("uninstall deleted user file in unmarked dir")
+			}
+
+			// Verify default LOCALAPPDATA\Programs\{ApexCode,ApexCode Canary} paths without -InstallDir.
+			activeBundle := makeBundle(t, filepath.Join(root, "b-active"), "ApexCode.exe")
+			canaryBundle := makeBundle(t, filepath.Join(root, "b-canary"), "ApexCode Canary.exe")
+
+			// Mismatched bundle (active exe for canary channel) must be rejected.
+			code, _ = runPSScript(t, r, installScript, env,
+				"-Channel", "canary",
+				"-BundleDir", activeBundle,
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-NoUninstallEntry",
+			)
+			if code != 1 {
+				t.Fatalf("mismatched canary bundle: got exit %d, want 1", code)
+			}
+
+			// Both -BundleDir and -Bin rejected with exit 64.
+			code, _ = runPSScript(t, r, installScript, env,
+				"-BundleDir", activeBundle,
+				"-Bin", fakeBin,
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-NoUninstallEntry",
+			)
+			if code != 64 {
+				t.Fatalf("both -BundleDir and -Bin: got exit %d, want 64", code)
+			}
+
+			code, out = runPSScript(t, r, installScript, env,
+				"-Channel", "active",
+				"-BundleDir", activeBundle,
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-NoUninstallEntry",
+			)
+			if code != 0 {
+				t.Fatalf("default active install failed (%d):\n%s", code, out)
+			}
+			code, out = runPSScript(t, r, installScript, env,
+				"-Channel", "canary",
+				"-BundleDir", canaryBundle,
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-NoUninstallEntry",
+			)
+			if code != 0 {
+				t.Fatalf("default canary install failed (%d):\n%s", code, out)
+			}
+			defActive := filepath.Join(root, "localappdata", "Programs", "ApexCode")
+			defCanary := filepath.Join(root, "localappdata", "Programs", "ApexCode Canary")
+			if !exists(filepath.Join(defActive, "ApexCode.exe")) || !exists(filepath.Join(defCanary, "ApexCode Canary.exe")) {
+				t.Fatalf("default channel install dirs not populated (%s, %s)", defActive, defCanary)
+			}
+
+			code, out = runPSScript(t, r, uninstallScript, env,
+				"-Channel", "canary",
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-NoUninstallEntry",
+			)
+			if code != 0 {
+				t.Fatalf("default canary uninstall failed (%d):\n%s", code, out)
+			}
+			if exists(defCanary) || !exists(filepath.Join(defActive, "ApexCode.exe")) {
+				t.Fatalf("default canary uninstall left canary or damaged active")
+			}
+
+			code, out = runPSScript(t, r, uninstallScript, env,
+				"-Channel", "active",
+				"-StartMenuDir", startMenu,
+				"-DesktopDir", desktop,
+				"-NoUninstallEntry",
+			)
+			if code != 0 {
+				t.Fatalf("default active uninstall failed (%d):\n%s", code, out)
+			}
+			if exists(defActive) {
+				t.Fatalf("default active uninstall left %s behind", defActive)
+			}
+		})
+	}
 }

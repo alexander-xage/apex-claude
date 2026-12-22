@@ -8,7 +8,7 @@
 #   Vitest + production bundle (`cd app/frontend && npm run check && npm test && npm run build`).
 # - Unverified until this release workflow runs on GitHub Actions OS runners: optional Apple Developer ID
 #   codesign/notarization (`macos-latest`), Ubuntu 24.04 native cgo GTK4/WebKitGTK 6.0 `.deb`/`.AppImage`
-#   (`ubuntu-24.04`), and Windows WebView2 NSIS installer (`windows-latest`).
+#   (`ubuntu-24.04`), and Windows CEF 156 zip bundle (`windows-latest`).
 
 name: Release ApexCode
 
@@ -53,8 +53,8 @@ jobs:
       - name: Test Apex CLI (GOWORK=off -race)
         run: GOWORK=off go test -race ./...
 
-      - name: Vet & test ApexCode Go backend (purego -race)
-        run: cd app && go vet -tags purego ./... && go test -race -tags purego ./...
+      - name: Vet & test ApexCode Go backend (-race)
+        run: cd app && go vet ./... && go test -race ./...
 
       - name: Check, test & build Svelte frontend
         run: cd app/frontend && npm ci && npm run check && npm test && npm run build
@@ -273,26 +273,20 @@ jobs:
           if-no-files-found: error
 
   package-windows:
-    name: Package Windows (NSIS Installer)
+    name: Package Windows (amd64 CEF bundle .zip)
     needs: verify
     runs-on: windows-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Ensure NSIS is installed
-        shell: bash
-        run: |
-          if ! command -v makensis >/dev/null 2>&1; then
-            choco install nsis -y
-            echo "/c/Program Files (x86)/NSIS" >> "$GITHUB_PATH"
-          fi
-
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version-file: app/go.mod
-          cache-dependency-path: app/go.sum
+          cache-dependency-path: |
+            go.sum
+            app/go.sum
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -301,49 +295,76 @@ jobs:
           cache: 'npm'
           cache-dependency-path: app/frontend/package-lock.json
 
-      - name: Install Wails v3 CLI (pinned to app/go.mod)
-        shell: bash
-        run: |
-          WAILS_VER="$(cd app && go list -m -f '{{.Version}}' github.com/wailsapp/wails/v3)"
-          GOWORK=off go install "github.com/wailsapp/wails/v3/cmd/wails3@${WAILS_VER}"
-
-      - name: Resolve version & stamp Windows metadata
+      - name: Resolve release version & stamp Windows metadata
         id: meta
-        shell: bash
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/apexcode-v* ]]; then
-            RAW="${GITHUB_REF#refs/tags/apexcode-v}"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            RAW="${GITHUB_REF#refs/tags/v}"
-          else
-            RAW="${{ inputs.version || '0.1.0' }}"
-            RAW="${RAW#apexcode-v}"
-            RAW="${RAW#v}"
-          fi
-          # NSIS VIProductVersion requires strict X.Y.Z numeric SemVer before appending .0.
-          NUM="${RAW%%-*}"
-          sed -i -E "s/\"[0-9]+\\.[0-9]+\\.[0-9]+\"/\"${NUM}\"/g" app/build/windows/info.json
-          sed -i -E "s/INFO_PRODUCTVERSION \"[^\"]+\"/INFO_PRODUCTVERSION \"${NUM}\"/" app/build/windows/nsis/wails_tools.nsh
-          echo "version=${RAW}" >> "$GITHUB_OUTPUT"
+          $ref = $env:GITHUB_REF
+          if ($ref -like 'refs/tags/apexcode-v*') {
+            $raw = $ref.Substring('refs/tags/apexcode-v'.Length)
+          } elseif ($ref -like 'refs/tags/v*') {
+            $raw = $ref.Substring('refs/tags/v'.Length)
+          } else {
+            $raw = $env:INPUT_VERSION
+            if (-not $raw) { $raw = '0.1.0' }
+            $raw = $raw -replace '^apexcode-v', '' -replace '^v', ''
+          }
+          $num = ($raw -split '-')[0]
+          $infoPath = 'app/build/windows/info.json'
+          if (Test-Path -LiteralPath $infoPath -PathType Leaf) {
+            $content = Get-Content -LiteralPath $infoPath -Raw
+            $updated = [regex]::Replace($content, '"\d+\.\d+\.\d+"', "`"$num`"")
+            [IO.File]::WriteAllText((Resolve-Path $infoPath), $updated, (New-Object System.Text.UTF8Encoding($false)))
+          }
+          "version=$raw" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "numeric_version=$num" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Build frontend & Windows NSIS installer
-        shell: bash
+      - name: Fetch CEF 156 SDK (windows64)
+        id: cef
+        shell: pwsh
         run: |
-          set -euo pipefail
-          VER="${{ steps.meta.outputs.version }}"
-          cd app/frontend && npm ci && npm run build
-          cd ..
-          ARCH=amd64 wails3 task windows:package
-          mkdir -p ../dist
-          INST_SRC="$(ls bin/*installer*.exe | head -n 1)"
-          cp "$INST_SRC" "../dist/ApexCode-${VER}-windows-amd64-installer.exe"
-          CGO_ENABLED=0 GOWORK= go build -tags production -trimpath -ldflags="-w -s -H windowsgui" -o "../dist/ApexCode-${VER}-windows-amd64.exe" .
+          $cefDir = (& pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-cef.ps1 -Platform windows64 | Select-Object -Last 1).Trim()
+          if ($LASTEXITCODE -ne 0 -or -not $cefDir) {
+            throw "scripts/fetch-cef.ps1 failed (exit $LASTEXITCODE)"
+          }
+          "dir=$cefDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Build & assemble Windows CEF bundle
+        shell: pwsh
+        env:
+          CEF_DIR: ${{ steps.cef.outputs.dir }}
+          NUMERIC_VERSION: ${{ steps.meta.outputs.numeric_version }}
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-apexcode-windows.ps1 `
+            -Channel active `
+            -OutDir dist/windows `
+            -CefDir $env:CEF_DIR `
+            -RemoteHelperVersion $env:NUMERIC_VERSION
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Windows zip archive
+        shell: pwsh
+        env:
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          $bundle = 'dist/windows'
+          foreach ($req in @('ApexCode.exe', 'apexcode-cef.dll', 'apexcode-helper.exe', 'libcef.dll', 'helpers/checksums.json')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $bundle $req) -PathType Leaf)) {
+              throw "Missing expected Windows bundle file: $req"
+            }
+          }
+          $zipPath = "dist/ApexCode-$($env:VER)-windows-amd64.zip"
+          if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
+          Compress-Archive -Path "$bundle/*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          Get-Item -LiteralPath $zipPath | Select-Object Name, Length
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: apexcode-windows-amd64
-          path: dist/*
+          path: dist/ApexCode-*-windows-amd64.zip
           if-no-files-found: error
 
   release:
