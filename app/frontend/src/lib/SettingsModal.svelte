@@ -56,6 +56,8 @@
     UITheme,
     VaultMCPConfig,
     VaultMCPStatus,
+    VoiceConfig,
+    VoiceStatus,
     Workspace,
   } from './types';
 
@@ -199,6 +201,140 @@
   let browserShowToken = $state(false);
   let browserCopiedKey = $state<string | null>(null);
   let browserCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // Local Open-Source Voice Mode (whisper.cpp)
+  const VOICE_LANGUAGE_OPTIONS = [
+    { value: 'en', label: 'English (en)' },
+    { value: 'auto', label: 'Auto-detect (multilingual models)' },
+    { value: 'es', label: 'Spanish (es)' },
+    { value: 'fr', label: 'French (fr)' },
+    { value: 'de', label: 'German (de)' },
+    { value: 'ja', label: 'Japanese (ja)' },
+    { value: 'zh', label: 'Chinese (zh)' },
+    { value: 'pt', label: 'Portuguese (pt)' },
+    { value: 'ko', label: 'Korean (ko)' },
+  ];
+  let voiceStatus = $state<VoiceStatus>({
+    config: {
+      enabled: true,
+      modelId: 'base.en',
+      autoSend: false,
+      livePreview: true,
+      holdDelayMs: 300,
+      language: 'en',
+    },
+    engineInstalled: false,
+    engineKind: '',
+    serverRunning: false,
+    activeModelId: 'base.en',
+    activeModelReady: false,
+    downloading: false,
+    downloadProgress: 0,
+    models: [],
+  });
+  let voiceHoldDelayDraft = $state('300');
+  let voiceCustomBinDraft = $state('');
+  let voiceCustomUrlDraft = $state('');
+  let voiceBusy = $state(false);
+  let voiceError = $state<string | null>(null);
+  let voiceLoaded = $state(false);
+
+  function syncVoiceDrafts(st: VoiceStatus): void {
+    voiceStatus = st;
+    voiceHoldDelayDraft = String(st.config.holdDelayMs || 300);
+    voiceCustomBinDraft = st.config.customBinaryPath ?? '';
+    voiceCustomUrlDraft = st.config.customServerUrl ?? '';
+    voiceLoaded = true;
+  }
+
+  async function refreshVoiceStatus(): Promise<void> {
+    try {
+      const st = await client.getVoiceStatus();
+      syncVoiceDrafts(st);
+    } catch (err) {
+      voiceError = formatError(err);
+    }
+  }
+
+  async function applyVoiceConfig(patch: Partial<VoiceConfig>): Promise<void> {
+    if (voiceBusy) return;
+    voiceBusy = true;
+    voiceError = null;
+    try {
+      const parsedDelay = Number.parseInt(voiceHoldDelayDraft.trim(), 10);
+      const nextCfg: VoiceConfig = {
+        ...voiceStatus.config,
+        holdDelayMs:
+          patch.holdDelayMs ??
+          (Number.isFinite(parsedDelay) && parsedDelay >= 100 && parsedDelay <= 2000
+            ? parsedDelay
+            : voiceStatus.config.holdDelayMs || 300),
+        customBinaryPath:
+          patch.customBinaryPath !== undefined
+            ? patch.customBinaryPath
+            : voiceCustomBinDraft.trim(),
+        customServerUrl:
+          patch.customServerUrl !== undefined
+            ? patch.customServerUrl
+            : voiceCustomUrlDraft.trim(),
+        ...patch,
+      };
+      const updated = await client.updateVoiceConfig(nextCfg);
+      syncVoiceDrafts(updated);
+      cmdFeedback = 'Updated local Voice Mode settings';
+    } catch (err) {
+      voiceError = formatError(err);
+    } finally {
+      voiceBusy = false;
+    }
+  }
+
+  async function handleInstallVoiceEngine(): Promise<void> {
+    if (voiceBusy || voiceStatus.downloading) return;
+    voiceBusy = true;
+    voiceError = null;
+    try {
+      const updated = await client.installVoiceEngine();
+      syncVoiceDrafts(updated);
+      cmdFeedback = 'Installed open-source whisper.cpp engine';
+    } catch (err) {
+      voiceError = formatError(err);
+    } finally {
+      voiceBusy = false;
+    }
+  }
+
+  async function handleDownloadVoiceModel(modelId: string): Promise<void> {
+    if (voiceBusy || voiceStatus.downloading) return;
+    voiceBusy = true;
+    voiceError = null;
+    try {
+      const updated = await client.downloadVoiceModel(modelId);
+      syncVoiceDrafts(updated);
+      cmdFeedback = `Downloaded Whisper model ${modelId}`;
+    } catch (err) {
+      voiceError = formatError(err);
+    } finally {
+      voiceBusy = false;
+    }
+  }
+
+  async function handleWarmUpVoice(): Promise<void> {
+    if (voiceBusy) return;
+    voiceBusy = true;
+    voiceError = null;
+    try {
+      const updated = await client.warmUpVoice();
+      syncVoiceDrafts(updated);
+      cmdFeedback = updated.serverRunning
+        ? `Local whisper-server warm (${updated.activeModelId})`
+        : 'Voice engine verified';
+    } catch (err) {
+      voiceError = formatError(err);
+    } finally {
+      voiceBusy = false;
+    }
+  }
 
   // Project & offload directory default drafts (General tab)
   let defaultProjectsDirDraft = $state('');
@@ -429,12 +565,13 @@
     loading = true;
     error = null;
     try {
-      const [hList, mRepo, mcpList, vStatus, bStatus] = await Promise.all([
+      const [hList, mRepo, mcpList, vStatus, bStatus, vcStatus] = await Promise.all([
         client.listHarnesses(),
         client.listModels(),
         client.listMCPServers().catch(() => [] as GlobalMCPServer[]),
         client.getVaultMCPStatus().catch(() => null),
         client.getBrowserMCPStatus().catch(() => null),
+        client.getVoiceStatus().catch(() => null),
       ]);
       harnesses = hList;
       modelRepo = mRepo;
@@ -445,6 +582,9 @@
       }
       if (bStatus) {
         syncBrowserDrafts(bStatus);
+      }
+      if (vcStatus) {
+        syncVoiceDrafts(vcStatus);
       }
       hasLoaded = true;
     } catch (err) {
@@ -725,6 +865,12 @@
   });
 
   $effect(() => {
+    if (open && activeTab === 'voice' && !voiceLoaded) {
+      void refreshVoiceStatus();
+    }
+  });
+
+  $effect(() => {
     if (!open) return;
     const offH = client.onHarnessesChanged((list) => {
       harnesses = list;
@@ -770,12 +916,16 @@
           .catch(() => {});
       }
     });
+    const offVoice = client.onVoiceStatus((st) => {
+      syncVoiceDrafts(st);
+    });
     return () => {
       offH();
       offM();
       offMCP();
       offVaultCfg();
       offBrowserCfg();
+      offVoice();
       if (vaultCopyTimer) {
         clearTimeout(vaultCopyTimer);
         vaultCopyTimer = null;
@@ -1306,6 +1456,16 @@
             <button
               type="button"
               role="tab"
+              data-tab="voice"
+              aria-selected={activeTab === 'voice'}
+              class:selected={activeTab === 'voice'}
+              onclick={() => (activeTab = 'voice')}
+            >
+              Voice
+            </button>
+            <button
+              type="button"
+              role="tab"
               data-tab="vault"
               aria-selected={activeTab === 'vault'}
               class:selected={activeTab === 'vault'}
@@ -1348,7 +1508,7 @@
             type="text"
             class="cmd-input"
             bind:value={cmdText}
-            placeholder="Command… (/tab models, /tab vault, /theme, /scale 110, /font 14, /harness claude, /discover)"
+            placeholder="Command… (/tab voice, /tab models, /tab vault, /theme, /scale 110, /font 14, /harness claude)"
             aria-label="Settings command"
             role="combobox"
             aria-autocomplete="list"
@@ -2128,6 +2288,298 @@
               </ul>
             {/if}
           </section>
+        {:else if activeTab === 'voice'}
+          <section class="section">
+            <div class="section-head">
+              <div class="section-title">LOCAL OPEN-SOURCE VOICE MODE</div>
+              <span
+                class="mcp-status-pill"
+                class:status-on={voiceStatus.engineInstalled && voiceStatus.activeModelReady}
+                class:status-err={Boolean(voiceStatus.lastError)}
+              >
+                {voiceStatus.serverRunning
+                  ? 'Warm Server'
+                  : voiceStatus.engineInstalled && voiceStatus.activeModelReady
+                    ? 'Ready'
+                    : voiceStatus.downloading
+                      ? `Downloading ${voiceStatus.downloadProgress}%`
+                      : 'Setup Required'}
+              </span>
+            </div>
+            <p class="section-hint">
+              100% local open-source transcription powered by MIT-licensed <code>whisper.cpp</code> and OpenAI Whisper GGML weights. Zero cloud APIs, zero Web Speech API, and zero OS ASR services are used. Hold <strong>Spacebar</strong> (when composer is empty or unfocused), hold the <strong>Mic</strong> button, or press <strong>Ctrl+Shift+Space</strong> mid-sentence.
+            </p>
+
+            {#if voiceError || voiceStatus.lastError}
+              <div class="err" role="alert">[voice] {voiceError || voiceStatus.lastError}</div>
+            {/if}
+
+            {#if voiceStatus.downloading}
+              <div class="voice-progress-card" role="status" aria-live="polite">
+                <div class="voice-progress-head">
+                  <span>Downloading {voiceStatus.downloadTarget || 'asset'}…</span>
+                  <span>{voiceStatus.downloadProgress}%</span>
+                </div>
+                <div class="voice-progress-track">
+                  <div
+                    class="voice-progress-fill"
+                    style="width: {voiceStatus.downloadProgress}%"
+                  ></div>
+                </div>
+              </div>
+            {/if}
+
+            <div class="pref-row">
+              <div class="builtin-row-label">
+                <span class="pref-label">Push-to-Talk Voice Mode</span>
+                <span class="builtin-row-sub">Hold Spacebar (~{voiceStatus.config.holdDelayMs}ms) to dictate into the active prompt</span>
+              </div>
+              <button
+                type="button"
+                class:selected={voiceStatus.config.enabled}
+                disabled={voiceBusy}
+                onclick={() => void applyVoiceConfig({ enabled: !voiceStatus.config.enabled })}
+              >
+                {voiceStatus.config.enabled ? 'Enabled' : 'Disabled'}
+              </button>
+            </div>
+
+            <div class="pref-row">
+              <div class="builtin-row-label">
+                <span class="pref-label">Live Streaming Preview</span>
+                <span class="builtin-row-sub">Show rolling local transcript while holding Spacebar; refine on release</span>
+              </div>
+              <button
+                type="button"
+                class:selected={voiceStatus.config.livePreview}
+                disabled={voiceBusy}
+                onclick={() =>
+                  void applyVoiceConfig({ livePreview: !voiceStatus.config.livePreview })}
+              >
+                {voiceStatus.config.livePreview ? 'On' : 'Off'}
+              </button>
+            </div>
+
+            <div class="pref-row">
+              <div class="builtin-row-label">
+                <span class="pref-label">After Transcription</span>
+                <span class="builtin-row-sub">Insert into composer for review/editing, or auto-send immediately on release</span>
+              </div>
+              <button
+                type="button"
+                class:selected={voiceStatus.config.autoSend}
+                disabled={voiceBusy}
+                onclick={() => void applyVoiceConfig({ autoSend: !voiceStatus.config.autoSend })}
+              >
+                {voiceStatus.config.autoSend ? 'Auto-send' : 'Insert into composer'}
+              </button>
+            </div>
+
+            <div class="pref-row">
+              <div class="builtin-row-label">
+                <span class="pref-label">Spacebar Hold Delay (ms)</span>
+                <span class="builtin-row-sub">Minimum hold duration (100–2000ms) before recording engages</span>
+              </div>
+              <div class="builtin-row-controls">
+                <input
+                  type="number"
+                  class="port-input"
+                  min="100"
+                  max="2000"
+                  step="50"
+                  bind:value={voiceHoldDelayDraft}
+                  disabled={voiceBusy}
+                  aria-label="Spacebar hold delay in milliseconds"
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void applyVoiceConfig({});
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={
+                    voiceBusy ||
+                    Number.parseInt(voiceHoldDelayDraft, 10) === voiceStatus.config.holdDelayMs
+                  }
+                  onclick={() => void applyVoiceConfig({})}
+                >
+                  Apply
+                </button>
+              </div>
+            </div>
+
+            <div class="pref-row">
+              <div class="builtin-row-label">
+                <span class="pref-label">Transcription Language</span>
+                <span class="builtin-row-sub">Use <code>en</code> for English models or <code>auto</code> for multilingual models</span>
+              </div>
+              <div class="builtin-row-controls">
+                <ApexSelect
+                  value={voiceStatus.config.language || 'en'}
+                  options={VOICE_LANGUAGE_OPTIONS}
+                  ariaLabel="Transcription language"
+                  compact={true}
+                  disabled={voiceBusy}
+                  onChange={(val) => void applyVoiceConfig({ language: val })}
+                />
+              </div>
+            </div>
+          </section>
+
+          <section class="section">
+            <div class="section-head">
+              <div class="section-title">TRANSCRIPTION ENGINE (WHISPER.CPP)</div>
+              <div class="builtin-row-controls">
+                <button
+                  type="button"
+                  class="action-btn"
+                  disabled={voiceBusy || voiceStatus.downloading}
+                  onclick={() => void handleInstallVoiceEngine()}
+                >
+                  {voiceStatus.engineInstalled ? 'Reinstall whisper.cpp' : 'Install whisper.cpp'}
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    voiceBusy ||
+                    voiceStatus.downloading ||
+                    !voiceStatus.engineInstalled ||
+                    !voiceStatus.activeModelReady
+                  }
+                  onclick={() => void handleWarmUpVoice()}
+                >
+                  {voiceStatus.serverRunning ? 'Server Warm ✓' : 'Warm Up Server'}
+                </button>
+              </div>
+            </div>
+            <p class="builtin-row-sub">
+              {#if voiceStatus.engineInstalled}
+                Engine: <code>{voiceStatus.engineKind || 'whisper-server'}</code>
+                {#if voiceStatus.engineBinary}
+                  · <code>{voiceStatus.engineBinary}</code>
+                {/if}
+              {:else if voiceStatus.platformHint}
+                {voiceStatus.platformHint}
+              {:else}
+                Click <strong>Install whisper.cpp</strong> to download the managed local binary, or point to a custom local binary / loopback server below.
+              {/if}
+            </p>
+
+            <div class="pref-row">
+              <div class="builtin-row-label">
+                <span class="pref-label">Custom Binary Path</span>
+                <span class="builtin-row-sub">Optional path to local <code>whisper-server</code> or <code>whisper-cli</code></span>
+              </div>
+              <div class="builtin-row-controls">
+                <input
+                  type="text"
+                  class="browser-bin-input"
+                  bind:value={voiceCustomBinDraft}
+                  placeholder="Managed install if empty"
+                  aria-label="Custom whisper.cpp binary path"
+                  disabled={voiceBusy}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void applyVoiceConfig({});
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={
+                    voiceBusy ||
+                    voiceCustomBinDraft.trim() === (voiceStatus.config.customBinaryPath ?? '')
+                  }
+                  onclick={() => void applyVoiceConfig({})}
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+
+            <div class="pref-row">
+              <div class="builtin-row-label">
+                <span class="pref-label">Localhost Server URL</span>
+                <span class="builtin-row-sub">Optional loopback-only server (e.g. <code>http://127.0.0.1:8178/inference</code>)</span>
+              </div>
+              <div class="builtin-row-controls">
+                <input
+                  type="text"
+                  class="browser-bin-input"
+                  bind:value={voiceCustomUrlDraft}
+                  placeholder="Loopback only (127.0.0.1 / localhost)"
+                  aria-label="Custom local whisper server URL"
+                  disabled={voiceBusy}
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void applyVoiceConfig({});
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={
+                    voiceBusy ||
+                    voiceCustomUrlDraft.trim() === (voiceStatus.config.customServerUrl ?? '')
+                  }
+                  onclick={() => void applyVoiceConfig({})}
+                >
+                  Save
+                </button>
+              </div>
+            </div>
+          </section>
+
+          <section class="section">
+            <div class="section-title">OPEN-SOURCE WHISPER GGML MODELS</div>
+            <div class="voice-model-list">
+              {#each voiceStatus.models as model (model.id)}
+                {@const isActive = voiceStatus.activeModelId === model.id}
+                <div class="voice-model-card" class:active={isActive}>
+                  <div class="voice-model-main">
+                    <div class="mcp-card-head">
+                      <span class="mcp-name">{model.name}</span>
+                      <span class="mcp-badge">{model.sizeLabel}</span>
+                      {#if model.multilingual}
+                        <span class="mcp-badge">multilingual</span>
+                      {/if}
+                      {#if model.installed}
+                        <span class="mcp-status-pill status-on">Installed</span>
+                      {/if}
+                      {#if isActive}
+                        <span class="mcp-badge">Active</span>
+                      {/if}
+                    </div>
+                    <p class="builtin-row-sub">{model.description}</p>
+                  </div>
+                  <div class="builtin-row-controls">
+                    {#if !model.installed}
+                      <button
+                        type="button"
+                        class="action-btn"
+                        disabled={voiceBusy || voiceStatus.downloading}
+                        onclick={() => void handleDownloadVoiceModel(model.id)}
+                      >
+                        Download
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      class:selected={isActive}
+                      disabled={voiceBusy || isActive}
+                      onclick={() => void applyVoiceConfig({ modelId: model.id })}
+                    >
+                      {isActive ? 'Selected' : 'Use Model'}
+                    </button>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          </section>
         {:else if activeTab === 'vault'}
           <VaultPane
             bind:this={vaultPaneRef}
@@ -2718,7 +3170,13 @@
               <span>Ctrl + Tab / ⇧Tab</span><span>Next / previous tab</span>
               <span>⌘/Ctrl + [ / ]</span><span>Pin/unpin left / right sidebar</span>
               <span>⌘/Ctrl + B / ⇧B</span><span>Pin/unpin left / right sidebar</span>
-              <span>⌘/Ctrl + K or ,</span><span>Open Settings</span>
+              <span>Ctrl + ~ / `</span><span>Open Quick Jump Console (windows, tabs, settings, threads)</span>
+              <span>⌘/Ctrl + K</span><span>Open Quick Jump Console</span>
+              <span>⌘/Ctrl + ,</span><span>Open Settings</span>
+              <span>Hold Spacebar</span><span>Push-to-talk local Voice Mode (empty composer or unfocused)</span>
+              <span>Ctrl + Shift + Space</span><span>Push-to-talk local Voice Mode mid-sentence</span>
+              <span>Arrow keys / Tab</span><span>Spatial TUI element focus navigation across the shell</span>
+              <span>Alt + ← / →</span><span>Files browser Back / Forward history</span>
               <span>⌘/Ctrl + Shift + O</span><span>Pop out / re-dock thread window</span>
               <span>⌘/Ctrl + = / − / 0</span><span>UI scale in / out / reset</span>
             </div>
@@ -3751,6 +4209,67 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--fg);
+  }
+
+  .voice-progress-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid var(--accent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated));
+    margin-bottom: 10px;
+  }
+
+  .voice-progress-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 0.85em;
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .voice-progress-track {
+    height: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    overflow: hidden;
+  }
+
+  .voice-progress-fill {
+    height: 100%;
+    background: var(--accent);
+    transition: width 120ms linear;
+  }
+
+  .voice-model-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .voice-model-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+  }
+
+  .voice-model-card.active {
+    border-color: var(--accent);
+  }
+
+  .voice-model-main {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    flex: 1 1 220px;
   }
 
   @media (prefers-reduced-motion: reduce) {

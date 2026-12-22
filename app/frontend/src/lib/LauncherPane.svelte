@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import antigravityIcon from '../assets/icons/antigravity.svg';
   import claudeIcon from '../assets/icons/claude.svg';
   import codexIcon from '../assets/icons/codex.svg';
@@ -9,6 +10,7 @@
   import { buildAgySwarmCommand, isSwarmBoardCommand } from './swarm';
   import { copyText, openContextMenu } from './contextMenu';
   import { findSpatialNeighbor, listFocusableElements } from './tuiNav';
+  import { createPTTController, type PTTController, type PTTStateSnapshot } from './voice';
   import {
     defaultEffortForHarness,
     defaultModelForAccount,
@@ -27,6 +29,7 @@
     ProjectDefaultsConfig,
     QuickLaunchOptions,
     SkillSummary,
+    VoiceStatus,
     Workspace,
   } from './types';
 
@@ -41,10 +44,12 @@
     defaultHarness?: string;
     acpPrefs?: Record<string, ACPUIPrefs>;
     modelRepo?: ModelRepositorySnapshot | null;
+    voiceStatus?: VoiceStatus | null;
     onSelectWorkspace: (id: string) => void;
     onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
     onOpenOnboarding?: () => void;
     onOpenSettings?: () => void;
+    onOpenVoiceSettings?: () => void;
     onOpenEnv?: (workspaceId?: string) => void;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
     onOpenVault?: (paneId: string) => void;
@@ -66,10 +71,12 @@
     defaultHarness = '',
     acpPrefs,
     modelRepo = null,
+    voiceStatus = null,
     onSelectWorkspace,
     onAddWorkspace,
     onOpenOnboarding,
     onOpenSettings,
+    onOpenVoiceSettings,
     onOpenEnv,
     onOpenFilesInPane,
     onOpenVault,
@@ -94,6 +101,122 @@
   let launching = $state(false);
   let launchError = $state<string | null>(null);
   let commandNotice = $state<string | null>(null);
+
+  // Push-to-talk local Voice Mode state (100% local whisper.cpp)
+  let pttSnapshot = $state<PTTStateSnapshot>({
+    state: 'idle',
+    level: 0,
+    durationMs: 0,
+    previewText: '',
+    error: null,
+  });
+  let voiceError = $state<string | null>(null);
+  let pttController: PTTController | null = null;
+  let manualMicHeld = false;
+
+  function insertVoiceTranscript(text: string): void {
+    const clean = text.trim();
+    if (!clean) return;
+    if (promptText.trim().length === 0) {
+      promptText = clean;
+    } else {
+      const sep = /\s$/.test(promptText) ? '' : ' ';
+      promptText = `${promptText}${sep}${clean}`;
+    }
+    voiceError = null;
+    void tick().then(() => {
+      promptEl?.focus();
+    });
+    if (voiceStatus?.config.autoSend) {
+      void submitLaunch();
+    }
+  }
+
+  $effect(() => {
+    if (!client) return;
+    const ctrl = createPTTController({
+      getHoldDelayMs: () => voiceStatus?.config.holdDelayMs ?? 300,
+      isLivePreviewEnabled: () => voiceStatus?.config.livePreview ?? true,
+      getContext: () => ({
+        voiceEnabled: voiceStatus?.config.enabled ?? true,
+        modalOpen:
+          wsMenuOpen ||
+          (typeof document !== 'undefined' &&
+            Boolean(document.querySelector('[aria-modal="true"]'))),
+        composerElement: promptEl ?? null,
+        composerValue: promptText,
+      }),
+      transcribe: async (req) => {
+        const res = await client.transcribeAudio({
+          audioBase64: req.audioBase64,
+          isPreview: req.isPreview,
+          language: voiceStatus?.config.language || 'en',
+        });
+        return { text: res.text };
+      },
+      onStateChange: (snap) => {
+        pttSnapshot = snap;
+        if (snap.state === 'recording') {
+          voiceError = null;
+        }
+      },
+      onClearEmptySpace: () => {
+        if (promptText.trim() === '') {
+          promptText = '';
+        }
+      },
+      onFinalTranscript: (text) => {
+        insertVoiceTranscript(text);
+      },
+      onError: (msg) => {
+        voiceError = msg;
+      },
+    });
+    pttController = ctrl;
+    return () => {
+      ctrl.destroy();
+      if (pttController === ctrl) {
+        pttController = null;
+      }
+    };
+  });
+
+  function formatVoiceDuration(ms: number): string {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const min = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    return `${min}:${String(sec).padStart(2, '0')}`;
+  }
+
+  function handleLauncherWindowKeydown(event: KeyboardEvent): void {
+    if (!focused || !pttController) return;
+    if (event.key === 'Escape' && (pttSnapshot.state === 'recording' || pttSnapshot.state === 'holding')) {
+      event.preventDefault();
+      event.stopPropagation();
+      pttController.cancel();
+      return;
+    }
+    pttController.handleKeyDown(event);
+  }
+
+  function handleLauncherWindowKeyup(event: KeyboardEvent): void {
+    if (!focused || !pttController) return;
+    pttController.handleKeyUp(event);
+  }
+
+  function handleMicPointerDown(event: PointerEvent): void {
+    if (event.button !== 0 || !pttController) return;
+    event.preventDefault();
+    manualMicHeld = true;
+    voiceError = null;
+    void pttController.startManualRecording();
+  }
+
+  function handleMicPointerUp(): void {
+    if (!manualMicHeld || !pttController) return;
+    manualMicHeld = false;
+    void pttController.stopAndTranscribe();
+  }
 
   // Pre-launch Apex skills loaded directly from the selected repository before ACP starts.
   let repoSkills = $state<SkillSummary[]>([]);
@@ -1213,6 +1336,8 @@
   }
 </script>
 
+<svelte:window onkeydown={handleLauncherWindowKeydown} onkeyup={handleLauncherWindowKeyup} />
+
 <div class="launcher" bind:this={launcherEl}>
   <div class="launcher-inner">
     <div class="tab-type-bar" role="tablist" aria-label="New tab type">
@@ -1266,6 +1391,7 @@
           bind:value={promptText}
           rows="2"
           placeholder=""
+          data-voice-composer="true"
           data-tui-autofocus
           aria-label="Prompt"
           disabled={launching}
@@ -1276,7 +1402,82 @@
           }}
           onkeydown={handleKeydown}
         ></textarea>
+        {#if client && (voiceStatus === null || voiceStatus.config.enabled)}
+          <button
+            type="button"
+            class="launcher-mic-btn"
+            class:recording={pttSnapshot.state === 'recording'}
+            class:transcribing={pttSnapshot.state === 'transcribing'}
+            aria-label="Hold to dictate (local whisper.cpp)"
+            title="Hold to dictate (or hold Spacebar / Ctrl+Shift+Space)"
+            onpointerdown={handleMicPointerDown}
+            onpointerup={handleMicPointerUp}
+            onpointerleave={handleMicPointerUp}
+            onpointercancel={handleMicPointerUp}
+          >
+            {pttSnapshot.state === 'recording'
+              ? '● REC'
+              : pttSnapshot.state === 'transcribing'
+                ? '…'
+                : 'MIC'}
+          </button>
+        {/if}
       </div>
+
+      {#if pttSnapshot.state !== 'idle' || voiceError}
+        <div
+          class="launcher-voice-bar"
+          class:recording={pttSnapshot.state === 'recording'}
+          class:has-error={Boolean(voiceError)}
+          role="status"
+          aria-live="polite"
+        >
+          {#if pttSnapshot.state === 'recording'}
+            <span class="launcher-voice-dot" aria-hidden="true"></span>
+            <span class="launcher-voice-tag">REC {formatVoiceDuration(pttSnapshot.durationMs)}</span>
+            <span class="launcher-voice-preview truncate">
+              {pttSnapshot.previewText || 'Listening locally (whisper.cpp)…'}
+            </span>
+            <button
+              type="button"
+              class="scope-btn"
+              onclick={() => pttController?.cancel()}
+            >
+              Cancel
+            </button>
+          {:else if pttSnapshot.state === 'holding'}
+            <span class="launcher-voice-tag">VOICE</span>
+            <span class="launcher-voice-preview">Hold Spacebar to start dictation…</span>
+          {:else if pttSnapshot.state === 'transcribing'}
+            <span class="launcher-voice-tag">TRANSCRIBING</span>
+            <span class="launcher-voice-preview truncate">
+              {pttSnapshot.previewText || 'Finalizing local transcript…'}
+            </span>
+          {:else if voiceError}
+            <span class="launcher-voice-err truncate">[voice] {voiceError}</span>
+            {#if onOpenVoiceSettings}
+              <button
+                type="button"
+                class="scope-btn"
+                onclick={() => {
+                  voiceError = null;
+                  onOpenVoiceSettings();
+                }}
+              >
+                Voice Settings
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="scope-btn"
+              onclick={() => (voiceError = null)}
+              aria-label="Dismiss voice error"
+            >
+              ×
+            </button>
+          {/if}
+        </div>
+      {/if}
 
       {#if slashMenuItems.length > 0}
         <div class="slash-menu" role="listbox" aria-label="Launcher commands">
@@ -2230,5 +2431,82 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .launcher-mic-btn {
+    align-self: flex-start;
+    margin-top: 2px;
+    padding: 2px 7px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--fg-muted);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    flex-shrink: 0;
+    user-select: none;
+  }
+
+  .launcher-mic-btn:hover {
+    color: var(--fg);
+    border-color: var(--accent);
+  }
+
+  .launcher-mic-btn.recording {
+    color: var(--err);
+    border-color: var(--err);
+    background: color-mix(in srgb, var(--err) 14%, var(--bg));
+  }
+
+  .launcher-mic-btn.transcribing {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .launcher-voice-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    font-size: 11px;
+  }
+
+  .launcher-voice-bar.recording {
+    border-top-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--bg));
+  }
+
+  .launcher-voice-bar.has-error {
+    border-top-color: var(--err);
+  }
+
+  .launcher-voice-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--err);
+    flex-shrink: 0;
+  }
+
+  .launcher-voice-tag {
+    color: var(--accent);
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  .launcher-voice-preview {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--fg);
+    font-style: italic;
+  }
+
+  .launcher-voice-err {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--err);
   }
 </style>

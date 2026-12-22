@@ -78,9 +78,22 @@ describe('buildSettingsCommandCompletions', () => {
       '/tab tui',
       '/tab sidebars',
       '/tab models',
+      '/tab voice',
       '/tab vault',
       '/tab mcp',
       '/tab shortcuts',
+    ]);
+
+    const voiceTab = buildSettingsCommandCompletions('/tab vo', baseCtx);
+    expect(voiceTab).toEqual([
+      {
+        id: 'tab:voice',
+        label: '/tab voice',
+        detail: 'Switch to voice',
+        completion: 'tab voice',
+        kind: 'execute',
+        command: '/tab voice',
+      },
     ]);
 
     const vaultTab = buildSettingsCommandCompletions('/tab va', baseCtx);

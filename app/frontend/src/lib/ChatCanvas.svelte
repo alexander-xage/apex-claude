@@ -20,6 +20,12 @@
   import HighlightedText from './HighlightedText.svelte';
   import { parseMessageSegments, type MessageSegment } from './markdown';
   import PermissionPrompt from './PermissionPrompt.svelte';
+  import VaultRequestPrompt, { type VaultRequestApprovePayload } from './VaultRequestPrompt.svelte';
+  import {
+    createPTTController,
+    type PTTController,
+    type PTTStateSnapshot,
+  } from './voice';
   import { countMatchesInText, searchStreamBlocks, stepMatchIndex } from './search';
   import {
     expandBlock,
@@ -41,6 +47,8 @@
     FileMatch,
     PermissionResponse,
     SkillSummary,
+    VaultEntryRequest,
+    VoiceStatus,
   } from './types';
   import {
     blockMeasureKey,
@@ -63,6 +71,8 @@
     workspaceEnvSummary?: string;
     agents: AgentInfo[];
     focused: boolean;
+    voiceStatus?: VoiceStatus | null;
+    pendingVaultRequests?: VaultEntryRequest[];
     showSystemLogs?: boolean;
     showThoughts?: boolean;
     autoExpandTools?: boolean;
@@ -74,6 +84,7 @@
     onDetachThread?: () => void;
     onRedockThread?: () => void;
     onOpenSettings?: () => void;
+    onOpenVoiceSettings?: () => void;
     onOpenEnv?: (workspaceId?: string) => void;
     onOpenOnboarding?: () => void;
     onOpenSwarm?: (rootThreadId?: string) => void;
@@ -92,6 +103,8 @@
     workspaceEnvSummary = '',
     agents,
     focused,
+    voiceStatus = null,
+    pendingVaultRequests = [],
     showSystemLogs = false,
     showThoughts = true,
     autoExpandTools = false,
@@ -103,6 +116,7 @@
     onDetachThread,
     onRedockThread,
     onOpenSettings,
+    onOpenVoiceSettings,
     onOpenEnv,
     onOpenOnboarding,
     onOpenSwarm,
@@ -114,10 +128,177 @@
   let promptText = $state('');
   let actionBusy = $state(false);
   let respondingPermissionId = $state<string | null>(null);
+  let resolvingVaultReqId = $state<string | null>(null);
+  let vaultReqError = $state<string | null>(null);
   let localError = $state<string | null>(null);
   let localNotice = $state<string | null>(null);
   let pinnedToBottom = $state(true);
   let lastThreadId = $state('');
+
+  // Push-to-talk local Voice Mode state (100% local whisper.cpp)
+  let pttSnapshot = $state<PTTStateSnapshot>({
+    state: 'idle',
+    level: 0,
+    durationMs: 0,
+    previewText: '',
+    error: null,
+  });
+  let voiceError = $state<string | null>(null);
+  let pttController: PTTController | null = null;
+  let manualMicHeld = false;
+
+  let matchingVaultRequests = $derived(
+    pendingVaultRequests.filter(
+      (req) => req.threadId === threadId || (!req.threadId && focused),
+    ),
+  );
+  let activeVaultRequest = $derived(matchingVaultRequests[0] ?? null);
+
+  function insertVoiceTranscript(text: string): void {
+    const clean = text.trim();
+    if (!clean) return;
+    if (promptEl && typeof promptEl.selectionStart === 'number' && promptText.length > 0) {
+      const start = promptEl.selectionStart;
+      const end = promptEl.selectionEnd ?? start;
+      const before = promptText.slice(0, start);
+      const after = promptText.slice(end);
+      const padLeft = before.length > 0 && !/\s$/.test(before) ? ' ' : '';
+      const padRight = after.length > 0 && !/^\s/.test(after) ? ' ' : '';
+      promptText = `${before}${padLeft}${clean}${padRight}${after}`;
+    } else if (promptText.trim().length === 0) {
+      promptText = clean;
+    } else {
+      const sep = /\s$/.test(promptText) ? '' : ' ';
+      promptText = `${promptText}${sep}${clean}`;
+    }
+    voiceError = null;
+    void tick().then(() => {
+      resizePrompt();
+      promptEl?.focus();
+    });
+    if (voiceStatus?.config.autoSend) {
+      void handleSubmit();
+    }
+  }
+
+  $effect(() => {
+    const ctrl = createPTTController({
+      getHoldDelayMs: () => voiceStatus?.config.holdDelayMs ?? 300,
+      isLivePreviewEnabled: () => voiceStatus?.config.livePreview ?? true,
+      getContext: () => ({
+        voiceEnabled: voiceStatus?.config.enabled ?? true,
+        modalOpen:
+          typeof document !== 'undefined' &&
+          Boolean(document.querySelector('[aria-modal="true"]')),
+        composerElement: promptEl ?? null,
+        composerValue: promptText,
+      }),
+      transcribe: async (req) => {
+        const res = await client.transcribeAudio({
+          audioBase64: req.audioBase64,
+          isPreview: req.isPreview,
+          language: voiceStatus?.config.language || 'en',
+        });
+        return { text: res.text };
+      },
+      onStateChange: (snap) => {
+        pttSnapshot = snap;
+        if (snap.state === 'recording') {
+          voiceError = null;
+        }
+      },
+      onClearEmptySpace: () => {
+        if (promptText.trim() === '') {
+          promptText = '';
+          void tick().then(resizePrompt);
+        }
+      },
+      onFinalTranscript: (text) => {
+        insertVoiceTranscript(text);
+      },
+      onError: (msg) => {
+        voiceError = msg;
+      },
+    });
+    pttController = ctrl;
+    return () => {
+      ctrl.destroy();
+      if (pttController === ctrl) {
+        pttController = null;
+      }
+    };
+  });
+
+  function formatVoiceDuration(ms: number): string {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const min = Math.floor(totalSec / 60);
+    const sec = totalSec % 60;
+    return `${min}:${String(sec).padStart(2, '0')}`;
+  }
+
+  function handleMicPointerDown(event: PointerEvent): void {
+    if (event.button !== 0 || !pttController) return;
+    event.preventDefault();
+    onFocusPane?.();
+    manualMicHeld = true;
+    voiceError = null;
+    void pttController.startManualRecording();
+  }
+
+  function handleMicPointerUp(): void {
+    if (!manualMicHeld || !pttController) return;
+    manualMicHeld = false;
+    void pttController.stopAndTranscribe();
+  }
+
+  function handleMicKeydown(event: KeyboardEvent): void {
+    if (!pttController) return;
+    if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (pttSnapshot.state === 'recording') {
+        void pttController.stopAndTranscribe();
+      } else if (pttSnapshot.state === 'idle') {
+        voiceError = null;
+        void pttController.startManualRecording();
+      }
+    }
+  }
+
+  async function handleApproveVaultRequest(payload: VaultRequestApprovePayload): Promise<void> {
+    if (resolvingVaultReqId === payload.requestId) return;
+    resolvingVaultReqId = payload.requestId;
+    vaultReqError = null;
+    try {
+      await client.resolvePendingVaultRequest({
+        requestId: payload.requestId,
+        approved: true,
+        credential: payload.credential,
+      });
+    } catch (err) {
+      vaultReqError = formatError(err);
+    } finally {
+      resolvingVaultReqId = null;
+    }
+  }
+
+  async function handleDenyVaultRequest(reason: string): Promise<void> {
+    const req = activeVaultRequest;
+    if (!req || resolvingVaultReqId === req.id) return;
+    resolvingVaultReqId = req.id;
+    vaultReqError = null;
+    try {
+      await client.resolvePendingVaultRequest({
+        requestId: req.id,
+        approved: false,
+        reason,
+      });
+    } catch (err) {
+      vaultReqError = formatError(err);
+    } finally {
+      resolvingVaultReqId = null;
+    }
+  }
 
   // Slash command & custom skills autocomplete menu
   interface SlashMenuItem {
@@ -1245,6 +1426,17 @@
       return;
     }
 
+    if (event.key === 'Escape' && (pttSnapshot.state === 'recording' || pttSnapshot.state === 'holding')) {
+      event.preventDefault();
+      event.stopPropagation();
+      pttController?.cancel();
+      return;
+    }
+
+    if (pttController?.handleKeyDown(event)) {
+      return;
+    }
+
     // Cmd/Ctrl+F opens inline scrollback search for this pane.
     if (
       (event.metaKey || event.ctrlKey) &&
@@ -1351,6 +1543,11 @@
     }
   }
 
+  function handleGlobalKeyup(event: KeyboardEvent): void {
+    if (!focused) return;
+    pttController?.handleKeyUp(event);
+  }
+
   function handleToggleBlock(id: string): void {
     onUpdateSession(threadId, (s) => toggleBlock(s, id));
   }
@@ -1360,7 +1557,7 @@
   }
 </script>
 
-<svelte:window onkeydown={handleGlobalKeydown} />
+<svelte:window onkeydown={handleGlobalKeydown} onkeyup={handleGlobalKeyup} />
 
 <section class="canvas" aria-label={`Thread ${thread.info.title}`}>
   {#if !minimalChrome}
@@ -1709,6 +1906,17 @@
     />
   {/if}
 
+  {#if activeVaultRequest}
+    <VaultRequestPrompt
+      request={activeVaultRequest}
+      queueCount={matchingVaultRequests.length}
+      busy={resolvingVaultReqId === activeVaultRequest.id}
+      error={vaultReqError}
+      onApprove={handleApproveVaultRequest}
+      onDeny={handleDenyVaultRequest}
+    />
+  {/if}
+
   {#if slashMenuItems.length > 0}
     <div class="slash-menu" role="listbox" aria-label="Slash commands and skills">
       {#each slashMenuItems as item, idx (item.cmd)}
@@ -1902,6 +2110,70 @@
     </div>
   {/if}
 
+  {#if pttSnapshot.state !== 'idle' || voiceError}
+    <div
+      class="voice-bar"
+      class:recording={pttSnapshot.state === 'recording'}
+      class:transcribing={pttSnapshot.state === 'transcribing'}
+      class:has-error={Boolean(voiceError)}
+      role="status"
+      aria-live="polite"
+    >
+      {#if pttSnapshot.state === 'recording'}
+        <span class="voice-rec-dot" aria-hidden="true"></span>
+        <span class="voice-tag">REC {formatVoiceDuration(pttSnapshot.durationMs)}</span>
+        <span class="voice-meter" aria-hidden="true">
+          <span
+            class="voice-meter-fill"
+            style="width: {Math.min(100, Math.round(pttSnapshot.level * 280))}%"
+          ></span>
+        </span>
+        <span class="voice-preview truncate">
+          {pttSnapshot.previewText || 'Listening locally (whisper.cpp)…'}
+        </span>
+        <span class="voice-hint">Release Space · Esc cancel</span>
+        <button
+          type="button"
+          class="mini"
+          onclick={() => pttController?.cancel()}
+          aria-label="Cancel voice recording"
+        >
+          Cancel
+        </button>
+      {:else if pttSnapshot.state === 'holding'}
+        <span class="voice-tag">VOICE</span>
+        <span class="voice-preview">Hold Spacebar to start dictation…</span>
+      {:else if pttSnapshot.state === 'transcribing'}
+        <span class="voice-tag">TRANSCRIBING</span>
+        <span class="voice-preview truncate">
+          {pttSnapshot.previewText || 'Finalizing local whisper.cpp transcript…'}
+        </span>
+      {:else if voiceError}
+        <span class="voice-err-text truncate">[voice] {voiceError}</span>
+        {#if onOpenVoiceSettings}
+          <button
+            type="button"
+            class="mini ok"
+            onclick={() => {
+              voiceError = null;
+              onOpenVoiceSettings();
+            }}
+          >
+            Voice Settings
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="mini"
+          onclick={() => (voiceError = null)}
+          aria-label="Dismiss voice error"
+        >
+          ×
+        </button>
+      {/if}
+    </div>
+  {/if}
+
   <form
     class="prompt-bar"
     onsubmit={(e) => {
@@ -1913,11 +2185,13 @@
     <textarea
       bind:this={promptEl}
       bind:value={promptText}
+      data-voice-composer="true"
+      data-tui-autofocus
       rows="1"
       placeholder={isRecovering
         ? 'recovering agent… (/resume or /stop)'
         : session.runState === 'idle'
-          ? 'prompt, @file, or / for commands & skills (Enter send, Shift+Enter newline)'
+          ? 'prompt, @file, / commands, or hold Spacebar for voice'
           : session.runState === 'starting'
             ? 'starting agent…'
             : session.runState === 'running'
@@ -1934,6 +2208,27 @@
       }}
       onkeydown={handlePromptKeydown}
     ></textarea>
+    {#if voiceStatus === null || voiceStatus.config.enabled}
+      <button
+        type="button"
+        class="voice-mic-btn"
+        class:recording={pttSnapshot.state === 'recording'}
+        class:transcribing={pttSnapshot.state === 'transcribing'}
+        aria-label="Hold to dictate (local whisper.cpp)"
+        title="Hold to dictate (or hold Spacebar / Ctrl+Shift+Space)"
+        onpointerdown={handleMicPointerDown}
+        onpointerup={handleMicPointerUp}
+        onpointerleave={handleMicPointerUp}
+        onpointercancel={handleMicPointerUp}
+        onkeydown={handleMicKeydown}
+      >
+        {pttSnapshot.state === 'recording'
+          ? '● REC'
+          : pttSnapshot.state === 'transcribing'
+            ? '…'
+            : 'MIC'}
+      </button>
+    {/if}
   </form>
 </section>
 
@@ -2842,5 +3137,108 @@
 
   .file-chip-rm:hover {
     color: var(--err);
+  }
+
+  .voice-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-elevated);
+    font-size: 11px;
+    color: var(--fg);
+    flex-shrink: 0;
+    min-width: 0;
+  }
+
+  .voice-bar.recording {
+    border-top-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--bg-elevated));
+  }
+
+  .voice-bar.has-error {
+    border-top-color: var(--err);
+  }
+
+  .voice-rec-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--err);
+    flex-shrink: 0;
+    animation: recovery-pulse 1s ease-in-out infinite;
+  }
+
+  .voice-tag {
+    color: var(--accent);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  .voice-meter {
+    width: 48px;
+    height: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .voice-meter-fill {
+    display: block;
+    height: 100%;
+    background: var(--ok);
+    transition: width 60ms linear;
+  }
+
+  .voice-preview {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--fg);
+    font-style: italic;
+  }
+
+  .voice-hint {
+    color: var(--fg-dim);
+    font-size: 10px;
+    flex-shrink: 0;
+  }
+
+  .voice-err-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--err);
+  }
+
+  .voice-mic-btn {
+    align-self: flex-end;
+    padding: 2px 7px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--fg-muted);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    flex-shrink: 0;
+    user-select: none;
+  }
+
+  .voice-mic-btn:hover {
+    color: var(--fg);
+    border-color: var(--accent);
+  }
+
+  .voice-mic-btn.recording {
+    color: var(--err);
+    border-color: var(--err);
+    background: color-mix(in srgb, var(--err) 14%, var(--bg));
+  }
+
+  .voice-mic-btn.transcribing {
+    color: var(--accent);
+    border-color: var(--accent);
   }
 </style>

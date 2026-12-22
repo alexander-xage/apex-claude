@@ -19,6 +19,10 @@ import type {
   BrowserFillAuthCodeResult,
   BrowserFillLoginResult,
   BrowserHumanEvent,
+  BrowserImportPreview,
+  BrowserImportPreviewEntry,
+  BrowserImportRequest,
+  BrowserImportResult,
   BrowserInputMode,
   BrowserMCPConfig,
   BrowserMCPStatus,
@@ -93,6 +97,8 @@ import type {
   RelocateWorkspaceRequest,
   RelocateWorkspaceResult,
   RemoveWorkerRequest,
+  ResolveVaultRequestInput,
+  ResolveVaultRequestResult,
   RunState,
   SandboxCapabilities,
   SandboxMode,
@@ -109,6 +115,8 @@ import type {
   ThreadRoster,
   TiersDoc,
   TiersTable,
+  TranscribeAudioRequest,
+  TranscriptResult,
   UIPrefs,
   UIState,
   VaultAuditEntry,
@@ -117,10 +125,14 @@ import type {
   VaultCredentialInput,
   VaultCredentialKind,
   VaultCredentialSummary,
+  VaultEntryRequest,
   VaultMCPConfig,
   VaultMCPStatus,
   VaultOTPAuthParams,
   VaultStatus,
+  VoiceConfig,
+  VoiceModelInfo,
+  VoiceStatus,
   WindowInfo,
   WindowKind,
   WorkerCounts,
@@ -146,6 +158,16 @@ export const HARNESS_SERVICE_FQN = 'apex/app/internal/shell.HarnessService';
 export const VAULT_SERVICE_FQN = 'apex/app/internal/shell.VaultService';
 export const BROWSER_SERVICE_FQN = 'apex/app/internal/shell.BrowserService';
 export const ENV_SERVICE_FQN = 'apex/app/internal/shell.EnvService';
+export const VOICE_SERVICE_FQN = 'apex/app/internal/shell.VoiceService';
+
+export const VOICE_METHODS = {
+  status: `${VOICE_SERVICE_FQN}.Status`,
+  updateConfig: `${VOICE_SERVICE_FQN}.UpdateConfig`,
+  installEngine: `${VOICE_SERVICE_FQN}.InstallEngine`,
+  downloadModel: `${VOICE_SERVICE_FQN}.DownloadModel`,
+  warmUp: `${VOICE_SERVICE_FQN}.WarmUp`,
+  transcribeAudio: `${VOICE_SERVICE_FQN}.TranscribeAudio`,
+} as const;
 
 export const ENV_METHODS = {
   discoverEnvironments: `${ENV_SERVICE_FQN}.DiscoverEnvironments`,
@@ -196,6 +218,10 @@ export const VAULT_METHODS = {
   getVaultMCPStatus: `${VAULT_SERVICE_FQN}.GetVaultMCPStatus`,
   updateVaultMCPConfig: `${VAULT_SERVICE_FQN}.UpdateVaultMCPConfig`,
   rotateExternalToken: `${VAULT_SERVICE_FQN}.RotateExternalToken`,
+  previewBrowserImport: `${VAULT_SERVICE_FQN}.PreviewBrowserImport`,
+  importBrowserPasswords: `${VAULT_SERVICE_FQN}.ImportBrowserPasswords`,
+  listPendingRequests: `${VAULT_SERVICE_FQN}.ListPendingRequests`,
+  resolvePendingRequest: `${VAULT_SERVICE_FQN}.ResolvePendingRequest`,
 } as const;
 
 export const HARNESS_METHODS = {
@@ -311,11 +337,13 @@ export const APEX_METHODS = {
 export const EVENT_AGY_SWARM_CHANGED = 'swarm:changed';
 export const EVENT_VAULT_CHANGED = 'vault:changed';
 export const EVENT_VAULT_CONFIG_CHANGED = 'vault:config-changed';
+export const EVENT_VAULT_REQUESTS_CHANGED = 'vault:requests-changed';
 export const EVENT_BROWSER_CHANGED = 'browser:changed';
 export const EVENT_BROWSER_OPEN = 'browser:open';
 export const EVENT_BROWSER_HUMAN_REQUIRED = 'browser:human-required';
 export const EVENT_BROWSER_CONFIG_CHANGED = 'browser:config-changed';
 export const EVENT_ENVIRONMENT_CHANGED = 'env:changed';
+export const EVENT_VOICE_STATUS = 'voice:status';
 
 export const EVENTS = {
   windowsChanged: 'windows:changed',
@@ -332,11 +360,13 @@ export const EVENTS = {
   swarmChanged: EVENT_AGY_SWARM_CHANGED,
   vaultChanged: EVENT_VAULT_CHANGED,
   vaultConfigChanged: EVENT_VAULT_CONFIG_CHANGED,
+  vaultRequestsChanged: EVENT_VAULT_REQUESTS_CHANGED,
   browserChanged: EVENT_BROWSER_CHANGED,
   browserOpen: EVENT_BROWSER_OPEN,
   browserHumanRequired: EVENT_BROWSER_HUMAN_REQUIRED,
   browserConfigChanged: EVENT_BROWSER_CONFIG_CHANGED,
   environmentChanged: EVENT_ENVIRONMENT_CHANGED,
+  voiceStatus: EVENT_VOICE_STATUS,
 } as const;
 
 export interface ApexRPCConfig {
@@ -530,8 +560,22 @@ export interface BackendClient {
   getVaultMCPStatus(): Promise<VaultMCPStatus>;
   updateVaultMCPConfig(cfg: VaultMCPConfig): Promise<VaultMCPStatus>;
   rotateExternalToken(): Promise<VaultMCPStatus>;
+  previewBrowserImport(csvText: string): Promise<BrowserImportPreview>;
+  importBrowserPasswords(req: BrowserImportRequest): Promise<BrowserImportResult>;
+  listPendingVaultRequests(): Promise<VaultEntryRequest[]>;
+  resolvePendingVaultRequest(input: ResolveVaultRequestInput): Promise<ResolveVaultRequestResult>;
   onVaultChanged(handler: (status: VaultStatus) => void): () => void;
   onVaultConfigChanged(handler: (status: VaultMCPStatus) => void): () => void;
+  onVaultRequestsChanged(handler: (requests: VaultEntryRequest[]) => void): () => void;
+
+  // VoiceService (100% Local Open-Source whisper.cpp Voice Mode)
+  getVoiceStatus(): Promise<VoiceStatus>;
+  updateVoiceConfig(cfg: VoiceConfig): Promise<VoiceStatus>;
+  installVoiceEngine(): Promise<VoiceStatus>;
+  downloadVoiceModel(modelId: string): Promise<VoiceStatus>;
+  warmUpVoice(): Promise<VoiceStatus>;
+  transcribeAudio(req: TranscribeAudioRequest): Promise<TranscriptResult>;
+  onVoiceStatus(handler: (status: VoiceStatus) => void): () => void;
 
   // BrowserService (Phase 2: Chromium Agentic Browser & Built-in MCP)
   getBrowserStatus(): Promise<BrowserStatus>;
@@ -2331,6 +2375,187 @@ export function normalizeVaultMCPStatus(raw: unknown): VaultMCPStatus {
   return status;
 }
 
+export function normalizeBrowserImportPreview(raw: unknown): BrowserImportPreview {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const rawEntries = Array.isArray(rec.entries) ? rec.entries : [];
+  const entries: BrowserImportPreviewEntry[] = rawEntries
+    .filter((e): e is Record<string, unknown> => isRecord(e))
+    .map((e) => {
+      const entry: BrowserImportPreviewEntry = {
+        row: asNumber(e.row, 0),
+        name: asString(e.name),
+        domains: asStringArray(e.domains),
+      };
+      if (typeof e.username === 'string' && e.username) entry.username = e.username;
+      if (e.hasTOTP === true) entry.hasTOTP = true;
+      if (e.duplicate === true) entry.duplicate = true;
+      return entry;
+    });
+  const preview: BrowserImportPreview = {
+    detectedFormat: asString(rec.detectedFormat) || 'unknown',
+    totalRows: asNumber(rec.totalRows, 0),
+    validRows: asNumber(rec.validRows, entries.length),
+    duplicateCount: asNumber(rec.duplicateCount, 0),
+    skippedCount: asNumber(rec.skippedCount, 0),
+    entries,
+  };
+  const warnings = asStringArray(rec.warnings);
+  if (warnings.length > 0) preview.warnings = warnings;
+  return preview;
+}
+
+export function normalizeBrowserImportResult(raw: unknown): BrowserImportResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const result: BrowserImportResult = {
+    detectedFormat: asString(rec.detectedFormat) || 'unknown',
+    imported: asNumber(rec.imported, 0),
+    updated: asNumber(rec.updated, 0),
+    skipped: asNumber(rec.skipped, 0),
+    authCodesImported: asNumber(rec.authCodesImported, 0),
+  };
+  const warnings = asStringArray(rec.warnings);
+  if (warnings.length > 0) result.warnings = warnings;
+  return result;
+}
+
+export function normalizeVaultEntryRequest(raw: unknown): VaultEntryRequest | null {
+  const src = unwrapEventData(raw);
+  if (!isRecord(src)) return null;
+  const id = asString(src.id);
+  const name = asString(src.name);
+  if (!id || !name) return null;
+  const kindRaw = asString(src.kind);
+  const kind: VaultCredentialKind =
+    kindRaw === 'secret' || kindRaw === 'password' || kindRaw === 'auth_code' || kindRaw === 'ssh_key'
+      ? kindRaw
+      : 'secret';
+  const req: VaultEntryRequest = {
+    id,
+    kind,
+    name,
+    reason: asString(src.reason),
+  };
+  if (typeof src.threadId === 'string' && src.threadId) req.threadId = src.threadId;
+  if (typeof src.caller === 'string' && src.caller) req.caller = src.caller;
+  if (typeof src.envVar === 'string' && src.envVar) req.envVar = src.envVar;
+  const domains = asStringArray(src.domains);
+  if (domains.length > 0) req.domains = domains;
+  if (typeof src.username === 'string' && src.username) req.username = src.username;
+  if (typeof src.issuer === 'string' && src.issuer) req.issuer = src.issuer;
+  if (typeof src.account === 'string' && src.account) req.account = src.account;
+  const allowedHosts = asStringArray(src.allowedHosts);
+  if (allowedHosts.length > 0) req.allowedHosts = allowedHosts;
+  if (typeof src.scope === 'string' && src.scope) req.scope = src.scope;
+  if (typeof src.createdAt === 'string' && src.createdAt) req.createdAt = src.createdAt;
+  return req;
+}
+
+export function normalizeVaultEntryRequestList(raw: unknown): VaultEntryRequest[] {
+  if (!Array.isArray(raw)) return [];
+  const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
+  return candidate
+    .map(normalizeVaultEntryRequest)
+    .filter((r): r is VaultEntryRequest => r !== null);
+}
+
+export function normalizeResolveVaultRequestResult(raw: unknown): ResolveVaultRequestResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const result: ResolveVaultRequestResult = {
+    requestId: asString(rec.requestId),
+    approved: Boolean(rec.approved),
+  };
+  if (typeof rec.reason === 'string' && rec.reason) result.reason = rec.reason;
+  const cred = normalizeVaultCredentialSummary(rec.credential);
+  if (cred) result.credential = cred;
+  return result;
+}
+
+// --- VoiceService normalizers ---
+
+export function normalizeVoiceConfig(raw: unknown): VoiceConfig {
+  const rec = isRecord(raw) ? raw : {};
+  const cfg: VoiceConfig = {
+    enabled: rec.enabled !== false,
+    modelId: asString(rec.modelId) || 'base.en',
+    autoSend: Boolean(rec.autoSend),
+    livePreview: rec.livePreview !== false,
+    holdDelayMs: asNumber(rec.holdDelayMs, 300),
+    language: asString(rec.language) || 'en',
+  };
+  if (typeof rec.customBinaryPath === 'string' && rec.customBinaryPath) {
+    cfg.customBinaryPath = rec.customBinaryPath;
+  }
+  if (typeof rec.customServerUrl === 'string' && rec.customServerUrl) {
+    cfg.customServerUrl = rec.customServerUrl;
+  }
+  return cfg;
+}
+
+export function normalizeVoiceModelInfo(raw: unknown): VoiceModelInfo | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id);
+  if (!id) return null;
+  const info: VoiceModelInfo = {
+    id,
+    name: asString(raw.name) || id,
+    filename: asString(raw.filename),
+    sizeBytes: asNumber(raw.sizeBytes, 0),
+    sizeLabel: asString(raw.sizeLabel),
+    description: asString(raw.description),
+    multilingual: Boolean(raw.multilingual),
+    installed: Boolean(raw.installed),
+  };
+  if (typeof raw.path === 'string' && raw.path) info.path = raw.path;
+  if (typeof raw.actualBytes === 'number' && Number.isFinite(raw.actualBytes) && raw.actualBytes > 0) {
+    info.actualBytes = raw.actualBytes;
+  }
+  return info;
+}
+
+export function normalizeVoiceStatus(raw: unknown): VoiceStatus {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const models = Array.isArray(rec.models)
+    ? rec.models.map(normalizeVoiceModelInfo).filter((m): m is VoiceModelInfo => m !== null)
+    : [];
+  const cfg = normalizeVoiceConfig(rec.config);
+  const st: VoiceStatus = {
+    config: cfg,
+    engineInstalled: Boolean(rec.engineInstalled),
+    engineKind: asString(rec.engineKind),
+    serverRunning: Boolean(rec.serverRunning),
+    activeModelId: asString(rec.activeModelId) || cfg.modelId,
+    activeModelReady: Boolean(rec.activeModelReady),
+    downloading: Boolean(rec.downloading),
+    downloadProgress: Math.max(0, Math.min(100, asNumber(rec.downloadProgress, 0))),
+    models,
+  };
+  if (typeof rec.engineBinary === 'string' && rec.engineBinary) st.engineBinary = rec.engineBinary;
+  if (typeof rec.downloadTarget === 'string' && rec.downloadTarget) {
+    st.downloadTarget = rec.downloadTarget;
+  }
+  if (typeof rec.lastError === 'string' && rec.lastError) st.lastError = rec.lastError;
+  if (typeof rec.platformHint === 'string' && rec.platformHint) st.platformHint = rec.platformHint;
+  return st;
+}
+
+export function normalizeTranscriptResult(raw: unknown): TranscriptResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const res: TranscriptResult = {
+    text: asString(rec.text),
+    durationMs: asNumber(rec.durationMs, 0),
+    modelId: asString(rec.modelId),
+    engineKind: asString(rec.engineKind),
+    isPreview: Boolean(rec.isPreview),
+  };
+  if (typeof rec.rawText === 'string' && rec.rawText) res.rawText = rec.rawText;
+  return res;
+}
+
 // --- BrowserService normalizers ---
 
 function normalizeBrowserRect(raw: unknown): BrowserRect | undefined {
@@ -4069,6 +4294,28 @@ export function createWailsBackend(input?: BackendAdapterInput): BackendClient {
       return normalizeVaultMCPStatus(result);
     },
 
+    async previewBrowserImport(csvText: string): Promise<BrowserImportPreview> {
+      const result = await adapter.callByName(VAULT_METHODS.previewBrowserImport, csvText);
+      return normalizeBrowserImportPreview(result);
+    },
+
+    async importBrowserPasswords(req: BrowserImportRequest): Promise<BrowserImportResult> {
+      const result = await adapter.callByName(VAULT_METHODS.importBrowserPasswords, req);
+      return normalizeBrowserImportResult(result);
+    },
+
+    async listPendingVaultRequests(): Promise<VaultEntryRequest[]> {
+      const result = await adapter.callByName(VAULT_METHODS.listPendingRequests);
+      return normalizeVaultEntryRequestList(result);
+    },
+
+    async resolvePendingVaultRequest(
+      input: ResolveVaultRequestInput,
+    ): Promise<ResolveVaultRequestResult> {
+      const result = await adapter.callByName(VAULT_METHODS.resolvePendingRequest, input);
+      return normalizeResolveVaultRequestResult(result);
+    },
+
     onVaultChanged(handler: (status: VaultStatus) => void): () => void {
       return adapter.onEvent(EVENT_VAULT_CHANGED, (event) => {
         handler(normalizeVaultStatus(event.data));
@@ -4078,6 +4325,50 @@ export function createWailsBackend(input?: BackendAdapterInput): BackendClient {
     onVaultConfigChanged(handler: (status: VaultMCPStatus) => void): () => void {
       return adapter.onEvent(EVENT_VAULT_CONFIG_CHANGED, (event) => {
         handler(normalizeVaultMCPStatus(event.data));
+      });
+    },
+
+    onVaultRequestsChanged(handler: (requests: VaultEntryRequest[]) => void): () => void {
+      return adapter.onEvent(EVENT_VAULT_REQUESTS_CHANGED, (event) => {
+        handler(normalizeVaultEntryRequestList(event.data));
+      });
+    },
+
+    // --- VoiceService ---
+
+    async getVoiceStatus(): Promise<VoiceStatus> {
+      const result = await adapter.callByName(VOICE_METHODS.status);
+      return normalizeVoiceStatus(result);
+    },
+
+    async updateVoiceConfig(cfg: VoiceConfig): Promise<VoiceStatus> {
+      const result = await adapter.callByName(VOICE_METHODS.updateConfig, cfg);
+      return normalizeVoiceStatus(result);
+    },
+
+    async installVoiceEngine(): Promise<VoiceStatus> {
+      const result = await adapter.callByName(VOICE_METHODS.installEngine);
+      return normalizeVoiceStatus(result);
+    },
+
+    async downloadVoiceModel(modelId: string): Promise<VoiceStatus> {
+      const result = await adapter.callByName(VOICE_METHODS.downloadModel, modelId);
+      return normalizeVoiceStatus(result);
+    },
+
+    async warmUpVoice(): Promise<VoiceStatus> {
+      const result = await adapter.callByName(VOICE_METHODS.warmUp);
+      return normalizeVoiceStatus(result);
+    },
+
+    async transcribeAudio(req: TranscribeAudioRequest): Promise<TranscriptResult> {
+      const result = await adapter.callByName(VOICE_METHODS.transcribeAudio, req);
+      return normalizeTranscriptResult(result);
+    },
+
+    onVoiceStatus(handler: (status: VoiceStatus) => void): () => void {
+      return adapter.onEvent(EVENT_VOICE_STATUS, (event) => {
+        handler(normalizeVoiceStatus(event.data));
       });
     },
 

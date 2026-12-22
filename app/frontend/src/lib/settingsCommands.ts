@@ -9,13 +9,22 @@ import {
 } from './prefs';
 import type { AgentInfo, ManagedHarnessStatus, UITheme } from './types';
 
-export type SettingsTab = 'general' | 'tui' | 'sidebars' | 'models' | 'vault' | 'mcp' | 'shortcuts';
+export type SettingsTab =
+  | 'general'
+  | 'tui'
+  | 'sidebars'
+  | 'models'
+  | 'voice'
+  | 'vault'
+  | 'mcp'
+  | 'shortcuts';
 
 export const SETTINGS_TABS: readonly SettingsTab[] = [
   'general',
   'tui',
   'sidebars',
   'models',
+  'voice',
   'vault',
   'mcp',
   'shortcuts',

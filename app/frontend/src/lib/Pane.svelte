@@ -41,6 +41,8 @@
     EnvironmentStatus,
     QuickLaunchOptions,
     UIPrefs,
+    VaultEntryRequest,
+    VoiceStatus,
     Workspace,
   } from './types';
 
@@ -71,6 +73,8 @@
     acpPrefs?: Record<string, import('./types').ACPUIPrefs>;
     uiPrefs?: UIPrefs;
     modelRepo?: import('./types').ModelRepositorySnapshot | null;
+    voiceStatus?: VoiceStatus | null;
+    pendingVaultRequests?: VaultEntryRequest[];
     onUpdatePrefs?: (next: UIPrefs) => void;
     onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
     onOpenOnboarding?: () => void;
@@ -91,6 +95,7 @@
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onSelectWorkspace: (id: string) => void;
     onOpenSettings: () => void;
+    onOpenVoiceSettings?: () => void;
     onOpenEnv?: (workspaceId?: string) => void;
     settingsTabRequest?: { tab: SettingsTab; seq: number } | null;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
@@ -137,6 +142,8 @@
     acpPrefs,
     uiPrefs,
     modelRepo = null,
+    voiceStatus = null,
+    pendingVaultRequests = [],
     onUpdatePrefs,
     onAddWorkspace,
     onOpenOnboarding,
@@ -157,6 +164,7 @@
     onOpenThreadInPane,
     onSelectWorkspace,
     onOpenSettings,
+    onOpenVoiceSettings,
     onOpenEnv,
     settingsTabRequest = null,
     onOpenFilesInPane,
@@ -775,6 +783,8 @@
         workspaceEnvSummary={threadWs?.envSummary ?? ''}
         {agents}
         focused={isActive && hotkeysEnabled}
+        {voiceStatus}
+        {pendingVaultRequests}
         {showSystemLogs}
         showThoughts={harnessPref?.showThoughts ?? true}
         autoExpandTools={Boolean(harnessPref?.autoExpandTools)}
@@ -784,6 +794,7 @@
         {onArchiveThread}
         onDetachThread={() => onDetachThread(activeTab.threadId)}
         {onOpenSettings}
+        {onOpenVoiceSettings}
         {onOpenEnv}
         {onOpenOnboarding}
         onOpenSwarm={onOpenSwarm ? (rootId) => onOpenSwarm(pane.id, rootId) : undefined}
@@ -834,6 +845,7 @@
         workspaceId={fPref?.workspaceId}
         initialScope={fPref?.initialScope}
         {workspaces}
+        focused={isActive && hotkeysEnabled}
         onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
       />
     {:else if activeTab?.kind === 'browser'}
@@ -874,10 +886,12 @@
         {defaultHarness}
         {acpPrefs}
         {modelRepo}
+        {voiceStatus}
         {onSelectWorkspace}
         {onAddWorkspace}
         {onOpenOnboarding}
         {onOpenSettings}
+        {onOpenVoiceSettings}
         {onOpenEnv}
         {onOpenFilesInPane}
         onOpenVault={onOpenVault ? (pId) => onOpenVault(pId) : undefined}

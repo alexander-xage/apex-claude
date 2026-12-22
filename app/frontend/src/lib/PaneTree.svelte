@@ -23,6 +23,8 @@
     EnvironmentStatus,
     QuickLaunchOptions,
     UIPrefs,
+    VaultEntryRequest,
+    VoiceStatus,
     Workspace,
   } from './types';
 
@@ -49,6 +51,8 @@
     acpPrefs?: Record<string, import('./types').ACPUIPrefs>;
     uiPrefs?: UIPrefs;
     modelRepo?: import('./types').ModelRepositorySnapshot | null;
+    voiceStatus?: VoiceStatus | null;
+    pendingVaultRequests?: VaultEntryRequest[];
     onUpdatePrefs?: (next: UIPrefs) => void;
     onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
     onOpenOnboarding?: () => void;
@@ -70,6 +74,7 @@
     onOpenThreadInPane: (paneId: string, threadId: string) => void;
     onSelectWorkspace: (id: string) => void;
     onOpenSettings: () => void;
+    onOpenVoiceSettings?: () => void;
     onOpenEnv?: (workspaceId?: string) => void;
     settingsTabRequest?: { tab: SettingsTab; seq: number } | null;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
@@ -112,6 +117,8 @@
     acpPrefs,
     uiPrefs,
     modelRepo = null,
+    voiceStatus = null,
+    pendingVaultRequests = [],
     onUpdatePrefs,
     onAddWorkspace,
     onOpenOnboarding,
@@ -133,6 +140,7 @@
     onOpenThreadInPane,
     onSelectWorkspace,
     onOpenSettings,
+    onOpenVoiceSettings,
     onOpenEnv,
     settingsTabRequest = null,
     onOpenFilesInPane,
@@ -243,6 +251,8 @@
     {acpPrefs}
     {uiPrefs}
     {modelRepo}
+    {voiceStatus}
+    {pendingVaultRequests}
     {onUpdatePrefs}
     {onAddWorkspace}
     {onOpenOnboarding}
@@ -263,6 +273,7 @@
     {onOpenThreadInPane}
     {onSelectWorkspace}
     {onOpenSettings}
+    {onOpenVoiceSettings}
     {onOpenEnv}
     {settingsTabRequest}
     {onOpenFilesInPane}
@@ -302,6 +313,8 @@
     {acpPrefs}
     {uiPrefs}
     {modelRepo}
+    {voiceStatus}
+    {pendingVaultRequests}
     {onUpdatePrefs}
     {onAddWorkspace}
     {onOpenOnboarding}
@@ -322,6 +335,7 @@
     {onOpenThreadInPane}
     {onSelectWorkspace}
     {onOpenSettings}
+    {onOpenVoiceSettings}
     {onOpenEnv}
     {settingsTabRequest}
     {onOpenFilesInPane}
@@ -366,6 +380,8 @@
         {acpPrefs}
         {uiPrefs}
         {modelRepo}
+        {voiceStatus}
+        {pendingVaultRequests}
         {onUpdatePrefs}
         {onAddWorkspace}
         {onOpenOnboarding}
@@ -387,6 +403,7 @@
         {onOpenThreadInPane}
         {onSelectWorkspace}
         {onOpenSettings}
+        {onOpenVoiceSettings}
         {onOpenEnv}
         {settingsTabRequest}
         {onOpenFilesInPane}
@@ -443,6 +460,8 @@
         {acpPrefs}
         {uiPrefs}
         {modelRepo}
+        {voiceStatus}
+        {pendingVaultRequests}
         {onUpdatePrefs}
         {onAddWorkspace}
         {onOpenOnboarding}
@@ -464,6 +483,7 @@
         {onOpenThreadInPane}
         {onSelectWorkspace}
         {onOpenSettings}
+        {onOpenVoiceSettings}
         {onOpenEnv}
         {settingsTabRequest}
         {onOpenFilesInPane}

@@ -13,6 +13,8 @@ import {
   EVENT_ENVIRONMENT_CHANGED,
   EVENT_VAULT_CHANGED,
   EVENT_VAULT_CONFIG_CHANGED,
+  EVENT_VAULT_REQUESTS_CHANGED,
+  EVENT_VOICE_STATUS,
   EVENTS,
   ENV_METHODS,
   ENV_SERVICE_FQN,
@@ -21,6 +23,8 @@ import {
   SESSION_SERVICE_FQN,
   VAULT_METHODS,
   VAULT_SERVICE_FQN,
+  VOICE_METHODS,
+  VOICE_SERVICE_FQN,
   WORKSPACE_METHODS,
   WORKSPACE_SERVICE_FQN,
   createBackend,
@@ -2732,5 +2736,150 @@ describe('item 114 sandboxing & remote helper RPCs and normalizers', () => {
       fsReadOnlyEnforced: true,
       detail: 'bubblewrap ready',
     });
+  });
+
+  it('invokes VoiceService and extended VaultService (import + entry requests) RPCs and events', async () => {
+    expect(VOICE_SERVICE_FQN).toBe('apex/app/internal/shell.VoiceService');
+    expect(VOICE_METHODS.status).toBe('apex/app/internal/shell.VoiceService.Status');
+    expect(VOICE_METHODS.updateConfig).toBe('apex/app/internal/shell.VoiceService.UpdateConfig');
+    expect(VOICE_METHODS.installEngine).toBe('apex/app/internal/shell.VoiceService.InstallEngine');
+    expect(VOICE_METHODS.downloadModel).toBe('apex/app/internal/shell.VoiceService.DownloadModel');
+    expect(VOICE_METHODS.warmUp).toBe('apex/app/internal/shell.VoiceService.WarmUp');
+    expect(VOICE_METHODS.transcribeAudio).toBe('apex/app/internal/shell.VoiceService.TranscribeAudio');
+    expect(EVENT_VOICE_STATUS).toBe('voice:status');
+    expect(EVENTS.voiceStatus).toBe('voice:status');
+
+    expect(VAULT_METHODS.previewBrowserImport).toBe(
+      'apex/app/internal/shell.VaultService.PreviewBrowserImport',
+    );
+    expect(VAULT_METHODS.importBrowserPasswords).toBe(
+      'apex/app/internal/shell.VaultService.ImportBrowserPasswords',
+    );
+    expect(VAULT_METHODS.listPendingRequests).toBe(
+      'apex/app/internal/shell.VaultService.ListPendingRequests',
+    );
+    expect(VAULT_METHODS.resolvePendingRequest).toBe(
+      'apex/app/internal/shell.VaultService.ResolvePendingRequest',
+    );
+    expect(EVENT_VAULT_REQUESTS_CHANGED).toBe('vault:requests-changed');
+    expect(EVENTS.vaultRequestsChanged).toBe('vault:requests-changed');
+
+    const { adapter, callByName, emit } = makeMockAdapter();
+    const client = createWailsBackend(adapter);
+
+    callByName
+      .mockResolvedValueOnce({
+        config: {
+          enabled: true,
+          modelId: 'base.en',
+          autoSend: false,
+          livePreview: true,
+          holdDelayMs: 300,
+          language: 'en',
+        },
+        engineInstalled: true,
+        engineKind: 'whisper-server',
+        serverRunning: true,
+        activeModelId: 'base.en',
+        activeModelReady: true,
+        downloading: false,
+        downloadProgress: 0,
+        models: [
+          {
+            id: 'base.en',
+            name: 'Base (English)',
+            filename: 'ggml-base.en.bin',
+            sizeBytes: 147964211,
+            sizeLabel: '148 MB',
+            description: 'Default',
+            multilingual: false,
+            installed: true,
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        text: 'hello apex',
+        durationMs: 240,
+        modelId: 'base.en',
+        engineKind: 'whisper-server',
+        isPreview: false,
+      })
+      .mockResolvedValueOnce({
+        detectedFormat: 'chrome',
+        totalRows: 1,
+        validRows: 1,
+        duplicateCount: 0,
+        skippedCount: 0,
+        entries: [{ row: 2, name: 'GitHub', domains: ['github.com'], username: 'alice' }],
+      })
+      .mockResolvedValueOnce({
+        detectedFormat: 'chrome',
+        imported: 1,
+        updated: 0,
+        skipped: 0,
+        authCodesImported: 0,
+      })
+      .mockResolvedValueOnce([
+        {
+          id: 'vreq_1',
+          threadId: 't1',
+          kind: 'secret',
+          name: 'OpenAI Key',
+          reason: 'Run script',
+          envVar: 'OPENAI_API_KEY',
+        },
+      ])
+      .mockResolvedValueOnce({
+        requestId: 'vreq_1',
+        approved: true,
+        credential: {
+          id: 'cred_1',
+          name: 'OpenAI Key',
+          kind: 'secret',
+          scope: 'global',
+          hasSecret: true,
+          envVar: 'OPENAI_API_KEY',
+          createdAt: '2026-12-22T00:00:00Z',
+          updatedAt: '2026-12-22T00:00:00Z',
+        },
+      });
+
+    const voiceStatus = await client.getVoiceStatus();
+    expect(voiceStatus.engineInstalled).toBe(true);
+    expect(voiceStatus.models[0]?.id).toBe('base.en');
+
+    const tr = await client.transcribeAudio({ audioBase64: 'UklGRg==', isPreview: false });
+    expect(tr.text).toBe('hello apex');
+
+    const prev = await client.previewBrowserImport('name,url,username,password\nGitHub,https://github.com,alice,pw');
+    expect(prev.detectedFormat).toBe('chrome');
+    expect(prev.entries[0]?.domains).toEqual(['github.com']);
+
+    const imp = await client.importBrowserPasswords({ csvText: '...' });
+    expect(imp.imported).toBe(1);
+
+    const reqs = await client.listPendingVaultRequests();
+    expect(reqs).toHaveLength(1);
+    expect(reqs[0]?.envVar).toBe('OPENAI_API_KEY');
+
+    const resolved = await client.resolvePendingVaultRequest({
+      requestId: 'vreq_1',
+      approved: true,
+      credential: { name: 'OpenAI Key', kind: 'secret', envVar: 'OPENAI_API_KEY', value: 'sk-test' },
+    });
+    expect(resolved.approved).toBe(true);
+    expect(resolved.credential?.id).toBe('cred_1');
+
+    const voiceEvents: string[] = [];
+    const unsubVoice = client.onVoiceStatus((st) => voiceEvents.push(st.activeModelId));
+    emit(EVENT_VOICE_STATUS, { activeModelId: 'small.en', config: { modelId: 'small.en' } });
+    unsubVoice();
+    expect(voiceEvents).toEqual(['small.en']);
+
+    const reqEvents: number[] = [];
+    const unsubReq = client.onVaultRequestsChanged((list) => reqEvents.push(list.length));
+    emit(EVENT_VAULT_REQUESTS_CHANGED, [{ id: 'vreq_2', kind: 'password', name: 'Site', reason: 'Login' }]);
+    unsubReq();
+    expect(reqEvents).toEqual([1]);
   });
 });

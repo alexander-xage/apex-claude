@@ -1,7 +1,19 @@
 <script lang="ts">
-  import { setContext } from 'svelte';
+  import { setContext, tick } from 'svelte';
   import { formatLedgerId } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
+  import CommandPalette from './CommandPalette.svelte';
+  import {
+    buildPaletteItems,
+    type PaletteAction,
+    type PaletteTabEntry,
+    type PaletteWindowEntry,
+  } from './palette';
+  import {
+    ensureVisibleActiveFocus,
+    installGlobalTuiNavigation,
+  } from './tuiNav';
+  import VaultRequestPrompt, { type VaultRequestApprovePayload } from './VaultRequestPrompt.svelte';
   import {
     applyRuntimeMetadataToInfo,
     formatSandboxBadge,
@@ -71,9 +83,11 @@
   import PaneTree from './PaneTree.svelte';
   import ProjectOnboardingModal from './ProjectOnboardingModal.svelte';
   import type { ProjectModalMode, ProjectModalTab } from './onboarding';
-  import type { SettingsTab } from './settingsCommands';
+  import { SETTINGS_TABS, type SettingsTab } from './settingsCommands';
   import {
     applyUIPrefsToDocument,
+    clampFontSize,
+    DEFAULT_FONT_SIZE,
     DEFAULT_UI_SCALE,
     defaultSidebarPlacement,
     defaultUIPrefs,
@@ -116,6 +130,8 @@
     SidebarSide,
     UIPrefs,
     UIState,
+    VaultEntryRequest,
+    VoiceStatus,
     WindowInfo,
     Workspace,
   } from './types';
@@ -141,9 +157,12 @@
   let domOverlayOpen = $state(false);
   let dragOverlayActive = $state(false);
   let documentHidden = $state(typeof document !== 'undefined' ? document.hidden : false);
-  let browserOverlaySuppressed = $derived(
-    contextMenuOpen || domOverlayOpen || dragOverlayActive || documentHidden,
-  );
+  let paletteOpen = $state(false);
+  let shellEl = $state<HTMLDivElement | null>(null);
+  let voiceStatus = $state<VoiceStatus | null>(null);
+  let pendingVaultRequests = $state<VaultEntryRequest[]>([]);
+  let resolvingVaultReqId = $state<string | null>(null);
+  let vaultReqError = $state<string | null>(null);
 
   let workspaces = $state<Workspace[]>([]);
   let activeWorkspaceId = $state('');
@@ -188,6 +207,14 @@
   let projectModalOpenSeq = $state(0);
   let projectModalWorkspace = $derived(
     workspaces.find((w) => w.id === projectModalWorkspaceId) ?? null,
+  );
+  let browserOverlaySuppressed = $derived(
+    paletteOpen ||
+      projectModalOpen ||
+      contextMenuOpen ||
+      domOverlayOpen ||
+      dragOverlayActive ||
+      documentHidden,
   );
 
   function handleOpenOnboarding(): void {
@@ -465,6 +492,21 @@
     updateLayout((l) => focusOrOpenTab(l, settingsTab()));
   }
 
+  function handleOpenSettingsTab(tab: SettingsTab, paneId?: string): void {
+    settingsTabRequest = { tab, seq: ++settingsTabSeq };
+    updateLayout((l) => {
+      const existing = findPaneContainingTab(l.root, SETTINGS_TAB_ID);
+      if (existing) {
+        return openTabInPane(l, existing.id, settingsTab());
+      }
+      return openTabInPane(l, paneId ?? l.activePaneId, settingsTab());
+    });
+  }
+
+  function handleOpenVoiceSettings(): void {
+    handleOpenSettingsTab('voice');
+  }
+
   function handleOpenFilesInPane(paneId: string, rootPath: string): void {
     updateLayout((l) => openTabInPane(l, paneId, filesTab(rootPath)));
   }
@@ -544,14 +586,7 @@
   }
 
   function handleOpenVault(paneId?: string): void {
-    settingsTabRequest = { tab: 'vault', seq: ++settingsTabSeq };
-    updateLayout((l) => {
-      const existing = findPaneContainingTab(l.root, SETTINGS_TAB_ID);
-      if (existing) {
-        return openTabInPane(l, existing.id, settingsTab());
-      }
-      return openTabInPane(l, paneId ?? l.activePaneId, settingsTab());
-    });
+    handleOpenSettingsTab('vault', paneId);
   }
 
   async function handleOpenBrowser(paneId?: string, url?: string): Promise<void> {
@@ -833,7 +868,18 @@
     globalError = null;
     try {
       const isInitialHydration = !layoutHydrated;
-      const [wsList, agentList, roster, winList, uiState, modelsSnap, swarmList, envStatuses] = await Promise.all([
+      const [
+        wsList,
+        agentList,
+        roster,
+        winList,
+        uiState,
+        modelsSnap,
+        swarmList,
+        envStatuses,
+        vcStatus,
+        pendingReqs,
+      ] = await Promise.all([
         client.listWorkspaces(),
         client.listAgents().catch(() => [] as AgentInfo[]),
         client.listThreads(),
@@ -850,7 +896,13 @@
         client.listModels().catch(() => null),
         client.listAgySwarms().catch(() => [] as AgySwarmSnapshot[]),
         client.listEnvironmentStatuses().catch(() => [] as EnvironmentStatus[]),
+        client.getVoiceStatus().catch(() => null),
+        client.listPendingVaultRequests().catch(() => [] as VaultEntryRequest[]),
       ]);
+      if (vcStatus) {
+        voiceStatus = vcStatus;
+      }
+      pendingVaultRequests = pendingReqs;
       if (envStatuses.length > 0) {
         const nextEnvs: Record<string, EnvironmentStatus> = {};
         for (const st of envStatuses) {
@@ -1071,6 +1123,12 @@
       const tab = browserTab(ev.tabId, ev.url || 'Browser');
       updateLayout((l) => focusOrOpenTab(l, tab));
     });
+    const offVoiceStatus = client.onVoiceStatus((st) => {
+      voiceStatus = st;
+    });
+    const offVaultRequests = client.onVaultRequestsChanged((reqs) => {
+      pendingVaultRequests = reqs;
+    });
 
     const onWindowFocus = (): void => {
       focusRefreshTick += 1;
@@ -1105,6 +1163,8 @@
       offBrowserOpen();
       offBrowserChanged();
       offBrowserHuman();
+      offVoiceStatus();
+      offVaultRequests();
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('beforeunload', onPageHide);
       window.removeEventListener('pagehide', onPageHide);
@@ -1563,14 +1623,289 @@
     }
   }
 
+  // Global TUI spatial arrow-key navigation & guaranteed visible focus highlight.
+  $effect(() => {
+    const root = shellEl;
+    if (!root) return;
+    return installGlobalTuiNavigation({
+      root,
+      isDisabled: () => paletteOpen,
+      getActiveScope: () =>
+        root.querySelector<HTMLElement>(`[data-pane-id="${layout.activePaneId}"]`) ?? root,
+    });
+  });
+
+  // Never leave a dead/unhighlighted page when switching workspace tabs, panes, or inner tabs.
+  $effect(() => {
+    const _wsTabId = tabStrip.activeTabId;
+    const _paneId = layout.activePaneId;
+    const _innerTabId = activeTab?.id ?? '';
+    void _wsTabId;
+    void _innerTabId;
+    if (paletteOpen || projectModalOpen || !shellEl) return;
+    const targetPaneId = _paneId;
+    void tick().then(() => {
+      if (paletteOpen || projectModalOpen || !shellEl) return;
+      const activePaneEl = shellEl.querySelector<HTMLElement>(`[data-pane-id="${targetPaneId}"]`);
+      const scope = activePaneEl ?? shellEl;
+      const activeEl = document.activeElement;
+      const focusInsidePane = Boolean(activeEl && activeEl !== document.body && scope.contains(activeEl));
+      if (!focusInsidePane) {
+        ensureVisibleActiveFocus(scope);
+      }
+    });
+  });
+
+  // Fallback global Vault request banner when a pending request is not already shown inside the active ChatCanvas.
+  let fallbackVaultRequests = $derived.by(() => {
+    const activeIsThread = activeTab?.kind === 'thread' && Boolean(activeThread);
+    return pendingVaultRequests.filter((req) => {
+      if (!activeIsThread) return true;
+      if (!req.threadId) return false; // shown by focused ChatCanvas
+      return req.threadId !== activeThreadId;
+    });
+  });
+  let activeFallbackVaultRequest = $derived(fallbackVaultRequests[0] ?? null);
+
+  async function handleApproveFallbackVaultRequest(
+    payload: VaultRequestApprovePayload,
+  ): Promise<void> {
+    if (resolvingVaultReqId === payload.requestId) return;
+    resolvingVaultReqId = payload.requestId;
+    vaultReqError = null;
+    try {
+      await client.resolvePendingVaultRequest({
+        requestId: payload.requestId,
+        approved: true,
+        credential: payload.credential,
+      });
+    } catch (err) {
+      vaultReqError = formatError(err);
+    } finally {
+      resolvingVaultReqId = null;
+    }
+  }
+
+  async function handleDenyFallbackVaultRequest(reason: string): Promise<void> {
+    const req = activeFallbackVaultRequest;
+    if (!req || resolvingVaultReqId === req.id) return;
+    resolvingVaultReqId = req.id;
+    vaultReqError = null;
+    try {
+      await client.resolvePendingVaultRequest({
+        requestId: req.id,
+        approved: false,
+        reason,
+      });
+    } catch (err) {
+      vaultReqError = formatError(err);
+    } finally {
+      resolvingVaultReqId = null;
+    }
+  }
+
+  // Quick Jump Console (Ctrl+~ / Cmd+K) items across open windows, tabs, threads, workspaces & actions.
+  let paletteTabTargets = $derived.by(() => {
+    const entries: PaletteTabEntry[] = [];
+    const lookup = new Map<string, { wsTabId: string; paneId: string; innerTabId: string }>();
+    for (const wsTab of tabStrip.tabs) {
+      const leaves = listLeaves(wsTab.layout.root);
+      for (const leaf of leaves) {
+        if (leaf.tabs.length === 0) {
+          const key = `${wsTab.id}::${leaf.id}::new`;
+          entries.push({
+            id: key,
+            paneId: leaf.id,
+            title: 'New Tab',
+            kind: 'launcher',
+            active: wsTab.id === tabStrip.activeTabId && leaf.id === wsTab.layout.activePaneId,
+          });
+          lookup.set(key, { wsTabId: wsTab.id, paneId: leaf.id, innerTabId: '' });
+          continue;
+        }
+        for (const innerTabId of leaf.tabs) {
+          const meta = wsTab.layout.tabsById?.[innerTabId];
+          const kind = meta?.kind ?? 'thread';
+          const title =
+            !meta || meta.kind === 'thread'
+              ? (threads.byId[meta?.kind === 'thread' ? meta.threadId : innerTabId]?.info.title ??
+                innerTabId)
+              : meta.label || kind;
+          const key = `${wsTab.id}::${leaf.id}::${innerTabId}`;
+          entries.push({
+            id: key,
+            paneId: leaf.id,
+            title,
+            kind,
+            active:
+              wsTab.id === tabStrip.activeTabId &&
+              leaf.id === wsTab.layout.activePaneId &&
+              leaf.activeTabId === innerTabId,
+          });
+          lookup.set(key, { wsTabId: wsTab.id, paneId: leaf.id, innerTabId });
+        }
+      }
+    }
+    return { entries, lookup };
+  });
+
+  let paletteWindows = $derived<PaletteWindowEntry[]>(
+    windows.map((w) => ({
+      id: w.id,
+      title: w.title,
+      kind: w.kind,
+      active: w.id === currentWindowId,
+    })),
+  );
+
+  let paletteItems = $derived(
+    buildPaletteItems({
+      workspaces,
+      activeWorkspaceId,
+      threads,
+      agents,
+      ledgerEntries: [],
+      prefs: uiPrefs,
+      windows: paletteWindows,
+      tabs: paletteTabTargets.entries,
+    }),
+  );
+
+  function mapPaletteSettingsTab(raw?: string): SettingsTab {
+    const key = (raw ?? '').trim().toLowerCase();
+    if (key === 'harnesses') return 'models';
+    if (key === 'browser') return 'mcp';
+    if ((SETTINGS_TABS as readonly string[]).includes(key)) {
+      return key as SettingsTab;
+    }
+    return 'general';
+  }
+
+  function handlePaletteAction(action: PaletteAction): void {
+    switch (action.kind) {
+      case 'focus-window':
+        void handleFocusWindow(action.windowId);
+        return;
+      case 'new-window':
+        void handleSpawnExternalWindow();
+        return;
+      case 'new-tab':
+        tabStrip = addWorkspaceTab(tabStrip);
+        return;
+      case 'focus-tab': {
+        const target = paletteTabTargets.lookup.get(action.tabId);
+        if (target) {
+          tabStrip = selectWorkspaceTab(tabStrip, target.wsTabId);
+          updateLayout((l) => {
+            const focused = setActivePane(l, target.paneId);
+            return target.innerTabId
+              ? activateTab(focused, target.paneId, target.innerTabId)
+              : focused;
+          });
+        } else {
+          updateLayout((l) => activateTab(setActivePane(l, action.paneId), action.paneId, action.tabId));
+        }
+        return;
+      }
+      case 'open-settings':
+        if (action.tab === 'environments' && activeWorkspaceId) {
+          handleOpenEnv(activeWorkspaceId);
+          return;
+        }
+        handleOpenSettingsTab(mapPaletteSettingsTab(action.tab));
+        return;
+      case 'open-files': {
+        const root = activeWorkspace?.repos[0]?.path ?? activeWorkspace?.roots[0] ?? '';
+        handleOpenFilesInPane(layout.activePaneId, root);
+        return;
+      }
+      case 'open-browser':
+        void handleOpenBrowser(layout.activePaneId);
+        return;
+      case 'open-vault':
+        handleOpenVault(layout.activePaneId);
+        return;
+      case 'open-onboarding':
+        handleOpenOnboarding();
+        return;
+      case 'toggle-voice':
+        if (voiceStatus) {
+          void client
+            .updateVoiceConfig({ ...voiceStatus.config, enabled: !voiceStatus.config.enabled })
+            .then((st) => {
+              voiceStatus = st;
+            })
+            .catch((err) => {
+              globalError = formatError(err);
+            });
+        } else {
+          handleOpenVoiceSettings();
+        }
+        return;
+      case 'switch-workspace':
+        handleSelectWorkspace(action.workspaceId);
+        return;
+      case 'launch-thread':
+        void handleLaunchThread(
+          { workspaceId: action.workspaceId, harness: action.harness },
+          'active',
+        ).catch(() => {});
+        return;
+      case 'focus-thread':
+        handleFocusThread(action.threadId);
+        return;
+      case 'resume-thread':
+        void handleResumeThread(action.threadId)
+          .then(() => handleFocusThread(action.threadId))
+          .catch((err) => {
+            globalError = formatError(err);
+          });
+        return;
+      case 'open-ledger':
+        handleOpenLedger(action.repoPath, action.agent, action.itemId, 'active', action.label);
+        return;
+      case 'set-theme':
+        handleUpdateUIPrefs({ ...uiPrefs, theme: action.theme });
+        return;
+      case 'adjust-font':
+        handleUpdateUIPrefs({
+          ...uiPrefs,
+          fontSize: clampFontSize(uiPrefs.fontSize + action.delta),
+        });
+        return;
+      case 'reset-font':
+        handleUpdateUIPrefs({ ...uiPrefs, fontSize: DEFAULT_FONT_SIZE });
+        return;
+      case 'adjust-scale':
+        handleUpdateUIPrefs({ ...uiPrefs, uiScale: stepUIScale(uiPrefs.uiScale, action.direction) });
+        return;
+      case 'set-scale':
+        handleUpdateUIPrefs({ ...uiPrefs, uiScale: action.scale });
+        return;
+      case 'reset-scale':
+        handleUpdateUIPrefs({ ...uiPrefs, uiScale: DEFAULT_UI_SCALE });
+        return;
+      case 'open-health':
+        handleOpenSettingsTab('models');
+        return;
+    }
+  }
+
   // --- Global pane & tab keyboard shortcuts ---
 
   function handleShellKeydown(event: KeyboardEvent): void {
     const shortcut = resolveLayoutShortcut(event, isMac);
     if (!shortcut) return;
 
-    if (shortcut.kind === 'open_palette' || shortcut.kind === 'open_settings') {
+    if (shortcut.kind === 'open_palette') {
       event.preventDefault();
+      paletteOpen = !paletteOpen;
+      return;
+    }
+
+    if (shortcut.kind === 'open_settings') {
+      event.preventDefault();
+      paletteOpen = false;
       handleOpenSettings();
       return;
     }
@@ -1820,7 +2155,7 @@
 
 <svelte:window onkeydown={handleShellKeydown} />
 
-<div class="shell">
+<div class="shell" bind:this={shellEl}>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <header class="topbar" class:mac-inset={isMac} oncontextmenu={handleTopbarContextMenu}>
     <div class="ghostty-tab-track" role="tablist" aria-label="Open tabs">
@@ -2033,7 +2368,7 @@
           node={layout.root}
           tabsById={layout.tabsById ?? {}}
           activePaneId={layout.activePaneId}
-          hotkeysEnabled={true}
+          hotkeysEnabled={!paletteOpen && !projectModalOpen}
           zoomedPaneId={layout.zoomedPaneId}
           {threads}
           agySwarms={agySwarmsByThread}
@@ -2054,6 +2389,8 @@
           acpPrefs={uiPrefs.acpPrefs}
           {uiPrefs}
           {modelRepo}
+          {voiceStatus}
+          {pendingVaultRequests}
           onUpdatePrefs={handleUpdateUIPrefs}
           onAddWorkspace={handleAddWorkspace}
           onOpenOnboarding={handleOpenOnboarding}
@@ -2075,6 +2412,7 @@
           onOpenThreadInPane={handleOpenThreadInPane}
           onSelectWorkspace={handleSelectWorkspace}
           onOpenSettings={handleOpenSettings}
+          onOpenVoiceSettings={handleOpenVoiceSettings}
           onOpenEnv={handleOpenEnv}
           {settingsTabRequest}
           onOpenFilesInPane={handleOpenFilesInPane}
@@ -2096,6 +2434,16 @@
           onUpdateTabLabel={handleUpdateTabLabel}
         />
       </div>
+      {#if activeFallbackVaultRequest}
+        <VaultRequestPrompt
+          request={activeFallbackVaultRequest}
+          queueCount={fallbackVaultRequests.length}
+          busy={resolvingVaultReqId === activeFallbackVaultRequest.id}
+          error={vaultReqError}
+          onApprove={handleApproveFallbackVaultRequest}
+          onDeny={handleDenyFallbackVaultRequest}
+        />
+      {/if}
     </main>
 
     {#if !isPopout}
@@ -2246,6 +2594,42 @@
         <span>·</span>
         <span class="status-detached">↗ {detachedWindows.size} detached</span>
       {/if}
+      {#if pendingVaultRequests.length > 0}
+        <span>·</span>
+        <button
+          type="button"
+          class="status-pill-btn warn"
+          title="Pending agent Vault credential request"
+          onclick={() => handleOpenVault(layout.activePaneId)}
+        >
+          vault req ({pendingVaultRequests.length})
+        </button>
+      {/if}
+      {#if voiceStatus}
+        <span>·</span>
+        <button
+          type="button"
+          class="status-pill-btn"
+          class:ok={voiceStatus.config.enabled && voiceStatus.engineInstalled && voiceStatus.activeModelReady}
+          title="Local whisper.cpp Voice Mode (click for Voice Settings)"
+          onclick={handleOpenVoiceSettings}
+        >
+          {voiceStatus.config.enabled
+            ? voiceStatus.engineInstalled && voiceStatus.activeModelReady
+              ? `voice:${voiceStatus.activeModelId}`
+              : 'voice:setup'
+            : 'voice:off'}
+        </button>
+      {/if}
+      <span>·</span>
+      <button
+        type="button"
+        class="status-pill-btn"
+        title="Open Quick Jump Console (Ctrl+~)"
+        onclick={() => (paletteOpen = !paletteOpen)}
+      >
+        Ctrl+~
+      </button>
       <span>·</span>
       <span>{uiPrefs.fontSize}px</span>
       <span>·</span>
@@ -2253,6 +2637,13 @@
     </div>
   </footer>
 </div>
+
+<CommandPalette
+  open={paletteOpen}
+  items={paletteItems}
+  onSelect={handlePaletteAction}
+  onClose={() => (paletteOpen = false)}
+/>
 
 <ProjectOnboardingModal
   open={projectModalOpen}
@@ -2305,6 +2696,30 @@
 
   .topbar.mac-inset {
     padding-left: var(--mac-traffic-inset, 74px);
+  }
+
+  .status-pill-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: inherit;
+    padding: 0 4px;
+    line-height: 1.3;
+    cursor: pointer;
+  }
+
+  .status-pill-btn:hover {
+    color: var(--fg);
+    border-color: var(--border);
+  }
+
+  .status-pill-btn.ok {
+    color: var(--ok);
+  }
+
+  .status-pill-btn.warn {
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 50%, transparent);
   }
 
   .topbar-right {

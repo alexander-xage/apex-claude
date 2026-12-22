@@ -1643,3 +1643,129 @@ export interface BrowserHostContext {
   readonly overlaySuppressed: boolean;
   readonly uiScale: number;
 }
+
+// --- Vault Browser CSV Import & Agent Entry Request Prompts ---
+
+export interface BrowserImportPreviewEntry {
+  row: number;
+  name: string;
+  domains: string[];
+  username?: string;
+  hasTOTP?: boolean;
+  duplicate?: boolean;
+}
+
+export interface BrowserImportPreview {
+  detectedFormat: string;
+  totalRows: number;
+  validRows: number;
+  duplicateCount: number;
+  skippedCount: number;
+  entries: BrowserImportPreviewEntry[];
+  warnings?: string[];
+}
+
+export interface BrowserImportRequest {
+  csvText: string;
+  scope?: string;
+  duplicateMode?: 'skip' | 'update';
+  allowAgentRead?: boolean;
+}
+
+export interface BrowserImportResult {
+  detectedFormat: string;
+  imported: number;
+  updated: number;
+  skipped: number;
+  authCodesImported: number;
+  warnings?: string[];
+}
+
+export interface VaultEntryRequest {
+  id: string;
+  threadId?: string;
+  caller?: string;
+  kind: VaultCredentialKind;
+  name: string;
+  reason: string;
+  envVar?: string;
+  domains?: string[];
+  username?: string;
+  issuer?: string;
+  account?: string;
+  allowedHosts?: string[];
+  scope?: string;
+  createdAt?: string;
+}
+
+export interface ResolveVaultRequestInput {
+  requestId: string;
+  approved: boolean;
+  reason?: string;
+  credential?: VaultCredentialInput;
+}
+
+export interface ResolveVaultRequestResult {
+  requestId: string;
+  approved: boolean;
+  reason?: string;
+  credential?: VaultCredentialSummary;
+}
+
+// --- Local Open-Source Voice Mode (whisper.cpp) ---
+
+export interface VoiceConfig {
+  enabled: boolean;
+  modelId: string;
+  autoSend: boolean;
+  livePreview: boolean;
+  holdDelayMs: number;
+  language: string;
+  customBinaryPath?: string;
+  customServerUrl?: string;
+}
+
+export interface VoiceModelInfo {
+  id: string;
+  name: string;
+  filename: string;
+  sizeBytes: number;
+  sizeLabel: string;
+  description: string;
+  multilingual: boolean;
+  installed: boolean;
+  path?: string;
+  actualBytes?: number;
+}
+
+export interface VoiceStatus {
+  config: VoiceConfig;
+  engineInstalled: boolean;
+  engineBinary?: string;
+  engineKind: 'whisper-server' | 'whisper-cli' | 'custom-url' | '' | string;
+  serverRunning: boolean;
+  activeModelId: string;
+  activeModelReady: boolean;
+  downloading: boolean;
+  downloadTarget?: string;
+  downloadProgress: number;
+  models: VoiceModelInfo[];
+  lastError?: string;
+  platformHint?: string;
+}
+
+export interface TranscribeAudioRequest {
+  audioBase64: string;
+  isPreview?: boolean;
+  language?: string;
+  prompt?: string;
+}
+
+export interface TranscriptResult {
+  text: string;
+  rawText?: string;
+  durationMs: number;
+  modelId: string;
+  engineKind: string;
+  isPreview: boolean;
+}
