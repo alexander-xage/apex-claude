@@ -366,6 +366,13 @@ try {
     }
   }
 
+  $winBuildDir = Join-Path (Join-Path $appDir 'build') 'windows'
+  $manifestFile = Join-Path $winBuildDir 'apexcode.exe.manifest'
+  if (-not (Test-Path -LiteralPath $manifestFile -PathType Leaf)) {
+    $manifestFile = Join-Path $winBuildDir 'wails.exe.manifest'
+  }
+  $hasManifest = Test-Path -LiteralPath $manifestFile -PathType Leaf
+
   Write-Host "[2/6] Compiling apexcode-cef.dll & apexcode-helper.exe ($($toolchain.Kind))..."
   if ($toolchain.Kind -like 'msvc-*') {
     $cefEsc = Escape-BatchText $CefDir
@@ -375,6 +382,13 @@ try {
     $dllEsc = Escape-BatchText $outDll
     $helperOutEsc = Escape-BatchText $outHelper
     $impLibEsc = Escape-BatchText (Join-Path $objDir 'apexcode-cef.lib')
+    $helperManifestFlags = ''
+    if ($hasManifest) {
+      # Embed the Windows 10/11 compatibility + PerMonitorV2 manifest into apexcode-helper.exe so
+      # Chromium 156's GPU subprocess sees real Windows 10/11 version (avoids GPU CHECK crash 0x80000003).
+      $manEsc = Escape-BatchText $manifestFile
+      $helperManifestFlags = " /MANIFEST:EMBED /MANIFESTINPUT:`"$manEsc`""
+    }
 
     $rc = Invoke-MsvcBatch -Name 'cef-dll' -WorkDir $objDir -Lines @(
       "cl.exe /nologo /O2 /MT /LD /DCEFHOST_BUILD_DLL /I`"$cefEsc`" `"$bridgeEsc`" `"$platEsc`" /Fe:`"$dllEsc`" /link /IMPLIB:`"$impLibEsc`" user32.lib ole32.lib uuid.lib ws2_32.lib shell32.lib dwmapi.lib gdi32.lib || exit /b %ERRORLEVEL%"
@@ -382,7 +396,7 @@ try {
     if ($rc -ne 0) { Fail 1 "compiling apexcode-cef.dll with cl.exe failed ($rc)" }
 
     $rc = Invoke-MsvcBatch -Name 'cef-helper' -WorkDir $objDir -Lines @(
-      "cl.exe /nologo /O2 /MT /I`"$cefEsc`" `"$helperEsc`" /Fe:`"$helperOutEsc`" /link /SUBSYSTEM:WINDOWS || exit /b %ERRORLEVEL%"
+      "cl.exe /nologo /O2 /MT /I`"$cefEsc`" `"$helperEsc`" /Fe:`"$helperOutEsc`" /link /SUBSYSTEM:WINDOWS$helperManifestFlags || exit /b %ERRORLEVEL%"
     )
     if ($rc -ne 0) { Fail 1 "compiling apexcode-helper.exe with cl.exe failed ($rc)" }
   } else {
@@ -392,7 +406,18 @@ try {
     try {
       & $cc -O2 -shared -DCEFHOST_BUILD_DLL "-I$CefDir" $bridgeC $platformWinC -o $outDll -luser32 -lole32 -luuid -lws2_32 -lshell32 -ldwmapi -lgdi32
       if ($LASTEXITCODE -ne 0) { Fail 1 "compiling apexcode-cef.dll with $cc failed ($LASTEXITCODE)" }
-      & $cc -O2 -mwindows "-I$CefDir" $helperC -o $outHelper
+      $helperExtra = @()
+      $windresForHelper = Get-Command windres -ErrorAction SilentlyContinue
+      if ($hasManifest -and $windresForHelper) {
+        $helperRc = Join-Path $tempWorkDir 'helper-manifest.rc'
+        $helperResObj = Join-Path $objDir 'helper-manifest.o'
+        [IO.File]::WriteAllText($helperRc, ("1 24 `"{0}`"`n" -f $manifestFile.Replace('\', '/')), (New-Object System.Text.UTF8Encoding($false)))
+        & $windresForHelper.Source -i $helperRc -o $helperResObj -O coff
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $helperResObj -PathType Leaf)) {
+          $helperExtra += $helperResObj
+        }
+      }
+      & $cc -O2 -mwindows "-I$CefDir" $helperC @helperExtra -o $outHelper
       if ($LASTEXITCODE -ne 0) { Fail 1 "compiling apexcode-helper.exe with $cc failed ($LASTEXITCODE)" }
     } finally {
       $ErrorActionPreference = $oldPref
@@ -401,13 +426,8 @@ try {
 
   # Step 3: Optional Windows icon + PerMonitorV2 DPI manifest .syso resource (always cleaned in finally).
   Write-Host '[3/6] Preparing optional Windows icon/manifest resource (.syso)...'
-  $winBuildDir = Join-Path (Join-Path $appDir 'build') 'windows'
   $repoRc = Join-Path $winBuildDir 'apexcode.rc'
   $iconFile = Join-Path $winBuildDir 'icon.ico'
-  $manifestFile = Join-Path $winBuildDir 'apexcode.exe.manifest'
-  if (-not (Test-Path -LiteralPath $manifestFile -PathType Leaf)) {
-    $manifestFile = Join-Path $winBuildDir 'wails.exe.manifest'
-  }
 
   $rcProductName = $appName
   $rcInternalName = $appName

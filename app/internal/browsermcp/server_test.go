@@ -941,22 +941,28 @@ func TestEndToEndZeroLeakWithRealManager(t *testing.T) {
 	}
 
 	// Blind fill 2FA auth code (never leaks seed or code!).
-	expectedCode, _, err := vault.GenerateTOTP(totpSeed, 6, 30, "SHA1", time.Now())
-	if err != nil {
-		t.Fatalf("GenerateTOTP: %v", err)
-	}
+	tBefore := time.Now()
 	authRes, raw, rpcErr := call(ToolBrowserFillAuthCode, map[string]any{
 		"tabId": tabID, "codeRef": otpRef, "snapshotEpoch": snap.SnapshotEpoch, "submitRef": btnRef,
 	})
+	tAfter := time.Now()
 	if rpcErr != nil || authRes.IsError {
 		t.Fatalf("browser_fill_auth_code failed: rpcErr=%v res=%+v", rpcErr, authRes)
 	}
-	assertNoLeak("browser_fill_auth_code", raw)
-	if strings.Contains(string(raw), expectedCode) {
-		t.Fatalf("browser_fill_auth_code LEAKED generated TOTP code %q in MCP response: %s", expectedCode, string(raw))
+	expectedBefore, _, err := vault.GenerateTOTP(totpSeed, 6, 30, "SHA1", tBefore)
+	if err != nil {
+		t.Fatalf("GenerateTOTP(before): %v", err)
 	}
-	if submitted[13] != expectedCode {
-		t.Fatalf("TOTP code not delivered on submit: got %q want %q", submitted[13], expectedCode)
+	expectedAfter, _, err := vault.GenerateTOTP(totpSeed, 6, 30, "SHA1", tAfter)
+	if err != nil {
+		t.Fatalf("GenerateTOTP(after): %v", err)
+	}
+	assertNoLeak("browser_fill_auth_code", raw)
+	if strings.Contains(string(raw), expectedBefore) || strings.Contains(string(raw), expectedAfter) {
+		t.Fatalf("browser_fill_auth_code LEAKED generated TOTP code (%q/%q) in MCP response: %s", expectedBefore, expectedAfter, string(raw))
+	}
+	if submitted[13] != expectedBefore && submitted[13] != expectedAfter {
+		t.Fatalf("TOTP code not delivered on submit: got %q want %q or %q", submitted[13], expectedBefore, expectedAfter)
 	}
 
 	// Hostile page flips password input type to "text" ("show password")!
