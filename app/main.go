@@ -20,6 +20,7 @@ import (
 	"apex/app/internal/rpcserver"
 	"apex/app/internal/shell"
 	"apex/app/internal/vault"
+	"apex/app/internal/voice"
 )
 
 // The frontend build output. frontend/dist/.gitkeep is tracked so this compiles before the first npm build.
@@ -44,10 +45,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	dir, err := workspaceDir()
-	if err != nil {
-		log.Fatal(err)
-	}
+	dir := workspaceDir()
 
 	rpcSrv, err := rpcserver.New(dist)
 	if err != nil {
@@ -76,14 +74,20 @@ func main() {
 	host.windows = windows
 
 	workspaces := shell.NewWorkspaceRegistry(host)
-	restoredWorkspaces := workspaces.AttachStore(stateStore)
+	_ = workspaces.AttachStore(stateStore)
 	var seedDirs []string
-	if dir != "" && (os.Getenv("APEXCODE_WORKSPACE") != "" || !restoredWorkspaces) {
+	if dir != "" {
 		seedDirs = append(seedDirs, dir)
 	}
-	seedDirs = append(seedDirs, filepath.SplitList(os.Getenv("APEXCODE_WORKSPACES"))...)
-	if err := workspaces.Seed(seedDirs...); err != nil {
-		log.Printf("apexcode: seeding workspaces: %v", err)
+	for _, rawDir := range filepath.SplitList(os.Getenv("APEXCODE_WORKSPACES")) {
+		if trimmed := strings.TrimSpace(rawDir); trimmed != "" {
+			seedDirs = append(seedDirs, trimmed)
+		}
+	}
+	if len(seedDirs) > 0 {
+		if err := workspaces.Seed(seedDirs...); err != nil {
+			log.Printf("apexcode: seeding workspaces: %v", err)
+		}
 	}
 
 	apex := shell.NewApexService(host, workspaces)
@@ -171,8 +175,10 @@ func main() {
 	sessionService := shell.NewSessionService(sessions)
 	harnessService := shell.NewHarnessService(harnesses)
 	envService := shell.NewEnvService(envMgr, workspaces, sessions)
+	voiceMgr := voice.NewManager(stateDir, host)
+	voiceService := shell.NewVoiceService(voiceMgr)
 
-	// Register all 8 shell services on the authenticated loopback RPC server.
+	// Register all 9 shell services on the authenticated loopback RPC server.
 	services := []struct {
 		fqn string
 		svc any
@@ -185,6 +191,7 @@ func main() {
 		{"apex/app/internal/shell.ApexService", apex},
 		{"apex/app/internal/shell.HarnessService", harnessService},
 		{"apex/app/internal/shell.EnvService", envService},
+		{"apex/app/internal/shell.VoiceService", voiceService},
 	}
 	for _, entry := range services {
 		if err := rpcSrv.RegisterService(entry.fqn, entry.svc); err != nil {
@@ -196,6 +203,7 @@ func main() {
 	defer func() {
 		windows.Shutdown()
 		_ = appService.ServiceShutdown()
+		_ = voiceService.ServiceShutdown()
 		_ = browserService.ServiceShutdown()
 		_ = vaultService.ServiceShutdown()
 		_ = sessionService.ServiceShutdown()
@@ -230,6 +238,9 @@ func main() {
 			Sessions:   sessions,
 			Workspaces: workspaces,
 			Harnesses:  harnesses,
+			Vault:      vaultManager,
+			Browser:    browserManager,
+			Voice:      voiceService,
 			JSExec:     host,
 			Quit:       host.Quit,
 		})
@@ -257,21 +268,19 @@ func main() {
 	}
 }
 
-// workspaceDir is the default workspace's directory: $APEXCODE_WORKSPACE, else the working directory
-// (ignoring filesystem root such as "/" when launched as a macOS .app bundle).
-func workspaceDir() (string, error) {
-	if dir := os.Getenv("APEXCODE_WORKSPACE"); dir != "" {
-		return dir, nil
-	}
-	dir, err := os.Getwd()
-	if err != nil {
-		return "", nil
+// workspaceDir returns the explicitly requested workspace directory from $APEXCODE_WORKSPACE.
+// It intentionally never falls back to os.Getwd() so launching ApexCode or ApexCode Canary
+// from a shortcut, terminal, or home folder never auto-creates an unwanted workspace.
+func workspaceDir() string {
+	dir := strings.TrimSpace(os.Getenv("APEXCODE_WORKSPACE"))
+	if dir == "" {
+		return ""
 	}
 	clean := filepath.Clean(dir)
 	if clean == filepath.Dir(clean) {
-		return "", nil
+		return ""
 	}
-	return clean, nil
+	return clean
 }
 
 // initialUIScale returns $APEXCODE_UI_SCALE when set and valid, else the persisted scale (default 1.0).

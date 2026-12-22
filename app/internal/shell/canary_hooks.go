@@ -51,6 +51,9 @@ type CanaryHooksConfig struct {
 	Sessions   *SessionManager
 	Workspaces *WorkspaceRegistry
 	Harnesses  *HarnessManager
+	Vault      *VaultManager
+	Browser    *BrowserManager
+	Voice      *VoiceService
 	JSExec     JSExecutor
 	Quit       func()
 }
@@ -273,7 +276,7 @@ func (h *CanaryHooks) statePayload() map[string]any {
 	if h.cfg.Sessions != nil {
 		threads = h.cfg.Sessions.Roster().Threads
 	}
-	return map[string]any{
+	payload := map[string]any{
 		"channel":           ChannelName(),
 		"stateDir":          h.cfg.StateDir,
 		"activeWorkspaceId": activeWS,
@@ -284,6 +287,18 @@ func (h *CanaryHooks) statePayload() map[string]any {
 		"mcpServers":        mcpList,
 		"harnesses":         harnesses,
 	}
+	if h.cfg.Voice != nil {
+		payload["voiceStatus"] = h.cfg.Voice.Status()
+	}
+	if h.cfg.Vault != nil {
+		payload["vaultStatus"] = h.cfg.Vault.GetVaultStatus()
+		payload["pendingVaultRequests"] = h.cfg.Vault.ListPendingRequests()
+	}
+	if h.cfg.Browser != nil {
+		payload["browserStatus"] = h.cfg.Browser.GetBrowserStatus()
+		payload["browserTabs"] = h.cfg.Browser.ListTabs()
+	}
+	return payload
 }
 
 func (h *CanaryHooks) handleHealth(w http.ResponseWriter, r *http.Request) {
