@@ -1681,6 +1681,104 @@ export interface BrowserImportResult {
   warnings?: string[];
 }
 
+export interface DetectedBrowser {
+  id: string;
+  name: string;
+  installed: boolean;
+  binaryPath?: string;
+  profileFound: boolean;
+  exportUrl: string;
+  exportSteps: string;
+  canLaunchExport: boolean;
+}
+
+export interface DiscoveredBrowserCSV {
+  path: string;
+  filename: string;
+  dirLabel: string;
+  browserHint: string;
+  detectedFormat: string;
+  totalRows: number;
+  validRows: number;
+  duplicateCount: number;
+  sizeBytes: number;
+  modTime: string;
+}
+
+export interface BrowserFileImportRequest {
+  filePath: string;
+  scope?: string;
+  duplicateMode?: 'skip' | 'update';
+  allowAgentRead?: boolean;
+  deleteSourceAfterImport?: boolean;
+}
+
+export interface LaunchBrowserExportResult {
+  browserId: string;
+  browserName: string;
+  exportUrl: string;
+  launched: boolean;
+  detail: string;
+}
+
+export interface DiscoveredDotEnvFile {
+  path: string;
+  relPath: string;
+  filename: string;
+  workspaceId?: string;
+  workspaceName?: string;
+  inferredEnvTag?: string;
+  totalKeys: number;
+  secretKeys: number;
+  duplicateCount: number;
+  sizeBytes: number;
+  modTime: string;
+}
+
+export interface DotEnvPreviewEntry {
+  line: number;
+  key: string;
+  suggestedName: string;
+  likelySecret: boolean;
+  duplicate?: boolean;
+  empty?: boolean;
+  valueLength: number;
+}
+
+export interface DotEnvImportPreview {
+  filePath?: string;
+  filename?: string;
+  inferredEnvTag?: string;
+  totalLines: number;
+  validKeys: number;
+  secretKeys: number;
+  duplicateCount: number;
+  skippedCount: number;
+  entries: DotEnvPreviewEntry[];
+  warnings?: string[];
+}
+
+export interface DotEnvImportRequest {
+  filePath?: string;
+  envText?: string;
+  filenameHint?: string;
+  scope?: string;
+  envTag?: string;
+  duplicateMode?: 'skip' | 'update';
+  autoInjectShell?: boolean;
+  secretsOnly?: boolean;
+  selectedKeys?: string[];
+  namePrefix?: string;
+}
+
+export interface DotEnvImportResult {
+  filename?: string;
+  imported: number;
+  updated: number;
+  skipped: number;
+  warnings?: string[];
+}
+
 export interface VaultEntryRequest {
   id: string;
   threadId?: string;

@@ -112,6 +112,22 @@ func main() {
 	if vaultErr != nil {
 		log.Printf("apexcode: vault unavailable (continuing without vault): %v", vaultErr)
 	} else {
+		vaultManager.SetWorkspaceRootsResolver(func() []vault.DotEnvScanRoot {
+			wsList := workspaces.List()
+			roots := make([]vault.DotEnvScanRoot, 0, len(wsList))
+			for _, ws := range wsList {
+				for _, r := range ws.Roots {
+					if trimmed := strings.TrimSpace(r); trimmed != "" {
+						roots = append(roots, vault.DotEnvScanRoot{
+							WorkspaceID:   ws.ID,
+							WorkspaceName: ws.Name,
+							RootPath:      trimmed,
+						})
+					}
+				}
+			}
+			return roots
+		})
 		defer vaultManager.Shutdown()
 	}
 

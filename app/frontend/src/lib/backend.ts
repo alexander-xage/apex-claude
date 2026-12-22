@@ -16,6 +16,7 @@ import type {
   ApexRepoOverview,
   BrowserConsoleEntry,
   BrowserDOMRef,
+  BrowserFileImportRequest,
   BrowserFillAuthCodeResult,
   BrowserFillLoginResult,
   BrowserHumanEvent,
@@ -38,9 +39,16 @@ import type {
   BundledHelperBinary,
   CloneWorkspaceRequest,
   CreateThreadRequest,
+  DetectedBrowser,
   DiffFileStat,
   DirEntry,
   DirListing,
+  DiscoveredBrowserCSV,
+  DiscoveredDotEnvFile,
+  DotEnvImportPreview,
+  DotEnvImportRequest,
+  DotEnvImportResult,
+  DotEnvPreviewEntry,
   EnvAttachResult,
   EnvGitStatus,
   EnvGitStatusEntry,
@@ -63,6 +71,7 @@ import type {
   HelperBundleInfo,
   HelperMode,
   HostKeyPolicy,
+  LaunchBrowserExportResult,
   ManagedHarnessStatus,
   MCPTransport,
   ModelRepositorySnapshot,
@@ -220,6 +229,15 @@ export const VAULT_METHODS = {
   rotateExternalToken: `${VAULT_SERVICE_FQN}.RotateExternalToken`,
   previewBrowserImport: `${VAULT_SERVICE_FQN}.PreviewBrowserImport`,
   importBrowserPasswords: `${VAULT_SERVICE_FQN}.ImportBrowserPasswords`,
+  detectBrowsers: `${VAULT_SERVICE_FQN}.DetectBrowsers`,
+  scanBrowserExports: `${VAULT_SERVICE_FQN}.ScanBrowserExports`,
+  launchBrowserExport: `${VAULT_SERVICE_FQN}.LaunchBrowserExport`,
+  previewBrowserImportFile: `${VAULT_SERVICE_FQN}.PreviewBrowserImportFile`,
+  importBrowserPasswordFile: `${VAULT_SERVICE_FQN}.ImportBrowserPasswordFile`,
+  scanDotEnvFiles: `${VAULT_SERVICE_FQN}.ScanDotEnvFiles`,
+  previewDotEnv: `${VAULT_SERVICE_FQN}.PreviewDotEnv`,
+  previewDotEnvFile: `${VAULT_SERVICE_FQN}.PreviewDotEnvFile`,
+  importDotEnv: `${VAULT_SERVICE_FQN}.ImportDotEnv`,
   listPendingRequests: `${VAULT_SERVICE_FQN}.ListPendingRequests`,
   resolvePendingRequest: `${VAULT_SERVICE_FQN}.ResolvePendingRequest`,
 } as const;
@@ -562,6 +580,15 @@ export interface BackendClient {
   rotateExternalToken(): Promise<VaultMCPStatus>;
   previewBrowserImport(csvText: string): Promise<BrowserImportPreview>;
   importBrowserPasswords(req: BrowserImportRequest): Promise<BrowserImportResult>;
+  detectBrowsers(): Promise<DetectedBrowser[]>;
+  scanBrowserExports(): Promise<DiscoveredBrowserCSV[]>;
+  launchBrowserExport(browserId: string): Promise<LaunchBrowserExportResult>;
+  previewBrowserImportFile(filePath: string): Promise<BrowserImportPreview>;
+  importBrowserPasswordFile(req: BrowserFileImportRequest): Promise<BrowserImportResult>;
+  scanDotEnvFiles(extraDirs?: string[]): Promise<DiscoveredDotEnvFile[]>;
+  previewDotEnv(envText: string, filenameHint?: string): Promise<DotEnvImportPreview>;
+  previewDotEnvFile(filePath: string): Promise<DotEnvImportPreview>;
+  importDotEnv(req: DotEnvImportRequest): Promise<DotEnvImportResult>;
   listPendingVaultRequests(): Promise<VaultEntryRequest[]>;
   resolvePendingVaultRequest(input: ResolveVaultRequestInput): Promise<ResolveVaultRequestResult>;
   onVaultChanged(handler: (status: VaultStatus) => void): () => void;
@@ -2415,6 +2442,134 @@ export function normalizeBrowserImportResult(raw: unknown): BrowserImportResult 
     skipped: asNumber(rec.skipped, 0),
     authCodesImported: asNumber(rec.authCodesImported, 0),
   };
+  const warnings = asStringArray(rec.warnings);
+  if (warnings.length > 0) result.warnings = warnings;
+  return result;
+}
+
+export function normalizeDetectedBrowserList(raw: unknown): DetectedBrowser[] {
+  if (!Array.isArray(raw)) return [];
+  const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
+  return candidate
+    .filter((b): b is Record<string, unknown> => isRecord(b) && typeof b.id === 'string')
+    .map((b) => {
+      const out: DetectedBrowser = {
+        id: asString(b.id),
+        name: asString(b.name) || asString(b.id),
+        installed: Boolean(b.installed),
+        profileFound: Boolean(b.profileFound),
+        exportUrl: asString(b.exportUrl),
+        exportSteps: asString(b.exportSteps),
+        canLaunchExport: Boolean(b.canLaunchExport),
+      };
+      if (typeof b.binaryPath === 'string' && b.binaryPath) out.binaryPath = b.binaryPath;
+      return out;
+    });
+}
+
+export function normalizeDiscoveredBrowserCSVList(raw: unknown): DiscoveredBrowserCSV[] {
+  if (!Array.isArray(raw)) return [];
+  const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
+  return candidate
+    .filter((f): f is Record<string, unknown> => isRecord(f) && typeof f.path === 'string')
+    .map((f) => ({
+      path: asString(f.path),
+      filename: asString(f.filename),
+      dirLabel: asString(f.dirLabel),
+      browserHint: asString(f.browserHint),
+      detectedFormat: asString(f.detectedFormat) || 'chrome',
+      totalRows: asNumber(f.totalRows, 0),
+      validRows: asNumber(f.validRows, 0),
+      duplicateCount: asNumber(f.duplicateCount, 0),
+      sizeBytes: asNumber(f.sizeBytes, 0),
+      modTime: asString(f.modTime),
+    }));
+}
+
+export function normalizeLaunchBrowserExportResult(raw: unknown): LaunchBrowserExportResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  return {
+    browserId: asString(rec.browserId),
+    browserName: asString(rec.browserName),
+    exportUrl: asString(rec.exportUrl),
+    launched: Boolean(rec.launched),
+    detail: asString(rec.detail),
+  };
+}
+
+export function normalizeDiscoveredDotEnvFileList(raw: unknown): DiscoveredDotEnvFile[] {
+  if (!Array.isArray(raw)) return [];
+  const candidate = raw.length === 1 && Array.isArray(raw[0]) ? raw[0] : raw;
+  return candidate
+    .filter((f): f is Record<string, unknown> => isRecord(f) && typeof f.path === 'string')
+    .map((f) => {
+      const item: DiscoveredDotEnvFile = {
+        path: asString(f.path),
+        relPath: asString(f.relPath) || asString(f.filename),
+        filename: asString(f.filename),
+        totalKeys: asNumber(f.totalKeys, 0),
+        secretKeys: asNumber(f.secretKeys, 0),
+        duplicateCount: asNumber(f.duplicateCount, 0),
+        sizeBytes: asNumber(f.sizeBytes, 0),
+        modTime: asString(f.modTime),
+      };
+      if (typeof f.workspaceId === 'string' && f.workspaceId) item.workspaceId = f.workspaceId;
+      if (typeof f.workspaceName === 'string' && f.workspaceName) {
+        item.workspaceName = f.workspaceName;
+      }
+      if (typeof f.inferredEnvTag === 'string' && f.inferredEnvTag) {
+        item.inferredEnvTag = f.inferredEnvTag;
+      }
+      return item;
+    });
+}
+
+export function normalizeDotEnvImportPreview(raw: unknown): DotEnvImportPreview {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const rawEntries = Array.isArray(rec.entries) ? rec.entries : [];
+  const entries: DotEnvPreviewEntry[] = rawEntries
+    .filter((e): e is Record<string, unknown> => isRecord(e) && typeof e.key === 'string')
+    .map((e) => {
+      const entry: DotEnvPreviewEntry = {
+        line: asNumber(e.line, 0),
+        key: asString(e.key),
+        suggestedName: asString(e.suggestedName) || asString(e.key),
+        likelySecret: Boolean(e.likelySecret),
+        valueLength: asNumber(e.valueLength, 0),
+      };
+      if (e.duplicate === true) entry.duplicate = true;
+      if (e.empty === true) entry.empty = true;
+      return entry;
+    });
+  const preview: DotEnvImportPreview = {
+    totalLines: asNumber(rec.totalLines, 0),
+    validKeys: asNumber(rec.validKeys, entries.filter((e) => !e.empty).length),
+    secretKeys: asNumber(rec.secretKeys, entries.filter((e) => e.likelySecret && !e.empty).length),
+    duplicateCount: asNumber(rec.duplicateCount, 0),
+    skippedCount: asNumber(rec.skippedCount, 0),
+    entries,
+  };
+  if (typeof rec.filePath === 'string' && rec.filePath) preview.filePath = rec.filePath;
+  if (typeof rec.filename === 'string' && rec.filename) preview.filename = rec.filename;
+  if (typeof rec.inferredEnvTag === 'string' && rec.inferredEnvTag) {
+    preview.inferredEnvTag = rec.inferredEnvTag;
+  }
+  const warnings = asStringArray(rec.warnings);
+  if (warnings.length > 0) preview.warnings = warnings;
+  return preview;
+}
+
+export function normalizeDotEnvImportResult(raw: unknown): DotEnvImportResult {
+  const src = unwrapEventData(raw);
+  const rec = isRecord(src) ? src : {};
+  const result: DotEnvImportResult = {
+    imported: asNumber(rec.imported, 0),
+    updated: asNumber(rec.updated, 0),
+    skipped: asNumber(rec.skipped, 0),
+  };
+  if (typeof rec.filename === 'string' && rec.filename) result.filename = rec.filename;
   const warnings = asStringArray(rec.warnings);
   if (warnings.length > 0) result.warnings = warnings;
   return result;
@@ -4302,6 +4457,51 @@ export function createWailsBackend(input?: BackendAdapterInput): BackendClient {
     async importBrowserPasswords(req: BrowserImportRequest): Promise<BrowserImportResult> {
       const result = await adapter.callByName(VAULT_METHODS.importBrowserPasswords, req);
       return normalizeBrowserImportResult(result);
+    },
+
+    async detectBrowsers(): Promise<DetectedBrowser[]> {
+      const result = await adapter.callByName(VAULT_METHODS.detectBrowsers);
+      return normalizeDetectedBrowserList(result);
+    },
+
+    async scanBrowserExports(): Promise<DiscoveredBrowserCSV[]> {
+      const result = await adapter.callByName(VAULT_METHODS.scanBrowserExports);
+      return normalizeDiscoveredBrowserCSVList(result);
+    },
+
+    async launchBrowserExport(browserId: string): Promise<LaunchBrowserExportResult> {
+      const result = await adapter.callByName(VAULT_METHODS.launchBrowserExport, browserId);
+      return normalizeLaunchBrowserExportResult(result);
+    },
+
+    async previewBrowserImportFile(filePath: string): Promise<BrowserImportPreview> {
+      const result = await adapter.callByName(VAULT_METHODS.previewBrowserImportFile, filePath);
+      return normalizeBrowserImportPreview(result);
+    },
+
+    async importBrowserPasswordFile(req: BrowserFileImportRequest): Promise<BrowserImportResult> {
+      const result = await adapter.callByName(VAULT_METHODS.importBrowserPasswordFile, req);
+      return normalizeBrowserImportResult(result);
+    },
+
+    async scanDotEnvFiles(extraDirs: string[] = []): Promise<DiscoveredDotEnvFile[]> {
+      const result = await adapter.callByName(VAULT_METHODS.scanDotEnvFiles, extraDirs);
+      return normalizeDiscoveredDotEnvFileList(result);
+    },
+
+    async previewDotEnv(envText: string, filenameHint = ''): Promise<DotEnvImportPreview> {
+      const result = await adapter.callByName(VAULT_METHODS.previewDotEnv, envText, filenameHint);
+      return normalizeDotEnvImportPreview(result);
+    },
+
+    async previewDotEnvFile(filePath: string): Promise<DotEnvImportPreview> {
+      const result = await adapter.callByName(VAULT_METHODS.previewDotEnvFile, filePath);
+      return normalizeDotEnvImportPreview(result);
+    },
+
+    async importDotEnv(req: DotEnvImportRequest): Promise<DotEnvImportResult> {
+      const result = await adapter.callByName(VAULT_METHODS.importDotEnv, req);
+      return normalizeDotEnvImportResult(result);
     },
 
     async listPendingVaultRequests(): Promise<VaultEntryRequest[]> {

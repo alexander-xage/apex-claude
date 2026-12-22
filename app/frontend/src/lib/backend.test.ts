@@ -2881,5 +2881,101 @@ describe('item 114 sandboxing & remote helper RPCs and normalizers', () => {
     emit(EVENT_VAULT_REQUESTS_CHANGED, [{ id: 'vreq_2', kind: 'password', name: 'Site', reason: 'Login' }]);
     unsubReq();
     expect(reqEvents).toEqual([1]);
+
+    // Auto browser discovery, export scan, and .env import RPCs
+    expect(VAULT_METHODS.detectBrowsers).toBe('apex/app/internal/shell.VaultService.DetectBrowsers');
+    expect(VAULT_METHODS.scanBrowserExports).toBe(
+      'apex/app/internal/shell.VaultService.ScanBrowserExports',
+    );
+    expect(VAULT_METHODS.launchBrowserExport).toBe(
+      'apex/app/internal/shell.VaultService.LaunchBrowserExport',
+    );
+    expect(VAULT_METHODS.previewBrowserImportFile).toBe(
+      'apex/app/internal/shell.VaultService.PreviewBrowserImportFile',
+    );
+    expect(VAULT_METHODS.importBrowserPasswordFile).toBe(
+      'apex/app/internal/shell.VaultService.ImportBrowserPasswordFile',
+    );
+    expect(VAULT_METHODS.scanDotEnvFiles).toBe(
+      'apex/app/internal/shell.VaultService.ScanDotEnvFiles',
+    );
+    expect(VAULT_METHODS.previewDotEnv).toBe('apex/app/internal/shell.VaultService.PreviewDotEnv');
+    expect(VAULT_METHODS.previewDotEnvFile).toBe(
+      'apex/app/internal/shell.VaultService.PreviewDotEnvFile',
+    );
+    expect(VAULT_METHODS.importDotEnv).toBe('apex/app/internal/shell.VaultService.ImportDotEnv');
+
+    callByName
+      .mockResolvedValueOnce([
+        {
+          id: 'edge',
+          name: 'Microsoft Edge',
+          installed: true,
+          profileFound: true,
+          exportUrl: 'edge://wallet/passwords',
+          exportSteps: 'Export',
+          canLaunchExport: true,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          path: 'C:\\Users\\demo\\Downloads\\Opera Passwords.csv',
+          filename: 'Opera Passwords.csv',
+          dirLabel: 'Downloads',
+          browserHint: 'Opera',
+          detectedFormat: 'opera',
+          totalRows: 2,
+          validRows: 2,
+          duplicateCount: 0,
+          sizeBytes: 256,
+          modTime: '2026-12-22T00:00:00Z',
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          path: '/repo/.env.local',
+          relPath: '.env.local',
+          filename: '.env.local',
+          workspaceId: 'w1',
+          workspaceName: 'repo',
+          inferredEnvTag: 'dev',
+          totalKeys: 3,
+          secretKeys: 2,
+          duplicateCount: 0,
+          sizeBytes: 120,
+          modTime: '2026-12-22T00:00:00Z',
+        },
+      ])
+      .mockResolvedValueOnce({
+        filename: '.env.local',
+        inferredEnvTag: 'dev',
+        totalLines: 3,
+        validKeys: 2,
+        secretKeys: 1,
+        duplicateCount: 0,
+        skippedCount: 0,
+        entries: [
+          { line: 1, key: 'OPENAI_API_KEY', suggestedName: 'OPENAI_API_KEY', likelySecret: true, valueLength: 18 },
+        ],
+      })
+      .mockResolvedValueOnce({ filename: '.env.local', imported: 1, updated: 0, skipped: 0 });
+
+    const browsers = await client.detectBrowsers();
+    expect(browsers).toHaveLength(1);
+    expect(browsers[0]?.id).toBe('edge');
+
+    const exportsFound = await client.scanBrowserExports();
+    expect(exportsFound).toHaveLength(1);
+    expect(exportsFound[0]?.browserHint).toBe('Opera');
+
+    const dotEnvs = await client.scanDotEnvFiles();
+    expect(dotEnvs).toHaveLength(1);
+    expect(dotEnvs[0]?.inferredEnvTag).toBe('dev');
+
+    const dotEnvPrev = await client.previewDotEnv('OPENAI_API_KEY=sk-test', '.env.local');
+    expect(dotEnvPrev.entries[0]?.likelySecret).toBe(true);
+
+    const dotEnvRes = await client.importDotEnv({ filePath: '/repo/.env.local', secretsOnly: true });
+    expect(dotEnvRes.imported).toBe(1);
   });
 });

@@ -46,6 +46,13 @@
     parseDomainInput,
   } from './vault';
   import type {
+    BrowserFileImportRequest,
+    DetectedBrowser,
+    DiscoveredBrowserCSV,
+    DiscoveredDotEnvFile,
+    DotEnvImportPreview,
+    DotEnvImportRequest,
+    DotEnvImportResult,
     VaultAuditEntry,
     VaultCredentialDetail,
     VaultCredentialInput,
@@ -58,6 +65,7 @@
   } from './types';
 
   type VaultFilterTab = 'all' | 'secret' | 'password' | 'auth_code' | 'ssh_key' | 'audit';
+  type VaultImportMode = 'browser' | 'dotenv';
 
   interface BrowserImportClientCapable {
     previewBrowserImport?: (csvText: string) => Promise<BrowserImportPreview>;
@@ -140,11 +148,19 @@
   // Add / Edit form state
   let formOpen = $state(false);
 
-  // Browser password CSV import panel state
+  // Browser password & .env import panel state
   const MAX_IMPORT_CSV_BYTES = 4 * 1024 * 1024;
+  const MAX_IMPORT_DOTENV_BYTES = 1 * 1024 * 1024;
   let importOpen = $state(false);
+  let importMode = $state<VaultImportMode>('browser');
+
+  // Browser password import state
+  let csvFileInputEl = $state<HTMLInputElement | null>(null);
+  let csvDropActive = $state(false);
   let importCsvText = $state('');
   let importFileName = $state('');
+  let importFilePath = $state('');
+  let importDeleteSource = $state(false);
   let importScope = $state('global');
   let importDuplicateMode = $state<'skip' | 'update'>('skip');
   let importAllowAgentRead = $state(false);
@@ -152,6 +168,52 @@
   let importPreviewBusy = $state(false);
   let importSubmitBusy = $state(false);
   let importError = $state<string | null>(null);
+  let detectedBrowsers = $state<DetectedBrowser[]>([]);
+  let showUninstalledBrowsers = $state(false);
+  let discoveredCSVs = $state<DiscoveredBrowserCSV[]>([]);
+  let browserScanBusy = $state(false);
+  let browserLaunchNotice = $state<string | null>(null);
+  let launchingBrowserId = $state<string | null>(null);
+
+  // .env auto-discovery & import state
+  let dotEnvFileInputEl = $state<HTMLInputElement | null>(null);
+  let dotEnvDropActive = $state(false);
+  let discoveredDotEnvs = $state<DiscoveredDotEnvFile[]>([]);
+  let dotEnvScanBusy = $state(false);
+  let dotEnvText = $state('');
+  let dotEnvFileName = $state('');
+  let dotEnvFilePath = $state('');
+  let dotEnvScope = $state('global');
+  let dotEnvTag = $state('');
+  let dotEnvDuplicateMode = $state<'skip' | 'update'>('skip');
+  let dotEnvAutoInjectShell = $state(true);
+  let dotEnvPreview = $state<DotEnvImportPreview | null>(null);
+  let selectedDotEnvKeys = $state<Record<string, boolean>>({});
+  let dotEnvPreviewBusy = $state(false);
+  let dotEnvSubmitBusy = $state(false);
+  let dotEnvError = $state<string | null>(null);
+
+  let installedBrowsers = $derived(detectedBrowsers.filter((b) => b.installed));
+  let otherBrowsers = $derived(detectedBrowsers.filter((b) => !b.installed));
+  let selectedDotEnvKeyList = $derived(
+    Object.entries(selectedDotEnvKeys)
+      .filter(([, checked]) => checked)
+      .map(([k]) => k),
+  );
+
+  // Auto-rescan Downloads/Desktop exports when returning to ApexCode after exporting from a browser.
+  $effect(() => {
+    if (!importOpen || importMode !== 'browser') return;
+    const onFocus = (): void => {
+      if (!browserScanBusy) {
+        void scanBrowserExportsOnly();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+    };
+  });
 
   const DUPLICATE_MODE_OPTIONS: ApexSelectOption[] = [
     { value: 'skip', label: 'Skip existing (default)' },
@@ -593,25 +655,122 @@
     importOpen = false;
     importCsvText = '';
     importFileName = '';
+    importFilePath = '';
+    importDeleteSource = false;
     importPreview = null;
     importError = null;
     importPreviewBusy = false;
     importSubmitBusy = false;
+    browserLaunchNotice = null;
+    dotEnvText = '';
+    dotEnvFileName = '';
+    dotEnvFilePath = '';
+    dotEnvPreview = null;
+    selectedDotEnvKeys = {};
+    dotEnvError = null;
+    dotEnvPreviewBusy = false;
+    dotEnvSubmitBusy = false;
   }
 
-  function toggleImportPanel(): void {
-    if (importOpen) {
+  function openImportPanel(mode: VaultImportMode = 'browser'): void {
+    if (importOpen && importMode === mode) {
       closeImportPanel();
       return;
     }
     formOpen = false;
     formError = null;
-    importScope = 'global';
-    importDuplicateMode = 'skip';
-    importAllowAgentRead = false;
-    importPreview = null;
+    importMode = mode;
     importError = null;
-    importOpen = true;
+    dotEnvError = null;
+    if (!importOpen) {
+      importScope = 'global';
+      importDuplicateMode = 'skip';
+      importAllowAgentRead = false;
+      importDeleteSource = false;
+      importPreview = null;
+      dotEnvScope = activeWorkspaceId || 'global';
+      dotEnvTag = '';
+      dotEnvDuplicateMode = 'skip';
+      dotEnvAutoInjectShell = true;
+      dotEnvPreview = null;
+      selectedDotEnvKeys = {};
+      importOpen = true;
+    }
+    if (mode === 'browser') {
+      void refreshBrowserImportSources();
+    } else {
+      void scanWorkspaceDotEnvs();
+    }
+  }
+
+  async function refreshBrowserImportSources(): Promise<void> {
+    if (browserScanBusy) return;
+    browserScanBusy = true;
+    try {
+      const [browsers, exportsFound] = await Promise.all([
+        client.detectBrowsers().catch(() => [] as DetectedBrowser[]),
+        client.scanBrowserExports().catch(() => [] as DiscoveredBrowserCSV[]),
+      ]);
+      detectedBrowsers = browsers;
+      discoveredCSVs = exportsFound;
+    } finally {
+      browserScanBusy = false;
+    }
+  }
+
+  async function scanBrowserExportsOnly(): Promise<void> {
+    if (browserScanBusy) return;
+    browserScanBusy = true;
+    try {
+      discoveredCSVs = await client.scanBrowserExports().catch(() => [] as DiscoveredBrowserCSV[]);
+    } finally {
+      browserScanBusy = false;
+    }
+  }
+
+  async function handleLaunchBrowserExport(browser: DetectedBrowser): Promise<void> {
+    if (launchingBrowserId) return;
+    launchingBrowserId = browser.id;
+    importError = null;
+    browserLaunchNotice = null;
+    try {
+      const res = await client.launchBrowserExport(browser.id);
+      browserLaunchNotice = res.detail || browser.exportSteps;
+      if (!res.launched && res.exportUrl) {
+        await copyTextToClipboard(res.exportUrl);
+        browserLaunchNotice = `${browserLaunchNotice} (Copied ${res.exportUrl} to clipboard)`;
+      }
+    } catch (err) {
+      importError = formatError(err);
+    } finally {
+      launchingBrowserId = null;
+    }
+  }
+
+  async function handleCopyBrowserExportUrl(browser: DetectedBrowser): Promise<void> {
+    if (!browser.exportUrl) return;
+    const ok = await copyTextToClipboard(browser.exportUrl);
+    if (ok) {
+      flashCopy(`browser-url:${browser.id}`);
+      browserLaunchNotice = `Copied ${browser.exportUrl} — paste into ${browser.name}'s address bar, export CSV to Downloads, then return here.`;
+    }
+  }
+
+  async function handleSelectDiscoveredCSV(csv: DiscoveredBrowserCSV): Promise<void> {
+    if (importPreviewBusy || importSubmitBusy) return;
+    importPreviewBusy = true;
+    importError = null;
+    importCsvText = '';
+    importFilePath = csv.path;
+    importFileName = csv.filename;
+    try {
+      importPreview = await client.previewBrowserImportFile(csv.path);
+    } catch (err) {
+      importPreview = null;
+      importError = formatError(err);
+    } finally {
+      importPreviewBusy = false;
+    }
   }
 
   function resolvePreviewImportFn(): ((csvText: string) => Promise<BrowserImportPreview>) | null {
@@ -630,10 +789,7 @@
       : null;
   }
 
-  async function handleImportFileSelected(event: Event): Promise<void> {
-    const input = event.currentTarget as HTMLInputElement | null;
-    const file = input?.files?.[0];
-    if (!file) return;
+  async function loadBrowserCSVFile(file: File): Promise<void> {
     importError = null;
     if (file.size > MAX_IMPORT_CSV_BYTES) {
       importError = 'CSV file exceeds the 4 MiB limit.';
@@ -641,19 +797,54 @@
     }
     try {
       const text = await file.text();
+      importFilePath = '';
+      importDeleteSource = false;
       importFileName = file.name;
       importCsvText = text;
       importPreview = null;
       await handlePreviewBrowserImport();
     } catch (err) {
       importError = formatError(err);
+    }
+  }
+
+  async function handleImportFileSelected(event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) return;
+    try {
+      await loadBrowserCSVFile(file);
     } finally {
       if (input) input.value = '';
     }
   }
 
+  async function handleCsvDrop(event: DragEvent): Promise<void> {
+    event.preventDefault();
+    csvDropActive = false;
+    if (importPreviewBusy || importSubmitBusy) return;
+    const file = event.dataTransfer?.files?.[0];
+    if (file) {
+      await loadBrowserCSVFile(file);
+    }
+  }
+
   async function handlePreviewBrowserImport(): Promise<void> {
-    if (importPreviewBusy || !importCsvText.trim()) return;
+    if (importPreviewBusy) return;
+    if (importFilePath && !importCsvText.trim()) {
+      importPreviewBusy = true;
+      importError = null;
+      try {
+        importPreview = await client.previewBrowserImportFile(importFilePath);
+      } catch (err) {
+        importPreview = null;
+        importError = formatError(err);
+      } finally {
+        importPreviewBusy = false;
+      }
+      return;
+    }
+    if (!importCsvText.trim()) return;
     const previewFn = resolvePreviewImportFn();
     if (!previewFn) {
       importError = 'Browser password CSV preview is unavailable in this client.';
@@ -672,21 +863,33 @@
   }
 
   async function handleRunBrowserImport(): Promise<void> {
-    if (importSubmitBusy || !importCsvText.trim()) return;
-    const importFn = resolveImportPasswordsFn();
-    if (!importFn) {
-      importError = 'Browser password CSV import is unavailable in this client.';
-      return;
-    }
+    if (importSubmitBusy || (!importFilePath && !importCsvText.trim())) return;
     importSubmitBusy = true;
     importError = null;
     try {
-      const res = await importFn({
-        csvText: importCsvText,
-        scope: importScope || 'global',
-        duplicateMode: importDuplicateMode,
-        allowAgentRead: importAllowAgentRead,
-      });
+      let res: BrowserImportResult;
+      if (importFilePath && !importCsvText.trim()) {
+        const req: BrowserFileImportRequest = {
+          filePath: importFilePath,
+          scope: importScope || 'global',
+          duplicateMode: importDuplicateMode,
+          allowAgentRead: importAllowAgentRead,
+          deleteSourceAfterImport: importDeleteSource,
+        };
+        res = await client.importBrowserPasswordFile(req);
+      } else {
+        const importFn = resolveImportPasswordsFn();
+        if (!importFn) {
+          importError = 'Browser password CSV import is unavailable in this client.';
+          return;
+        }
+        res = await importFn({
+          csvText: importCsvText,
+          scope: importScope || 'global',
+          duplicateMode: importDuplicateMode,
+          allowAgentRead: importAllowAgentRead,
+        });
+      }
       const parts: string[] = [];
       if (res.imported > 0) parts.push(`${res.imported} imported`);
       if (res.updated > 0) parts.push(`${res.updated} updated`);
@@ -699,6 +902,185 @@
       importError = formatError(err);
     } finally {
       importSubmitBusy = false;
+    }
+  }
+
+  // --- .env Auto-Discovery & Import handlers ---
+
+  async function scanWorkspaceDotEnvs(extraDirs: string[] = []): Promise<void> {
+    if (dotEnvScanBusy) return;
+    dotEnvScanBusy = true;
+    dotEnvError = null;
+    try {
+      discoveredDotEnvs = await client.scanDotEnvFiles(extraDirs);
+    } catch (err) {
+      dotEnvError = formatError(err);
+    } finally {
+      dotEnvScanBusy = false;
+    }
+  }
+
+  async function handleScanDotEnvFolder(): Promise<void> {
+    try {
+      const picked = (await client.pickFolder('Select folder to scan for .env files')).trim();
+      if (!picked) return;
+      await scanWorkspaceDotEnvs([picked]);
+    } catch (err) {
+      dotEnvError = formatError(err);
+    }
+  }
+
+  function applyDotEnvPreviewSelection(preview: DotEnvImportPreview, mode: 'secrets' | 'all' | 'none'): void {
+    const next: Record<string, boolean> = {};
+    const hasAnySecret = preview.entries.some((e) => !e.empty && e.likelySecret);
+    for (const e of preview.entries) {
+      if (e.empty) continue;
+      if (mode === 'all') {
+        next[e.key] = true;
+      } else if (mode === 'none') {
+        next[e.key] = false;
+      } else {
+        next[e.key] = hasAnySecret ? e.likelySecret : true;
+      }
+    }
+    selectedDotEnvKeys = next;
+  }
+
+  async function handleSelectDiscoveredDotEnv(file: DiscoveredDotEnvFile): Promise<void> {
+    if (dotEnvPreviewBusy || dotEnvSubmitBusy) return;
+    dotEnvPreviewBusy = true;
+    dotEnvError = null;
+    dotEnvText = '';
+    dotEnvFilePath = file.path;
+    dotEnvFileName = file.relPath || file.filename;
+    if (file.workspaceId && workspaces.some((w) => w.id === file.workspaceId)) {
+      dotEnvScope = file.workspaceId;
+    }
+    dotEnvTag = file.inferredEnvTag ?? '';
+    try {
+      const prev = await client.previewDotEnvFile(file.path);
+      dotEnvPreview = prev;
+      applyDotEnvPreviewSelection(prev, 'secrets');
+    } catch (err) {
+      dotEnvPreview = null;
+      selectedDotEnvKeys = {};
+      dotEnvError = formatError(err);
+    } finally {
+      dotEnvPreviewBusy = false;
+    }
+  }
+
+  async function loadDotEnvFile(file: File): Promise<void> {
+    dotEnvError = null;
+    if (file.size > MAX_IMPORT_DOTENV_BYTES) {
+      dotEnvError = '.env file exceeds the 1 MiB limit.';
+      return;
+    }
+    try {
+      const text = await file.text();
+      dotEnvFilePath = '';
+      dotEnvFileName = file.name;
+      dotEnvText = text;
+      dotEnvPreview = null;
+      await handlePreviewDotEnvText();
+    } catch (err) {
+      dotEnvError = formatError(err);
+    }
+  }
+
+  async function handleDotEnvFileSelected(event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) return;
+    try {
+      await loadDotEnvFile(file);
+    } finally {
+      if (input) input.value = '';
+    }
+  }
+
+  async function handleDotEnvDrop(event: DragEvent): Promise<void> {
+    event.preventDefault();
+    dotEnvDropActive = false;
+    if (dotEnvPreviewBusy || dotEnvSubmitBusy) return;
+    const file = event.dataTransfer?.files?.[0];
+    if (file) {
+      await loadDotEnvFile(file);
+    }
+  }
+
+  async function handlePreviewDotEnvText(): Promise<void> {
+    if (dotEnvPreviewBusy) return;
+    if (dotEnvFilePath && !dotEnvText.trim()) {
+      dotEnvPreviewBusy = true;
+      dotEnvError = null;
+      try {
+        const prev = await client.previewDotEnvFile(dotEnvFilePath);
+        dotEnvPreview = prev;
+        if (!dotEnvTag && prev.inferredEnvTag) {
+          dotEnvTag = prev.inferredEnvTag;
+        }
+        applyDotEnvPreviewSelection(prev, 'secrets');
+      } catch (err) {
+        dotEnvPreview = null;
+        selectedDotEnvKeys = {};
+        dotEnvError = formatError(err);
+      } finally {
+        dotEnvPreviewBusy = false;
+      }
+      return;
+    }
+    if (!dotEnvText.trim()) return;
+    dotEnvPreviewBusy = true;
+    dotEnvError = null;
+    try {
+      const prev = await client.previewDotEnv(dotEnvText, dotEnvFileName || '.env');
+      dotEnvPreview = prev;
+      if (!dotEnvTag && prev.inferredEnvTag) {
+        dotEnvTag = prev.inferredEnvTag;
+      }
+      applyDotEnvPreviewSelection(prev, 'secrets');
+    } catch (err) {
+      dotEnvPreview = null;
+      selectedDotEnvKeys = {};
+      dotEnvError = formatError(err);
+    } finally {
+      dotEnvPreviewBusy = false;
+    }
+  }
+
+  async function handleRunDotEnvImport(): Promise<void> {
+    if (dotEnvSubmitBusy || (!dotEnvFilePath && !dotEnvText.trim())) return;
+    const selected = selectedDotEnvKeyList;
+    if (dotEnvPreview && selected.length === 0) {
+      dotEnvError = 'Select at least one variable to import.';
+      return;
+    }
+    dotEnvSubmitBusy = true;
+    dotEnvError = null;
+    try {
+      const req: DotEnvImportRequest = {
+        ...(dotEnvFilePath && !dotEnvText.trim()
+          ? { filePath: dotEnvFilePath }
+          : { envText: dotEnvText, filenameHint: dotEnvFileName || '.env' }),
+        scope: dotEnvScope || 'global',
+        envTag: dotEnvTag || undefined,
+        duplicateMode: dotEnvDuplicateMode,
+        autoInjectShell: dotEnvAutoInjectShell,
+        ...(selected.length > 0 ? { selectedKeys: selected } : { secretsOnly: true }),
+      };
+      const res: DotEnvImportResult = await client.importDotEnv(req);
+      const parts: string[] = [];
+      if (res.imported > 0) parts.push(`${res.imported} imported`);
+      if (res.updated > 0) parts.push(`${res.updated} updated`);
+      if (res.skipped > 0) parts.push(`${res.skipped} skipped`);
+      notice = `.env import (${res.filename || '.env'}): ${parts.join(', ') || 'no changes'}`;
+      closeImportPanel();
+      await refreshAll();
+    } catch (err) {
+      dotEnvError = formatError(err);
+    } finally {
+      dotEnvSubmitBusy = false;
     }
   }
 
@@ -937,10 +1319,17 @@
       <button
         type="button"
         class:btn-primary={importOpen}
-        title="Import exported browser password CSV (Chrome, Edge, Brave, Firefox, Safari, 1Password, Bitwarden)"
-        onclick={() => toggleImportPanel()}
+        title="Import browser passwords (Chrome, Edge, Opera, Firefox, Brave, Vivaldi, Safari, 1Password, Bitwarden)"
+        onclick={() => openImportPanel('browser')}
       >
-        {importOpen ? 'Close Import' : '↑ Import Browser Passwords'}
+        {importOpen && importMode === 'browser' ? 'Close Import' : '↑ Import Browser Passwords'}
+      </button>
+      <button
+        type="button"
+        title="Auto-discover and import secrets from workspace .env files"
+        onclick={() => openImportPanel('dotenv')}
+      >
+        {importOpen && importMode === 'dotenv' ? 'Close .env' : '↑ Import .env'}
       </button>
       <button type="button" disabled={loading} onclick={() => void refreshAll()}>
         {loading ? 'Loading…' : '↻ Refresh'}
@@ -1095,200 +1484,710 @@
 
   <!-- Scrollable Main Body -->
   <div class="vault-body">
-    <!-- Browser Password CSV Import Panel -->
+    <!-- Unified Browser Passwords & .env Auto-Import Panel -->
     {#if importOpen}
-      <section class="cred-form import-panel" aria-label="Import browser passwords from CSV">
+      <section
+        class="cred-form import-panel"
+        aria-label={importMode === 'browser' ? 'Import browser passwords from CSV' : 'Import secrets from .env'}
+      >
         <div class="form-head">
-          <span class="form-title">IMPORT BROWSER PASSWORDS (CSV)</span>
+          <div class="import-head-left">
+            <span class="form-title">
+              {importMode === 'browser' ? 'IMPORT BROWSER PASSWORDS' : 'IMPORT .ENV SECRETS'}
+            </span>
+            <div class="kind-switcher" role="tablist" aria-label="Import source">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={importMode === 'browser'}
+                class="kind-btn"
+                class:selected={importMode === 'browser'}
+                onclick={() => openImportPanel('browser')}
+              >
+                Browser Passwords
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={importMode === 'dotenv'}
+                class="kind-btn"
+                class:selected={importMode === 'dotenv'}
+                onclick={() => openImportPanel('dotenv')}
+              >
+                .env Files
+              </button>
+            </div>
+          </div>
           <div class="import-head-right">
-            {#if importPreview?.detectedFormat}
+            {#if importMode === 'browser' && importPreview?.detectedFormat}
               <span class="pill pill-accent">format: {importPreview.detectedFormat}</span>
+            {:else if importMode === 'dotenv' && dotEnvPreview?.inferredEnvTag}
+              <span class="pill pill-accent">env: {dotEnvPreview.inferredEnvTag}</span>
             {/if}
-            <button type="button" class="small-btn" disabled={importSubmitBusy} onclick={() => closeImportPanel()}>
+            <button
+              type="button"
+              class="small-btn"
+              disabled={importSubmitBusy || dotEnvSubmitBusy}
+              onclick={() => closeImportPanel()}
+            >
               Close
             </button>
           </div>
         </div>
 
-        <p class="import-instructions">
-          Export CSV from Chrome/Edge/Brave (Settings → Passwords → Export), Firefox (about:logins → Export), Safari, 1Password, or Bitwarden — encrypted locally with AES-256-GCM.
-        </p>
+        {#if importMode === 'browser'}
+          <p class="import-instructions">
+            Modern browsers protect saved logins with OS/App-Bound Encryption. Pick an installed browser below to open its official export page — ApexCode automatically detects new CSV exports in <strong>Downloads</strong> or <strong>Desktop</strong> when you switch back, encrypts them locally with AES-256-GCM, and can securely delete the temporary CSV.
+          </p>
 
-        {#if importError}
-          <div class="banner banner-err" role="alert">
-            <span>[err] {importError}</span>
+          {#if importError}
+            <div class="banner banner-err" role="alert">
+              <span>[err] {importError}</span>
+            </div>
+          {/if}
+          {#if browserLaunchNotice}
+            <div class="banner banner-ok" role="status">
+              <span>{browserLaunchNotice}</span>
+              <button type="button" class="banner-dismiss" onclick={() => (browserLaunchNotice = null)}>×</button>
+            </div>
+          {/if}
+
+          <!-- Detected Installed Browsers -->
+          <div class="auto-box">
+            <div class="auto-box-head">
+              <span class="auto-box-title">
+                DETECTED BROWSERS ({installedBrowsers.length} installed)
+              </span>
+              <div class="auto-box-actions">
+                {#if otherBrowsers.length > 0}
+                  <button
+                    type="button"
+                    class="tiny-btn"
+                    onclick={() => (showUninstalledBrowsers = !showUninstalledBrowsers)}
+                  >
+                    {showUninstalledBrowsers ? 'Hide not installed' : `+ ${otherBrowsers.length} more`}
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  class="tiny-btn"
+                  disabled={browserScanBusy}
+                  onclick={() => void refreshBrowserImportSources()}
+                >
+                  {browserScanBusy ? 'Scanning…' : '↻ Rescan'}
+                </button>
+              </div>
+            </div>
+
+            <div class="browser-grid">
+              {#each (showUninstalledBrowsers ? detectedBrowsers : installedBrowsers) as browser (browser.id)}
+                <div class="browser-card" class:not-installed={!browser.installed}>
+                  <div class="browser-card-top">
+                    <span class="browser-name">{browser.name}</span>
+                    <span class="pill" class:pill-ok={browser.installed} class:pill-muted={!browser.installed}>
+                      {browser.installed ? 'installed' : 'not found'}
+                    </span>
+                  </div>
+                  <div class="browser-steps">{browser.exportSteps}</div>
+                  <div class="browser-card-actions">
+                    {#if browser.canLaunchExport}
+                      <button
+                        type="button"
+                        class="small-btn btn-primary"
+                        disabled={launchingBrowserId === browser.id}
+                        onclick={() => void handleLaunchBrowserExport(browser)}
+                      >
+                        {launchingBrowserId === browser.id ? 'Opening…' : '↗ Open Export Page'}
+                      </button>
+                    {/if}
+                    {#if browser.exportUrl}
+                      <button
+                        type="button"
+                        class="small-btn"
+                        onclick={() => void handleCopyBrowserExportUrl(browser)}
+                      >
+                        {copiedKey === `browser-url:${browser.id}` ? 'Copied ✓' : 'Copy URL'}
+                      </button>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
           </div>
-        {/if}
 
-        <div class="import-file-row">
-          <label class="import-file-label">
-            <span>Choose CSV file</span>
+          <!-- Auto-Discovered Export CSVs in Downloads / Desktop -->
+          <div class="auto-box">
+            <div class="auto-box-head">
+              <span class="auto-box-title">
+                AUTO-DETECTED EXPORTS IN DOWNLOADS / DESKTOP ({discoveredCSVs.length})
+              </span>
+              <button
+                type="button"
+                class="tiny-btn"
+                disabled={browserScanBusy}
+                onclick={() => void scanBrowserExportsOnly()}
+              >
+                {browserScanBusy ? 'Scanning…' : '↻ Scan Downloads'}
+              </button>
+            </div>
+            {#if discoveredCSVs.length === 0}
+              <div class="auto-empty">
+                No browser password CSV exports found in Downloads or Desktop yet. Export from your browser above and return here (auto-rescans on focus), or choose a CSV file below.
+              </div>
+            {:else}
+              <div class="discovered-list">
+                {#each discoveredCSVs as item (item.path)}
+                  <div class="discovered-row" class:selected={importFilePath === item.path}>
+                    <div class="discovered-main">
+                      <span class="discovered-name">{item.filename}</span>
+                      <span class="pill pill-accent">{item.browserHint}</span>
+                      <span class="pill pill-muted">{item.dirLabel}</span>
+                      <span class="pill pill-ok">{item.validRows} logins</span>
+                      {#if item.duplicateCount > 0}
+                        <span class="pill pill-warn">{item.duplicateCount} existing</span>
+                      {/if}
+                    </div>
+                    <button
+                      type="button"
+                      class="small-btn btn-primary"
+                      disabled={importPreviewBusy || importSubmitBusy}
+                      onclick={() => void handleSelectDiscoveredCSV(item)}
+                    >
+                      {importFilePath === item.path ? 'Loaded ✓' : 'Preview & Import'}
+                    </button>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </div>
+
+          <!-- Custom Styled TUI CSV Picker & Dropzone (no OS default file input button) -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="tui-file-dropzone"
+            class:drop-active={csvDropActive}
+            ondragover={(e) => {
+              e.preventDefault();
+              csvDropActive = true;
+            }}
+            ondragleave={() => (csvDropActive = false)}
+            ondrop={(e) => void handleCsvDrop(e)}
+          >
             <input
+              bind:this={csvFileInputEl}
+              class="file-input-hidden"
               type="file"
               accept=".csv,text/csv"
+              tabindex="-1"
+              aria-hidden="true"
               disabled={importPreviewBusy || importSubmitBusy}
               onchange={(e) => void handleImportFileSelected(e)}
             />
-          </label>
-          {#if importFileName}
-            <span class="pill pill-domain">{importFileName}</span>
-          {/if}
-          {#if importCsvText}
             <button
               type="button"
-              class="small-btn"
+              class="tui-file-btn"
               disabled={importPreviewBusy || importSubmitBusy}
-              onclick={() => {
-                importCsvText = '';
-                importFileName = '';
-                importPreview = null;
-                importError = null;
-              }}
+              onclick={() => csvFileInputEl?.click()}
             >
-              Clear
+              ↑ Choose CSV File…
             </button>
-          {/if}
-        </div>
-
-        <label class="field">
-          <span>Or paste exported CSV text</span>
-          <textarea
-            rows="4"
-            class="pem-textarea"
-            bind:value={importCsvText}
-            placeholder="name,url,username,password,note"
-            disabled={importSubmitBusy}
-            spellcheck="false"
-            oninput={() => {
-              importPreview = null;
-            }}
-          ></textarea>
-        </label>
-
-        <div class="form-grid-2">
-          <div class="field">
-            <span>Scope</span>
-            <ApexSelect
-              value={importScope}
-              options={scopeSelectOptions}
-              ariaLabel="Import credential scope"
-              onChange={(val) => (importScope = val || 'global')}
-            />
+            {#if importFileName}
+              <span class="pill pill-domain">{importFileName}</span>
+            {:else}
+              <span class="dropzone-hint">or drag &amp; drop an exported .csv file here</span>
+            {/if}
+            {#if importFileName || importCsvText || importFilePath}
+              <button
+                type="button"
+                class="small-btn"
+                disabled={importPreviewBusy || importSubmitBusy}
+                onclick={() => {
+                  importCsvText = '';
+                  importFileName = '';
+                  importFilePath = '';
+                  importDeleteSource = false;
+                  importPreview = null;
+                  importError = null;
+                }}
+              >
+                Clear
+              </button>
+            {/if}
           </div>
-          <div class="field">
-            <span>Duplicate Logins</span>
-            <ApexSelect
-              value={importDuplicateMode}
-              options={DUPLICATE_MODE_OPTIONS}
-              ariaLabel="Duplicate login handling"
-              onChange={(val) => (importDuplicateMode = val === 'update' ? 'update' : 'skip')}
-            />
+
+          <label class="field">
+            <span>Or paste exported CSV text</span>
+            <textarea
+              rows="3"
+              class="pem-textarea"
+              bind:value={importCsvText}
+              placeholder="name,url,username,password,note"
+              disabled={importSubmitBusy}
+              spellcheck="false"
+              oninput={() => {
+                importFilePath = '';
+                importDeleteSource = false;
+                importPreview = null;
+              }}
+            ></textarea>
+          </label>
+
+          <div class="form-grid-2">
+            <div class="field">
+              <span>Scope</span>
+              <ApexSelect
+                value={importScope}
+                options={scopeSelectOptions}
+                ariaLabel="Import credential scope"
+                onChange={(val) => (importScope = val || 'global')}
+              />
+            </div>
+            <div class="field">
+              <span>Duplicate Logins</span>
+              <ApexSelect
+                value={importDuplicateMode}
+                options={DUPLICATE_MODE_OPTIONS}
+                ariaLabel="Duplicate login handling"
+                onChange={(val) => (importDuplicateMode = val === 'update' ? 'update' : 'skip')}
+              />
+            </div>
           </div>
-        </div>
 
-        <label class="check-row">
-          <input type="checkbox" bind:checked={importAllowAgentRead} disabled={importSubmitBusy} />
-          <span>
-            <strong>Allow direct agent read</strong>
-            <span class="check-hint">Default OFF: blind browser autofill works without exposing plaintext passwords to agents.</span>
-          </span>
-        </label>
+          <label class="check-row">
+            <input type="checkbox" bind:checked={importAllowAgentRead} disabled={importSubmitBusy} />
+            <span>
+              <strong>Allow direct agent read</strong>
+              <span class="check-hint">Default OFF: blind browser autofill works without exposing plaintext passwords to agents.</span>
+            </span>
+          </label>
 
-        {#if importPreview}
-          <div class="import-preview-box">
-            <div class="import-summary-row">
-              <span class="pill pill-ok">{importPreview.validRows} valid</span>
-              {#if importPreview.duplicateCount > 0}
-                <span class="pill pill-warn">{importPreview.duplicateCount} duplicates</span>
-              {/if}
-              {#if importPreview.skippedCount > 0}
-                <span class="pill pill-muted">{importPreview.skippedCount} skipped</span>
-              {/if}
-              <span class="import-total-note">
-                {importPreview.totalRows} total {importPreview.totalRows === 1 ? 'row' : 'rows'} · passwords masked
+          {#if importFilePath}
+            <label class="check-row">
+              <input type="checkbox" bind:checked={importDeleteSource} disabled={importSubmitBusy} />
+              <span>
+                <strong>Securely delete CSV export file after import</strong>
+                <span class="check-hint">Overwrites and removes <code>{importFileName}</code> from disk once encrypted into the Vault.</span>
               </span>
+            </label>
+          {/if}
+
+          {#if importPreview}
+            <div class="import-preview-box">
+              <div class="import-summary-row">
+                <span class="pill pill-ok">{importPreview.validRows} valid</span>
+                {#if importPreview.duplicateCount > 0}
+                  <span class="pill pill-warn">{importPreview.duplicateCount} duplicates</span>
+                {/if}
+                {#if importPreview.skippedCount > 0}
+                  <span class="pill pill-muted">{importPreview.skippedCount} skipped</span>
+                {/if}
+                <span class="import-total-note">
+                  {importPreview.totalRows} total {importPreview.totalRows === 1 ? 'row' : 'rows'} · passwords masked
+                </span>
+              </div>
+
+              {#if importPreview.entries.length > 0}
+                <div class="audit-table-wrap import-table-wrap">
+                  <table class="audit-table">
+                    <thead>
+                      <tr>
+                        <th>Row</th>
+                        <th>Name</th>
+                        <th>Domains</th>
+                        <th>Username</th>
+                        <th>2FA</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {#each importPreview.entries.slice(0, 100) as entry (`${entry.row}:${entry.name}`)}
+                        <tr>
+                          <td class="col-time">#{entry.row}</td>
+                          <td>{entry.name}</td>
+                          <td>{entry.domains.join(', ')}</td>
+                          <td class="col-caller">{entry.username || '—'}</td>
+                          <td>{entry.hasTOTP ? 'TOTP' : '—'}</td>
+                          <td>
+                            {#if entry.duplicate}
+                              <span class="pill pill-warn">
+                                {importDuplicateMode === 'update' ? 'update' : 'duplicate'}
+                              </span>
+                            {:else}
+                              <span class="pill pill-ok">new</span>
+                            {/if}
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+                {#if importPreview.entries.length > 100}
+                  <div class="import-total-note">
+                    Showing first 100 of {importPreview.entries.length} valid entries.
+                  </div>
+                {/if}
+              {/if}
+
+              {#if importPreview.warnings && importPreview.warnings.length > 0}
+                <ul class="import-warnings">
+                  {#each importPreview.warnings.slice(0, 8) as warn, wi (wi)}
+                    <li>{warn}</li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+          {/if}
+
+          <div class="form-actions">
+            <button
+              type="button"
+              disabled={importSubmitBusy}
+              onclick={() => closeImportPanel()}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={importPreviewBusy || importSubmitBusy || (!importFilePath && !importCsvText.trim())}
+              onclick={() => void handlePreviewBrowserImport()}
+            >
+              {importPreviewBusy ? 'Scanning…' : 'Preview CSV'}
+            </button>
+            <button
+              type="button"
+              class="btn-primary"
+              disabled={
+                importSubmitBusy ||
+                importPreviewBusy ||
+                (!importFilePath && !importCsvText.trim()) ||
+                (importPreview !== null && importPreview.validRows === 0)
+              }
+              onclick={() => void handleRunBrowserImport()}
+            >
+              {importSubmitBusy
+                ? 'Importing…'
+                : importPreview
+                  ? `Import ${importDuplicateMode === 'update' ? importPreview.validRows : Math.max(0, importPreview.validRows - importPreview.duplicateCount)} Password(s)`
+                  : 'Import Passwords'}
+            </button>
+          </div>
+        {:else}
+          <!-- Automatic .env Discovery & Import Tab -->
+          <p class="import-instructions">
+            Automatically discover <code>.env</code>, <code>.env.local</code>, <code>.env.development</code>, <code>.env.staging</code>, and <code>.env.production</code> files across your workspaces, preview variable names with all values masked, and import secrets directly into the encrypted Vault.
+          </p>
+
+          {#if dotEnvError}
+            <div class="banner banner-err" role="alert">
+              <span>[err] {dotEnvError}</span>
+            </div>
+          {/if}
+
+          <div class="auto-box">
+            <div class="auto-box-head">
+              <span class="auto-box-title">
+                DISCOVERED WORKSPACE .ENV FILES ({discoveredDotEnvs.length})
+              </span>
+              <div class="auto-box-actions">
+                <button
+                  type="button"
+                  class="tiny-btn"
+                  disabled={dotEnvScanBusy}
+                  onclick={() => void handleScanDotEnvFolder()}
+                >
+                  + Scan Folder…
+                </button>
+                <button
+                  type="button"
+                  class="tiny-btn"
+                  disabled={dotEnvScanBusy}
+                  onclick={() => void scanWorkspaceDotEnvs()}
+                >
+                  {dotEnvScanBusy ? 'Scanning…' : '↻ Rescan'}
+                </button>
+              </div>
             </div>
 
-            {#if importPreview.entries.length > 0}
-              <div class="audit-table-wrap import-table-wrap">
-                <table class="audit-table">
-                  <thead>
-                    <tr>
-                      <th>Row</th>
-                      <th>Name</th>
-                      <th>Domains</th>
-                      <th>Username</th>
-                      <th>2FA</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {#each importPreview.entries.slice(0, 100) as entry (`${entry.row}:${entry.name}`)}
-                      <tr>
-                        <td class="col-time">#{entry.row}</td>
-                        <td>{entry.name}</td>
-                        <td>{entry.domains.join(', ')}</td>
-                        <td class="col-caller">{entry.username || '—'}</td>
-                        <td>{entry.hasTOTP ? 'TOTP' : '—'}</td>
-                        <td>
-                          {#if entry.duplicate}
-                            <span class="pill pill-warn">
-                              {importDuplicateMode === 'update' ? 'update' : 'duplicate'}
-                            </span>
-                          {:else}
-                            <span class="pill pill-ok">new</span>
-                          {/if}
-                        </td>
-                      </tr>
-                    {/each}
-                  </tbody>
-                </table>
+            {#if discoveredDotEnvs.length === 0}
+              <div class="auto-empty">
+                No <code>.env</code> files detected in registered workspaces (example templates are skipped). Click <strong>+ Scan Folder…</strong>, choose a <code>.env</code> file below, or paste variables directly.
               </div>
-              {#if importPreview.entries.length > 100}
-                <div class="import-total-note">
-                  Showing first 100 of {importPreview.entries.length} valid entries.
-                </div>
-              {/if}
-            {/if}
-
-            {#if importPreview.warnings && importPreview.warnings.length > 0}
-              <ul class="import-warnings">
-                {#each importPreview.warnings.slice(0, 8) as warn, wi (wi)}
-                  <li>{warn}</li>
+            {:else}
+              <div class="discovered-list">
+                {#each discoveredDotEnvs as envFile (envFile.path)}
+                  <div class="discovered-row" class:selected={dotEnvFilePath === envFile.path}>
+                    <div class="discovered-main">
+                      <span class="discovered-name" title={envFile.path}>{envFile.relPath}</span>
+                      {#if envFile.workspaceName}
+                        <span class="pill pill-domain">{envFile.workspaceName}</span>
+                      {/if}
+                      {#if envFile.inferredEnvTag}
+                        <span class="pill pill-env env-{envFile.inferredEnvTag}">{envFile.inferredEnvTag}</span>
+                      {/if}
+                      <span class="pill pill-ok">{envFile.secretKeys} secrets</span>
+                      <span class="pill pill-muted">{envFile.totalKeys} vars</span>
+                      {#if envFile.duplicateCount > 0}
+                        <span class="pill pill-warn">{envFile.duplicateCount} existing</span>
+                      {/if}
+                    </div>
+                    <button
+                      type="button"
+                      class="small-btn btn-primary"
+                      disabled={dotEnvPreviewBusy || dotEnvSubmitBusy}
+                      onclick={() => void handleSelectDiscoveredDotEnv(envFile)}
+                    >
+                      {dotEnvFilePath === envFile.path ? 'Loaded ✓' : 'Preview & Select'}
+                    </button>
+                  </div>
                 {/each}
-              </ul>
+              </div>
             {/if}
           </div>
-        {/if}
 
-        <div class="form-actions">
-          <button
-            type="button"
-            disabled={importSubmitBusy}
-            onclick={() => closeImportPanel()}
+          <!-- Custom Styled TUI .env File Picker & Dropzone -->
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class="tui-file-dropzone"
+            class:drop-active={dotEnvDropActive}
+            ondragover={(e) => {
+              e.preventDefault();
+              dotEnvDropActive = true;
+            }}
+            ondragleave={() => (dotEnvDropActive = false)}
+            ondrop={(e) => void handleDotEnvDrop(e)}
           >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={importPreviewBusy || importSubmitBusy || !importCsvText.trim()}
-            onclick={() => void handlePreviewBrowserImport()}
-          >
-            {importPreviewBusy ? 'Scanning…' : 'Preview CSV'}
-          </button>
-          <button
-            type="button"
-            class="btn-primary"
-            disabled={importSubmitBusy || importPreviewBusy || !importCsvText.trim() || (importPreview !== null && importPreview.validRows === 0)}
-            onclick={() => void handleRunBrowserImport()}
-          >
-            {importSubmitBusy
-              ? 'Importing…'
-              : importPreview
-                ? `Import ${importDuplicateMode === 'update' ? importPreview.validRows : Math.max(0, importPreview.validRows - importPreview.duplicateCount)} Password(s)`
-                : 'Import Passwords'}
-          </button>
-        </div>
+            <input
+              bind:this={dotEnvFileInputEl}
+              class="file-input-hidden"
+              type="file"
+              tabindex="-1"
+              aria-hidden="true"
+              disabled={dotEnvPreviewBusy || dotEnvSubmitBusy}
+              onchange={(e) => void handleDotEnvFileSelected(e)}
+            />
+            <button
+              type="button"
+              class="tui-file-btn"
+              disabled={dotEnvPreviewBusy || dotEnvSubmitBusy}
+              onclick={() => dotEnvFileInputEl?.click()}
+            >
+              ↑ Choose .env File…
+            </button>
+            {#if dotEnvFileName}
+              <span class="pill pill-domain">{dotEnvFileName}</span>
+            {:else}
+              <span class="dropzone-hint">or drag &amp; drop a .env file here</span>
+            {/if}
+            {#if dotEnvFileName || dotEnvText || dotEnvFilePath}
+              <button
+                type="button"
+                class="small-btn"
+                disabled={dotEnvPreviewBusy || dotEnvSubmitBusy}
+                onclick={() => {
+                  dotEnvText = '';
+                  dotEnvFileName = '';
+                  dotEnvFilePath = '';
+                  dotEnvPreview = null;
+                  selectedDotEnvKeys = {};
+                  dotEnvError = null;
+                }}
+              >
+                Clear
+              </button>
+            {/if}
+          </div>
+
+          <label class="field">
+            <span>Or paste .env content</span>
+            <textarea
+              rows="3"
+              class="pem-textarea"
+              bind:value={dotEnvText}
+              placeholder={"OPENAI_API_KEY=sk-...\nDATABASE_URL=postgres://..."}
+              disabled={dotEnvSubmitBusy}
+              spellcheck="false"
+              oninput={() => {
+                dotEnvFilePath = '';
+                dotEnvPreview = null;
+                selectedDotEnvKeys = {};
+              }}
+            ></textarea>
+          </label>
+
+          <div class="form-grid-3">
+            <div class="field">
+              <span>Scope</span>
+              <ApexSelect
+                value={dotEnvScope}
+                options={scopeSelectOptions}
+                ariaLabel=".env credential scope"
+                onChange={(val) => (dotEnvScope = val || 'global')}
+              />
+            </div>
+            <div class="field">
+              <span>Environment Tag</span>
+              <ApexSelect
+                value={dotEnvTag}
+                options={ENV_TAG_OPTIONS}
+                ariaLabel=".env environment tag"
+                onChange={(val) => (dotEnvTag = val)}
+              />
+            </div>
+            <div class="field">
+              <span>Duplicate Env Vars</span>
+              <ApexSelect
+                value={dotEnvDuplicateMode}
+                options={DUPLICATE_MODE_OPTIONS}
+                ariaLabel="Duplicate env var handling"
+                onChange={(val) => (dotEnvDuplicateMode = val === 'update' ? 'update' : 'skip')}
+              />
+            </div>
+          </div>
+
+          <label class="check-row">
+            <input type="checkbox" bind:checked={dotEnvAutoInjectShell} disabled={dotEnvSubmitBusy} />
+            <span>
+              <strong>Auto-inject into workspace shells</strong>
+              <span class="check-hint">Makes imported secrets available to ACP agent processes running in the selected scope.</span>
+            </span>
+          </label>
+
+          {#if dotEnvPreview}
+            <div class="import-preview-box">
+              <div class="import-summary-row">
+                <span class="pill pill-ok">{selectedDotEnvKeyList.length} selected</span>
+                <span class="pill pill-accent">{dotEnvPreview.secretKeys} likely secrets</span>
+                <span class="pill pill-muted">{dotEnvPreview.validKeys} total vars</span>
+                {#if dotEnvPreview.duplicateCount > 0}
+                  <span class="pill pill-warn">{dotEnvPreview.duplicateCount} duplicates</span>
+                {/if}
+                <div class="selection-quick-btns">
+                  <button
+                    type="button"
+                    class="tiny-btn"
+                    onclick={() => dotEnvPreview && applyDotEnvPreviewSelection(dotEnvPreview, 'secrets')}
+                  >
+                    Secrets only
+                  </button>
+                  <button
+                    type="button"
+                    class="tiny-btn"
+                    onclick={() => dotEnvPreview && applyDotEnvPreviewSelection(dotEnvPreview, 'all')}
+                  >
+                    Select all
+                  </button>
+                  <button
+                    type="button"
+                    class="tiny-btn"
+                    onclick={() => dotEnvPreview && applyDotEnvPreviewSelection(dotEnvPreview, 'none')}
+                  >
+                    None
+                  </button>
+                </div>
+              </div>
+
+              {#if dotEnvPreview.entries.length > 0}
+                <div class="audit-table-wrap import-table-wrap">
+                  <table class="audit-table">
+                    <thead>
+                      <tr>
+                        <th>Pick</th>
+                        <th>Env Var</th>
+                        <th>Type</th>
+                        <th>Value</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {#each dotEnvPreview.entries as entry (`${entry.line}:${entry.key}`)}
+                        <tr>
+                          <td>
+                            <input
+                              type="checkbox"
+                              disabled={entry.empty || dotEnvSubmitBusy}
+                              checked={Boolean(selectedDotEnvKeys[entry.key])}
+                              aria-label={`Import ${entry.key}`}
+                              onchange={(e) => {
+                                selectedDotEnvKeys = {
+                                  ...selectedDotEnvKeys,
+                                  [entry.key]: (e.currentTarget as HTMLInputElement).checked,
+                                };
+                              }}
+                            />
+                          </td>
+                          <td><code>{entry.key}</code></td>
+                          <td>
+                            {#if entry.likelySecret}
+                              <span class="pill pill-accent">SECRET</span>
+                            {:else}
+                              <span class="pill pill-muted">config</span>
+                            {/if}
+                          </td>
+                          <td class="col-time">
+                            {entry.empty ? 'empty' : `•••••••• (${entry.valueLength} chars)`}
+                          </td>
+                          <td>
+                            {#if entry.empty}
+                              <span class="pill pill-muted">skipped</span>
+                            {:else if entry.duplicate}
+                              <span class="pill pill-warn">
+                                {dotEnvDuplicateMode === 'update' ? 'update' : 'duplicate'}
+                              </span>
+                            {:else}
+                              <span class="pill pill-ok">new</span>
+                            {/if}
+                          </td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+              {/if}
+
+              {#if dotEnvPreview.warnings && dotEnvPreview.warnings.length > 0}
+                <ul class="import-warnings">
+                  {#each dotEnvPreview.warnings.slice(0, 8) as warn, wi (wi)}
+                    <li>{warn}</li>
+                  {/each}
+                </ul>
+              {/if}
+            </div>
+          {/if}
+
+          <div class="form-actions">
+            <button
+              type="button"
+              disabled={dotEnvSubmitBusy}
+              onclick={() => closeImportPanel()}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={dotEnvPreviewBusy || dotEnvSubmitBusy || (!dotEnvFilePath && !dotEnvText.trim())}
+              onclick={() => void handlePreviewDotEnvText()}
+            >
+              {dotEnvPreviewBusy ? 'Parsing…' : 'Preview .env'}
+            </button>
+            <button
+              type="button"
+              class="btn-primary"
+              disabled={
+                dotEnvSubmitBusy ||
+                dotEnvPreviewBusy ||
+                (!dotEnvFilePath && !dotEnvText.trim()) ||
+                (dotEnvPreview !== null && selectedDotEnvKeyList.length === 0)
+              }
+              onclick={() => void handleRunDotEnvImport()}
+            >
+              {dotEnvSubmitBusy
+                ? 'Importing…'
+                : dotEnvPreview
+                  ? `Import ${selectedDotEnvKeyList.length} Secret(s)`
+                  : 'Import .env Secrets'}
+            </button>
+          </div>
+        {/if}
       </section>
     {/if}
 
@@ -1777,8 +2676,11 @@
               <button type="button" onclick={() => openAddForm('ssh_key')}>
                 + Add SSH Key
               </button>
-              <button type="button" onclick={() => toggleImportPanel()}>
-                ↑ Import Browser Passwords (CSV)
+              <button type="button" onclick={() => openImportPanel('browser')}>
+                ↑ Import Browser Passwords
+              </button>
+              <button type="button" onclick={() => openImportPanel('dotenv')}>
+                ↑ Import .env Secrets
               </button>
             </div>
           {:else}
@@ -2545,7 +3447,14 @@
     padding-top: 4px;
   }
 
-  /* Browser CSV Import Panel */
+  /* Browser CSV & .env Auto-Import Panel */
+  .import-head-left {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
   .import-head-right {
     display: flex;
     align-items: center;
@@ -2559,28 +3468,183 @@
     line-height: 1.4;
   }
 
-  .import-file-row {
+  .auto-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    background: var(--bg);
+  }
+
+  .auto-box-head {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px;
   }
 
-  .import-file-label {
-    display: inline-flex;
+  .auto-box-title {
+    font-size: 0.78em;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--fg-muted);
+  }
+
+  .auto-box-actions {
+    display: flex;
     align-items: center;
+    gap: 6px;
+  }
+
+  .auto-empty {
+    font-size: 0.82em;
+    color: var(--fg-dim);
+    line-height: 1.4;
+  }
+
+  .browser-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
     gap: 8px;
-    font-size: 0.84em;
-    color: var(--fg);
+  }
+
+  .browser-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px 10px;
     border: 1px solid var(--border-strong);
+    background: var(--bg-elevated);
+  }
+
+  .browser-card.not-installed {
+    opacity: 0.72;
+    border-style: dashed;
+  }
+
+  .browser-card-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+  }
+
+  .browser-name {
+    font-weight: 600;
+    font-size: 0.88em;
+    color: var(--fg);
+  }
+
+  .browser-steps {
+    font-size: 0.78em;
+    color: var(--fg-muted);
+    line-height: 1.35;
+    flex: 1 1 auto;
+  }
+
+  .browser-card-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding-top: 2px;
+  }
+
+  .discovered-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .discovered-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+  }
+
+  .discovered-row.selected {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated));
+  }
+
+  .discovered-main {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 200px;
+  }
+
+  .discovered-name {
+    font-family: var(--font-mono);
+    font-size: 0.84em;
+    font-weight: 600;
+    color: var(--fg);
+  }
+
+  .tui-file-dropzone {
+    position: relative;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px dashed var(--border-strong);
     background: var(--bg);
-    padding: 4px 8px;
+    transition: border-color 120ms ease, background-color 120ms ease;
+  }
+
+  .tui-file-dropzone.drop-active {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  }
+
+  .file-input-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .tui-file-btn {
+    border: 1px solid var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg-elevated));
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 0.84em;
+    padding: 4px 10px;
     cursor: pointer;
   }
 
-  .import-file-label input[type='file'] {
-    font-size: 0.9em;
-    color: var(--fg-muted);
+  .tui-file-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 22%, var(--bg-elevated));
+  }
+
+  .dropzone-hint {
+    font-size: 0.82em;
+    color: var(--fg-dim);
+  }
+
+  .selection-quick-btns {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
   }
 
   .import-preview-box {

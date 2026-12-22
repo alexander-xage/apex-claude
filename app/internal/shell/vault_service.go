@@ -141,8 +141,9 @@ type VaultManager struct {
 	pendingReqs    map[string]*pendingVaultReq
 	requestTimeout time.Duration
 
-	workspaceResolver func(threadID string) string
-	runPolicy         func(threadID, cwd string) (bool, *sandbox.Policy, string)
+	workspaceResolver      func(threadID string) string
+	workspaceRootsResolver func() []vault.DotEnvScanRoot
+	runPolicy              func(threadID, cwd string) (bool, *sandbox.Policy, string)
 }
 
 // NewVaultManager opens the encrypted vault store using the OS keychain provider isolated by build channel
@@ -229,6 +230,16 @@ func (m *VaultManager) SetWorkspaceResolver(fn func(threadID string) string) {
 	}
 	m.mu.Lock()
 	m.workspaceResolver = fn
+	m.mu.Unlock()
+}
+
+// SetWorkspaceRootsResolver sets a callback returning registered workspace roots for automatic .env discovery.
+func (m *VaultManager) SetWorkspaceRootsResolver(fn func() []vault.DotEnvScanRoot) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.workspaceRootsResolver = fn
 	m.mu.Unlock()
 }
 
@@ -409,6 +420,117 @@ func (m *VaultManager) ImportBrowserPasswords(req vault.BrowserImportRequest) (v
 		return vault.BrowserImportResult{}, err
 	}
 	if res.Imported > 0 || res.Updated > 0 || res.AuthCodesImported > 0 {
+		m.emit(EventVaultChanged, m.store.Status())
+	}
+	return res, nil
+}
+
+// DetectBrowsers detects installed primary web browsers and their official password export workflows.
+func (m *VaultManager) DetectBrowsers() []vault.DetectedBrowser {
+	list := vault.DetectInstalledBrowsers()
+	if list == nil {
+		return []vault.DetectedBrowser{}
+	}
+	return list
+}
+
+// ScanBrowserExports scans standard export folders (Downloads, Desktop) for valid browser password CSV exports.
+func (m *VaultManager) ScanBrowserExports() []vault.DiscoveredBrowserCSV {
+	var existing []vault.CredentialSummary
+	if m != nil && m.store != nil {
+		existing = m.store.List(vault.ListFilter{})
+	}
+	found := vault.ScanBrowserExportCSVs(existing)
+	if found == nil {
+		return []vault.DiscoveredBrowserCSV{}
+	}
+	return found
+}
+
+// LaunchBrowserExport opens a detected browser directly to its official password export UI.
+func (m *VaultManager) LaunchBrowserExport(browserID string) (vault.LaunchBrowserExportResult, error) {
+	return vault.LaunchBrowserExport(browserID)
+}
+
+// PreviewBrowserImportFile reads a local browser export CSV on disk and returns metadata-only preview rows.
+func (m *VaultManager) PreviewBrowserImportFile(filePath string) (vault.BrowserImportPreview, error) {
+	if m == nil || m.store == nil {
+		return vault.BrowserImportPreview{}, errors.New("vault is unavailable")
+	}
+	return vault.PreviewBrowserPasswordCSVFile(m.store.List(vault.ListFilter{}), filePath)
+}
+
+// ImportBrowserPasswordFile imports a local browser export CSV directly on disk into the encrypted Vault.
+func (m *VaultManager) ImportBrowserPasswordFile(req vault.BrowserFileImportRequest) (vault.BrowserImportResult, error) {
+	if m == nil || m.store == nil {
+		return vault.BrowserImportResult{}, errors.New("vault is unavailable")
+	}
+	res, err := vault.ImportBrowserPasswordCSVFile(m.store, req)
+	if err != nil {
+		return vault.BrowserImportResult{}, err
+	}
+	if res.Imported > 0 || res.Updated > 0 || res.AuthCodesImported > 0 {
+		m.emit(EventVaultChanged, m.store.Status())
+	}
+	return res, nil
+}
+
+// ScanDotEnvFiles discovers .env files across registered workspaces (plus optional extraDirs).
+func (m *VaultManager) ScanDotEnvFiles(extraDirs []string) []vault.DiscoveredDotEnvFile {
+	var existing []vault.CredentialSummary
+	var roots []vault.DotEnvScanRoot
+	if m != nil {
+		if m.store != nil {
+			existing = m.store.List(vault.ListFilter{})
+		}
+		m.mu.RLock()
+		resolver := m.workspaceRootsResolver
+		m.mu.RUnlock()
+		if resolver != nil {
+			roots = append(roots, resolver()...)
+		}
+	}
+	for _, rawDir := range extraDirs {
+		if trimmed := strings.TrimSpace(rawDir); trimmed != "" {
+			roots = append(roots, vault.DotEnvScanRoot{
+				WorkspaceName: filepath.Base(trimmed),
+				RootPath:      trimmed,
+			})
+		}
+	}
+	found := vault.ScanDotEnvFiles(existing, roots)
+	if found == nil {
+		return []vault.DiscoveredDotEnvFile{}
+	}
+	return found
+}
+
+// PreviewDotEnv parses pasted/uploaded .env text and returns a safe metadata-only preview (zero secrets).
+func (m *VaultManager) PreviewDotEnv(envText, filenameHint string) (vault.DotEnvImportPreview, error) {
+	if m == nil || m.store == nil {
+		return vault.DotEnvImportPreview{}, errors.New("vault is unavailable")
+	}
+	return vault.PreviewDotEnvText(m.store.List(vault.ListFilter{}), envText, filenameHint)
+}
+
+// PreviewDotEnvFile reads a local .env file on disk and returns a safe metadata-only preview (zero secrets).
+func (m *VaultManager) PreviewDotEnvFile(filePath string) (vault.DotEnvImportPreview, error) {
+	if m == nil || m.store == nil {
+		return vault.DotEnvImportPreview{}, errors.New("vault is unavailable")
+	}
+	return vault.PreviewDotEnvFile(m.store.List(vault.ListFilter{}), filePath)
+}
+
+// ImportDotEnv imports selected .env secrets into the encrypted Vault and emits EventVaultChanged.
+func (m *VaultManager) ImportDotEnv(req vault.DotEnvImportRequest) (vault.DotEnvImportResult, error) {
+	if m == nil || m.store == nil {
+		return vault.DotEnvImportResult{}, errors.New("vault is unavailable")
+	}
+	res, err := vault.ImportDotEnv(m.store, req)
+	if err != nil {
+		return vault.DotEnvImportResult{}, err
+	}
+	if res.Imported > 0 || res.Updated > 0 {
 		m.emit(EventVaultChanged, m.store.Status())
 	}
 	return res, nil
@@ -972,6 +1094,42 @@ func (s *VaultService) PreviewBrowserImport(csvText string) (vault.BrowserImport
 
 func (s *VaultService) ImportBrowserPasswords(req vault.BrowserImportRequest) (vault.BrowserImportResult, error) {
 	return s.manager.ImportBrowserPasswords(req)
+}
+
+func (s *VaultService) DetectBrowsers() []vault.DetectedBrowser {
+	return s.manager.DetectBrowsers()
+}
+
+func (s *VaultService) ScanBrowserExports() []vault.DiscoveredBrowserCSV {
+	return s.manager.ScanBrowserExports()
+}
+
+func (s *VaultService) LaunchBrowserExport(browserID string) (vault.LaunchBrowserExportResult, error) {
+	return s.manager.LaunchBrowserExport(browserID)
+}
+
+func (s *VaultService) PreviewBrowserImportFile(filePath string) (vault.BrowserImportPreview, error) {
+	return s.manager.PreviewBrowserImportFile(filePath)
+}
+
+func (s *VaultService) ImportBrowserPasswordFile(req vault.BrowserFileImportRequest) (vault.BrowserImportResult, error) {
+	return s.manager.ImportBrowserPasswordFile(req)
+}
+
+func (s *VaultService) ScanDotEnvFiles(extraDirs []string) []vault.DiscoveredDotEnvFile {
+	return s.manager.ScanDotEnvFiles(extraDirs)
+}
+
+func (s *VaultService) PreviewDotEnv(envText, filenameHint string) (vault.DotEnvImportPreview, error) {
+	return s.manager.PreviewDotEnv(envText, filenameHint)
+}
+
+func (s *VaultService) PreviewDotEnvFile(filePath string) (vault.DotEnvImportPreview, error) {
+	return s.manager.PreviewDotEnvFile(filePath)
+}
+
+func (s *VaultService) ImportDotEnv(req vault.DotEnvImportRequest) (vault.DotEnvImportResult, error) {
+	return s.manager.ImportDotEnv(req)
 }
 
 func (s *VaultService) ListPendingRequests() []vaultmcp.VaultEntryRequest {
