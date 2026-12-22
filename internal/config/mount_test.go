@@ -60,8 +60,9 @@ func TestParseMountSpecFormatsAndDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("windows slash mount: %v", err)
 	}
-	if mWinSlash.HostPath != `D:/code/my_app.v2` || mWinSlash.GuestPath != "/app" || !mWinSlash.ReadOnly || mWinSlash.Tag != "app" {
-		t.Fatalf("windows slash mount = %+v", mWinSlash)
+	wantWinSlashHost := filepath.FromSlash(`D:/code/my_app.v2`)
+	if mWinSlash.HostPath != wantWinSlashHost || mWinSlash.GuestPath != "/app" || !mWinSlash.ReadOnly || mWinSlash.Tag != "app" {
+		t.Fatalf("windows slash mount = %+v (want HostPath %q)", mWinSlash, wantWinSlashHost)
 	}
 
 	// Host path containing ':' or ',' must be rejected (delimiter smuggling).
@@ -230,7 +231,7 @@ func TestValidateKnownHostsPath(t *testing.T) {
 		"   ",
 		"-oBad",
 		filepath.Join(root, `bad"quote`),
-		filepath.Join(root, `bad\`),
+		filepath.Join(root, "bad") + `\`,
 		"~",
 		"/",
 		"../outside_hosts",
@@ -320,5 +321,100 @@ func TestParseMountsRejectsDuplicatesAndDisambiguatesTags(t *testing.T) {
 	}
 	if specs[0].Tag != "data" || specs[1].Tag != "data-2" {
 		t.Fatalf("tags = %q, %q; want data, data-2", specs[0].Tag, specs[1].Tag)
+	}
+}
+
+func TestCrossPlatformPathSecurityRegressions(t *testing.T) {
+	fakeHome := evalTemp(t)
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+	root := filepath.Join(fakeHome, "repo")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sensitive Windows and POSIX paths must be recognized on ALL platforms (including Windows).
+	for _, sens := range []string{
+		"/",
+		"///",
+		"/etc",
+		"/etc/passwd",
+		"/private",
+		"/private/etc",
+		"/var",
+		"/var/run",
+		"/var/run/docker.sock",
+		"/private/var/run/docker.sock",
+		"/root",
+		`C:`,
+		`C:\`,
+		`C:/`,
+		`C:\Windows`,
+		`C:\Windows\System32`,
+		`C:\Users`,
+		`C:\Users\alice`,
+		`C:\Users\alice\.ssh`,
+		`C:\Users\alice\.config`,
+		`C:\Users\alice\AppData\Roaming\ApexCode`,
+	} {
+		if !IsSensitiveHostPath(sens) {
+			t.Errorf("IsSensitiveHostPath(%q) = false, want true", sens)
+		}
+	}
+
+	// Safe non-sensitive POSIX and Windows paths must not be false-positived.
+	for _, safe := range []string{
+		"/src",
+		"/opt/tools",
+		`C:\Users\dev\repo`,
+		`D:/code/my_app.v2`,
+	} {
+		if IsSensitiveHostPath(safe) {
+			t.Errorf("IsSensitiveHostPath(%q) = true, want false", safe)
+		}
+	}
+
+	// System persistence dirs and other-user Windows dotfiles must be rejected as writable paths on all platforms.
+	for _, badWrite := range []string{
+		"/Library/LaunchAgents",
+		"/Library/LaunchDaemons",
+		"/System/Library/LaunchAgents",
+		"/System/Library/LaunchDaemons",
+		`C:\Users\alice\.zshrc`,
+		`C:\Users\alice\Library\LaunchAgents`,
+		`C:\Windows`,
+	} {
+		cfg := &Config{
+			Version: CurrentVersion,
+			Environment: EnvironmentConfig{
+				Sandbox: &SandboxConfig{WritablePaths: []string{badWrite}},
+			},
+		}
+		if _, err := Parse(mustJSON(t, cfg)); !errors.Is(err, exit.Corrupt) {
+			t.Errorf("Parse(writablePaths=%q) err = %v, want exit.Corrupt", badWrite, err)
+		}
+	}
+
+	// Windows-specific extended-prefix and drive-relative bypass attempts.
+	if runtime.GOOS == "windows" {
+		for _, sens := range []string{
+			`\`,
+			`\\`,
+			`\Windows`,
+			`\Users\alice\.ssh`,
+			`\etc`,
+			`\\?\C:\Windows`,
+			`\\?\C:\Users\alice\.ssh`,
+			`\\.\C:\Windows`,
+		} {
+			if !IsSensitiveHostPath(sens) {
+				t.Errorf("IsSensitiveHostPath(%q) = false on Windows, want true", sens)
+			}
+		}
+		for _, badResolve := range []string{"/", "///", `\`, `\\`, `C:`, `C:\`, `C:/`, `\Windows`, `C:relative`} {
+			if got, err := ResolvePath(root, badResolve); err == nil {
+				t.Errorf("ResolvePath(root, %q) = %q on Windows, want error", badResolve, got)
+			}
+		}
 	}
 }

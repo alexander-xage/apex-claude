@@ -3,6 +3,7 @@ package sandbox
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"unicode"
@@ -109,7 +110,7 @@ func buildSeatbeltProfile(p Policy, netPolicy, sandboxTmpDir string) (string, er
 	// Allow metadata traversal along ancestors and top-level symlink aliases (/var, /etc, /tmp).
 	metaSet := make(map[string]struct{})
 	addMeta := func(lit string) error {
-		clean := filepath.Clean(lit)
+		clean := cleanSBPLPath(lit)
 		if _, ok := metaSet[clean]; ok {
 			return nil
 		}
@@ -130,7 +131,12 @@ func buildSeatbeltProfile(p Policy, netPolicy, sandboxTmpDir string) (string, er
 		for _, target := range group {
 			cur := target
 			for {
-				parent := filepath.Dir(cur)
+				var parent string
+				if isForeignPOSIXPath(cur) {
+					parent = path.Dir(cur)
+				} else {
+					parent = filepath.Dir(cur)
+				}
 				if err := addMeta(parent); err != nil {
 					return "", err
 				}
@@ -214,7 +220,7 @@ func buildSeatbeltProfile(p Policy, netPolicy, sandboxTmpDir string) (string, er
 	// SBPL precedence: later rules override earlier rules, so explicit denies come LAST.
 	denySeen := make(map[string]struct{})
 	emitDeny := func(dp string) error {
-		clean := filepath.Clean(dp)
+		clean := cleanSBPLPath(dp)
 		if _, ok := denySeen[clean]; ok {
 			return nil
 		}
@@ -238,7 +244,7 @@ func buildSeatbeltProfile(p Policy, netPolicy, sandboxTmpDir string) (string, er
 	}
 	denyWriteSeen := make(map[string]struct{})
 	for _, pp := range persistenceAndDotfilePaths() {
-		clean := filepath.Clean(pp)
+		clean := cleanSBPLPath(pp)
 		if _, ok := denyWriteSeen[clean]; ok {
 			continue
 		}
@@ -251,6 +257,13 @@ func buildSeatbeltProfile(p Policy, netPolicy, sandboxTmpDir string) (string, er
 	}
 
 	return b.String(), nil
+}
+
+func cleanSBPLPath(p string) string {
+	if isForeignPOSIXPath(p) {
+		return path.Clean(p)
+	}
+	return filepath.Clean(p)
 }
 
 // escapeSBPLString quotes s as an SBPL string literal, rejecting NUL and control characters.

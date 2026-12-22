@@ -342,7 +342,7 @@ func ValidateTLSFilePath(root, field, raw string) (string, error) {
 	if s == "~" || s == "~/" || s == `~\` {
 		return "", fmt.Errorf("%w: %s must not be bare home directory", exit.Corrupt, field)
 	}
-	if !filepath.IsAbs(s) && !isForeignWindowsPath(s) && !strings.HasPrefix(s, "~/") && !strings.HasPrefix(s, `~\`) {
+	if !filepath.IsAbs(s) && !isForeignWindowsPath(s) && !isForeignPOSIXPath(s) && !strings.HasPrefix(s, "~/") && !strings.HasPrefix(s, `~\`) {
 		relClean := path.Clean(strings.ReplaceAll(s, `\`, "/"))
 		if relClean == ".." || strings.HasPrefix(relClean, "../") {
 			return "", fmt.Errorf("%w: %s %q escapes repository root", exit.Corrupt, field, raw)
@@ -359,6 +359,19 @@ func ValidateTLSFilePath(root, field, raw string) (string, error) {
 			return "", fmt.Errorf("%w: %s %q points to a sensitive dotfile", exit.Corrupt, field, raw)
 		}
 		return s, nil
+	}
+	if isForeignPOSIXPath(s) {
+		clean := path.Clean(s)
+		if clean == "/" {
+			return "", fmt.Errorf("%w: %s must not be filesystem root", exit.Corrupt, field)
+		}
+		if isSensitivePOSIXPath(clean) {
+			return "", fmt.Errorf("%w: %s %q points to a sensitive path", exit.Corrupt, field, raw)
+		}
+		if isSensitiveDotfile(clean) {
+			return "", fmt.Errorf("%w: %s %q points to a sensitive dotfile", exit.Corrupt, field, raw)
+		}
+		return clean, nil
 	}
 
 	resolved, err := resolveMountHostPath(root, s)
@@ -802,8 +815,33 @@ var (
 	sandboxSystemPersistenceDirs = []string{
 		"/Library/LaunchAgents",
 		"/Library/LaunchDaemons",
+		"/System/Library/LaunchAgents",
+		"/System/Library/LaunchDaemons",
 	}
 )
+
+func isWindowsPersistenceOrDotfilePath(s string) bool {
+	stripped := stripWindowsExtendedPrefix(s)
+	if !isWindowsDrivePrefix(stripped) {
+		return false
+	}
+	norm := strings.ToLower(path.Clean(strings.ReplaceAll(stripped[2:], `\`, "/")))
+	parts := strings.Split(strings.TrimPrefix(norm, "/"), "/")
+	if len(parts) >= 3 && parts[0] == "users" {
+		joined := strings.Join(parts[2:], "/")
+		for _, f := range sandboxDotfiles {
+			if joined == f || strings.HasPrefix(joined, f+"/") {
+				return true
+			}
+		}
+		for _, d := range []string{"library/launchagents", ".config/systemd", ".local/share/systemd", ".config/autostart"} {
+			if joined == d || strings.HasPrefix(joined, d+"/") || strings.HasPrefix(d, joined+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func isPersistenceOrDotfilePath(resolved string) bool {
 	s := strings.TrimSpace(resolved)
@@ -811,19 +849,13 @@ func isPersistenceOrDotfilePath(resolved string) bool {
 		return false
 	}
 	if isForeignWindowsPath(s) {
-		norm := strings.ToLower(path.Clean(strings.ReplaceAll(s[2:], `\`, "/")))
-		parts := strings.Split(strings.TrimPrefix(norm, "/"), "/")
-		if len(parts) >= 3 && parts[0] == "users" {
-			joined := strings.Join(parts[2:], "/")
-			for _, f := range sandboxDotfiles {
-				if joined == f || strings.HasPrefix(joined, f+"/") {
-					return true
-				}
-			}
-			for _, d := range []string{"library/launchagents", ".config/systemd", ".local/share/systemd", ".config/autostart"} {
-				if joined == d || strings.HasPrefix(joined, d+"/") || strings.HasPrefix(d, joined+"/") {
-					return true
-				}
+		return isWindowsPersistenceOrDotfilePath(s)
+	}
+	if isForeignPOSIXPath(s) {
+		clean := path.Clean(s)
+		for _, sys := range sandboxSystemPersistenceDirs {
+			if posixPathsOverlap(sys, clean) {
+				return true
 			}
 		}
 		return false
@@ -833,6 +865,9 @@ func isPersistenceOrDotfilePath(resolved string) bool {
 	}
 	clean := filepath.Clean(s)
 	canon := canonicalPath(clean)
+	if isWindowsPersistenceOrDotfilePath(clean) || isWindowsPersistenceOrDotfilePath(canon) {
+		return true
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
 		homeClean := filepath.Clean(home)
 		for _, f := range sandboxDotfiles {
@@ -850,11 +885,13 @@ func isPersistenceOrDotfilePath(resolved string) bool {
 			}
 		}
 	}
-	for _, sys := range sandboxSystemPersistenceDirs {
-		pClean := filepath.Clean(sys)
-		pCanon := canonicalPath(pClean)
-		if pathsOverlap(pClean, clean) || pathsOverlap(pCanon, canon) {
-			return true
+	if runtime.GOOS != "windows" {
+		for _, sys := range sandboxSystemPersistenceDirs {
+			pClean := filepath.Clean(sys)
+			pCanon := canonicalPath(pClean)
+			if pathsOverlap(pClean, clean) || pathsOverlap(pCanon, canon) {
+				return true
+			}
 		}
 	}
 	return false
@@ -876,7 +913,7 @@ func validateSandboxPath(root, field, raw string, checkSensitive, checkPersisten
 			return fmt.Errorf("%w: %s %q must not contain '..' traversal segments", exit.Corrupt, field, raw)
 		}
 	}
-	if isWindowsFSRoot(s) || path.Clean(strings.ReplaceAll(s, `\`, "/")) == "/" {
+	if isWindowsFSRoot(s) || isPOSIXFSRoot(s) || path.Clean(strings.ReplaceAll(s, `\`, "/")) == "/" {
 		return fmt.Errorf("%w: %s %q must not be filesystem root", exit.Corrupt, field, raw)
 	}
 	if !checkSensitive {
@@ -889,7 +926,7 @@ func validateSandboxPath(root, field, raw string, checkSensitive, checkPersisten
 	if err != nil {
 		return fmt.Errorf("%w: invalid %s: %v", exit.Corrupt, field, err)
 	}
-	if !isForeignWindowsPath(resolved) && filepath.IsAbs(resolved) {
+	if !isForeignWindowsPath(resolved) && !isForeignPOSIXPath(resolved) && filepath.IsAbs(resolved) {
 		if err := checkNoDanglingSymlinks(resolved); err != nil {
 			return fmt.Errorf("%w: invalid %s: %v", exit.Corrupt, field, err)
 		}
@@ -900,7 +937,7 @@ func validateSandboxPath(root, field, raw string, checkSensitive, checkPersisten
 	if checkPersistence && isPersistenceOrDotfilePath(resolved) {
 		return fmt.Errorf("%w: %s %q targets protected dotfile or persistence path %q", exit.Corrupt, field, raw, resolved)
 	}
-	if !isForeignWindowsPath(resolved) && filepath.IsAbs(resolved) {
+	if !isForeignWindowsPath(resolved) && !isForeignPOSIXPath(resolved) && filepath.IsAbs(resolved) {
 		canon := canonicalPath(resolved)
 		if IsSensitiveHostPath(canon) {
 			return fmt.Errorf("%w: %s %q resolves via symlink to sensitive host path %q", exit.Corrupt, field, raw, canon)
@@ -937,9 +974,15 @@ func validateDirField(name, raw string) error {
 		}
 		s = filepath.Join(home, s[2:])
 	}
+	if isPOSIXFSRoot(s) || isWindowsFSRoot(s) {
+		return fmt.Errorf("%w: %s must not be filesystem root", exit.Corrupt, name)
+	}
+	if isDriveRelativeBackslashPath(s) || (runtime.GOOS == "windows" && filepath.VolumeName(s) != "" && !filepath.IsAbs(s)) {
+		return fmt.Errorf("%w: %s must not be a drive-relative path", exit.Corrupt, name)
+	}
 	if filepath.IsAbs(s) {
 		clean := filepath.Clean(s)
-		if isFSRoot(clean) {
+		if isFSRoot(clean) || isWindowsFSRoot(clean) {
 			return fmt.Errorf("%w: %s must not be filesystem root", exit.Corrupt, name)
 		}
 		if home, err := os.UserHomeDir(); err == nil && home != "" && samePath(canonicalPath(clean), canonicalPath(home)) {
@@ -1009,6 +1052,15 @@ func ResolvePath(root, raw string) (string, error) {
 		}
 		s = filepath.Join(home, s[2:])
 	}
+	if isPOSIXFSRoot(s) || isWindowsFSRoot(s) {
+		return "", fmt.Errorf("%w: path %q must not be filesystem root", exit.Usage, raw)
+	}
+	if isForeignPOSIXPath(s) {
+		return path.Clean(s), nil
+	}
+	if isDriveRelativeBackslashPath(s) || (runtime.GOOS == "windows" && filepath.VolumeName(s) != "" && !filepath.IsAbs(s)) {
+		return "", fmt.Errorf("%w: drive-relative path %q is not allowed", exit.Usage, raw)
+	}
 	if !filepath.IsAbs(s) {
 		if strings.TrimSpace(root) == "" {
 			return "", fmt.Errorf("%w: relative path %q requires repository root", exit.Usage, raw)
@@ -1016,7 +1068,7 @@ func ResolvePath(root, raw string) (string, error) {
 		s = filepath.Join(root, s)
 	}
 	s = filepath.Clean(s)
-	if isFSRoot(s) {
+	if isFSRoot(s) || isWindowsFSRoot(s) {
 		return "", fmt.Errorf("%w: path %q must not be filesystem root", exit.Usage, raw)
 	}
 	if homeErr == nil && home != "" && samePath(canonicalPath(s), canonicalPath(home)) {

@@ -116,7 +116,7 @@ func ParseMountSpec(root, raw string) (MountSpec, error) {
 	if err != nil {
 		return MountSpec{}, fmt.Errorf("%w: invalid mount %q: %v", exit.Corrupt, raw, err)
 	}
-	if !isForeignWindowsPath(resolvedHost) && filepath.IsAbs(resolvedHost) {
+	if !isForeignWindowsPath(resolvedHost) && !isForeignPOSIXPath(resolvedHost) && filepath.IsAbs(resolvedHost) {
 		if err := checkNoDanglingSymlinks(resolvedHost); err != nil {
 			return MountSpec{}, fmt.Errorf("%w: mount %q: %v", exit.Corrupt, raw, err)
 		}
@@ -124,7 +124,7 @@ func ParseMountSpec(root, raw string) (MountSpec, error) {
 	if IsSensitiveHostPath(resolvedHost) {
 		return MountSpec{}, fmt.Errorf("%w: mount %q exposes sensitive host path %q", exit.Corrupt, raw, resolvedHost)
 	}
-	if !isForeignWindowsPath(resolvedHost) && filepath.IsAbs(resolvedHost) {
+	if !isForeignWindowsPath(resolvedHost) && !isForeignPOSIXPath(resolvedHost) && filepath.IsAbs(resolvedHost) {
 		canon := canonicalPath(resolvedHost)
 		if IsSensitiveHostPath(canon) {
 			return MountSpec{}, fmt.Errorf("%w: mount %q resolves via symlink to sensitive host path %q", exit.Corrupt, raw, canon)
@@ -178,6 +178,19 @@ func ValidateKnownHostsPath(root, raw string) (string, error) {
 			return "", fmt.Errorf("%w: environment.knownHostsPath %q points to a sensitive dotfile", exit.Corrupt, raw)
 		}
 		return s, nil
+	}
+	if isForeignPOSIXPath(s) {
+		clean := path.Clean(s)
+		if clean == "/" {
+			return "", fmt.Errorf("%w: environment.knownHostsPath must not be filesystem root", exit.Corrupt)
+		}
+		if isSensitivePOSIXPath(clean) {
+			return "", fmt.Errorf("%w: environment.knownHostsPath %q points to a sensitive path", exit.Corrupt, raw)
+		}
+		if isSensitiveDotfile(clean) {
+			return "", fmt.Errorf("%w: environment.knownHostsPath %q points to a sensitive dotfile", exit.Corrupt, raw)
+		}
+		return clean, nil
 	}
 
 	resolved, err := resolveMountHostPath(root, s)
@@ -290,6 +303,22 @@ func resolveMountHostPath(root, hostPart string) (string, error) {
 		}
 		return hostPart, nil
 	}
+	if isPOSIXFSRoot(hostPart) || isWindowsFSRoot(hostPart) {
+		return "", fmt.Errorf("host path %q must not be filesystem root", hostPart)
+	}
+	if isForeignPOSIXPath(hostPart) {
+		clean := path.Clean(hostPart)
+		if clean == "/" {
+			return "", fmt.Errorf("host path %q must not be filesystem root", hostPart)
+		}
+		return clean, nil
+	}
+	if isDriveRelativeBackslashPath(hostPart) {
+		return "", fmt.Errorf("host path %q must not be a drive-relative path", hostPart)
+	}
+	if runtime.GOOS == "windows" && filepath.VolumeName(hostPart) != "" && !filepath.IsAbs(hostPart) {
+		return "", fmt.Errorf("host path %q must not be a drive-relative path", hostPart)
+	}
 	if strings.TrimSpace(root) != "" {
 		return ResolvePath(root, hostPart)
 	}
@@ -300,7 +329,7 @@ func resolveMountHostPath(root, hostPart string) (string, error) {
 			return "", fmt.Errorf("cannot expand home directory")
 		}
 		joined := filepath.Clean(filepath.Join(home, hostPart[2:]))
-		if isFSRoot(joined) {
+		if isFSRoot(joined) || isWindowsFSRoot(joined) {
 			return "", fmt.Errorf("host path %q must not be filesystem root", hostPart)
 		}
 		if samePath(canonicalPath(joined), canonicalPath(home)) {
@@ -310,7 +339,7 @@ func resolveMountHostPath(root, hostPart string) (string, error) {
 	}
 	if filepath.IsAbs(hostPart) {
 		clean := filepath.Clean(hostPart)
-		if isFSRoot(clean) {
+		if isFSRoot(clean) || isWindowsFSRoot(clean) {
 			return "", fmt.Errorf("host path %q must not be filesystem root", hostPart)
 		}
 		if home, err := os.UserHomeDir(); err == nil && home != "" && samePath(canonicalPath(clean), canonicalPath(home)) {
@@ -338,7 +367,7 @@ func IsSensitiveHostPath(resolvedHostPath string) bool {
 	if s == "~" || s == "~/" || s == `~\` {
 		return true
 	}
-	if isWindowsFSRoot(s) {
+	if isWindowsFSRoot(s) || isPOSIXFSRoot(s) {
 		return true
 	}
 	if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
@@ -350,6 +379,20 @@ func IsSensitiveHostPath(resolvedHostPath string) bool {
 	}
 	if isForeignWindowsPath(s) {
 		return isSensitiveWindowsPath(s)
+	}
+	if isForeignPOSIXPath(s) {
+		return isSensitivePOSIXPath(s)
+	}
+	if isDriveRelativeBackslashPath(s) {
+		posix := path.Clean(strings.ReplaceAll(s, `\`, "/"))
+		if posix == "/" || isSensitivePOSIXPath(posix) || isSensitiveWindowsPath("C:"+s) {
+			return true
+		}
+		abs, err := filepath.Abs(s)
+		if err != nil {
+			return true
+		}
+		s = abs
 	}
 	// If relative path is passed directly, treat as non-sensitive only if not escaping; callers normally pass resolved paths.
 	if !filepath.IsAbs(s) {
@@ -363,6 +406,13 @@ func IsSensitiveHostPath(resolvedHostPath string) bool {
 	canon := canonicalPath(clean)
 	if isFSRoot(canon) || isWindowsFSRoot(canon) {
 		return true
+	}
+
+	for _, cand := range []string{clean, canon} {
+		stripped := stripWindowsExtendedPrefix(cand)
+		if isWindowsDrivePrefix(stripped) && isSensitiveWindowsPath(stripped) {
+			return true
+		}
 	}
 
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
@@ -413,6 +463,30 @@ func IsSensitiveHostPath(resolvedHostPath string) bool {
 		}
 	}
 
+	if runtime.GOOS != "windows" {
+		for _, sysPath := range []string{
+			"/etc",
+			"/root",
+			"/var/run/docker.sock",
+			"/private/etc",
+			"/private/var/run/docker.sock",
+		} {
+			sensClean := filepath.Clean(sysPath)
+			sensCanon := canonicalPath(sensClean)
+			if pathsOverlap(sensClean, clean) || pathsOverlap(sensCanon, canon) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func isSensitivePOSIXPath(p string) bool {
+	clean := path.Clean(p)
+	if clean == "/" || clean == "." || !strings.HasPrefix(clean, "/") {
+		return true
+	}
 	for _, sysPath := range []string{
 		"/etc",
 		"/root",
@@ -420,14 +494,15 @@ func IsSensitiveHostPath(resolvedHostPath string) bool {
 		"/private/etc",
 		"/private/var/run/docker.sock",
 	} {
-		sensClean := filepath.Clean(sysPath)
-		sensCanon := canonicalPath(sensClean)
-		if pathsOverlap(sensClean, clean) || pathsOverlap(sensCanon, canon) {
+		if posixPathsOverlap(sysPath, clean) {
 			return true
 		}
 	}
-
 	return false
+}
+
+func posixPathsOverlap(a, b string) bool {
+	return a == b || strings.HasPrefix(b, a+"/") || strings.HasPrefix(a, b+"/")
 }
 
 func isSensitiveWindowsPath(p string) bool {
@@ -488,6 +563,46 @@ func isWindowsDrivePrefix(s string) bool {
 
 func isForeignWindowsPath(s string) bool {
 	return runtime.GOOS != "windows" && isWindowsDrivePrefix(s)
+}
+
+// isForeignPOSIXPath reports whether s is a POSIX-rooted path (e.g. "/", "/etc", "/opt/tools")
+// evaluated on Windows, where filepath.IsAbs returns false for leading '/' without a drive letter.
+func isForeignPOSIXPath(s string) bool {
+	return runtime.GOOS == "windows" && strings.HasPrefix(s, "/") && !filepath.IsAbs(s)
+}
+
+// isDriveRelativeBackslashPath reports whether s is a Windows drive-relative rooted path
+// starting with '\' (e.g. "\", "\Windows", "\etc") that is not a UNC path.
+func isDriveRelativeBackslashPath(s string) bool {
+	return runtime.GOOS == "windows" && strings.HasPrefix(s, `\`) && !filepath.IsAbs(s)
+}
+
+func isPOSIXFSRoot(s string) bool {
+	if s == "" {
+		return false
+	}
+	if strings.Trim(s, "/") == "" {
+		return true
+	}
+	if runtime.GOOS == "windows" && strings.Trim(s, `/\`) == "" {
+		return true
+	}
+	if strings.HasPrefix(s, "/") && (runtime.GOOS != "windows" || !filepath.IsAbs(s)) {
+		return path.Clean(s) == "/"
+	}
+	if isDriveRelativeBackslashPath(s) {
+		return path.Clean(strings.ReplaceAll(s, `\`, "/")) == "/"
+	}
+	return false
+}
+
+func stripWindowsExtendedPrefix(s string) string {
+	if strings.HasPrefix(s, `\\?\`) || strings.HasPrefix(s, `\\.\`) {
+		if rest := s[4:]; isWindowsDrivePrefix(rest) {
+			return rest
+		}
+	}
+	return s
 }
 
 func isWindowsFSRoot(s string) bool {

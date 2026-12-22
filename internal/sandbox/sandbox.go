@@ -40,8 +40,8 @@ type Capabilities struct {
 // Policy configures filesystem, network, and environment isolation for one command execution.
 type Policy struct {
 	WorkspaceRoot       string
-	Mode                string   // "" | "off" | "workspace" | "strict"
-	Network             string   // "" | "allow" | "loopback" | "deny"
+	Mode                string // "" | "off" | "workspace" | "strict"
+	Network             string // "" | "allow" | "loopback" | "deny"
 	ReadOnlyPaths       []string
 	WritablePaths       []string
 	DenyPaths           []string
@@ -569,6 +569,9 @@ func validateReadOnlyPath(field, raw string) error {
 		s = filepath.Join(home, s[2:])
 	}
 	if !filepath.IsAbs(s) {
+		if config.IsSensitiveHostPath(s) {
+			return fmt.Errorf("%s %q points to a sensitive host path", field, raw)
+		}
 		return nil
 	}
 	clean := filepath.Clean(s)
@@ -798,17 +801,70 @@ func persistenceAndDotfilePaths() []string {
 	candidates = append(candidates,
 		"/Library/LaunchAgents",
 		"/Library/LaunchDaemons",
+		"/System/Library/LaunchAgents",
+		"/System/Library/LaunchDaemons",
 	)
 	return expandWithCanonical(candidates)
+}
+
+func isForeignPOSIXPath(s string) bool {
+	return runtime.GOOS == "windows" && strings.HasPrefix(s, "/") && !filepath.IsAbs(s)
+}
+
+func isWindowsPersistenceOrDotfilePath(p string) bool {
+	s := p
+	if strings.HasPrefix(s, `\\?\`) || strings.HasPrefix(s, `\\.\`) {
+		s = s[4:]
+	}
+	if len(s) < 2 || !((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z')) || s[1] != ':' || (len(s) > 2 && s[2] != '\\' && s[2] != '/') {
+		return false
+	}
+	norm := strings.ToLower(path.Clean(strings.ReplaceAll(s[2:], `\`, "/")))
+	parts := strings.Split(strings.TrimPrefix(norm, "/"), "/")
+	if len(parts) < 3 || parts[0] != "users" {
+		return false
+	}
+	joined := strings.Join(parts[2:], "/")
+	for _, f := range []string{".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".bash_login", ".profile", ".gitconfig"} {
+		if joined == f || strings.HasPrefix(joined, f+"/") {
+			return true
+		}
+	}
+	for _, d := range []string{"library/launchagents", ".config/systemd", ".local/share/systemd", ".config/autostart"} {
+		if joined == d || strings.HasPrefix(joined, d+"/") || strings.HasPrefix(d, joined+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func isPersistenceOrDotfilePath(p string) bool {
 	if strings.TrimSpace(p) == "" {
 		return false
 	}
+	if isForeignPOSIXPath(p) {
+		clean := path.Clean(p)
+		for _, sys := range []string{
+			"/Library/LaunchAgents",
+			"/Library/LaunchDaemons",
+			"/System/Library/LaunchAgents",
+			"/System/Library/LaunchDaemons",
+		} {
+			if clean == sys || strings.HasPrefix(clean, sys+"/") || strings.HasPrefix(sys, clean+"/") {
+				return true
+			}
+		}
+		return false
+	}
 	clean := filepath.Clean(p)
 	canon := canonicalPath(clean)
+	if isWindowsPersistenceOrDotfilePath(clean) || isWindowsPersistenceOrDotfilePath(canon) {
+		return true
+	}
 	for _, protected := range persistenceAndDotfilePaths() {
+		if isForeignPOSIXPath(protected) {
+			continue
+		}
 		if pathsOverlap(protected, clean) || pathsOverlap(protected, canon) {
 			return true
 		}
@@ -846,6 +902,14 @@ func expandWithCanonical(paths []string) []string {
 	}
 	for _, p := range paths {
 		if strings.TrimSpace(p) == "" {
+			continue
+		}
+		if isForeignPOSIXPath(p) {
+			clean := path.Clean(p)
+			if _, ok := seen[clean]; !ok {
+				seen[clean] = struct{}{}
+				out = append(out, clean)
+			}
 			continue
 		}
 		add(p)

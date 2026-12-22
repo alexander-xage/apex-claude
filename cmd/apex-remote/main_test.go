@@ -309,10 +309,16 @@ func TestAuthGateAndTokenScrubbing(t *testing.T) {
 
 	// Confirm APEX_REMOTE_TOKEN is scrubbed even when explicitly passed in req.Env.
 	t.Setenv(remoteproto.TokenEnvVar, token)
+	execCmd := "sh"
+	execArgs := []string{"-c", "printenv " + remoteproto.TokenEnvVar + " || echo ABSENT"}
+	if runtime.GOOS == "windows" {
+		execCmd = "cmd.exe"
+		execArgs = []string{"/c", "if", "defined", remoteproto.TokenEnvVar, "(echo", "%" + remoteproto.TokenEnvVar + "%)", "else", "(echo", "ABSENT)"}
+	}
 	var execRes remoteproto.ExecResult
 	if err := cli.Call(context.Background(), remoteproto.MethodExec, remoteproto.ExecParams{
-		Command: "sh",
-		Args:    []string{"-c", "printenv " + remoteproto.TokenEnvVar + " || echo ABSENT"},
+		Command: execCmd,
+		Args:    execArgs,
 		Env:     []string{remoteproto.TokenEnvVar + "=injected-leak", "SAFE_VAR=ok"},
 	}, &execRes); err != nil {
 		t.Fatalf("exec failed: %v", err)

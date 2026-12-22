@@ -409,7 +409,7 @@ func mapToGuest(root, target, workDir string, mounts []config.MountSpec, inPath 
 	}
 
 	// 2. Repo root -> workDir.
-	if workDir != "" && !isWinInput {
+	if workDir != "" {
 		if rel, ok := matchHostPrefix(normInput, root); ok {
 			cleanWork := path.Clean(workDir)
 			out := cleanWork

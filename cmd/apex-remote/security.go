@@ -338,6 +338,9 @@ func tightenSandboxPolicy(root string, server sandbox.Policy, req *config.Sandbo
 		if dp == "" || hasControlChars(dp) || strings.HasPrefix(dp, "-") {
 			return sandbox.Policy{}, remoteproto.NewRPCError(remoteproto.CodeInvalidParams, "invalid denyPath")
 		}
+		if strings.Trim(strings.ReplaceAll(dp, `\`, "/"), "/") == "" {
+			return sandbox.Policy{}, remoteproto.NewRPCError(remoteproto.CodeInvalidParams, "denyPath cannot be filesystem root")
+		}
 		if !filepath.IsAbs(dp) {
 			dp = filepath.Clean(filepath.Join(root, dp))
 		} else {

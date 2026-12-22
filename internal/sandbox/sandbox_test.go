@@ -114,9 +114,16 @@ func TestValidatePolicy(t *testing.T) {
 		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, WritablePaths: []string{"-evil"}},
 		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, WritablePaths: []string{"/Library/LaunchAgents"}},
 		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, WritablePaths: []string{"/Library/LaunchDaemons"}},
+		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, WritablePaths: []string{"/System/Library/LaunchAgents"}},
+		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, WritablePaths: []string{`C:\Windows`}},
+		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, WritablePaths: []string{`C:\Users\alice\.ssh`}},
+		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, WritablePaths: []string{`C:\Users\alice\.zshrc`}},
 		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, ReadOnlyPaths: []string{"/a\nb"}},
 		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, ReadOnlyPaths: []string{"-evil"}},
 		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, ReadOnlyPaths: []string{"/etc"}},
+		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, ReadOnlyPaths: []string{"/private/etc"}},
+		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, ReadOnlyPaths: []string{`C:\Windows`}},
+		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, ReadOnlyPaths: []string{`C:\Users\alice\.ssh`}},
 		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, ReadOnlyPaths: []string{"~"}},
 		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, DenyPaths: []string{"/a/../b"}},
 		{WorkspaceRoot: ws, Mode: config.SandboxWorkspace, DenyPaths: []string{"-evil"}},
@@ -318,6 +325,12 @@ func TestPrepareForBackends(t *testing.T) {
 	denyWriteIdx := strings.Index(prep.ProfileContent, "(deny file-write* (subpath \"/Library/LaunchAgents\")")
 	if denyWriteIdx <= allowWriteIdx {
 		t.Fatalf("seatbelt persistence deny file-write* rules must appear after allow file-write* rules (allowWriteIdx=%d, denyWriteIdx=%d)", allowWriteIdx, denyWriteIdx)
+	}
+	if !strings.Contains(prep.ProfileContent, "(deny file-write* (subpath \"/Library/LaunchDaemons\"))") {
+		t.Fatalf("seatbelt profile missing POSIX /Library/LaunchDaemons deny rule:\n%s", prep.ProfileContent)
+	}
+	if !strings.Contains(prep.ProfileContent, "(allow file-read-metadata (literal \"/\"))") {
+		t.Fatalf("seatbelt profile missing POSIX root metadata rule:\n%s", prep.ProfileContent)
 	}
 	profilePath := prep.Args[1]
 	if _, err := os.Stat(profilePath); err != nil {
