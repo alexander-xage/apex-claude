@@ -2,6 +2,7 @@ package shell
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"apex/app/internal/vault"
 	"apex/app/internal/vaultmcp"
@@ -574,5 +576,293 @@ func TestVaultRunPolicyForNonLocalAndLocalSandboxedThreads(t *testing.T) {
 	allowed, pol, reason = m.vaultRunPolicyForThread(plainThread.id, plainDir)
 	if !allowed || pol != nil || reason != "" {
 		t.Fatalf("plain thread policy = (%v, %+v, %q), want allowed unsandboxed", allowed, pol, reason)
+	}
+}
+
+func waitForPendingVaultRequest(t *testing.T, svc *VaultService) vaultmcp.VaultEntryRequest {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		list := svc.ListPendingRequests()
+		if len(list) > 0 {
+			return list[0]
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for pending vault entry request")
+	return vaultmcp.VaultEntryRequest{}
+}
+
+func TestVaultServiceRequestEntryApproveDenyShutdownAndBrowserImport(t *testing.T) {
+	dir := t.TempDir()
+	em := &fakeEmitter{}
+	vm, store := newTestVaultManager(t, dir, em)
+	vm.SetWorkspaceResolver(func(threadID string) string {
+		if threadID == "t-req" {
+			return "ws-req"
+		}
+		return ""
+	})
+	svc := NewVaultService(vm)
+
+	srvDesc, ok := vm.MCPServerForThread("t-req")
+	if !ok {
+		t.Fatal("expected internal vault MCP descriptor")
+	}
+	tok := strings.TrimPrefix(srvDesc.Headers[0].Value, "Bearer ")
+
+	// 1. Concurrent MCP vault_request_entry for KindPassword -> approve via VaultService -> usable via ResolveForDomain!
+	const secretPW = "VaultPrompt!SuperSecretPassword#42"
+	type mcpCallOut struct {
+		status int
+		data   []byte
+	}
+	pwCallCh := make(chan mcpCallOut, 1)
+	go func() {
+		status, data := callVaultMCP(t, srvDesc.URL, tok, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": vaultmcp.ToolVaultRequestEntry,
+				"arguments": map[string]any{
+					"kind":     "password",
+					"name":     "Acme Portal",
+					"reason":   "Need Acme Portal login for blind browser autofill",
+					"domains":  []string{"acme.example.com"},
+					"username": "alice@acme.example.com",
+				},
+			},
+		})
+		pwCallCh <- mcpCallOut{status: status, data: data}
+	}()
+
+	pendingPW := waitForPendingVaultRequest(t, svc)
+	if pendingPW.ThreadID != "t-req" || pendingPW.Kind != vault.KindPassword || pendingPW.Name != "Acme Portal" || pendingPW.Scope != "ws-req" {
+		t.Fatalf("unexpected pending password request: %+v", pendingPW)
+	}
+	ev, ok := em.last(EventVaultRequestsChanged)
+	if !ok {
+		t.Fatalf("expected %s event on pending request", EventVaultRequestsChanged)
+	}
+	if reqs, ok := ev.payload.([]vaultmcp.VaultEntryRequest); !ok || len(reqs) != 1 || reqs[0].ID != pendingPW.ID {
+		t.Fatalf("unexpected %s payload: %#v", EventVaultRequestsChanged, ev.payload)
+	}
+
+	// Validation error (empty password) must NOT discard the pending request so the user can retry.
+	if _, err := svc.ResolvePendingRequest(ResolveVaultRequestInput{
+		RequestID:  pendingPW.ID,
+		Approved:   true,
+		Credential: &vault.CredentialInput{Password: ""},
+	}); err == nil {
+		t.Fatal("expected validation error for empty password")
+	}
+	if len(svc.ListPendingRequests()) != 1 {
+		t.Fatal("pending request should remain open after form validation error")
+	}
+
+	// Approve with real password entered by user in local UI.
+	resolveRes, err := svc.ResolvePendingRequest(ResolveVaultRequestInput{
+		RequestID: pendingPW.ID,
+		Approved:  true,
+		Credential: &vault.CredentialInput{
+			Password: secretPW,
+		},
+	})
+	if err != nil {
+		t.Fatalf("ResolvePendingRequest approve password: %v", err)
+	}
+	if !resolveRes.Approved || resolveRes.Credential == nil || resolveRes.Credential.Name != "Acme Portal" {
+		t.Fatalf("unexpected resolveRes: %+v", resolveRes)
+	}
+
+	// MCP call unblocks with safe metadata ONLY — NEVER contains raw secretPW!
+	select {
+	case out := <-pwCallCh:
+		if out.status != http.StatusOK {
+			t.Fatalf("MCP vault_request_entry HTTP status = %d", out.status)
+		}
+		if strings.Contains(string(out.data), secretPW) {
+			t.Fatalf("MCP vault_request_entry leaked raw password: %s", string(out.data))
+		}
+		var env struct {
+			Result struct {
+				IsError bool `json:"isError"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(out.data, &env); err != nil || env.Result.IsError || len(env.Result.Content) == 0 {
+			t.Fatalf("unexpected MCP approve envelope: %s", string(out.data))
+		}
+		if !strings.Contains(env.Result.Content[0].Text, `"approved":true`) || !strings.Contains(env.Result.Content[0].Text, resolveRes.Credential.ID) {
+			t.Fatalf("unexpected MCP approve payload: %s", env.Result.Content[0].Text)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for MCP vault_request_entry approval response")
+	}
+
+	// Verify encrypted credential is immediately usable via ResolveForDomain & ResolveLoginForAutofill!
+	dm := store.ResolveForDomain("https://acme.example.com/login")
+	if !dm.Valid || len(dm.Passwords) != 1 || dm.Passwords[0].ID != resolveRes.Credential.ID {
+		t.Fatalf("ResolveForDomain did not match approved credential: %+v", dm)
+	}
+	auto, err := store.ResolveLoginForAutofill("", "https://acme.example.com/login", "browser-test")
+	if err != nil || auto.Password != secretPW {
+		t.Fatalf("ResolveLoginForAutofill failed: %+v err=%v", auto, err)
+	}
+	if len(svc.ListPendingRequests()) != 0 {
+		t.Fatalf("expected 0 pending requests after resolution, got %d", len(svc.ListPendingRequests()))
+	}
+
+	// 2. Concurrent MCP vault_request_entry for KindSecret -> approve -> immediately usable via RunWithSecrets!
+	const secretAPIKey = "sk_test_prompt_created_secret_98765"
+	secCallCh := make(chan mcpCallOut, 1)
+	go func() {
+		status, data := callVaultMCP(t, srvDesc.URL, tok, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      2,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": vaultmcp.ToolVaultRequestEntry,
+				"arguments": map[string]any{
+					"kind":   "secret",
+					"name":   "Demo API Key",
+					"reason": "Need DEMO_API_KEY for CLI command",
+					"envVar": "DEMO_API_KEY",
+				},
+			},
+		})
+		secCallCh <- mcpCallOut{status: status, data: data}
+	}()
+
+	pendingSec := waitForPendingVaultRequest(t, svc)
+	if _, err := svc.ResolvePendingRequest(ResolveVaultRequestInput{
+		RequestID: pendingSec.ID,
+		Approved:  true,
+		Credential: &vault.CredentialInput{
+			Value: secretAPIKey,
+		},
+	}); err != nil {
+		t.Fatalf("ResolvePendingRequest approve secret: %v", err)
+	}
+	select {
+	case out := <-secCallCh:
+		if out.status != http.StatusOK || strings.Contains(string(out.data), secretAPIKey) {
+			t.Fatalf("unexpected secret MCP response (status=%d): %s", out.status, string(out.data))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for secret MCP response")
+	}
+
+	var runReq vault.RunRequest
+	if runtime.GOOS == "windows" {
+		runReq = vault.RunRequest{
+			Command:     "cmd.exe",
+			Args:        []string{"/C", "echo %DEMO_API_KEY%"},
+			Secrets:     []string{"Demo API Key"},
+			WorkspaceID: "ws-req",
+			Caller:      "t-req",
+		}
+	} else {
+		runReq = vault.RunRequest{
+			Command:     "/bin/sh",
+			Args:        []string{"-c", "echo $DEMO_API_KEY"},
+			Secrets:     []string{"Demo API Key"},
+			WorkspaceID: "ws-req",
+			Caller:      "t-req",
+		}
+	}
+	runRes, err := store.RunWithSecrets(context.Background(), runReq)
+	if err != nil {
+		t.Fatalf("RunWithSecrets with newly approved secret failed: %v", err)
+	}
+	if runRes.ExitCode != 0 || runRes.ScrubbedCount < 1 || strings.Contains(runRes.Stdout, secretAPIKey) {
+		t.Fatalf("expected injected & scrubbed secret output, got %+v", runRes)
+	}
+
+	// 3. Concurrent MCP vault_request_entry -> deny -> unblocks with approved=false and does not create credential.
+	denyCallCh := make(chan mcpCallOut, 1)
+	go func() {
+		status, data := callVaultMCP(t, srvDesc.URL, tok, map[string]any{
+			"jsonrpc": "2.0",
+			"id":      3,
+			"method":  "tools/call",
+			"params": map[string]any{
+				"name": vaultmcp.ToolVaultRequestEntry,
+				"arguments": map[string]any{
+					"kind":   "secret",
+					"name":   "Prod Root Token",
+					"reason": "Want prod access",
+					"envVar": "PROD_ROOT_TOKEN",
+				},
+			},
+		})
+		denyCallCh <- mcpCallOut{status: status, data: data}
+	}()
+
+	pendingDeny := waitForPendingVaultRequest(t, svc)
+	denyRes, err := svc.ResolvePendingRequest(ResolveVaultRequestInput{
+		RequestID: pendingDeny.ID,
+		Approved:  false,
+		Reason:    "no prod token for dev task",
+	})
+	if err != nil || denyRes.Approved {
+		t.Fatalf("ResolvePendingRequest deny failed: %+v err=%v", denyRes, err)
+	}
+	select {
+	case out := <-denyCallCh:
+		if out.status != http.StatusOK || !strings.Contains(string(out.data), `"approved":false`) || !strings.Contains(string(out.data), "no prod token") {
+			t.Fatalf("unexpected deny MCP response: %s", string(out.data))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for deny MCP response")
+	}
+	if _, err := store.GetSummary("Prod Root Token"); err == nil {
+		t.Fatal("denied vault request must not create credential")
+	}
+
+	// 4. PreviewBrowserImport & ImportBrowserPasswords RPCs on VaultService.
+	csvText := "name,url,username,password,note\nExample,https://example.com/login,user@example.com,ImportedPass!77,from chrome\n"
+	preview, err := svc.PreviewBrowserImport(csvText)
+	if err != nil || preview.ValidRows != 1 || preview.DetectedFormat != "chrome" {
+		t.Fatalf("PreviewBrowserImport = %+v err=%v", preview, err)
+	}
+	previewJSON, _ := json.Marshal(preview)
+	if strings.Contains(string(previewJSON), "ImportedPass!77") {
+		t.Fatalf("PreviewBrowserImport leaked plaintext password: %s", string(previewJSON))
+	}
+	importRes, err := svc.ImportBrowserPasswords(vault.BrowserImportRequest{
+		CSVText: csvText,
+		Scope:   "global",
+	})
+	if err != nil || importRes.Imported != 1 {
+		t.Fatalf("ImportBrowserPasswords = %+v err=%v", importRes, err)
+	}
+	if got := store.ResolveForDomain("https://example.com"); len(got.Passwords) != 1 {
+		t.Fatalf("expected imported browser password resolvable via ResolveForDomain, got %+v", got)
+	}
+
+	// 5. Shutdown cleanly unblocks any waiting RequestVaultEntry call.
+	shutdownDone := make(chan error, 1)
+	go func() {
+		_, reqErr := vm.RequestVaultEntry(context.Background(), vaultmcp.VaultEntryRequest{
+			ID:     "vreq_shutdown_test",
+			Kind:   vault.KindSecret,
+			Name:   "Blocked Secret",
+			Reason: "Waiting during shutdown",
+		})
+		shutdownDone <- reqErr
+	}()
+	waitForPendingVaultRequest(t, svc)
+	vm.Shutdown()
+	select {
+	case reqErr := <-shutdownDone:
+		if reqErr == nil {
+			t.Fatal("expected error when Shutdown cancels pending request")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Shutdown hung waiting for pending RequestVaultEntry")
 	}
 }

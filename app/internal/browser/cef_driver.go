@@ -87,6 +87,7 @@ type ChromiumCEFDriver struct {
 	childSessions map[string]*chromiumTab // child/OOPIF/worker CDP sessionId -> owning tab
 	tabWindows    map[string]string       // tabID -> windowID
 	tabBounds     map[string]EmbeddedBounds
+	pendingNav    map[string]string       // tabID -> explicit NavGoto target URL in flight
 
 	nextID       atomic.Uint64
 	eventsMu     sync.RWMutex
@@ -122,6 +123,7 @@ func NewChromiumCEFDriver(cfg CEFDriverConfig) (*ChromiumCEFDriver, error) {
 		childSessions:   make(map[string]*chromiumTab),
 		tabWindows:      make(map[string]string),
 		tabBounds:       make(map[string]EmbeddedBounds),
+		pendingNav:      make(map[string]string),
 		events:          make(chan EngineEvent, 512),
 	}
 
@@ -273,6 +275,54 @@ func isLocalOrPrivateHost(host string) bool {
 	return ip.IsLoopback() || ip.IsUnspecified() || ip.IsPrivate() || isBlockedMetadataIP(ip)
 }
 
+// isExternalPublicCEFOrigin extends isExternalPublicOrigin to treat *.localhost
+// origins as local rather than external public origins.
+func isExternalPublicCEFOrigin(origin string) bool {
+	if !isExternalPublicOrigin(origin) {
+		return false
+	}
+	if u, err := url.Parse(strings.TrimSpace(origin)); err == nil {
+		if h := u.Hostname(); h != "" && isLocalOrPrivateHost(h) {
+			return false
+		}
+	}
+	return true
+}
+
+func urlsMatchForNav(a, b string) bool {
+	ua, err := url.Parse(strings.TrimSpace(a))
+	if err != nil || ua.Host == "" {
+		return false
+	}
+	ub, err := url.Parse(strings.TrimSpace(b))
+	if err != nil || ub.Host == "" {
+		return false
+	}
+	schemeA := strings.ToLower(ua.Scheme)
+	schemeB := strings.ToLower(ub.Scheme)
+	if schemeA != schemeB {
+		return false
+	}
+	normPort := func(scheme, port string) string {
+		if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+			return ""
+		}
+		return port
+	}
+	if !strings.EqualFold(ua.Hostname(), ub.Hostname()) || normPort(schemeA, ua.Port()) != normPort(schemeB, ub.Port()) {
+		return false
+	}
+	pathA := ua.EscapedPath()
+	if pathA == "" {
+		pathA = "/"
+	}
+	pathB := ub.EscapedPath()
+	if pathB == "" {
+		pathB = "/"
+	}
+	return pathA == pathB && ua.RawQuery == ub.RawQuery
+}
+
 func validateCEFURL(rawURL, tabOrigin string, blockedPorts []int, isOutbound bool) error {
 	if isBlockedLoopbackPort(rawURL, blockedPorts) {
 		return fmt.Errorf("%w: access to host loopback RPC port is blocked", ErrBlockedURL)
@@ -296,7 +346,7 @@ func validateCEFURL(rawURL, tabOrigin string, blockedPorts []int, isOutbound boo
 	if err := validateChromiumURL(rawURL, tabOrigin, 0, isOutbound); err != nil {
 		return err
 	}
-	if isOutbound && isExternalPublicOrigin(tabOrigin) {
+	if isOutbound && isExternalPublicCEFOrigin(tabOrigin) {
 		if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil {
 			host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 			if host != "" && isLocalOrPrivateHost(host) {
@@ -511,6 +561,7 @@ func (d *ChromiumCEFDriver) handleTabClosed(tabID string) {
 	delete(d.tabsByID, tabID)
 	delete(d.tabWindows, tabID)
 	delete(d.tabBounds, tabID)
+	delete(d.pendingNav, tabID)
 	if ct != nil {
 		for sid, owner := range d.childSessions {
 			if owner == ct {
@@ -853,9 +904,10 @@ func (d *ChromiumCEFDriver) handleRequestPaused(ct *chromiumTab, sessionID strin
 		return
 	}
 	var p struct {
-		RequestID string `json:"requestId"`
-		NetworkID string `json:"networkId"`
-		Request   struct {
+		RequestID    string `json:"requestId"`
+		NetworkID    string `json:"networkId"`
+		ResourceType string `json:"resourceType"`
+		Request      struct {
 			URL             string            `json:"url"`
 			Method          string            `json:"method"`
 			Headers         map[string]string `json:"headers"`
@@ -911,7 +963,21 @@ func (d *ChromiumCEFDriver) handleRequestPaused(ct *chromiumTab, sessionID strin
 	blockReason := ""
 
 	// 1) Enforce SSRF + blocked loopback RPC port + external->private/loopback policy.
-	if err := validateCEFURL(p.Request.URL, tabOrigin, d.blockedPorts, true); err != nil {
+	// Allow an already-validated explicit NavGoto top-level Document request to transition
+	// from a public origin to a local dev server (e.g. http://localhost:3000) while still
+	// enforcing blocked RPC ports, metadata SSRF rules, and non-http(s) scheme blocks.
+	isOutboundCheck := true
+	effectiveOrigin := tabOrigin
+	if sessionID == "" && strings.EqualFold(p.ResourceType, "Document") && tabID != "" {
+		d.mu.Lock()
+		if target, ok := d.pendingNav[tabID]; ok && urlsMatchForNav(target, p.Request.URL) {
+			delete(d.pendingNav, tabID)
+			isOutboundCheck = false
+			effectiveOrigin = ""
+		}
+		d.mu.Unlock()
+	}
+	if err := validateCEFURL(p.Request.URL, effectiveOrigin, d.blockedPorts, isOutboundCheck); err != nil {
 		blocked = true
 		if isBlockedLoopbackPort(p.Request.URL, d.blockedPorts) {
 			blockReason = "rpc_port_blocked"
@@ -1038,6 +1104,7 @@ func (d *ChromiumCEFDriver) CreateTab(ctx context.Context, opts TabOptions) (Tab
 		delete(d.tabsByID, id)
 		delete(d.tabWindows, id)
 		delete(d.tabBounds, id)
+		delete(d.pendingNav, id)
 		d.failPendingForTabLocked(id)
 		d.mu.Unlock()
 	}
@@ -1090,6 +1157,7 @@ func (d *ChromiumCEFDriver) CloseTab(ctx context.Context, tab TabHandle) error {
 	delete(d.tabsByID, ct.tabID)
 	delete(d.tabWindows, ct.tabID)
 	delete(d.tabBounds, ct.tabID)
+	delete(d.pendingNav, ct.tabID)
 	for sid, owner := range d.childSessions {
 		if owner == ct {
 			delete(d.childSessions, sid)
@@ -1128,6 +1196,16 @@ func (d *ChromiumCEFDriver) Navigate(ctx context.Context, tab TabHandle, act Nav
 			return CommittedNav{}, err
 		}
 	default:
+		d.mu.Lock()
+		d.pendingNav[ct.tabID] = rawURL
+		d.mu.Unlock()
+		defer func() {
+			d.mu.Lock()
+			if d.pendingNav[ct.tabID] == rawURL {
+				delete(d.pendingNav, ct.tabID)
+			}
+			d.mu.Unlock()
+		}()
 		var navRes struct {
 			FrameID   string `json:"frameId"`
 			ErrorText string `json:"errorText"`
@@ -1970,6 +2048,7 @@ func (d *ChromiumCEFDriver) Close() error {
 	d.childSessions = make(map[string]*chromiumTab)
 	d.tabWindows = make(map[string]string)
 	d.tabBounds = make(map[string]EmbeddedBounds)
+	d.pendingNav = make(map[string]string)
 	for id, p := range d.pending {
 		close(p.ch)
 		delete(d.pending, id)

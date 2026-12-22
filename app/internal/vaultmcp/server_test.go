@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"apex/app/internal/vault"
 	"apex/internal/config"
@@ -306,14 +307,14 @@ func TestServerProtocolAndGuards(t *testing.T) {
 		if out.Result.ServerInfo.Name != ServerName {
 			t.Fatalf("serverInfo.name = %q, want %q", out.Result.ServerInfo.Name, ServerName)
 		}
-		for _, word := range []string{"secret", "password", "auth_code", "vault_run", "vault_http", "vault_get_auth_code"} {
+		for _, word := range []string{"secret", "password", "auth_code", "vault_run", "vault_http", "vault_get_auth_code", "vault_request_entry"} {
 			if !strings.Contains(out.Result.Instructions, word) {
 				t.Fatalf("instructions missing %q", word)
 			}
 		}
 	}
 
-	// tools/list contains exact 6 tools.
+	// tools/list contains exact 7 tools.
 	_, data := postRPC(t, url, tok, map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 	var listResp struct {
 		Result struct {
@@ -336,6 +337,7 @@ func TestServerProtocolAndGuards(t *testing.T) {
 		ToolVaultGetAuthCode,
 		ToolVaultGetPassword,
 		ToolVaultDescribeForDomain,
+		ToolVaultRequestEntry,
 	}
 	if !slices.Equal(gotNames, wantNames) {
 		t.Fatalf("tools/list = %v, want %v", gotNames, wantNames)
@@ -792,5 +794,208 @@ func TestVaultRunEmptySecretsAndRunPolicy(t *testing.T) {
 	}
 	if fb.lastRunReq.SandboxPolicy == nil || fb.lastRunReq.SandboxPolicy.WorkspaceRoot != wsRoot || fb.lastRunReq.Cwd != wsRoot {
 		t.Fatalf("expected SandboxPolicy and WorkspaceRoot Cwd on RunRequest, got %+v", fb.lastRunReq)
+	}
+}
+
+func TestVaultRequestEntryApprovalDenialTimeoutValidationAndMissingBroker(t *testing.T) {
+	// 1. Missing broker fails closed.
+	fb := &fakeBackend{}
+	srvNoBroker, err := Start(fb, Options{InternalEnabled: true})
+	if err != nil {
+		t.Fatalf("Start without broker: %v", err)
+	}
+	defer func() { _ = srvNoBroker.Close() }()
+	noBrokerURL, noBrokerTok, err := srvNoBroker.IssueThreadToken("thread-nobroker")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, data := postRPC(t, noBrokerURL, noBrokerTok, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{
+			"name": ToolVaultRequestEntry,
+			"arguments": map[string]any{
+				"kind":   "secret",
+				"name":   "OpenAI Key",
+				"reason": "Needed to run API integration tests",
+				"envVar": "OPENAI_API_KEY",
+			},
+		},
+	})
+	res, rpcErr := decodeCallResult(t, data)
+	if rpcErr != nil || !res.IsError || !strings.Contains(res.Content[0].Text, ErrRequestBrokerUnavailable.Error()) {
+		t.Fatalf("expected fail-closed missing broker error, got rpcErr=%+v res=%+v", rpcErr, res)
+	}
+
+	// 2. Live broker covering approval (metadata-only!), denial, timeout/cancellation, and strict validation.
+	const rawSecretNeverReturned = "sk_live_NEVER_RETURN_IN_MCP_RESPONSE_999"
+	var (
+		mu       sync.Mutex
+		lastReq  VaultEntryRequest
+		nextMode string
+	)
+	srv, err := Start(fb, Options{
+		InternalEnabled: true,
+		WorkspaceResolver: func(caller string) string {
+			if caller == "thread-req" {
+				return "ws-req"
+			}
+			return ""
+		},
+		RequestEntryBroker: func(ctx context.Context, req VaultEntryRequest) (VaultEntryRequestResult, error) {
+			mu.Lock()
+			lastReq = req
+			mode := nextMode
+			mu.Unlock()
+			switch mode {
+			case "approve":
+				return VaultEntryRequestResult{
+					Approved: true,
+					Credential: &vault.CredentialSummary{
+						ID:        "cred_approved_1",
+						Name:      req.Name,
+						Kind:      req.Kind,
+						Scope:     req.Scope,
+						EnvVar:    req.EnvVar,
+						Domains:   req.Domains,
+						Username:  req.Username,
+						HasSecret: true,
+					},
+				}, nil
+			case "deny":
+				return VaultEntryRequestResult{
+					Approved: false,
+					Reason:   "not needed right now",
+				}, nil
+			case "block":
+				<-ctx.Done()
+				return VaultEntryRequestResult{}, ctx.Err()
+			default:
+				return VaultEntryRequestResult{}, errors.New("unexpected mode")
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start with broker: %v", err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	endpoint, tok, err := srv.IssueThreadToken("thread-req")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Approval returns safe metadata only and populates threadId + default workspace scope.
+	mu.Lock()
+	nextMode = "approve"
+	mu.Unlock()
+	_, data = postRPC(t, endpoint, tok, map[string]any{
+		"jsonrpc": "2.0", "id": 10, "method": "tools/call",
+		"params": map[string]any{
+			"name": ToolVaultRequestEntry,
+			"arguments": map[string]any{
+				"kind":     "password",
+				"name":     "GitHub Work",
+				"reason":   "Need GitHub login for blind browser autofill",
+				"domains":  []string{"https://github.com/login"},
+				"username": "octocat",
+			},
+		},
+	})
+	res, rpcErr = decodeCallResult(t, data)
+	if rpcErr != nil || res.IsError {
+		t.Fatalf("approve call failed: rpcErr=%+v res=%+v", rpcErr, res)
+	}
+	if strings.Contains(string(data), rawSecretNeverReturned) {
+		t.Fatalf("response leaked raw secret: %s", string(data))
+	}
+	var out vaultRequestEntryToolResult
+	if err := json.Unmarshal([]byte(res.Content[0].Text), &out); err != nil {
+		t.Fatalf("unmarshal tool text: %v", err)
+	}
+	if !out.Approved || out.ID != "cred_approved_1" || out.Name != "GitHub Work" || out.Kind != vault.KindPassword || out.Username != "octocat" || !slices.Equal(out.Domains, []string{"github.com"}) {
+		t.Fatalf("unexpected approved metadata: %+v", out)
+	}
+	mu.Lock()
+	gotReq := lastReq
+	mu.Unlock()
+	if gotReq.ID == "" || gotReq.ThreadID != "thread-req" || gotReq.Scope != "ws-req" || gotReq.CreatedAt.IsZero() {
+		t.Fatalf("unexpected broker VaultEntryRequest: %+v", gotReq)
+	}
+
+	// Denial returns approved=false with reason (not an unhandled RPC error).
+	mu.Lock()
+	nextMode = "deny"
+	mu.Unlock()
+	_, data = postRPC(t, endpoint, tok, map[string]any{
+		"jsonrpc": "2.0", "id": 11, "method": "tools/call",
+		"params": map[string]any{
+			"name": ToolVaultRequestEntry,
+			"arguments": map[string]any{
+				"kind":   "secret",
+				"name":   "Prod Stripe Key",
+				"reason": "Check billing",
+				"envVar": "STRIPE_KEY",
+			},
+		},
+	})
+	res, rpcErr = decodeCallResult(t, data)
+	if rpcErr != nil || res.IsError {
+		t.Fatalf("deny call failed unexpectedly: rpcErr=%+v res=%+v", rpcErr, res)
+	}
+	var denyOut vaultRequestEntryToolResult
+	if err := json.Unmarshal([]byte(res.Content[0].Text), &denyOut); err != nil {
+		t.Fatalf("unmarshal deny text: %v", err)
+	}
+	if denyOut.Approved || denyOut.Reason != "not needed right now" || denyOut.ID != "" {
+		t.Fatalf("unexpected deny output: %+v", denyOut)
+	}
+
+	// Timeout / client cancellation unblocks broker via ctx.Done().
+	mu.Lock()
+	nextMode = "block"
+	mu.Unlock()
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	payload, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 12, "method": "tools/call",
+		"params": map[string]any{
+			"name": ToolVaultRequestEntry,
+			"arguments": map[string]any{
+				"kind":   "ssh_key",
+				"name":   "Staging SSH",
+				"reason": "Connect to staging VM",
+			},
+		},
+	})
+	httpReq, _ := http.NewRequestWithContext(cancelCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+tok)
+	if _, err := http.DefaultClient.Do(httpReq); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected deadline exceeded on blocked broker, got %v", err)
+	}
+
+	// Strict validation: reject unknown kinds, empty name/reason, control chars, invalid envVar, raw secret fields.
+	invalidArgs := []map[string]any{
+		{"kind": "bogus", "name": "X", "reason": "R"},
+		{"kind": "secret", "name": "", "reason": "R"},
+		{"kind": "secret", "name": "X", "reason": "   "},
+		{"kind": "secret", "name": "Bad\nName", "reason": "R"},
+		{"kind": "secret", "name": "X", "reason": "Bad\x00Reason"},
+		{"kind": "secret", "name": "X", "reason": "R", "envVar": "123BAD"},
+		{"kind": "secret", "name": "X", "reason": "R", "value": "raw-secret-rejected"},
+		{"kind": "password", "name": "X", "reason": "R", "password": "raw-password-rejected"},
+		{"kind": "auth_code", "name": "X", "reason": "R", "seed": "JBSWY3DPEHPK3PXP"},
+		{"kind": "ssh_key", "name": "X", "reason": "R", "sshPrivateKey": "-----BEGIN"},
+		{"kind": "secret", "name": "X", "reason": "R", "unknownField": true},
+	}
+	for i, args := range invalidArgs {
+		_, data = postRPC(t, endpoint, tok, map[string]any{
+			"jsonrpc": "2.0", "id": 200 + i, "method": "tools/call",
+			"params": map[string]any{"name": ToolVaultRequestEntry, "arguments": args},
+		})
+		_, rpcErr = decodeCallResult(t, data)
+		if rpcErr == nil || rpcErr.Code != codeInvalidParams {
+			t.Fatalf("invalid case %d (%v): want codeInvalidParams, got %+v", i, args, rpcErr)
+		}
 	}
 }

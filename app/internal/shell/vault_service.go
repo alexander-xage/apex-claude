@@ -1,13 +1,16 @@
 package shell
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"apex/app/internal/acp"
 	"apex/app/internal/vault"
@@ -21,14 +24,18 @@ const (
 	EventVaultChanged = "vault:changed"
 	// EventVaultConfigChanged broadcasts updated VaultMCPStatus (with externalToken redacted) after MCP config changes.
 	EventVaultConfigChanged = "vault:config-changed"
+	// EventVaultRequestsChanged broadcasts the ordered slice of pending vaultmcp.VaultEntryRequest items (zero secrets).
+	EventVaultRequestsChanged = "vault:requests-changed"
 )
 
 const (
-	vaultMCPConfigFileName = "vault_mcp.json"
-	vaultMCPFileVersion    = 1
-	maxVaultMCPFileSize    = 64 << 10
-	minVaultExternalPort   = 1024
-	maxVaultExternalPort   = 65535
+	vaultMCPConfigFileName     = "vault_mcp.json"
+	vaultMCPFileVersion        = 1
+	maxVaultMCPFileSize        = 64 << 10
+	minVaultExternalPort       = 1024
+	maxVaultExternalPort       = 65535
+	defaultVaultRequestTimeout = 5 * time.Minute
+	maxPendingVaultRequests    = 64
 )
 
 // VaultMCPConfig is the user-configurable toggle set persisted in <stateDir>/vault_mcp.json.
@@ -84,6 +91,38 @@ func normalizeVaultMCPConfig(in VaultMCPConfig) (VaultMCPConfig, error) {
 	return out, nil
 }
 
+// ResolveVaultRequestInput carries the user's decision on a pending vault entry request.
+// Credential contains the form fields entered directly in the local masked UI prompt.
+type ResolveVaultRequestInput struct {
+	RequestID  string                 `json:"requestId"`
+	Approved   bool                   `json:"approved"`
+	Reason     string                 `json:"reason,omitempty"`
+	Credential *vault.CredentialInput `json:"credential,omitempty"`
+}
+
+// ResolveVaultRequestResult summarizes the resolution of a pending vault entry request (zero secrets).
+type ResolveVaultRequestResult struct {
+	RequestID  string                   `json:"requestId"`
+	Approved   bool                     `json:"approved"`
+	Reason     string                   `json:"reason,omitempty"`
+	Credential *vault.CredentialSummary `json:"credential,omitempty"`
+}
+
+type pendingVaultReq struct {
+	req       vaultmcp.VaultEntryRequest
+	ch        chan vaultmcp.VaultEntryRequestResult
+	cancelCh  chan struct{}
+	resolving bool
+	closed    bool
+}
+
+func (p *pendingVaultReq) cancelLocked() {
+	if p != nil && !p.closed {
+		p.closed = true
+		close(p.cancelCh)
+	}
+}
+
 // VaultManager owns ApexCode's encrypted vault.Store, the dual-mode vaultmcp.Server, and persisted vault_mcp.json.
 type VaultManager struct {
 	stateDir string
@@ -97,6 +136,10 @@ type VaultManager struct {
 	extTok  string
 	extErr  string
 	closed  bool
+
+	pendingMu      sync.Mutex
+	pendingReqs    map[string]*pendingVaultReq
+	requestTimeout time.Duration
 
 	workspaceResolver func(threadID string) string
 	runPolicy         func(threadID, cwd string) (bool, *sandbox.Policy, string)
@@ -119,17 +162,20 @@ func NewVaultManagerWithStore(stateDir string, store *vault.Store, emitter Emitt
 		return nil, errors.New("shell: nil vault store")
 	}
 	m := &VaultManager{
-		stateDir: strings.TrimSpace(stateDir),
-		store:    store,
-		emitter:  emitter,
-		cfg:      DefaultVaultMCPConfig(),
+		stateDir:       strings.TrimSpace(stateDir),
+		store:          store,
+		emitter:        emitter,
+		cfg:            DefaultVaultMCPConfig(),
+		pendingReqs:    make(map[string]*pendingVaultReq),
+		requestTimeout: defaultVaultRequestTimeout,
 	}
 	m.loadConfigLocked()
 
 	srv, err := vaultmcp.Start(store, vaultmcp.Options{
-		InternalEnabled:   m.cfg.InternalEnabled,
-		WorkspaceResolver: m.resolveWorkspace,
-		RunPolicy:         m.evaluateRunPolicy,
+		InternalEnabled:    m.cfg.InternalEnabled,
+		WorkspaceResolver:  m.resolveWorkspace,
+		RunPolicy:          m.evaluateRunPolicy,
+		RequestEntryBroker: m.RequestVaultEntry,
 	})
 	if err != nil {
 		return nil, err
@@ -345,6 +391,290 @@ func (m *VaultManager) ParseOTPAuthURI(uri string) (vault.OTPAuthParams, error) 
 	return vault.ParseOTPAuthURI(strings.TrimSpace(uri))
 }
 
+// PreviewBrowserImport parses a browser password CSV export and returns safe metadata-only preview rows.
+func (m *VaultManager) PreviewBrowserImport(csvText string) (vault.BrowserImportPreview, error) {
+	if m == nil || m.store == nil {
+		return vault.BrowserImportPreview{}, errors.New("vault is unavailable")
+	}
+	return vault.PreviewBrowserPasswordCSV(m.store.List(vault.ListFilter{}), csvText)
+}
+
+// ImportBrowserPasswords imports browser password CSV entries into the encrypted Vault and emits EventVaultChanged.
+func (m *VaultManager) ImportBrowserPasswords(req vault.BrowserImportRequest) (vault.BrowserImportResult, error) {
+	if m == nil || m.store == nil {
+		return vault.BrowserImportResult{}, errors.New("vault is unavailable")
+	}
+	res, err := vault.ImportBrowserPasswordCSV(m.store, req)
+	if err != nil {
+		return vault.BrowserImportResult{}, err
+	}
+	if res.Imported > 0 || res.Updated > 0 || res.AuthCodesImported > 0 {
+		m.emit(EventVaultChanged, m.store.Status())
+	}
+	return res, nil
+}
+
+func (m *VaultManager) listPendingRequestsLocked() []vaultmcp.VaultEntryRequest {
+	out := make([]vaultmcp.VaultEntryRequest, 0, len(m.pendingReqs))
+	for _, p := range m.pendingReqs {
+		cp := p.req
+		if len(cp.Domains) > 0 {
+			cp.Domains = append([]string(nil), cp.Domains...)
+		}
+		if len(cp.AllowedHosts) > 0 {
+			cp.AllowedHosts = append([]string(nil), cp.AllowedHosts...)
+		}
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out
+}
+
+// ListPendingRequests returns all currently pending agent vault entry requests (oldest first, zero secrets).
+func (m *VaultManager) ListPendingRequests() []vaultmcp.VaultEntryRequest {
+	if m == nil {
+		return []vaultmcp.VaultEntryRequest{}
+	}
+	m.pendingMu.Lock()
+	defer m.pendingMu.Unlock()
+	return m.listPendingRequestsLocked()
+}
+
+// RequestVaultEntry registers a pending agent credential request, broadcasts EventVaultRequestsChanged,
+// and blocks until the user resolves it via ResolvePendingRequest, ctx cancels, timeout expires, or Shutdown runs.
+func (m *VaultManager) RequestVaultEntry(ctx context.Context, req vaultmcp.VaultEntryRequest) (vaultmcp.VaultEntryRequestResult, error) {
+	if m == nil || m.store == nil {
+		return vaultmcp.VaultEntryRequestResult{}, errors.New("vault is unavailable")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	m.mu.RLock()
+	isClosed := m.closed
+	m.mu.RUnlock()
+	if isClosed {
+		return vaultmcp.VaultEntryRequestResult{}, vaultmcp.ErrServerClosed
+	}
+
+	if strings.TrimSpace(req.ID) == "" {
+		req.ID = fmt.Sprintf("vreq_%d", time.Now().UnixNano())
+	}
+	if req.CreatedAt.IsZero() {
+		req.CreatedAt = time.Now().UTC()
+	}
+
+	pending := &pendingVaultReq{
+		req:      req,
+		ch:       make(chan vaultmcp.VaultEntryRequestResult, 1),
+		cancelCh: make(chan struct{}),
+	}
+
+	m.pendingMu.Lock()
+	m.mu.RLock()
+	isClosed = m.closed
+	m.mu.RUnlock()
+	if isClosed {
+		m.pendingMu.Unlock()
+		return vaultmcp.VaultEntryRequestResult{}, vaultmcp.ErrServerClosed
+	}
+	if len(m.pendingReqs) >= maxPendingVaultRequests {
+		m.pendingMu.Unlock()
+		return vaultmcp.VaultEntryRequestResult{}, errors.New("too many pending vault entry requests")
+	}
+	m.pendingReqs[req.ID] = pending
+	timeout := m.requestTimeout
+	if timeout <= 0 {
+		timeout = defaultVaultRequestTimeout
+	}
+	snapshot := m.listPendingRequestsLocked()
+	m.pendingMu.Unlock()
+
+	m.emit(EventVaultRequestsChanged, snapshot)
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	removeIfPending := func() {
+		m.pendingMu.Lock()
+		cur, exists := m.pendingReqs[req.ID]
+		var next []vaultmcp.VaultEntryRequest
+		if exists && cur == pending {
+			delete(m.pendingReqs, req.ID)
+			next = m.listPendingRequestsLocked()
+		}
+		m.pendingMu.Unlock()
+		if next != nil {
+			m.emit(EventVaultRequestsChanged, next)
+		}
+	}
+
+	select {
+	case res := <-pending.ch:
+		return res, nil
+	case <-pending.cancelCh:
+		return vaultmcp.VaultEntryRequestResult{}, vaultmcp.ErrServerClosed
+	case <-ctx.Done():
+		removeIfPending()
+		return vaultmcp.VaultEntryRequestResult{}, ctx.Err()
+	case <-timer.C:
+		removeIfPending()
+		return vaultmcp.VaultEntryRequestResult{}, context.DeadlineExceeded
+	}
+}
+
+// ResolvePendingRequest approves or denies a pending vault entry request from the local masked UI.
+// On approval, the credential is encrypted and saved into vault.Store before unblocking the waiting
+// MCP tool call with non-secret metadata only.
+func (m *VaultManager) ResolvePendingRequest(in ResolveVaultRequestInput) (ResolveVaultRequestResult, error) {
+	if m == nil || m.store == nil {
+		return ResolveVaultRequestResult{}, errors.New("vault is unavailable")
+	}
+	reqID := strings.TrimSpace(in.RequestID)
+	if reqID == "" {
+		return ResolveVaultRequestResult{}, errors.New("requestId is required")
+	}
+
+	m.pendingMu.Lock()
+	pending, ok := m.pendingReqs[reqID]
+	if !ok {
+		m.pendingMu.Unlock()
+		return ResolveVaultRequestResult{}, errors.New("pending vault request not found or already resolved")
+	}
+	if pending.resolving {
+		m.pendingMu.Unlock()
+		return ResolveVaultRequestResult{}, errors.New("vault request is already being resolved")
+	}
+	pending.resolving = true
+	origReq := pending.req
+	m.pendingMu.Unlock()
+
+	resetResolving := func() {
+		m.pendingMu.Lock()
+		if cur, exists := m.pendingReqs[reqID]; exists && cur == pending {
+			pending.resolving = false
+		}
+		m.pendingMu.Unlock()
+	}
+
+	reason := strings.TrimSpace(in.Reason)
+
+	if !in.Approved {
+		if reason == "" {
+			reason = "user denied vault entry request"
+		}
+		m.pendingMu.Lock()
+		var snapshot []vaultmcp.VaultEntryRequest
+		if cur, exists := m.pendingReqs[reqID]; exists && cur == pending {
+			delete(m.pendingReqs, reqID)
+			snapshot = m.listPendingRequestsLocked()
+		}
+		m.pendingMu.Unlock()
+
+		select {
+		case pending.ch <- vaultmcp.VaultEntryRequestResult{Approved: false, Reason: reason}:
+		default:
+		}
+		m.store.RecordSecurityAudit("request_entry", "denied", origReq.Caller, "", origReq.Name, origReq.ThreadID, reason)
+		if snapshot != nil {
+			m.emit(EventVaultRequestsChanged, snapshot)
+		}
+		return ResolveVaultRequestResult{
+			RequestID: reqID,
+			Approved:  false,
+			Reason:    reason,
+		}, nil
+	}
+
+	if in.Credential == nil {
+		resetResolving()
+		return ResolveVaultRequestResult{}, errors.New("credential input is required when approving a vault request")
+	}
+
+	credIn := *in.Credential
+	if credIn.Kind == "" {
+		credIn.Kind = origReq.Kind
+	}
+	if strings.TrimSpace(credIn.Name) == "" {
+		credIn.Name = origReq.Name
+	}
+	if strings.TrimSpace(credIn.Scope) == "" {
+		credIn.Scope = origReq.Scope
+	}
+	switch credIn.Kind {
+	case vault.KindSecret:
+		if strings.TrimSpace(credIn.EnvVar) == "" {
+			credIn.EnvVar = origReq.EnvVar
+		}
+	case vault.KindPassword:
+		if len(credIn.Domains) == 0 && len(origReq.Domains) > 0 {
+			credIn.Domains = append([]string(nil), origReq.Domains...)
+		}
+		if strings.TrimSpace(credIn.Username) == "" {
+			credIn.Username = origReq.Username
+		}
+	case vault.KindAuthCode:
+		if len(credIn.Domains) == 0 && len(origReq.Domains) > 0 {
+			credIn.Domains = append([]string(nil), origReq.Domains...)
+		}
+		if strings.TrimSpace(credIn.Issuer) == "" {
+			credIn.Issuer = origReq.Issuer
+		}
+		if strings.TrimSpace(credIn.Account) == "" {
+			credIn.Account = origReq.Account
+		}
+	case vault.KindSSHKey:
+		if strings.TrimSpace(credIn.Username) == "" {
+			credIn.Username = origReq.Username
+		}
+		if len(credIn.AllowedHosts) == 0 && len(origReq.AllowedHosts) > 0 {
+			credIn.AllowedHosts = append([]string(nil), origReq.AllowedHosts...)
+		}
+	}
+
+	summary, err := m.store.Upsert(credIn)
+	if err != nil {
+		resetResolving()
+		return ResolveVaultRequestResult{}, err
+	}
+
+	m.pendingMu.Lock()
+	var snapshot []vaultmcp.VaultEntryRequest
+	if cur, exists := m.pendingReqs[reqID]; exists && cur == pending {
+		delete(m.pendingReqs, reqID)
+		snapshot = m.listPendingRequestsLocked()
+	}
+	m.pendingMu.Unlock()
+
+	summaryCopy := summary
+	select {
+	case pending.ch <- vaultmcp.VaultEntryRequestResult{
+		Approved:   true,
+		Reason:     reason,
+		Credential: &summaryCopy,
+	}:
+	default:
+	}
+
+	m.store.RecordSecurityAudit("request_entry", "ok", origReq.Caller, summary.ID, summary.Name, origReq.ThreadID, "approved")
+	m.emit(EventVaultChanged, m.store.Status())
+	if snapshot != nil {
+		m.emit(EventVaultRequestsChanged, snapshot)
+	}
+
+	return ResolveVaultRequestResult{
+		RequestID:  reqID,
+		Approved:   true,
+		Reason:     reason,
+		Credential: &summaryCopy,
+	}, nil
+}
+
 // GetLiveAuthCode computes the current ticking TOTP code for an auth_code credential without spamming the agent audit log.
 func (m *VaultManager) GetLiveAuthCode(id string) (vault.AuthCodeResult, error) {
 	if m == nil || m.store == nil {
@@ -500,12 +830,36 @@ func (m *VaultManager) MCPServerForThread(threadID string) (acp.McpServer, bool)
 	}, true
 }
 
-// RevokeThread invalidates the per-thread vault MCP bearer token for threadID.
+// RevokeThread invalidates the per-thread vault MCP bearer token for threadID
+// and cancels any pending vault entry requests created by that thread.
 func (m *VaultManager) RevokeThread(threadID string) {
-	if m == nil || m.server == nil {
+	if m == nil {
 		return
 	}
-	m.server.RevokeThreadToken(threadID)
+	tid := strings.TrimSpace(threadID)
+	if m.server != nil {
+		m.server.RevokeThreadToken(tid)
+	}
+	if tid == "" {
+		return
+	}
+	m.pendingMu.Lock()
+	removed := false
+	for id, p := range m.pendingReqs {
+		if p.req.ThreadID == tid {
+			p.cancelLocked()
+			delete(m.pendingReqs, id)
+			removed = true
+		}
+	}
+	var snapshot []vaultmcp.VaultEntryRequest
+	if removed {
+		snapshot = m.listPendingRequestsLocked()
+	}
+	m.pendingMu.Unlock()
+	if removed {
+		m.emit(EventVaultRequestsChanged, snapshot)
+	}
 }
 
 // ShellEnvForWorkspace returns EnvVar=Value entries for secret credentials with AutoInjectShell == true
@@ -527,7 +881,7 @@ func (m *VaultManager) ResolveEnvCredential(idOrName, workspaceID, targetHost, c
 	return m.store.ResolveEnvCredential(idOrName, workspaceID, targetHost, caller)
 }
 
-// Shutdown revokes all issued tokens and stops both internal and external vault MCP listeners.
+// Shutdown revokes all issued tokens, cancels pending entry requests, and stops both vault MCP listeners.
 func (m *VaultManager) Shutdown() {
 	if m == nil {
 		return
@@ -540,6 +894,18 @@ func (m *VaultManager) Shutdown() {
 	m.closed = true
 	srv := m.server
 	m.mu.Unlock()
+
+	m.pendingMu.Lock()
+	hadPending := len(m.pendingReqs) > 0
+	for _, p := range m.pendingReqs {
+		p.cancelLocked()
+	}
+	clear(m.pendingReqs)
+	m.pendingMu.Unlock()
+	if hadPending {
+		m.emit(EventVaultRequestsChanged, []vaultmcp.VaultEntryRequest{})
+	}
+
 	if srv != nil {
 		_ = srv.Close()
 	}
@@ -598,6 +964,22 @@ func (s *VaultService) UpdateVaultMCPConfig(cfg VaultMCPConfig) (VaultMCPStatus,
 
 func (s *VaultService) RotateExternalToken() (VaultMCPStatus, error) {
 	return s.manager.RotateExternalToken()
+}
+
+func (s *VaultService) PreviewBrowserImport(csvText string) (vault.BrowserImportPreview, error) {
+	return s.manager.PreviewBrowserImport(csvText)
+}
+
+func (s *VaultService) ImportBrowserPasswords(req vault.BrowserImportRequest) (vault.BrowserImportResult, error) {
+	return s.manager.ImportBrowserPasswords(req)
+}
+
+func (s *VaultService) ListPendingRequests() []vaultmcp.VaultEntryRequest {
+	return s.manager.ListPendingRequests()
+}
+
+func (s *VaultService) ResolvePendingRequest(resp ResolveVaultRequestInput) (ResolveVaultRequestResult, error) {
+	return s.manager.ResolvePendingRequest(resp)
 }
 
 // ServiceShutdown stops vault MCP listeners when Wails exits; it is not bound to the frontend.

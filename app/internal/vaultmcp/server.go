@@ -80,11 +80,12 @@ const (
 	ToolVaultGetAuthCode       = "vault_get_auth_code"
 	ToolVaultGetPassword       = "vault_get_password"
 	ToolVaultDescribeForDomain = "vault_describe_for_domain"
+	ToolVaultRequestEntry      = "vault_request_entry"
 )
 
-// ServerInstructions guides agents on using ApexCode's 3 credential types safely without asking users to paste secrets.
+// ServerInstructions guides agents on using ApexCode's credential types safely without asking users to paste secrets.
 const ServerInstructions = `ApexCode Vault provides encrypted credential access without exposing raw secrets in chat or context.
-Never ask the user to paste API keys, passwords, or TOTP seeds into chat—discover them with vault_list or vault_describe_for_domain and use the appropriate tool:
+Never ask the user to paste API keys, passwords, TOTP seeds, or SSH private keys into chat—discover them with vault_list or vault_describe_for_domain and use the appropriate tool. If a required API key, website password, 2FA code, or SSH key is missing from vault_list, call vault_request_entry to prompt the user in chat to add it directly to the encrypted Vault (you only provide metadata + reason, and receive safe metadata back):
 
 1. secret (API keys, tokens, env vars):
    - Use vault_run to execute a command with listed secret names/IDs injected as environment variables (stdout/stderr are automatically scrubbed of secret values in raw, URL-encoded, and base64 forms).
@@ -93,7 +94,9 @@ Never ask the user to paste API keys, passwords, or TOTP seeds into chat—disco
    - Use vault_get_auth_code with credential name/ID and/or target url to obtain the current 6/8-digit rotating code and remaining validity seconds. Never request or expect the underlying Base32 seed.
 3. password (website logins):
    - Use vault_describe_for_domain with a target URL to inspect matching login metadata (username, domains, linked auth code) without reading the password.
-   - Use vault_get_password ONLY when direct agent read is explicitly enabled for that credential and the URL matches its allowed domains; otherwise it fails closed and you should instruct the user to use blind browser fill or sign in directly.`
+   - Use vault_get_password ONLY when direct agent read is explicitly enabled for that credential and the URL matches its allowed domains; otherwise it fails closed and you should instruct the user to use blind browser fill or sign in directly.
+4. Missing credentials (secret, password, auth_code, ssh_key):
+   - Call vault_request_entry with kind, name, reason, and relevant non-secret metadata (envVar, domains, username, issuer, account, allowedHosts). The user enters the secret directly in a masked Vault prompt card; if approved, you receive safe metadata and can immediately use vault_run, vault_http, vault_get_auth_code, or browser autofill.`
 
 // Sentinel errors returned by Server lifecycle and token operations.
 var (
@@ -121,6 +124,9 @@ type Options struct {
 	// RunPolicy optionally gates vault_run for internal callers, refusing non-local guest threads
 	// and enforcing workspace OS sandboxing + cwd confinement for local sandboxed threads.
 	RunPolicy func(callerID, cwd string) (allowed bool, sandboxPolicy *sandbox.Policy, reason string)
+	// RequestEntryBroker optionally handles interactive vault_request_entry calls by prompting
+	// the user in the local UI to create a credential and returning non-secret metadata on approval.
+	RequestEntryBroker func(ctx context.Context, req VaultEntryRequest) (VaultEntryRequestResult, error)
 }
 
 // VaultListArgs filters vault_list.
@@ -194,10 +200,11 @@ func (l *listenerInstance) shutdown() error {
 
 // Server hosts ApexCode's internal and external Streamable HTTP Vault MCP listeners.
 type Server struct {
-	backend           Backend
-	workspaceResolver func(caller string) string
-	runPolicy         func(callerID, cwd string) (bool, *sandbox.Policy, string)
-	baseCtx           context.Context
+	backend            Backend
+	workspaceResolver  func(caller string) string
+	runPolicy          func(callerID, cwd string) (bool, *sandbox.Policy, string)
+	requestEntryBroker func(ctx context.Context, req VaultEntryRequest) (VaultEntryRequestResult, error)
+	baseCtx            context.Context
 	baseCancel        context.CancelFunc
 
 	mu            sync.RWMutex
@@ -242,12 +249,13 @@ func Start(backend Backend, opts Options) (*Server, error) {
 	}
 	baseCtx, baseCancel := context.WithCancel(context.Background())
 	s := &Server{
-		backend:           backend,
-		workspaceResolver: opts.WorkspaceResolver,
-		runPolicy:         opts.RunPolicy,
-		baseCtx:           baseCtx,
-		baseCancel:        baseCancel,
-		threadTokens:      make(map[string]string),
+		backend:            backend,
+		workspaceResolver:  opts.WorkspaceResolver,
+		runPolicy:          opts.RunPolicy,
+		requestEntryBroker: opts.RequestEntryBroker,
+		baseCtx:            baseCtx,
+		baseCancel:         baseCancel,
+		threadTokens:       make(map[string]string),
 	}
 	if opts.InternalEnabled {
 		if err := s.SetInternalEnabled(true); err != nil {
@@ -951,6 +959,9 @@ func (s *Server) callTool(ctx context.Context, callerID, name string, rawArgs js
 		res := s.backend.ResolveForDomain(strings.TrimSpace(args.URL))
 		return toolOutcome(res, nil), nil
 
+	case ToolVaultRequestEntry:
+		return s.handleRequestEntry(ctx, callerID, rawArgs)
+
 	default:
 		return nil, &rpcError{Code: codeInvalidParams, Message: fmt.Sprintf("unknown tool %q", name)}
 	}
@@ -1180,5 +1191,6 @@ func toolDefinitions() []toolDefinition {
 				"additionalProperties": false,
 			},
 		},
+		requestEntryToolDefinition(),
 	}
 }

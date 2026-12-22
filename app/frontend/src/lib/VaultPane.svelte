@@ -1,3 +1,40 @@
+<script module lang="ts">
+  export interface BrowserImportPreviewEntry {
+    row: number;
+    name: string;
+    domains: string[];
+    username?: string;
+    hasTOTP?: boolean;
+    duplicate?: boolean;
+  }
+
+  export interface BrowserImportPreview {
+    detectedFormat: string;
+    totalRows: number;
+    validRows: number;
+    duplicateCount: number;
+    skippedCount: number;
+    entries: BrowserImportPreviewEntry[];
+    warnings?: string[];
+  }
+
+  export interface BrowserImportRequest {
+    csvText: string;
+    scope?: string;
+    duplicateMode?: 'skip' | 'update';
+    allowAgentRead?: boolean;
+  }
+
+  export interface BrowserImportResult {
+    detectedFormat: string;
+    imported: number;
+    updated: number;
+    skipped: number;
+    authCodesImported: number;
+    warnings?: string[];
+  }
+</script>
+
 <script lang="ts">
   import ApexSelect, { type ApexSelectOption } from './ApexSelect.svelte';
   import { formatError, type BackendClient } from './backend';
@@ -22,6 +59,11 @@
 
   type VaultFilterTab = 'all' | 'secret' | 'password' | 'auth_code' | 'ssh_key' | 'audit';
 
+  interface BrowserImportClientCapable {
+    previewBrowserImport?: (csvText: string) => Promise<BrowserImportPreview>;
+    importBrowserPasswords?: (req: BrowserImportRequest) => Promise<BrowserImportResult>;
+  }
+
   interface LiveCodeEntry {
     code: string;
     expiresInSeconds: number;
@@ -37,6 +79,8 @@
     embedded?: boolean;
     onOpenSettings?: () => void;
     onFormOpenChange?: (open: boolean) => void;
+    onPreviewBrowserImport?: (csvText: string) => Promise<BrowserImportPreview>;
+    onImportBrowserPasswords?: (req: BrowserImportRequest) => Promise<BrowserImportResult>;
   }
 
   let {
@@ -46,6 +90,8 @@
     embedded = false,
     onOpenSettings,
     onFormOpenChange,
+    onPreviewBrowserImport,
+    onImportBrowserPasswords,
   }: Props = $props();
 
   let credentials = $state<VaultCredentialSummary[]>([]);
@@ -94,11 +140,33 @@
   // Add / Edit form state
   let formOpen = $state(false);
 
+  // Browser password CSV import panel state
+  const MAX_IMPORT_CSV_BYTES = 4 * 1024 * 1024;
+  let importOpen = $state(false);
+  let importCsvText = $state('');
+  let importFileName = $state('');
+  let importScope = $state('global');
+  let importDuplicateMode = $state<'skip' | 'update'>('skip');
+  let importAllowAgentRead = $state(false);
+  let importPreview = $state<BrowserImportPreview | null>(null);
+  let importPreviewBusy = $state(false);
+  let importSubmitBusy = $state(false);
+  let importError = $state<string | null>(null);
+
+  const DUPLICATE_MODE_OPTIONS: ApexSelectOption[] = [
+    { value: 'skip', label: 'Skip existing (default)' },
+    { value: 'update', label: 'Update existing' },
+  ];
+
   $effect(() => {
-    onFormOpenChange?.(formOpen);
+    onFormOpenChange?.(formOpen || importOpen);
   });
 
   export function closeForm(): boolean {
+    if (importOpen) {
+      closeImportPanel();
+      return true;
+    }
     if (!formOpen) return false;
     formOpen = false;
     formError = null;
@@ -382,6 +450,8 @@
       offVault();
       offConfig();
       revealedById = {};
+      importCsvText = '';
+      importPreview = null;
       if (copyTimer) {
         clearTimeout(copyTimer);
         copyTimer = null;
@@ -512,8 +582,124 @@
       activeTab === 'ssh_key'
         ? activeTab
         : 'secret');
+    if (importOpen) {
+      closeImportPanel();
+    }
     resetForm(initialKind);
     formOpen = true;
+  }
+
+  function closeImportPanel(): void {
+    importOpen = false;
+    importCsvText = '';
+    importFileName = '';
+    importPreview = null;
+    importError = null;
+    importPreviewBusy = false;
+    importSubmitBusy = false;
+  }
+
+  function toggleImportPanel(): void {
+    if (importOpen) {
+      closeImportPanel();
+      return;
+    }
+    formOpen = false;
+    formError = null;
+    importScope = 'global';
+    importDuplicateMode = 'skip';
+    importAllowAgentRead = false;
+    importPreview = null;
+    importError = null;
+    importOpen = true;
+  }
+
+  function resolvePreviewImportFn(): ((csvText: string) => Promise<BrowserImportPreview>) | null {
+    if (onPreviewBrowserImport) return onPreviewBrowserImport;
+    const capable = client as unknown as BrowserImportClientCapable;
+    return typeof capable.previewBrowserImport === 'function'
+      ? (csvText: string) => capable.previewBrowserImport!(csvText)
+      : null;
+  }
+
+  function resolveImportPasswordsFn(): ((req: BrowserImportRequest) => Promise<BrowserImportResult>) | null {
+    if (onImportBrowserPasswords) return onImportBrowserPasswords;
+    const capable = client as unknown as BrowserImportClientCapable;
+    return typeof capable.importBrowserPasswords === 'function'
+      ? (req: BrowserImportRequest) => capable.importBrowserPasswords!(req)
+      : null;
+  }
+
+  async function handleImportFileSelected(event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement | null;
+    const file = input?.files?.[0];
+    if (!file) return;
+    importError = null;
+    if (file.size > MAX_IMPORT_CSV_BYTES) {
+      importError = 'CSV file exceeds the 4 MiB limit.';
+      return;
+    }
+    try {
+      const text = await file.text();
+      importFileName = file.name;
+      importCsvText = text;
+      importPreview = null;
+      await handlePreviewBrowserImport();
+    } catch (err) {
+      importError = formatError(err);
+    } finally {
+      if (input) input.value = '';
+    }
+  }
+
+  async function handlePreviewBrowserImport(): Promise<void> {
+    if (importPreviewBusy || !importCsvText.trim()) return;
+    const previewFn = resolvePreviewImportFn();
+    if (!previewFn) {
+      importError = 'Browser password CSV preview is unavailable in this client.';
+      return;
+    }
+    importPreviewBusy = true;
+    importError = null;
+    try {
+      importPreview = await previewFn(importCsvText);
+    } catch (err) {
+      importPreview = null;
+      importError = formatError(err);
+    } finally {
+      importPreviewBusy = false;
+    }
+  }
+
+  async function handleRunBrowserImport(): Promise<void> {
+    if (importSubmitBusy || !importCsvText.trim()) return;
+    const importFn = resolveImportPasswordsFn();
+    if (!importFn) {
+      importError = 'Browser password CSV import is unavailable in this client.';
+      return;
+    }
+    importSubmitBusy = true;
+    importError = null;
+    try {
+      const res = await importFn({
+        csvText: importCsvText,
+        scope: importScope || 'global',
+        duplicateMode: importDuplicateMode,
+        allowAgentRead: importAllowAgentRead,
+      });
+      const parts: string[] = [];
+      if (res.imported > 0) parts.push(`${res.imported} imported`);
+      if (res.updated > 0) parts.push(`${res.updated} updated`);
+      if (res.authCodesImported > 0) parts.push(`${res.authCodesImported} 2FA linked`);
+      if (res.skipped > 0) parts.push(`${res.skipped} skipped`);
+      notice = `Browser import (${res.detectedFormat}): ${parts.join(', ') || 'no changes'}`;
+      closeImportPanel();
+      await refreshAll();
+    } catch (err) {
+      importError = formatError(err);
+    } finally {
+      importSubmitBusy = false;
+    }
   }
 
   function openEditForm(cred: VaultCredentialSummary): void {
@@ -748,6 +934,14 @@
       <button type="button" class="btn-primary" onclick={() => openAddForm()}>
         + Add Credential
       </button>
+      <button
+        type="button"
+        class:btn-primary={importOpen}
+        title="Import exported browser password CSV (Chrome, Edge, Brave, Firefox, Safari, 1Password, Bitwarden)"
+        onclick={() => toggleImportPanel()}
+      >
+        {importOpen ? 'Close Import' : '↑ Import Browser Passwords'}
+      </button>
       <button type="button" disabled={loading} onclick={() => void refreshAll()}>
         {loading ? 'Loading…' : '↻ Refresh'}
       </button>
@@ -901,6 +1095,203 @@
 
   <!-- Scrollable Main Body -->
   <div class="vault-body">
+    <!-- Browser Password CSV Import Panel -->
+    {#if importOpen}
+      <section class="cred-form import-panel" aria-label="Import browser passwords from CSV">
+        <div class="form-head">
+          <span class="form-title">IMPORT BROWSER PASSWORDS (CSV)</span>
+          <div class="import-head-right">
+            {#if importPreview?.detectedFormat}
+              <span class="pill pill-accent">format: {importPreview.detectedFormat}</span>
+            {/if}
+            <button type="button" class="small-btn" disabled={importSubmitBusy} onclick={() => closeImportPanel()}>
+              Close
+            </button>
+          </div>
+        </div>
+
+        <p class="import-instructions">
+          Export CSV from Chrome/Edge/Brave (Settings → Passwords → Export), Firefox (about:logins → Export), Safari, 1Password, or Bitwarden — encrypted locally with AES-256-GCM.
+        </p>
+
+        {#if importError}
+          <div class="banner banner-err" role="alert">
+            <span>[err] {importError}</span>
+          </div>
+        {/if}
+
+        <div class="import-file-row">
+          <label class="import-file-label">
+            <span>Choose CSV file</span>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              disabled={importPreviewBusy || importSubmitBusy}
+              onchange={(e) => void handleImportFileSelected(e)}
+            />
+          </label>
+          {#if importFileName}
+            <span class="pill pill-domain">{importFileName}</span>
+          {/if}
+          {#if importCsvText}
+            <button
+              type="button"
+              class="small-btn"
+              disabled={importPreviewBusy || importSubmitBusy}
+              onclick={() => {
+                importCsvText = '';
+                importFileName = '';
+                importPreview = null;
+                importError = null;
+              }}
+            >
+              Clear
+            </button>
+          {/if}
+        </div>
+
+        <label class="field">
+          <span>Or paste exported CSV text</span>
+          <textarea
+            rows="4"
+            class="pem-textarea"
+            bind:value={importCsvText}
+            placeholder="name,url,username,password,note"
+            disabled={importSubmitBusy}
+            spellcheck="false"
+            oninput={() => {
+              importPreview = null;
+            }}
+          ></textarea>
+        </label>
+
+        <div class="form-grid-2">
+          <div class="field">
+            <span>Scope</span>
+            <ApexSelect
+              value={importScope}
+              options={scopeSelectOptions}
+              ariaLabel="Import credential scope"
+              onChange={(val) => (importScope = val || 'global')}
+            />
+          </div>
+          <div class="field">
+            <span>Duplicate Logins</span>
+            <ApexSelect
+              value={importDuplicateMode}
+              options={DUPLICATE_MODE_OPTIONS}
+              ariaLabel="Duplicate login handling"
+              onChange={(val) => (importDuplicateMode = val === 'update' ? 'update' : 'skip')}
+            />
+          </div>
+        </div>
+
+        <label class="check-row">
+          <input type="checkbox" bind:checked={importAllowAgentRead} disabled={importSubmitBusy} />
+          <span>
+            <strong>Allow direct agent read</strong>
+            <span class="check-hint">Default OFF: blind browser autofill works without exposing plaintext passwords to agents.</span>
+          </span>
+        </label>
+
+        {#if importPreview}
+          <div class="import-preview-box">
+            <div class="import-summary-row">
+              <span class="pill pill-ok">{importPreview.validRows} valid</span>
+              {#if importPreview.duplicateCount > 0}
+                <span class="pill pill-warn">{importPreview.duplicateCount} duplicates</span>
+              {/if}
+              {#if importPreview.skippedCount > 0}
+                <span class="pill pill-muted">{importPreview.skippedCount} skipped</span>
+              {/if}
+              <span class="import-total-note">
+                {importPreview.totalRows} total {importPreview.totalRows === 1 ? 'row' : 'rows'} · passwords masked
+              </span>
+            </div>
+
+            {#if importPreview.entries.length > 0}
+              <div class="audit-table-wrap import-table-wrap">
+                <table class="audit-table">
+                  <thead>
+                    <tr>
+                      <th>Row</th>
+                      <th>Name</th>
+                      <th>Domains</th>
+                      <th>Username</th>
+                      <th>2FA</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each importPreview.entries.slice(0, 100) as entry (`${entry.row}:${entry.name}`)}
+                      <tr>
+                        <td class="col-time">#{entry.row}</td>
+                        <td>{entry.name}</td>
+                        <td>{entry.domains.join(', ')}</td>
+                        <td class="col-caller">{entry.username || '—'}</td>
+                        <td>{entry.hasTOTP ? 'TOTP' : '—'}</td>
+                        <td>
+                          {#if entry.duplicate}
+                            <span class="pill pill-warn">
+                              {importDuplicateMode === 'update' ? 'update' : 'duplicate'}
+                            </span>
+                          {:else}
+                            <span class="pill pill-ok">new</span>
+                          {/if}
+                        </td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              </div>
+              {#if importPreview.entries.length > 100}
+                <div class="import-total-note">
+                  Showing first 100 of {importPreview.entries.length} valid entries.
+                </div>
+              {/if}
+            {/if}
+
+            {#if importPreview.warnings && importPreview.warnings.length > 0}
+              <ul class="import-warnings">
+                {#each importPreview.warnings.slice(0, 8) as warn, wi (wi)}
+                  <li>{warn}</li>
+                {/each}
+              </ul>
+            {/if}
+          </div>
+        {/if}
+
+        <div class="form-actions">
+          <button
+            type="button"
+            disabled={importSubmitBusy}
+            onclick={() => closeImportPanel()}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={importPreviewBusy || importSubmitBusy || !importCsvText.trim()}
+            onclick={() => void handlePreviewBrowserImport()}
+          >
+            {importPreviewBusy ? 'Scanning…' : 'Preview CSV'}
+          </button>
+          <button
+            type="button"
+            class="btn-primary"
+            disabled={importSubmitBusy || importPreviewBusy || !importCsvText.trim() || (importPreview !== null && importPreview.validRows === 0)}
+            onclick={() => void handleRunBrowserImport()}
+          >
+            {importSubmitBusy
+              ? 'Importing…'
+              : importPreview
+                ? `Import ${importDuplicateMode === 'update' ? importPreview.validRows : Math.max(0, importPreview.validRows - importPreview.duplicateCount)} Password(s)`
+                : 'Import Passwords'}
+          </button>
+        </div>
+      </section>
+    {/if}
+
     <!-- Add / Edit Credential Drawer -->
     {#if formOpen}
       <form class="cred-form" onsubmit={handleSaveForm}>
@@ -1385,6 +1776,9 @@
               </button>
               <button type="button" onclick={() => openAddForm('ssh_key')}>
                 + Add SSH Key
+              </button>
+              <button type="button" onclick={() => toggleImportPanel()}>
+                ↑ Import Browser Passwords (CSV)
               </button>
             </div>
           {:else}
@@ -2149,6 +2543,81 @@
     justify-content: flex-end;
     gap: 8px;
     padding-top: 4px;
+  }
+
+  /* Browser CSV Import Panel */
+  .import-head-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .import-instructions {
+    margin: 0;
+    font-size: 0.84em;
+    color: var(--fg-muted);
+    line-height: 1.4;
+  }
+
+  .import-file-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .import-file-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.84em;
+    color: var(--fg);
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+    padding: 4px 8px;
+    cursor: pointer;
+  }
+
+  .import-file-label input[type='file'] {
+    font-size: 0.9em;
+    color: var(--fg-muted);
+  }
+
+  .import-preview-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-code);
+  }
+
+  .import-summary-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .import-total-note {
+    font-size: 0.8em;
+    color: var(--fg-dim);
+  }
+
+  .import-table-wrap {
+    max-height: 200px;
+    overflow-y: auto;
+    background: var(--bg);
+  }
+
+  .import-warnings {
+    margin: 0;
+    padding-left: 16px;
+    font-size: 0.8em;
+    color: var(--warn);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
 
   /* Credential Cards */
