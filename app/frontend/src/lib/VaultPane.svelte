@@ -223,6 +223,23 @@
       .map(([k]) => k),
   );
 
+  // Auto-dismiss transient notices so floating feedback clears automatically.
+  $effect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => {
+      notice = null;
+    }, 3200);
+    return () => clearTimeout(timer);
+  });
+
+  $effect(() => {
+    if (!browserLaunchNotice) return;
+    const timer = setTimeout(() => {
+      browserLaunchNotice = null;
+    }, 6500);
+    return () => clearTimeout(timer);
+  });
+
   // Auto-rescan Downloads/Desktop exports when returning to ApexCode after exporting from a browser.
   $effect(() => {
     if (!importOpen || importMode !== 'browser') return;
@@ -1708,14 +1725,6 @@
       </button>
     </div>
   {/if}
-  {#if notice}
-    <div class="banner banner-ok" role="status" aria-live="polite">
-      <span>✓ {notice}</span>
-      <button type="button" class="banner-dismiss" aria-label="Dismiss notice" onclick={() => (notice = null)}>
-        ×
-      </button>
-    </div>
-  {/if}
 
   <!-- Main Content Region -->
   {#if importOpen}
@@ -1786,19 +1795,6 @@
           {#if importError}
             <div class="inline-banner banner-err" role="alert">
               <span>{importError}</span>
-            </div>
-          {/if}
-          {#if browserLaunchNotice}
-            <div class="inline-banner banner-ok" role="status" aria-live="polite">
-              <span>{browserLaunchNotice}</span>
-              <button
-                type="button"
-                class="banner-dismiss"
-                aria-label="Dismiss notice"
-                onclick={() => (browserLaunchNotice = null)}
-              >
-                ×
-              </button>
             </div>
           {/if}
 
@@ -3498,10 +3494,44 @@
       {/if}
     </div>
   {/if}
+
+  {#if notice || (importOpen && importMode === 'browser' && browserLaunchNotice)}
+    <div class="toast-stack" data-slot="vault-toast-stack" aria-live="polite">
+      {#if importOpen && importMode === 'browser' && browserLaunchNotice}
+        <div class="floating-toast toast-multiline banner-ok" role="status">
+          <span class="toast-check" aria-hidden="true">✓</span>
+          <span class="toast-text">{browserLaunchNotice}</span>
+          <button
+            type="button"
+            class="banner-dismiss"
+            aria-label="Dismiss notice"
+            onclick={() => (browserLaunchNotice = null)}
+          >
+            ×
+          </button>
+        </div>
+      {/if}
+      {#if notice}
+        <div class="floating-toast banner-ok" role="status">
+          <span class="toast-check" aria-hidden="true">✓</span>
+          <span class="toast-text">{notice}</span>
+          <button
+            type="button"
+            class="banner-dismiss"
+            aria-label="Dismiss notice"
+            onclick={() => (notice = null)}
+          >
+            ×
+          </button>
+        </div>
+      {/if}
+    </div>
+  {/if}
 </div>
 
 <style>
   .vault-pane {
+    position: relative;
     container-type: inline-size;
     display: flex;
     flex-direction: column;
@@ -3920,10 +3950,53 @@
     border-color: color-mix(in srgb, var(--err) 26%, transparent);
   }
 
-  .banner-ok {
+  .toast-stack {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 16px;
+    z-index: 35;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    pointer-events: none;
+  }
+
+  .floating-toast {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: min(560px, 100%);
+    padding: 7px 10px 7px 13px;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid transparent;
+    font-size: 12px;
+    line-height: 1.35;
+    box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
+    backdrop-filter: blur(8px);
+    pointer-events: auto;
+  }
+
+  .floating-toast.toast-multiline {
+    border-radius: var(--radius-lg, 12px);
+  }
+
+  .floating-toast.banner-ok {
+    color: var(--fg);
+    background: color-mix(in srgb, var(--ok) 14%, var(--bg-surface, var(--bg-elevated)));
+    border-color: color-mix(in srgb, var(--ok) 36%, transparent);
+  }
+
+  .toast-check {
     color: var(--ok);
-    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
-    border-color: color-mix(in srgb, var(--ok) 26%, transparent);
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .toast-text {
+    min-width: 0;
+    word-break: break-word;
   }
 
   .banner-dismiss {

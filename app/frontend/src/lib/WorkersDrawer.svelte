@@ -84,6 +84,14 @@
 
   let isOpen = $derived(embedded || expanded);
 
+  $effect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => {
+      notice = null;
+    }, 3200);
+    return () => clearTimeout(timer);
+  });
+
   // Allow SkillsDrawer to prefill a skill into the spawn form.
   $effect(() => {
     if (!prefillSkill || !workersEnabled) return;
@@ -420,15 +428,6 @@
         </div>
       {/if}
 
-      {#if notice}
-        <div class="inline-ok" role="status" aria-live="polite">
-          <span>{notice}</span>
-          <button type="button" class="dismiss-btn" onclick={() => (notice = null)} aria-label="Dismiss notice">
-            ×
-          </button>
-        </div>
-      {/if}
-
       {#if showSpawnForm}
         <form class="sub-card" onsubmit={handleSpawnSubmit}>
           <input
@@ -620,10 +619,21 @@
       {/if}
     {/if}
   {/if}
+
+  {#if isOpen && notice}
+    <div class="inline-ok" data-slot="workers-notice-pill" role="status" aria-live="polite">
+      <span class="ok-check" aria-hidden="true">✓</span>
+      <span class="ok-text" title={notice}>{notice}</span>
+      <button type="button" class="dismiss-btn" onclick={() => (notice = null)} aria-label="Dismiss notice">
+        ×
+      </button>
+    </div>
+  {/if}
 </section>
 
 <style>
   .drawer {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -1159,8 +1169,7 @@
     gap: 2px;
   }
 
-  .inline-err,
-  .inline-ok {
+  .inline-err {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1169,18 +1178,43 @@
     padding: 6px 8px;
     font-size: 11px;
     line-height: 1.35;
-  }
-
-  .inline-err {
     border: 1px solid color-mix(in srgb, var(--err) 26%, transparent);
     color: var(--err);
     background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
   .inline-ok {
-    border: 1px solid color-mix(in srgb, var(--ok) 26%, transparent);
+    position: absolute;
+    left: 4px;
+    right: 4px;
+    bottom: 6px;
+    z-index: 25;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border-radius: var(--radius-pill, 999px);
+    padding: 5px 8px 5px 10px;
+    font-size: 11px;
+    line-height: 1.3;
+    border: 1px solid color-mix(in srgb, var(--ok) 36%, transparent);
+    color: var(--fg);
+    background: color-mix(in srgb, var(--ok) 15%, var(--bg-surface, var(--bg-elevated)));
+    box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
+    backdrop-filter: blur(8px);
+  }
+
+  .ok-check {
     color: var(--ok);
-    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .ok-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .dismiss-btn {
