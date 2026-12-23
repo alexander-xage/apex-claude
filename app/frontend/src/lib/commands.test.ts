@@ -7,6 +7,7 @@ import {
   resolveDetachedShortcut,
   resolveLayoutShortcut,
   resolvePermissionKey,
+  resolvePromptSubmitDelivery,
   shouldSubmitPrompt,
 } from './commands';
 import type { PermissionOption, PermissionRequest } from './types';
@@ -137,6 +138,21 @@ describe('shouldSubmitPrompt', () => {
     expect(shouldSubmitPrompt({ key: 'Enter', shiftKey: true })).toBe(false);
     expect(shouldSubmitPrompt({ key: 'Enter', shiftKey: false, isComposing: true })).toBe(false);
     expect(shouldSubmitPrompt({ key: 'a', shiftKey: false })).toBe(false);
+  });
+
+  it('resolves soft, hard (Alt+Enter), and interrupt (Ctrl/Cmd+Enter) delivery modes when busy', () => {
+    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: true }, true)).toBeNull();
+    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false }, false)).toBe('soft');
+    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false }, true)).toBe('soft');
+    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false, altKey: true }, true)).toBe(
+      'hard',
+    );
+    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false, ctrlKey: true }, true)).toBe(
+      'interrupt',
+    );
+    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false, metaKey: true }, true)).toBe(
+      'interrupt',
+    );
   });
 });
 

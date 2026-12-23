@@ -212,6 +212,41 @@ export function shouldSubmitPrompt(event: {
   return event.key === 'Enter' && !event.shiftKey && !event.isComposing;
 }
 
+/**
+ * Resolves the prompt delivery mode for an Enter keydown inside the chat composer:
+ * - Returns `null` when the keydown should not submit (Shift+Enter newline, IME composition, or other keys).
+ * - While idle, any plain/modified Enter sends immediately (`soft`).
+ * - While busy (running / waiting-permission / starting):
+ *   - `Ctrl+Enter` / `Cmd+Enter` -> `interrupt` (cancel current turn/tool immediately and send now)
+ *   - `Alt+Enter`                -> `hard` (steer right after active tool call(s) finish cleanly)
+ *   - `Enter`                    -> `soft` (queue FIFO to auto-send after turn finishes)
+ */
+export function resolvePromptSubmitDelivery(
+  event: {
+    key: string;
+    shiftKey: boolean;
+    ctrlKey?: boolean;
+    metaKey?: boolean;
+    altKey?: boolean;
+    isComposing?: boolean;
+  },
+  isBusy: boolean,
+): 'soft' | 'hard' | 'interrupt' | null {
+  if (!shouldSubmitPrompt(event)) {
+    return null;
+  }
+  if (!isBusy) {
+    return 'soft';
+  }
+  if (event.ctrlKey || event.metaKey) {
+    return 'interrupt';
+  }
+  if (event.altKey) {
+    return 'hard';
+  }
+  return 'soft';
+}
+
 export interface ShortcutKeyEvent {
   key: string;
   code?: string;

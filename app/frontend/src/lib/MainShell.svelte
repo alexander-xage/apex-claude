@@ -2525,8 +2525,6 @@
               : 'recovering'
             : activeThread.session.runState}
         </span>
-        <span>·</span>
-        <span>perm: {activeThread.session.permissionMode || 'ask'}</span>
         {@const activeSbxMode = activeThread.info.sandboxMode || ''}
         {@const activeSbxBackend = activeThread.info.sandboxBackend || ''}
         {#if isActiveSandboxMode(activeSbxMode)}

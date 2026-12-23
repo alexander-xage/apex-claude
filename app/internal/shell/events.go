@@ -44,6 +44,36 @@ const (
 	StateError             RunState = "error"
 )
 
+// PromptDeliveryMode controls how a user prompt submitted while a turn is active is delivered.
+type PromptDeliveryMode string
+
+const (
+	// PromptDeliverySoft queues the prompt to run automatically once the current turn finishes normally.
+	PromptDeliverySoft PromptDeliveryMode = "soft"
+	// PromptDeliveryHard steers the session: waits for any in-flight tool call(s) to finish cleanly
+	// without killing active commands/edits, then cancels at that post-tool boundary and sends the prompt.
+	PromptDeliveryHard PromptDeliveryMode = "hard"
+	// PromptDeliveryInterrupt cancels the active turn immediately (including any in-flight tool call)
+	// and sends the prompt as soon as the cancelled turn returns.
+	PromptDeliveryInterrupt PromptDeliveryMode = "interrupt"
+)
+
+// QueuedPromptItem describes one user prompt waiting in a thread's delivery queue.
+type QueuedPromptItem struct {
+	ID       string             `json:"id"`
+	Text     string             `json:"text"`
+	Files    []string           `json:"files,omitempty"`
+	Mode     PromptDeliveryMode `json:"mode"`
+	QueuedAt string             `json:"queuedAt,omitempty"`
+}
+
+// SubmitPromptResult reports how SubmitPrompt accepted a user prompt.
+type SubmitPromptResult struct {
+	Delivery string `json:"delivery"` // sent | queued | steering | interrupting
+	QueueID  string `json:"queueId,omitempty"`
+	Depth    int    `json:"depth"`
+}
+
 // TitleSource records how a thread's title was assigned so user-edited titles are never overwritten by ACP
 // session_info_update notifications, even across app restarts.
 type TitleSource string
@@ -177,6 +207,9 @@ type SessionEvent struct {
 	Error             string             `json:"error,omitempty"`
 	Recovering        bool               `json:"recovering,omitempty"`
 	CrashCount        int                `json:"crashCount,omitempty"`
+	QueuedPrompts     []QueuedPromptItem `json:"queuedPrompts,omitempty"`
+	ActiveToolCount   int                `json:"activeToolCount,omitempty"`
+	QueuePaused       bool               `json:"queuePaused,omitempty"`
 
 	// user_message, agent_chunk, thought_chunk
 	Text string `json:"text,omitempty"`
@@ -270,6 +303,9 @@ type SessionSnapshot struct {
 	LastSeq            int64               `json:"lastSeq"`
 	Truncated          bool                `json:"truncated"`
 	PendingPermissions []PermissionRequest `json:"pendingPermissions"`
+	QueuedPrompts      []QueuedPromptItem  `json:"queuedPrompts,omitempty"`
+	ActiveToolCount    int                 `json:"activeToolCount,omitempty"`
+	QueuePaused        bool                `json:"queuePaused,omitempty"`
 	Events             []SessionEvent      `json:"events"`
 }
 

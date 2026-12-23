@@ -860,4 +860,66 @@ describe('groupToolBlocks and nextDisplayBlockFocus', () => {
     expect(nextDisplayBlockFocus(expandedDisplay, 'tool:tc1', 1)).toBe('tool:tc2');
     expect(nextDisplayBlockFocus(expandedDisplay, 'tool:tc2', 1)).toBe('thought:2');
   });
+
+  it('tracks queuedPrompts, activeToolCount, and queuePaused across state events and snapshots', () => {
+    let state = createInitialSessionState();
+    expect(state.queuedPrompts).toEqual([]);
+    expect(state.activeToolCount).toBe(0);
+    expect(state.queuePaused).toBe(false);
+
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 1,
+        kind: 'state',
+        state: 'running',
+        activeToolCount: 2,
+        queuedPrompts: [
+          { id: 'q1', text: 'steer after tool', mode: 'hard' },
+          { id: 'q2', text: 'follow up', mode: 'soft' },
+        ],
+      }),
+    );
+    expect(state.activeToolCount).toBe(2);
+    expect(state.queuedPrompts).toHaveLength(2);
+    expect(state.queuedPrompts[0].mode).toBe('hard');
+
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 2,
+        kind: 'state',
+        state: 'idle',
+        queuePaused: true,
+        queuedPrompts: [{ id: 'q2', text: 'follow up', mode: 'soft' }],
+      }),
+    );
+    expect(state.activeToolCount).toBe(0);
+    expect(state.queuePaused).toBe(true);
+    expect(state.queuedPrompts.map((q) => q.id)).toEqual(['q2']);
+
+    const snap: SessionSnapshot = {
+      threadId: 't1',
+      workspaceId: 'w1',
+      title: 'T1',
+      sessionId: 's1',
+      state: 'running',
+      harness: 'agy',
+      model: '',
+      branch: '',
+      cwd: '/repo',
+      permissionMode: 'turbo',
+      error: '',
+      lastSeq: 5,
+      truncated: false,
+      pendingPermissions: [],
+      queuedPrompts: [{ id: 'q9', text: 'hydrated prompt', mode: 'interrupt' }],
+      activeToolCount: 1,
+      queuePaused: false,
+      events: [],
+    };
+    const hydrated = hydrateSnapshot(snap);
+    expect(hydrated.activeToolCount).toBe(1);
+    expect(hydrated.queuedPrompts).toEqual([{ id: 'q9', text: 'hydrated prompt', mode: 'interrupt' }]);
+  });
 });

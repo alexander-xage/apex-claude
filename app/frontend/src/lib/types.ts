@@ -627,6 +627,22 @@ export type SessionEventKind =
   | 'clear'
   | 'a2a_message';
 
+export type PromptDeliveryMode = 'soft' | 'hard' | 'interrupt';
+
+export interface QueuedPromptItem {
+  id: string;
+  text: string;
+  files?: string[];
+  mode: PromptDeliveryMode;
+  queuedAt?: string;
+}
+
+export interface SubmitPromptResult {
+  delivery: 'sent' | 'queued' | 'steering' | 'interrupting';
+  queueId?: string;
+  depth: number;
+}
+
 /**
  * Flat camelCase wire DTO emitted on Wails event `session:event`
  * and carried inside `SessionSnapshot.events`.
@@ -657,6 +673,9 @@ export interface SessionEvent {
   ultracode?: boolean;
   recovering?: boolean;
   crashCount?: number;
+  queuedPrompts?: QueuedPromptItem[];
+  activeToolCount?: number;
+  queuePaused?: boolean;
   envTarget?: string;
   envSummary?: string;
   guestCwd?: string;
@@ -730,6 +749,9 @@ export interface SessionSnapshot {
   lastSeq: number;
   truncated: boolean;
   pendingPermissions: PermissionRequest[];
+  queuedPrompts?: QueuedPromptItem[];
+  activeToolCount?: number;
+  queuePaused?: boolean;
   events: SessionEvent[];
   parentThreadId?: string;
   workerId?: string;

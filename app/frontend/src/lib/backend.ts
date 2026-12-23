@@ -99,7 +99,9 @@ import type {
   ProjectMeta,
   ProjectSandboxConfig,
   ProjectWorkflowMode,
+  PromptDeliveryMode,
   PruneWorkersResult,
+  QueuedPromptItem,
   RedockEvent,
   RedockReason,
   RelocateMode,
@@ -119,6 +121,7 @@ import type {
   SkillListResult,
   SkillSummary,
   SpawnWorkerRequest,
+  SubmitPromptResult,
   TartVMInfo,
   ThreadInfo,
   ThreadRoster,
@@ -294,6 +297,11 @@ export const SESSION_METHODS = {
   renameThread: `${SESSION_SERVICE_FQN}.RenameThread`,
   sendPrompt: `${SESSION_SERVICE_FQN}.SendPrompt`,
   sendPromptWithFiles: `${SESSION_SERVICE_FQN}.SendPromptWithFiles`,
+  submitPrompt: `${SESSION_SERVICE_FQN}.SubmitPrompt`,
+  updateQueuedPrompt: `${SESSION_SERVICE_FQN}.UpdateQueuedPrompt`,
+  removeQueuedPrompt: `${SESSION_SERVICE_FQN}.RemoveQueuedPrompt`,
+  clearPromptQueue: `${SESSION_SERVICE_FQN}.ClearPromptQueue`,
+  resumePromptQueue: `${SESSION_SERVICE_FQN}.ResumePromptQueue`,
   listThreadFiles: `${SESSION_SERVICE_FQN}.ListThreadFiles`,
   cancelTurn: `${SESSION_SERVICE_FQN}.CancelTurn`,
   respondPermission: `${SESSION_SERVICE_FQN}.RespondPermission`,
@@ -510,6 +518,20 @@ export interface BackendClient {
   renameThread(threadId: string, title: string): Promise<void>;
   sendPrompt(threadId: string, text: string): Promise<void>;
   sendPromptWithFiles(threadId: string, text: string, files: string[]): Promise<void>;
+  submitPrompt(
+    threadId: string,
+    text: string,
+    files: string[],
+    mode: PromptDeliveryMode,
+  ): Promise<SubmitPromptResult>;
+  updateQueuedPrompt(
+    threadId: string,
+    queueId: string,
+    mode: PromptDeliveryMode,
+  ): Promise<void>;
+  removeQueuedPrompt(threadId: string, queueId: string): Promise<QueuedPromptItem>;
+  clearPromptQueue(threadId: string): Promise<void>;
+  resumePromptQueue(threadId: string): Promise<void>;
   listThreadFiles(threadId: string, query: string): Promise<FileMatch[]>;
   cancelTurn(threadId: string): Promise<void>;
   respondPermission(threadId: string, req: PermissionResponse): Promise<void>;
@@ -1043,9 +1065,49 @@ export function normalizeSessionEvent(raw: unknown): SessionEvent | null {
     } else {
       delete ev.sandboxBackend;
     }
+    if (Array.isArray(candidate.queuedPrompts)) {
+      ev.queuedPrompts = normalizeQueuedPrompts(candidate.queuedPrompts);
+    } else {
+      delete ev.queuedPrompts;
+    }
+    if (
+      typeof candidate.activeToolCount === 'number' &&
+      Number.isFinite(candidate.activeToolCount) &&
+      candidate.activeToolCount > 0
+    ) {
+      ev.activeToolCount = Math.floor(candidate.activeToolCount);
+    } else {
+      delete ev.activeToolCount;
+    }
+    if (candidate.queuePaused === true) {
+      ev.queuePaused = true;
+    } else {
+      delete ev.queuePaused;
+    }
     return ev;
   }
   return candidate as unknown as SessionEvent;
+}
+
+function normalizeQueuedPrompts(raw: unknown[]): QueuedPromptItem[] {
+  const out: QueuedPromptItem[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const id = typeof item.id === 'string' ? item.id : '';
+    const text = typeof item.text === 'string' ? item.text : '';
+    if (!id || !text) continue;
+    const mode: PromptDeliveryMode =
+      item.mode === 'hard' || item.mode === 'interrupt' ? item.mode : 'soft';
+    const entry: QueuedPromptItem = { id, text, mode };
+    if (Array.isArray(item.files)) {
+      entry.files = item.files.filter((f): f is string => typeof f === 'string');
+    }
+    if (typeof item.queuedAt === 'string' && item.queuedAt.length > 0) {
+      entry.queuedAt = item.queuedAt;
+    }
+    out.push(entry);
+  }
+  return out;
 }
 
 export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
@@ -1147,6 +1209,19 @@ export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
   }
   if (typeof src.sandboxBackend === 'string' && src.sandboxBackend.length > 0) {
     snap.sandboxBackend = src.sandboxBackend;
+  }
+  if (Array.isArray(src.queuedPrompts) && src.queuedPrompts.length > 0) {
+    snap.queuedPrompts = normalizeQueuedPrompts(src.queuedPrompts);
+  }
+  if (
+    typeof src.activeToolCount === 'number' &&
+    Number.isFinite(src.activeToolCount) &&
+    src.activeToolCount > 0
+  ) {
+    snap.activeToolCount = Math.floor(src.activeToolCount);
+  }
+  if (src.queuePaused === true) {
+    snap.queuePaused = true;
   }
   return snap;
 }
@@ -3976,6 +4051,52 @@ export function createWailsBackend(input?: BackendAdapterInput): BackendClient {
 
     async sendPromptWithFiles(threadId: string, text: string, files: string[]): Promise<void> {
       await adapter.callByName(SESSION_METHODS.sendPromptWithFiles, threadId, text, files);
+    },
+
+    async submitPrompt(
+      threadId: string,
+      text: string,
+      files: string[],
+      mode: PromptDeliveryMode,
+    ): Promise<SubmitPromptResult> {
+      const raw = await adapter.callByName(SESSION_METHODS.submitPrompt, threadId, text, files, mode);
+      const src = isRecord(raw) ? raw : {};
+      const delivery =
+        src.delivery === 'queued' ||
+        src.delivery === 'steering' ||
+        src.delivery === 'interrupting'
+          ? src.delivery
+          : 'sent';
+      const out: SubmitPromptResult = {
+        delivery,
+        depth: typeof src.depth === 'number' && Number.isFinite(src.depth) ? Math.floor(src.depth) : 0,
+      };
+      if (typeof src.queueId === 'string' && src.queueId.length > 0) {
+        out.queueId = src.queueId;
+      }
+      return out;
+    },
+
+    async updateQueuedPrompt(
+      threadId: string,
+      queueId: string,
+      mode: PromptDeliveryMode,
+    ): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.updateQueuedPrompt, threadId, queueId, mode);
+    },
+
+    async removeQueuedPrompt(threadId: string, queueId: string): Promise<QueuedPromptItem> {
+      const raw = await adapter.callByName(SESSION_METHODS.removeQueuedPrompt, threadId, queueId);
+      const list = normalizeQueuedPrompts([raw]);
+      return list[0] ?? { id: queueId, text: '', mode: 'soft' };
+    },
+
+    async clearPromptQueue(threadId: string): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.clearPromptQueue, threadId);
+    },
+
+    async resumePromptQueue(threadId: string): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.resumePromptQueue, threadId);
     },
 
     async listThreadFiles(threadId: string, query: string): Promise<FileMatch[]> {

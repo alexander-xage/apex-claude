@@ -70,6 +70,32 @@ func (s *SessionService) SendPromptWithFiles(threadID, text string, files []stri
 	return s.m.SendPromptWithFiles(threadID, text, files)
 }
 
+// SubmitPrompt sends a prompt immediately when idle, or queues (soft), steers after active tools (hard),
+// or cancels immediately (interrupt) when the thread is busy.
+func (s *SessionService) SubmitPrompt(threadID, text string, files []string, mode PromptDeliveryMode) (SubmitPromptResult, error) {
+	return s.m.SubmitPrompt(threadID, text, files, mode)
+}
+
+// UpdateQueuedPrompt promotes or demotes a queued prompt's delivery mode (soft | hard | interrupt).
+func (s *SessionService) UpdateQueuedPrompt(threadID, queueID string, mode PromptDeliveryMode) error {
+	return s.m.UpdateQueuedPrompt(threadID, queueID, mode)
+}
+
+// RemoveQueuedPrompt removes one queued prompt by ID and returns its contents.
+func (s *SessionService) RemoveQueuedPrompt(threadID, queueID string) (QueuedPromptItem, error) {
+	return s.m.RemoveQueuedPrompt(threadID, queueID)
+}
+
+// ClearPromptQueue removes all queued prompts on a thread.
+func (s *SessionService) ClearPromptQueue(threadID string) error {
+	return s.m.ClearPromptQueue(threadID)
+}
+
+// ResumePromptQueue unpauses the prompt queue and immediately starts the next prompt if idle.
+func (s *SessionService) ResumePromptQueue(threadID string) error {
+	return s.m.ResumePromptQueue(threadID)
+}
+
 // ListThreadFiles searches files inside the thread's cwd for @file autocomplete.
 func (s *SessionService) ListThreadFiles(threadID, query string) ([]FileMatch, error) {
 	return s.m.ListThreadFiles(threadID, query)

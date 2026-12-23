@@ -8,6 +8,7 @@
     HELP_TEXT,
     parseSlashCommand,
     resolvePermissionKey,
+    resolvePromptSubmitDelivery,
     shouldSubmitPrompt,
   } from './commands';
   import {
@@ -47,6 +48,7 @@
     EnvironmentStatus,
     FileMatch,
     PermissionResponse,
+    PromptDeliveryMode,
     SkillSummary,
     VaultEntryRequest,
     VoiceStatus,
@@ -208,9 +210,26 @@
           voiceError = null;
         }
       },
-      onClearEmptySpace: () => {
+      onClearTriggerSpace: () => {
         if (promptText.trim() === '') {
           promptText = '';
+          void tick().then(resizePrompt);
+          return;
+        }
+        if (promptEl && typeof promptEl.selectionStart === 'number') {
+          const pos = promptEl.selectionStart;
+          if (pos > 0 && promptText[pos - 1] === ' ') {
+            promptText = promptText.slice(0, pos - 1) + promptText.slice(pos);
+            const nextPos = pos - 1;
+            void tick().then(() => {
+              resizePrompt();
+              promptEl?.setSelectionRange(nextPos, nextPos);
+            });
+            return;
+          }
+        }
+        if (promptText.endsWith(' ')) {
+          promptText = promptText.slice(0, -1);
           void tick().then(resizePrompt);
         }
       },
@@ -535,6 +554,13 @@
   let isTurnActive = $derived(
     session.runState === 'running' || session.runState === 'waiting-permission',
   );
+  let isBusyForQueue = $derived(
+    isTurnActive || session.runState === 'starting' || isRecovering,
+  );
+  let hasWaitingSteer = $derived(
+    session.activeToolCount > 0 && session.queuedPrompts.some((q) => q.mode === 'hard'),
+  );
+  let queueBusy = $state(false);
   let canRestart = $derived(
     !session.recovering && (session.runState === 'stopped' || session.runState === 'error'),
   );
@@ -641,19 +667,14 @@
       (o) =>
         (o.options?.length ?? 0) > 0 &&
         o.id.toLowerCase() !== 'ultracode' &&
-        o.category?.toLowerCase() !== 'ultracode',
-    ),
-  );
-  let hasModeConfigOption = $derived(
-    selectConfigOptions.some(
-      (o) =>
-        o.category?.toLowerCase() === 'mode' || o.id.toLowerCase() === 'mode',
+        o.category?.toLowerCase() !== 'ultracode' &&
+        o.id.toLowerCase() !== 'mode' &&
+        o.category?.toLowerCase() !== 'mode',
     ),
   );
   let showLiveConfigBar = $derived(
     isLiveSession &&
       (selectConfigOptions.length > 0 ||
-        (session.availableModes?.length ?? 0) > 0 ||
         threadHarness === 'claude' ||
         (threadHarness === 'agy' && Boolean(onOpenSwarm) && Boolean(agySwarm?.exists))),
   );
@@ -1113,7 +1134,7 @@
     }
   }
 
-  async function handleSubmit(): Promise<void> {
+  async function handleSubmit(mode: PromptDeliveryMode = 'soft'): Promise<void> {
     const raw = promptText;
     const trimmed = raw.trim();
     if (!trimmed) return;
@@ -1162,7 +1183,7 @@
           return;
         case 'mode': {
           if (!cmd.modeId) {
-            const modeOpt = selectConfigOptions.find(
+            const modeOpt = (session.configOptions ?? []).find(
               (o) => o.category?.toLowerCase() === 'mode' || o.id.toLowerCase() === 'mode',
             );
             const names = modeOpt
@@ -1321,17 +1342,8 @@
       }
     }
 
-    if (isRecovering) {
-      localError =
-        'Agent is recovering automatically. Click Resume now (/resume) to reconnect immediately or Stop (/stop) to cancel.';
-      return;
-    }
-    if (session.runState === 'stopped' || session.runState === 'error') {
+    if (session.runState === 'stopped' || (session.runState === 'error' && !isRecovering)) {
       localError = 'Thread is stopped. Click Resume (/resume) to continue or Restart (/restart) for fresh session.';
-      return;
-    }
-    if (session.runState !== 'idle') {
-      localError = `Thread is ${session.runState}. Press Esc or Ctrl+C to cancel.`;
       return;
     }
 
@@ -1345,16 +1357,93 @@
     pinnedToBottom = true;
 
     try {
-      if (filesToSend.length > 0) {
-        await client.sendPromptWithFiles(threadId, trimmed, filesToSend);
-      } else {
-        await client.sendPrompt(threadId, trimmed);
-      }
+      await client.submitPrompt(threadId, trimmed, filesToSend, mode);
     } catch (err) {
       promptText = raw;
       attachedFiles = filesToSend;
       void tick().then(resizePrompt);
       localError = formatError(err);
+    }
+  }
+
+  async function handlePromoteQueuedPrompt(
+    queueId: string,
+    mode: PromptDeliveryMode,
+  ): Promise<void> {
+    if (queueBusy) return;
+    queueBusy = true;
+    localError = null;
+    try {
+      await client.updateQueuedPrompt(threadId, queueId, mode);
+    } catch (err) {
+      localError = formatError(err);
+    } finally {
+      queueBusy = false;
+    }
+  }
+
+  async function handleEditQueuedPrompt(queueId: string): Promise<void> {
+    if (queueBusy) return;
+    queueBusy = true;
+    localError = null;
+    try {
+      const removed = await client.removeQueuedPrompt(threadId, queueId);
+      if (removed.text) {
+        promptText = promptText.trim()
+          ? `${removed.text}\n${promptText}`
+          : removed.text;
+      }
+      if (removed.files && removed.files.length > 0) {
+        const merged = new Set([...attachedFiles, ...removed.files]);
+        attachedFiles = Array.from(merged);
+      }
+      void tick().then(() => {
+        resizePrompt();
+        promptEl?.focus();
+      });
+    } catch (err) {
+      localError = formatError(err);
+    } finally {
+      queueBusy = false;
+    }
+  }
+
+  async function handleRemoveQueuedPrompt(queueId: string): Promise<void> {
+    if (queueBusy) return;
+    queueBusy = true;
+    localError = null;
+    try {
+      await client.removeQueuedPrompt(threadId, queueId);
+    } catch (err) {
+      localError = formatError(err);
+    } finally {
+      queueBusy = false;
+    }
+  }
+
+  async function handleClearPromptQueue(): Promise<void> {
+    if (queueBusy) return;
+    queueBusy = true;
+    localError = null;
+    try {
+      await client.clearPromptQueue(threadId);
+    } catch (err) {
+      localError = formatError(err);
+    } finally {
+      queueBusy = false;
+    }
+  }
+
+  async function handleResumePromptQueue(): Promise<void> {
+    if (queueBusy) return;
+    queueBusy = true;
+    localError = null;
+    try {
+      await client.resumePromptQueue(threadId);
+    } catch (err) {
+      localError = formatError(err);
+    } finally {
+      queueBusy = false;
     }
   }
 
@@ -1416,9 +1505,10 @@
       }
     }
 
-    if (shouldSubmitPrompt(event)) {
+    const delivery = resolvePromptSubmitDelivery(event, isBusyForQueue);
+    if (delivery) {
       event.preventDefault();
-      void handleSubmit();
+      void handleSubmit(delivery);
       return;
     }
 
@@ -2027,22 +2117,6 @@
             />
           </div>
         {/each}
-        {#if !hasModeConfigOption && (session.availableModes?.length ?? 0) > 0}
-          <div class="acp-config-control">
-            <span class="acp-config-label">mode:</span>
-            <ApexSelect
-              value={session.permissionMode}
-              options={(session.availableModes ?? []).map((m) => ({
-                value: m.id,
-                label: m.name || m.id,
-              }))}
-              disabled={configBusy}
-              compact
-              ariaLabel="Session permission mode"
-              onChange={(val) => void handleSelectMode(val)}
-            />
-          </div>
-        {/if}
         {#if threadHarness === 'claude'}
           <button
             type="button"
@@ -2193,11 +2267,109 @@
     </div>
   {/if}
 
+  {#if session.queuedPrompts.length > 0}
+    <div class="queue-tray" role="region" aria-label="Queued prompts">
+      <div class="queue-tray-head">
+        <span class="queue-tag">QUEUED ({session.queuedPrompts.length})</span>
+        {#if session.queuePaused}
+          <span class="queue-status paused">paused</span>
+        {:else if hasWaitingSteer}
+          <span class="queue-status steer">
+            waiting for {session.activeToolCount} {session.activeToolCount === 1 ? 'tool' : 'tools'}…
+          </span>
+        {:else}
+          <span class="queue-hint">auto-sends FIFO when ready</span>
+        {/if}
+        <div class="queue-head-actions">
+          {#if session.queuePaused || session.runState === 'idle'}
+            <button
+              type="button"
+              class="mini ok"
+              disabled={queueBusy}
+              onclick={() => void handleResumePromptQueue()}
+              title="Send the next queued prompt now"
+            >
+              Send Next
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="mini"
+            disabled={queueBusy}
+            onclick={() => void handleClearPromptQueue()}
+            title="Clear all queued prompts"
+          >
+            Clear
+          </button>
+        </div>
+      </div>
+      <div class="queue-list">
+        {#each session.queuedPrompts as item, idx (item.id)}
+          <div class="queue-row mode-{item.mode}">
+            <span class="queue-idx">#{idx + 1}</span>
+            <span class="queue-mode-badge mode-{item.mode}">
+              {item.mode === 'hard' ? 'steer' : item.mode}
+            </span>
+            <span class="queue-text truncate" title={item.text}>
+              {item.text.replace(/\s+/g, ' ').trim()}
+            </span>
+            {#if item.files && item.files.length > 0}
+              <span class="queue-files">+{item.files.length}f</span>
+            {/if}
+            <div class="queue-row-actions">
+              {#if item.mode === 'soft'}
+                <button
+                  type="button"
+                  class="queue-btn steer"
+                  disabled={queueBusy}
+                  title="Hard Send (Steer): send after active tool finishes without killing it"
+                  onclick={() => void handlePromoteQueuedPrompt(item.id, 'hard')}
+                >
+                  Steer
+                </button>
+              {/if}
+              {#if item.mode !== 'interrupt'}
+                <button
+                  type="button"
+                  class="queue-btn interrupt"
+                  disabled={queueBusy}
+                  title="Interrupt: cancel active turn immediately and send now"
+                  onclick={() => void handlePromoteQueuedPrompt(item.id, 'interrupt')}
+                >
+                  Now
+                </button>
+              {/if}
+              <button
+                type="button"
+                class="queue-btn"
+                disabled={queueBusy}
+                title="Move back into composer to edit"
+                onclick={() => void handleEditQueuedPrompt(item.id)}
+              >
+                Edit
+              </button>
+              <button
+                type="button"
+                class="queue-btn"
+                disabled={queueBusy}
+                aria-label="Remove queued prompt"
+                title="Remove from queue"
+                onclick={() => void handleRemoveQueuedPrompt(item.id)}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    </div>
+  {/if}
+
   <form
     class="prompt-bar"
     onsubmit={(e) => {
       e.preventDefault();
-      void handleSubmit();
+      void handleSubmit('soft');
     }}
   >
     <span class="prompt-prefix" aria-hidden="true">&gt;</span>
@@ -2208,15 +2380,15 @@
       data-tui-autofocus
       rows="1"
       placeholder={isRecovering
-        ? 'recovering agent… (/resume or /stop)'
+        ? 'recovering agent… type or hold Space to queue'
         : session.runState === 'idle'
           ? 'prompt, @file, / commands, or hold Spacebar for voice'
           : session.runState === 'starting'
-            ? 'starting agent…'
+            ? 'starting agent… type or hold Space to queue'
             : session.runState === 'running'
-              ? 'running… (Esc or Ctrl+C to cancel)'
+              ? 'type or hold Space to queue · ↵ soft · Alt+↵ steer · Ctrl+↵ interrupt'
               : session.runState === 'waiting-permission'
-                ? 'permission pending — press y / a / n (or Esc)'
+                ? 'permission pending (y/a/n) · or queue / steer / interrupt'
                 : '/resume · /restart · /help'}
       aria-label={`Prompt for ${thread.info.title}`}
       onfocus={() => onFocusPane?.()}
@@ -2227,6 +2399,34 @@
       }}
       onkeydown={handlePromptKeydown}
     ></textarea>
+    {#if isBusyForQueue && promptText.trim().length > 0}
+      <div class="send-mode-btns" role="group" aria-label="Mid-run send options">
+        <button
+          type="button"
+          class="send-mode-btn soft"
+          title="Soft Send (Enter): queue to send automatically when turn finishes"
+          onclick={() => void handleSubmit('soft')}
+        >
+          Queue
+        </button>
+        <button
+          type="button"
+          class="send-mode-btn steer"
+          title="Hard Send / Steer (Alt+Enter): wait for active tool(s) to finish cleanly, then steer"
+          onclick={() => void handleSubmit('hard')}
+        >
+          Steer
+        </button>
+        <button
+          type="button"
+          class="send-mode-btn interrupt"
+          title="Interrupt (Ctrl+Enter): cancel current turn/command immediately and send now"
+          onclick={() => void handleSubmit('interrupt')}
+        >
+          Interrupt
+        </button>
+      </div>
+    {/if}
     {#if voiceStatus === null || voiceStatus.config.enabled}
       <button
         type="button"
@@ -3259,5 +3459,191 @@
   .voice-mic-btn.transcribing {
     color: var(--accent);
     border-color: var(--accent);
+  }
+
+  .queue-tray {
+    border-top: 1px solid var(--border);
+    background: var(--bg-elevated);
+    padding: 4px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 11px;
+  }
+
+  .queue-tray-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .queue-tag {
+    color: var(--accent);
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    flex-shrink: 0;
+  }
+
+  .queue-status {
+    font-size: 10px;
+    padding: 0 5px;
+    border: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .queue-status.paused {
+    color: var(--warn);
+    border-color: var(--warn);
+  }
+
+  .queue-status.steer {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .queue-hint {
+    color: var(--fg-dim);
+    font-size: 10px;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .queue-head-actions {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .queue-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    max-height: 132px;
+    overflow-y: auto;
+  }
+
+  .queue-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 6px;
+    background: var(--bg);
+    border-left: 2px solid var(--border);
+    min-width: 0;
+  }
+
+  .queue-row.mode-hard {
+    border-left-color: var(--warn);
+  }
+
+  .queue-row.mode-interrupt {
+    border-left-color: var(--err);
+  }
+
+  .queue-idx {
+    color: var(--fg-dim);
+    font-size: 10px;
+    flex-shrink: 0;
+  }
+
+  .queue-mode-badge {
+    font-size: 10px;
+    padding: 0 4px;
+    border: 1px solid var(--border);
+    color: var(--fg-muted);
+    flex-shrink: 0;
+    text-transform: lowercase;
+  }
+
+  .queue-mode-badge.mode-hard {
+    color: var(--warn);
+    border-color: var(--warn);
+  }
+
+  .queue-mode-badge.mode-interrupt {
+    color: var(--err);
+    border-color: var(--err);
+  }
+
+  .queue-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--fg);
+  }
+
+  .queue-files {
+    color: var(--fg-dim);
+    font-size: 10px;
+    flex-shrink: 0;
+  }
+
+  .queue-row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+  }
+
+  .queue-btn {
+    padding: 0 5px;
+    font-size: 10px;
+    line-height: 1.5;
+    color: var(--fg-muted);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+  }
+
+  .queue-btn:hover:not(:disabled) {
+    color: var(--fg);
+    border-color: var(--accent);
+  }
+
+  .queue-btn.steer:hover:not(:disabled) {
+    color: var(--warn);
+    border-color: var(--warn);
+  }
+
+  .queue-btn.interrupt:hover:not(:disabled) {
+    color: var(--err);
+    border-color: var(--err);
+  }
+
+  .send-mode-btns {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    align-self: flex-end;
+    flex-shrink: 0;
+  }
+
+  .send-mode-btn {
+    padding: 2px 6px;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--fg-muted);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    user-select: none;
+  }
+
+  .send-mode-btn.soft:hover {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .send-mode-btn.steer:hover {
+    color: var(--warn);
+    border-color: var(--warn);
+  }
+
+  .send-mode-btn.interrupt:hover {
+    color: var(--err);
+    border-color: var(--err);
   }
 </style>

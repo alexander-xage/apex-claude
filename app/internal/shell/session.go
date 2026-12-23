@@ -1188,6 +1188,51 @@ func (m *SessionManager) SendPromptWithFiles(id, text string, files []string) er
 	return t.SendPromptWithFiles(text, files)
 }
 
+// SubmitPrompt sends a prompt immediately when idle, or queues/steers/interrupts according to mode when busy.
+func (m *SessionManager) SubmitPrompt(id, text string, files []string, mode PromptDeliveryMode) (SubmitPromptResult, error) {
+	t, err := m.get(id)
+	if err != nil {
+		return SubmitPromptResult{}, err
+	}
+	return t.SubmitPrompt(text, files, mode)
+}
+
+// UpdateQueuedPrompt changes the delivery mode of a queued user prompt on a thread.
+func (m *SessionManager) UpdateQueuedPrompt(id, queueID string, mode PromptDeliveryMode) error {
+	t, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	return t.UpdateQueuedPrompt(queueID, mode)
+}
+
+// RemoveQueuedPrompt deletes one queued user prompt from a thread and returns it.
+func (m *SessionManager) RemoveQueuedPrompt(id, queueID string) (QueuedPromptItem, error) {
+	t, err := m.get(id)
+	if err != nil {
+		return QueuedPromptItem{}, err
+	}
+	return t.RemoveQueuedPrompt(queueID)
+}
+
+// ClearPromptQueue drops all queued user prompts on a thread.
+func (m *SessionManager) ClearPromptQueue(id string) error {
+	t, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	return t.ClearPromptQueue()
+}
+
+// ResumePromptQueue unpauses the prompt queue and immediately launches the next prompt if idle.
+func (m *SessionManager) ResumePromptQueue(id string) error {
+	t, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	return t.ResumePromptQueue()
+}
+
 // ListThreadFiles searches workspace files rooted at the thread's cwd for @file autocomplete.
 func (m *SessionManager) ListThreadFiles(id, query string) ([]FileMatch, error) {
 	t, err := m.get(id)

@@ -4,6 +4,7 @@ import type {
   ConfigOption,
   PermissionRequest,
   PlanEntry,
+  QueuedPromptItem,
   RunState,
   SessionEvent,
   SessionMode,
@@ -147,6 +148,9 @@ export interface SessionState {
   lastSeq: number;
   truncated: boolean;
   pendingPermissions: PermissionRequest[];
+  queuedPrompts: QueuedPromptItem[];
+  activeToolCount: number;
+  queuePaused: boolean;
   blocks: StreamBlock[];
   focusedBlockId: string | null;
 }
@@ -435,6 +439,9 @@ export function createInitialSessionState(): SessionState {
     lastSeq: 0,
     truncated: false,
     pendingPermissions: [],
+    queuedPrompts: [],
+    activeToolCount: 0,
+    queuePaused: false,
     blocks: [],
     focusedBlockId: null,
   };
@@ -942,6 +949,9 @@ export function applySessionEvent(
         recovering: Boolean(ev.recovering),
         crashCount: normalizeCrashCount(ev.crashCount),
         pendingPermissions: nextPending,
+        queuedPrompts: ev.queuedPrompts ?? [],
+        activeToolCount: normalizeTokenCount(ev.activeToolCount),
+        queuePaused: Boolean(ev.queuePaused),
       };
     }
 
@@ -1207,6 +1217,9 @@ export function hydrateSnapshot(
     lastSeq: 0,
     truncated: snapshot.truncated,
     pendingPermissions: [...snapshot.pendingPermissions],
+    queuedPrompts: [...(snapshot.queuedPrompts ?? [])],
+    activeToolCount: normalizeTokenCount(snapshot.activeToolCount),
+    queuePaused: Boolean(snapshot.queuePaused),
     blocks: [],
     focusedBlockId: null,
   };

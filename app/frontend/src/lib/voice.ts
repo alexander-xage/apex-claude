@@ -82,6 +82,8 @@ export interface PTTControllerOptions {
   onPreviewText?: (text: string) => void;
   onFinalTranscript?: (text: string) => void;
   onClearEmptySpace?: () => void;
+  /** Called when Spacebar hold in the composer transitions to recording to strip the single trigger space. */
+  onClearTriggerSpace?: () => void;
   onError?: (error: string) => void;
 }
 
@@ -617,6 +619,19 @@ function isSpaceKey(event: SpacePTTKeyEvent): boolean {
 }
 
 /**
+ * Matches `Ctrl+Shift+Space` (or `Cmd+Shift+Space`) for instant, zero-delay Push-to-Talk
+ * from anywhere in the focused pane (including inside a non-empty composer).
+ */
+export function isInstantPTTShortcut(event: SpacePTTKeyEvent): boolean {
+  return (
+    isSpaceKey(event) &&
+    Boolean(event.shiftKey) &&
+    Boolean(event.ctrlKey || event.metaKey) &&
+    !event.altKey
+  );
+}
+
+/**
  * Returns true if `target` is a text/form input element (`input`, `textarea`, `select`,
  * or `contenteditable`). Safe to call in headless Node environments without DOM globals.
  */
@@ -685,14 +700,16 @@ function readComposerValue(event: SpacePTTKeyEvent, ctx: SpacePTTContext): strin
 }
 
 /**
- * Evaluates ApexCode's hold-Spacebar Push-to-Talk trigger policy:
- * - Ignored when voice is disabled, a modal/palette is open, modifiers (Ctrl/Alt/Meta)
- *   are pressed, IME composition is active, or the event is a key-repeat.
- * - Allowed when focus is NOT in an editable element.
- * - Allowed when focus IS in the active composer `<textarea>` AND its value is empty
- *   (`value.trim() === ''`).
- * - Denied in non-empty composers and all other `<input>`/`<textarea>`/`<select>` elements
- *   so normal typing is never disrupted.
+ * Evaluates ApexCode's Push-to-Talk trigger policy:
+ * - Ignored when voice is disabled, a modal/palette is open, IME composition is active,
+ *   or the event is a key-repeat.
+ * - `Ctrl+Shift+Space` / `Cmd+Shift+Space` triggers instant PTT from anywhere (including a
+ *   non-empty composer).
+ * - Plain hold-Spacebar (no Ctrl/Alt/Meta) is allowed when focus is NOT in an editable element
+ *   OR when focus IS in the active chat composer `<textarea>` (whether empty or non-empty;
+ *   quick taps and fast key-rollover typing are left untouched, and only the single trigger
+ *   space is stripped once the hold delay elapses).
+ * - Denied in all other `<input>`/`<textarea>`/`<select>`/`contenteditable` elements.
  */
 export function shouldTriggerSpacePTT(event: SpacePTTKeyEvent, ctx: SpacePTTContext): boolean {
   if (!isSpaceKey(event)) {
@@ -701,10 +718,15 @@ export function shouldTriggerSpacePTT(event: SpacePTTKeyEvent, ctx: SpacePTTCont
   if (event.repeat || event.isComposing) {
     return false;
   }
-  if (event.ctrlKey || event.altKey || event.metaKey) {
+  if (!ctx.voiceEnabled || ctx.modalOpen || ctx.paletteOpen) {
     return false;
   }
-  if (!ctx.voiceEnabled || ctx.modalOpen || ctx.paletteOpen) {
+
+  if (isInstantPTTShortcut(event)) {
+    return true;
+  }
+
+  if (event.ctrlKey || event.altKey || event.metaKey) {
     return false;
   }
 
@@ -717,10 +739,7 @@ export function shouldTriggerSpacePTT(event: SpacePTTKeyEvent, ctx: SpacePTTCont
   if (!isEditable) {
     return true;
   }
-  if (isComposer) {
-    return readComposerValue(event, ctx).trim() === '';
-  }
-  return false;
+  return isComposer;
 }
 
 /**
@@ -744,6 +763,7 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
   let levelTimer: ReturnType<typeof setInterval> | null = null;
 
   let activeCapture: VoiceAudioCaptureLike | null = null;
+  let startedFromComposer = false;
   let startedFromEmptyComposer = false;
   let previewInFlight = false;
   let sessionGen = 0;
@@ -778,6 +798,7 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
     durationMs = 0;
     previewText = '';
     error = nextError;
+    startedFromComposer = false;
     startedFromEmptyComposer = false;
     previewInFlight = false;
     emitState();
@@ -834,7 +855,7 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
     }
   }
 
-  async function beginRecording(clearEmptyComposer: boolean): Promise<void> {
+  async function beginRecording(clearComposerSpace: boolean, clearEmptyComposer: boolean): Promise<void> {
     clearTimers();
     const gen = ++sessionGen;
     const capture = captureFactory();
@@ -846,8 +867,12 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
     error = null;
     previewInFlight = false;
 
-    if (clearEmptyComposer) {
-      options.onClearEmptySpace?.();
+    if (clearComposerSpace) {
+      if (options.onClearTriggerSpace) {
+        options.onClearTriggerSpace();
+      } else if (clearEmptyComposer) {
+        options.onClearEmptySpace?.();
+      }
     }
     emitState();
 
@@ -955,6 +980,12 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
     }
 
     if (!isSpaceKey(event)) {
+      // Fast-typist key rollover guard: any other key pressed while waiting for the Spacebar
+      // hold threshold immediately aborts the hold so normal typing is never hijacked.
+      if (state === 'holding') {
+        clearTimers();
+        resetToIdle(null);
+      }
       return false;
     }
 
@@ -973,15 +1004,24 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
       return false;
     }
 
+    if (isInstantPTTShortcut(event)) {
+      event.preventDefault?.();
+      startedFromComposer = false;
+      startedFromEmptyComposer = false;
+      void beginRecording(false, false);
+      return true;
+    }
+
     const fromComposer = isTargetActiveComposer(event, ctx);
-    startedFromEmptyComposer = fromComposer;
+    startedFromComposer = fromComposer;
+    startedFromEmptyComposer = fromComposer && readComposerValue(event, ctx).trim() === '';
     state = 'holding';
     error = null;
     previewText = '';
     emitState();
 
     // Outside editable inputs, prevent default page scroll on Spacebar hold.
-    // Inside an empty composer textarea, allow a quick tap (< holdDelayMs) to behave normally.
+    // Inside the composer textarea, allow a quick tap (< holdDelayMs) to type a normal space.
     if (!fromComposer && !isEditableTarget(event.target) && !ctx.isTargetEditable) {
       const tag = (event.target as { tagName?: string } | null)?.tagName?.toUpperCase();
       if (tag !== 'BUTTON' && tag !== 'A') {
@@ -996,7 +1036,7 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
       if (holdGen !== sessionGen || state !== 'holding') {
         return;
       }
-      void beginRecording(startedFromEmptyComposer);
+      void beginRecording(startedFromComposer, startedFromEmptyComposer);
     }, holdDelayMs);
 
     return true;
@@ -1024,8 +1064,9 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
     if (state !== 'idle') {
       return;
     }
+    startedFromComposer = false;
     startedFromEmptyComposer = false;
-    await beginRecording(false);
+    await beginRecording(false, false);
   }
 
   return {
