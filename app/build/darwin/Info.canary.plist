@@ -8,8 +8,6 @@
 		<string>ApexCode Canary</string>
 		<key>CFBundleIconFile</key>
 		<string>icons</string>
-		<key>CFBundleIconName</key>
-		<string>appicon</string>
 		<key>CFBundleIdentifier</key>
 		<string>dev.apex.apexcode.canary</string>
 		<key>CFBundleName</key>

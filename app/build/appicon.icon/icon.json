@@ -1,16 +1,19 @@
 {
   "fill" : {
-    "automatic-gradient" : "extended-gray:1.00000,1.00000"
+    "automatic-gradient" : "srgb:0.07500,0.09000,0.13300,1.00000"
   },
   "groups" : [
     {
       "layers" : [
         {
+          "fill" : {
+            "solid" : "srgb:0.94100,0.95700,0.98000,1.00000"
+          },
           "fill-specializations" : [
             {
               "appearance" : "dark",
               "value" : {
-                "solid" : "srgb:0.92143,0.92145,0.92144,1.00000"
+                "solid" : "srgb:0.94100,0.95700,0.98000,1.00000"
               }
             },
             {
@@ -20,8 +23,8 @@
               }
             }
           ],
-          "image-name" : "wails_icon_vector.svg",
-          "name" : "wails_icon_vector",
+          "image-name" : "apexcode_mark.svg",
+          "name" : "apexcode_mark",
           "position" : {
             "scale" : 0.85,
             "translation-in-points" : [
