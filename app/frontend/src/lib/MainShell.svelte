@@ -39,6 +39,7 @@
     type TabStripState,
   } from './tabs';
   import { resolveLayoutShortcut } from './commands';
+  import { clearThreadDraft } from './drafts';
   import {
     applyRedockEvent,
     detachedWindowByThreadId,
@@ -1378,6 +1379,7 @@
     globalError = null;
     try {
       await client.closeThread(threadId);
+      clearThreadDraft(threadId);
       threads = removeThread(threads, threadId);
       updateAllLayouts((l) => pruneThread(l, threadId));
     } catch (err) {

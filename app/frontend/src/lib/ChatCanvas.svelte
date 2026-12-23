@@ -12,6 +12,13 @@
     shouldSubmitPrompt,
   } from './commands';
   import {
+    COMPOSER_MAX_ROWS,
+    clearThreadDraft,
+    computeComposerHeight,
+    getThreadDraft,
+    setThreadDraft,
+  } from './drafts';
+  import {
     envStateTone,
     formatSandboxBadge,
     formatThreadEnvBadge,
@@ -128,7 +135,8 @@
     onFocusPane,
   }: Props = $props();
 
-  let promptText = $state('');
+  const initialDraft = getThreadDraft(untrack(() => threadId));
+  let promptText = $state(initialDraft.text);
   let actionBusy = $state(false);
   let respondingPermissionId = $state<string | null>(null);
   let resolvingVaultReqId = $state<string | null>(null);
@@ -136,7 +144,7 @@
   let localError = $state<string | null>(null);
   let localNotice = $state<string | null>(null);
   let pinnedToBottom = $state(true);
-  let lastThreadId = $state('');
+  let lastThreadId = $state(untrack(() => threadId));
 
   // Push-to-talk local Voice Mode state (100% local whisper.cpp)
   let pttSnapshot = $state<PTTStateSnapshot>({
@@ -443,7 +451,7 @@
   }
 
   // @file mention autocomplete & attached context chips
-  let attachedFiles = $state<string[]>([]);
+  let attachedFiles = $state<string[]>(initialDraft.files);
   let fileMenuItems = $state<FileMatch[]>([]);
   let fileMenuDismissed = $state(false);
   let fileMenuIndex = $state(0);
@@ -767,23 +775,67 @@
     return () => ro.disconnect();
   });
 
-  // Clear local error, close search, reset height cache, and re-pin scroll when switching threads.
+  // Save outgoing thread's draft, load incoming thread's draft, clear transient UI state,
+  // reset height cache, and re-pin scroll when switching threads.
   $effect(() => {
     if (threadId !== lastThreadId) {
+      const prevThreadId = lastThreadId;
+      if (prevThreadId) {
+        setThreadDraft(
+          prevThreadId,
+          untrack(() => promptText),
+          untrack(() => attachedFiles),
+        );
+      }
       lastThreadId = threadId;
+      const nextDraft = getThreadDraft(threadId);
+      promptText = nextDraft.text;
+      attachedFiles = [...nextDraft.files];
       localError = null;
       pinnedToBottom = true;
       searchOpen = false;
       searchQuery = '';
       activeMatchIdx = -1;
-      attachedFiles = [];
+      slashMenuDismissed = false;
       fileMenuItems = [];
       fileMenuDismissed = false;
       measuredHeights.clear();
       groupCollapsedOverrides = {};
       scrollTop = 0;
       measureRevision += 1;
+      void tick().then(resizePrompt);
     }
+  });
+
+  // Continuously persist the active thread's draft text + attached files (guarded by lastThreadId
+  // so thread switches never overwrite the newly focused thread with the previous thread's draft).
+  $effect(() => {
+    const tid = threadId;
+    const text = promptText;
+    const files = attachedFiles;
+    if (tid && tid === untrack(() => lastThreadId)) {
+      setThreadDraft(tid, text, files);
+    }
+  });
+
+  // Keep composer height cleanly synced to text length (1–4 rows) and pane width changes.
+  $effect(() => {
+    const el = promptEl;
+    void promptText;
+    void threadId;
+    if (!el) return;
+    resizePrompt();
+    if (typeof ResizeObserver === 'undefined') return;
+    let lastW = el.clientWidth;
+    const ro = new ResizeObserver(() => {
+      const w = el.clientWidth;
+      if (Math.abs(w - lastW) >= 1) {
+        lastW = w;
+        resizePrompt();
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
   });
 
   // Prune stale height measurements whenever blocks are evicted or cleared.
@@ -1025,8 +1077,24 @@
 
   function resizePrompt(): void {
     if (!promptEl) return;
-    promptEl.style.height = 'auto';
-    promptEl.style.height = `${Math.min(promptEl.scrollHeight, 128)}px`;
+    // Measure unconstrained content height with overflow hidden so border-box never traps a scrollbar.
+    promptEl.style.overflowY = 'hidden';
+    promptEl.style.height = '0px';
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(promptEl) : null;
+    const fontSize = cs ? parseFloat(cs.fontSize) || 13 : 13;
+    const parsedLine = cs ? parseFloat(cs.lineHeight) : Number.NaN;
+    const lineHeight = Number.isFinite(parsedLine) && parsedLine > 0 ? parsedLine : fontSize * 1.35;
+    const { heightPx, overflowY } = computeComposerHeight({
+      scrollHeight: promptEl.scrollHeight,
+      lineHeight,
+      paddingTop: cs ? parseFloat(cs.paddingTop) || 0 : 4,
+      paddingBottom: cs ? parseFloat(cs.paddingBottom) || 0 : 4,
+      borderTop: cs ? parseFloat(cs.borderTopWidth) || 0 : 1,
+      borderBottom: cs ? parseFloat(cs.borderBottomWidth) || 0 : 1,
+      maxRows: COMPOSER_MAX_ROWS,
+    });
+    promptEl.style.height = `${heightPx}px`;
+    promptEl.style.overflowY = overflowY;
   }
 
   function isEditableTarget(target: EventTarget | null): boolean {
@@ -1350,6 +1418,7 @@
     const filesToSend = [...attachedFiles];
     promptText = '';
     attachedFiles = [];
+    clearThreadDraft(threadId);
     fileMenuItems = [];
     fileMenuDismissed = false;
     void tick().then(resizePrompt);
@@ -1361,6 +1430,7 @@
     } catch (err) {
       promptText = raw;
       attachedFiles = filesToSend;
+      setThreadDraft(threadId, raw, filesToSend);
       void tick().then(resizePrompt);
       localError = formatError(err);
     }
@@ -3000,11 +3070,23 @@
     flex: 1;
     resize: none;
     min-height: 26px;
-    max-height: 128px;
-    overflow-y: auto;
+    overflow-y: hidden;
     border: 1px solid var(--border);
     background: var(--bg);
     padding: 4px 8px;
+  }
+
+  .prompt-bar textarea::-webkit-scrollbar {
+    width: 4px;
+  }
+
+  .prompt-bar textarea::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--fg-dim) 28%, transparent);
+    border-radius: 999px;
+  }
+
+  .prompt-bar textarea::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--fg-muted) 52%, transparent);
   }
 
   .send-btn {
