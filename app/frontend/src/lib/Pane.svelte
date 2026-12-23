@@ -599,10 +599,14 @@
               oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
               onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
-              <span class="tab-badge badge-settings">Settings</span>
+              <svg class="tab-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="8" cy="8" r="2.2" />
+                <path d="M13.2 8a5.2 5.2 0 0 0-.08-.9l1.38-1.08-1.3-2.25-1.64.54a5.2 5.2 0 0 0-1.56-.9L9.65 1.7h-2.6l-.35 1.71a5.2 5.2 0 0 0-1.56.9l-1.64-.54-1.3 2.25L3.58 7.1a5.2 5.2 0 0 0 0 1.8L2.2 9.98l1.3 2.25 1.64-.54c.47.38 1 .69 1.56.9l.35 1.71h2.6l.35-1.71c.56-.21 1.09-.52 1.56-.9l1.64.54 1.3-2.25-1.38-1.08c.05-.3.08-.6.08-.9Z" />
+              </svg>
               <span class="tab-title" title={tab.label ?? 'Settings'}>{tab.label ?? 'Settings'}</span>
             </div>
           {:else if tab.kind === 'files'}
+            {@const filesLabel = tab.label ?? 'Files'}
             <div
               class="tab tab-inspector"
               class:selected={isSelected}
@@ -615,8 +619,14 @@
               oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
               onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
-              <span class="tab-badge badge-files">Files</span>
-              <span class="tab-title" title={tab.label ?? 'Files'}>{tab.label ?? 'Files'}</span>
+              {#if filesLabel !== 'Files'}
+                <span class="tab-badge badge-files">Files</span>
+              {:else}
+                <svg class="tab-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 4.2A1.2 1.2 0 0 1 3.2 3h3l1.3 1.5h5.3A1.2 1.2 0 0 1 14 5.7v6.1a1.2 1.2 0 0 1-1.2 1.2H3.2A1.2 1.2 0 0 1 2 11.8V4.2Z" />
+                </svg>
+              {/if}
+              <span class="tab-title" title={filesLabel}>{filesLabel}</span>
             </div>
           {:else if tab.kind === 'browser'}
             <div
@@ -635,6 +645,7 @@
               <span class="tab-title" title={tab.label ?? 'Browser'}>{tab.label ?? 'Browser'}</span>
             </div>
           {:else if tab.kind === 'swarm'}
+            {@const swarmLabel = tab.label ?? 'Swarm'}
             {@const tabSwarm = tab.rootThreadId ? agySwarms[tab.rootThreadId] : null}
             {@const tabWorkingCount = tab.rootThreadId
               ? (tabSwarm?.exists && tabSwarm.live ? tabSwarm.workingCount : 0)
@@ -651,8 +662,10 @@
               oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
               onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
-              <span class="tab-badge badge-swarm">Swarm</span>
-              <span class="tab-title" title={tab.label ?? 'Swarm'}>{tab.label ?? 'Swarm'}</span>
+              {#if swarmLabel !== 'Swarm'}
+                <span class="tab-badge badge-swarm">Swarm</span>
+              {/if}
+              <span class="tab-title" title={swarmLabel}>{swarmLabel}</span>
               {#if tabWorkingCount > 0}
                 <span class="tab-swarm-count" aria-label={`${tabWorkingCount} active`}>
                   {tabWorkingCount}
@@ -1134,7 +1147,15 @@
     background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
-  .tab-badge.badge-settings,
+  .tab-icon {
+    color: var(--fg-muted);
+    flex-shrink: 0;
+  }
+
+  .tab.selected .tab-icon {
+    color: var(--accent);
+  }
+
   .tab-badge.badge-files {
     color: var(--fg-muted);
     background: color-mix(in srgb, var(--fg) 7%, transparent);
