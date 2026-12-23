@@ -43,7 +43,34 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
   let notice = $state<string | null>(null);
+  let noticeTimer: ReturnType<typeof setTimeout> | null = null;
   let conflictFiles = $state<string[]>([]);
+
+  function clearNotice(): void {
+    notice = null;
+    if (noticeTimer) {
+      clearTimeout(noticeTimer);
+      noticeTimer = null;
+    }
+  }
+
+  function showNotice(msg: string): void {
+    notice = msg;
+    if (noticeTimer) clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => {
+      if (notice === msg) notice = null;
+      noticeTimer = null;
+    }, 4000);
+  }
+
+  $effect(() => {
+    return () => {
+      if (noticeTimer) {
+        clearTimeout(noticeTimer);
+        noticeTimer = null;
+      }
+    };
+  });
 
   // File filter (null = show all files)
   let selectedFilePath = $state<string | null>(null);
@@ -169,7 +196,7 @@
       showMergeForm = false;
       showRemoveConfirm = false;
       conflictFiles = [];
-      notice = null;
+      clearNotice();
       void loadDiff();
     });
   });
@@ -188,7 +215,7 @@
     if (!diffData) return;
     conflictFiles = [];
     error = null;
-    notice = null;
+    clearNotice();
     if (!mergeMessage.trim()) {
       mergeMessage = defaultMergeMessage(diffData.worker, requiresConventional);
     }
@@ -205,7 +232,7 @@
     }
     busy = true;
     error = null;
-    notice = null;
+    clearNotice();
     conflictFiles = [];
     try {
       const res = await client.mergeWorker({
@@ -219,9 +246,11 @@
         showMergeForm = false;
       } else if (res.merged) {
         showMergeForm = false;
-        notice = res.mergedSha
-          ? `Merged into ${diffData.worker.base} (${res.mergedSha.slice(0, 8)}).`
-          : `Merged into ${diffData.worker.base}.`;
+        showNotice(
+          res.mergedSha
+            ? `Merged into ${diffData.worker.base} (${res.mergedSha.slice(0, 8)}).`
+            : `Merged into ${diffData.worker.base}.`,
+        );
         await loadDiff();
       }
     } catch (err) {
@@ -243,7 +272,7 @@
     if (!diffData || busy) return;
     busy = true;
     error = null;
-    notice = null;
+    clearNotice();
     try {
       const removed = await client.removeWorker({
         repoPath,
@@ -253,7 +282,7 @@
       });
       diffData = { ...diffData, worker: removed };
       showRemoveConfirm = false;
-      notice = `Worker ${removed.id} removed.`;
+      showNotice(`Worker ${removed.id} removed.`);
     } catch (err) {
       error = parseApexError(err).message;
     } finally {
@@ -526,9 +555,16 @@
     <div class="ok-banner" role="status" aria-live="polite">
       <div class="banner-msg">
         <span class="banner-pill tone-ok">Done</span>
-        <span>{notice}</span>
+        <span class="truncate">{notice}</span>
       </div>
-      <button type="button" class="act" onclick={() => (notice = null)}>Dismiss</button>
+      <button
+        type="button"
+        class="toast-dismiss"
+        aria-label="Dismiss notice"
+        onclick={clearNotice}
+      >
+        ×
+      </button>
     </div>
   {/if}
 
@@ -726,6 +762,7 @@
 
 <style>
   .diff-pane {
+    position: relative;
     display: flex;
     flex-direction: column;
     flex: 1;
@@ -948,7 +985,8 @@
   .toggle-seg:focus-visible,
   .item-link:focus-visible,
   .file-row:focus-visible,
-  .clear-filter-btn:focus-visible {
+  .clear-filter-btn:focus-visible,
+  .toast-dismiss:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -1px;
   }
@@ -1192,8 +1230,7 @@
     font-size: 11.5px;
   }
 
-  .err-banner,
-  .ok-banner {
+  .err-banner {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -1201,18 +1238,51 @@
     padding: 7px 14px;
     font-size: 12px;
     flex-shrink: 0;
-  }
-
-  .err-banner {
     border-bottom: 1px solid color-mix(in srgb, var(--err) 35%, transparent);
     background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
     color: var(--err);
   }
 
   .ok-banner {
-    border-bottom: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
-    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
-    color: var(--ok);
+    position: absolute;
+    bottom: 14px;
+    right: 14px;
+    z-index: 25;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    max-width: min(460px, calc(100% - 28px));
+    padding: 6px 10px 6px 10px;
+    font-size: 12px;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid color-mix(in srgb, var(--ok) 38%, var(--border));
+    background: color-mix(in srgb, var(--ok) 14%, var(--bg-surface, var(--bg-elevated)));
+    color: var(--fg);
+    box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+  }
+
+  .toast-dismiss {
+    border: none;
+    border-radius: var(--radius-pill, 999px);
+    background: transparent;
+    color: var(--fg-muted);
+    cursor: pointer;
+    font-size: 14px;
+    line-height: 1.2;
+    padding: 1px 6px;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .toast-dismiss:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
   }
 
   .warn-banner {
@@ -1677,7 +1747,8 @@
     .toggle-seg,
     .act,
     .item-link,
-    .file-row {
+    .file-row,
+    .toast-dismiss {
       transition: none;
     }
   }

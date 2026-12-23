@@ -475,7 +475,6 @@
     void vaultMatches.length;
     void tab?.hasTaintedFields;
     void paneError;
-    void notice;
     void inspector;
     void focused;
 
@@ -1829,6 +1828,7 @@
 
 <style>
   .browser-pane {
+    position: relative;
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -2488,8 +2488,19 @@
   }
 
   .notice-strip.ok {
+    position: absolute;
+    bottom: 14px;
+    right: 14px;
+    z-index: 25;
+    max-width: min(420px, calc(100% - 28px));
+    padding: 6px 10px 6px 13px;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid color-mix(in srgb, var(--ok) 38%, var(--border));
+    background: color-mix(in srgb, var(--ok) 14%, var(--bg-surface, var(--bg-elevated)));
     color: var(--ok);
-    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
   }
 
   .strip-dismiss {
