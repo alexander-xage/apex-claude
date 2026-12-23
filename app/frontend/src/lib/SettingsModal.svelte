@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ApexLogo from './ApexLogo.svelte';
   import ApexSelect from './ApexSelect.svelte';
   import VaultPane from './VaultPane.svelte';
   import { formatError, type BackendClient } from './backend';
@@ -1410,7 +1411,10 @@
       <div class="settings-shell">
         <aside class="settings-sidebar" data-slot="settings-nav">
           <div class="sidebar-brand">
-            <span class="modal-title">Settings</span>
+            <span class="brand-lockup">
+              <ApexLogo variant="icon" size={18} />
+              <span class="modal-title">Settings</span>
+            </span>
             <kbd class="kbd-hint" aria-hidden="true">⌘,</kbd>
           </div>
 
@@ -3745,6 +3749,13 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
+  }
+
+  .brand-lockup {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
   }
 
   .tab-nav button {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ApexLogo from './ApexLogo.svelte';
   import ApexSelect from './ApexSelect.svelte';
   import ApexDrawers from './ApexDrawers.svelte';
   import { harnessBadge, type BackendClient } from './backend';
@@ -1840,7 +1841,10 @@
   <section class="panel" data-slot="sidebar-section">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="section-head" oncontextmenu={(e) => handleSectionHeadContextMenu(e, 'apex')}>
-      <span class="section-title">Apex</span>
+      <span class="section-title apex-section-title">
+        <ApexLogo variant="mark" accentCore={true} size={13} />
+        <span>Apex</span>
+      </span>
       <div class="head-actions">
         <button
           type="button"
@@ -2157,6 +2161,12 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .apex-section-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
 
   .section-toggle-inline {

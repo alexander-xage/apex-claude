@@ -1,5 +1,6 @@
 <script lang="ts">
   import { setContext, tick } from 'svelte';
+  import ApexLogo from './ApexLogo.svelte';
   import { formatLedgerId } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
   import CommandPalette from './CommandPalette.svelte';
@@ -2185,6 +2186,10 @@
     data-slot="topbar"
     oncontextmenu={handleTopbarContextMenu}
   >
+    <span class="topbar-brand" aria-hidden="true" title="ApexCode">
+      <ApexLogo variant="mark" accentCore={true} size={15} />
+    </span>
+
     <div class="ghostty-tab-track" data-slot="tab-track" role="tablist" aria-label="Open tabs">
       {#each tabStrip.tabs as tab, idx (tab.id)}
         {@const pageSelected = tab.id === tabStrip.activeTabId}
@@ -2951,6 +2956,22 @@
   .ghostty-tab.selected .ghostty-tab-shortcut {
     color: var(--fg-muted);
     opacity: 0.88;
+  }
+
+  .topbar-brand {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--fg);
+    opacity: 0.88;
+    padding: 0 2px;
+    pointer-events: none;
+  }
+
+  .topbar-brand :global(svg) {
+    width: calc(var(--topbar-icon-size, 18px) * 0.88);
+    height: calc(var(--topbar-icon-size, 18px) * 0.88);
   }
 
   .ghostty-add-btn {

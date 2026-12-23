@@ -3,6 +3,7 @@
   import antigravityIcon from '../assets/icons/antigravity.svg';
   import claudeIcon from '../assets/icons/claude.svg';
   import codexIcon from '../assets/icons/codex.svg';
+  import ApexLogo from './ApexLogo.svelte';
   import ApexSelect, { type ApexSelectOption } from './ApexSelect.svelte';
   import { isApexAgentSkill } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
@@ -1428,6 +1429,11 @@
 
 <div class="launcher" data-slot="launcher-pane" bind:this={launcherEl}>
   <div class="launcher-inner">
+    <div class="launcher-brand" data-slot="launcher-brand">
+      <ApexLogo variant="icon" size={26} />
+      <span class="launcher-brand-name" translate="no">ApexCode</span>
+    </div>
+
     <div class="tab-type-bar" role="tablist" aria-label="New tab type">
       <button type="button" role="tab" aria-selected="true" class="tab-type-btn selected">
         Agent Thread
@@ -1762,28 +1768,7 @@
             data-slot="agent-caller-chip"
             title={`Agent caller (/${sk}) · Backspace to remove`}
           >
-            <svg
-              class="agent-caller-icon"
-              width="11"
-              height="11"
-              viewBox="0 0 16 16"
-              fill="none"
-              aria-hidden="true"
-            >
-              <path
-                d="M8 1.5L14.5 8L8 14.5L1.5 8L8 1.5Z"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linejoin="round"
-              />
-              <path
-                d="M6.75 5.5L9.75 8L6.75 10.5"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
+            <ApexLogo variant="mark" size={12} className="agent-caller-icon" />
             <span class="agent-caller-name" translate="no">{sk}</span>
             <button
               type="button"
@@ -2243,6 +2228,23 @@
     background: var(--bg-surface, var(--bg-elevated));
     border-color: var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     box-shadow: var(--shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.14));
+  }
+
+  .launcher-brand {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    align-self: center;
+    gap: 9px;
+    margin-bottom: -2px;
+    user-select: none;
+  }
+
+  .launcher-brand-name {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: var(--fg);
   }
 
   /* ── Session-mode option cards ──────────────────────────────────────── */

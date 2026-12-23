@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import ApexLogo from './ApexLogo.svelte';
   import ApexSelect from './ApexSelect.svelte';
   import { isApexAgentSkill } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
@@ -2796,28 +2797,7 @@
               data-slot="agent-caller-chip"
               title={`Agent caller (/${sk}) · Backspace to remove`}
             >
-              <svg
-                class="agent-caller-icon"
-                width="11"
-                height="11"
-                viewBox="0 0 16 16"
-                fill="none"
-                aria-hidden="true"
-              >
-                <path
-                  d="M8 1.5L14.5 8L8 14.5L1.5 8L8 1.5Z"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linejoin="round"
-                />
-                <path
-                  d="M6.75 5.5L9.75 8L6.75 10.5"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </svg>
+              <ApexLogo variant="mark" size={12} className="agent-caller-icon" />
               <span class="agent-caller-name" translate="no">{sk}</span>
               <button
                 type="button"

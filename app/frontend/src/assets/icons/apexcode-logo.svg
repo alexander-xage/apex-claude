@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <title>ApexCode Logo</title>
+  <defs>
+    <!-- Refined deep obsidian-slate surface (clean single gradient reduces banding) -->
+    <linearGradient id="bg-grad" x1="256" y1="32" x2="256" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2330"/>
+      <stop offset="45%" stop-color="#131722"/>
+      <stop offset="100%" stop-color="#0B0E15"/>
+    </linearGradient>
+
+    <!-- Single restrained indigo-blue ambient zenith light -->
+    <radialGradient id="apex-aura" cx="256" cy="212" r="255" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F7DFF" stop-opacity="0.14"/>
+      <stop offset="56%" stop-color="#314788" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#0E121B" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Precision outer bezel highlight -->
+    <linearGradient id="rim-grad" x1="256" y1="32" x2="256" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.26"/>
+      <stop offset="22%" stop-color="#CBD5E1" stop-opacity="0.10"/>
+      <stop offset="78%" stop-color="#64748B" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.12"/>
+    </linearGradient>
+
+    <!-- Left blade: crisp luminous platinum-white face -->
+    <linearGradient id="blade-left" x1="112" y1="86" x2="246" y2="418" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="58%" stop-color="#EBF0F9"/>
+      <stop offset="100%" stop-color="#CBD4E6"/>
+    </linearGradient>
+
+    <!-- Right blade: cooler brushed-silver face for refined tonal fold -->
+    <linearGradient id="blade-right" x1="286" y1="184" x2="432" y2="418" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#DCE4F2"/>
+      <stop offset="55%" stop-color="#BAC7DC"/>
+      <stop offset="100%" stop-color="#92A1B8"/>
+    </linearGradient>
+
+    <!-- Central convergence prism: disciplined ice-cyan to cobalt-indigo -->
+    <linearGradient id="core-prism" x1="256" y1="288" x2="256" y2="418" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7DD3FC"/>
+      <stop offset="48%" stop-color="#4F7DFF"/>
+      <stop offset="100%" stop-color="#3730A3"/>
+    </linearGradient>
+
+    <clipPath id="squircle-clip">
+      <path d="M 331.68 32.00 C 451.17 32.00 480.00 60.83 480.00 180.32 L 480.00 331.68 C 480.00 451.17 451.17 480.00 331.68 480.00 L 180.32 480.00 C 60.83 480.00 32.00 451.17 32.00 331.68 L 32.00 180.32 C 32.00 60.83 60.83 32.00 180.32 32.00 Z"/>
+    </clipPath>
+
+    <filter id="plate-shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.30"/>
+    </filter>
+
+    <filter id="mark-shadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#02050B" flood-opacity="0.48"/>
+    </filter>
+
+    <filter id="core-glow" x="-35%" y="-35%" width="170%" height="170%">
+      <feDropShadow dx="0" dy="5" stdDeviation="11" flood-color="#4F7DFF" flood-opacity="0.36"/>
+    </filter>
+  </defs>
+
+  <!-- Continuous-curvature macOS squircle base plate -->
+  <g filter="url(#plate-shadow)">
+    <path d="M 331.68 32.00 C 451.17 32.00 480.00 60.83 480.00 180.32 L 480.00 331.68 C 480.00 451.17 451.17 480.00 331.68 480.00 L 180.32 480.00 C 60.83 480.00 32.00 451.17 32.00 331.68 L 32.00 180.32 C 32.00 60.83 60.83 32.00 180.32 32.00 Z" fill="url(#bg-grad)"/>
+  </g>
+
+  <g clip-path="url(#squircle-clip)">
+    <rect x="32" y="32" width="448" height="448" fill="url(#apex-aura)"/>
+
+    <!-- Geometric ApexCode mark (exact same geometry as apexcode-mark.svg, optically centered) -->
+    <g transform="translate(256, 250) scale(0.75) translate(-256, -252)">
+      <g filter="url(#mark-shadow)">
+        <path d="M 84.78 418.00 A 12.00 12.00 0 0 1 74.39 400.00 L 242.14 109.45 A 16.00 16.00 0 0 1 269.86 109.45 L 295.84 154.45 A 10.00 10.00 0 0 1 295.84 164.45 L 152.91 412.00 A 12.00 12.00 0 0 1 142.52 418.00 Z" fill="url(#blade-left)"/>
+        <path d="M 306.23 202.45 A 10.00 10.00 0 0 1 323.55 202.45 L 437.61 400.00 A 12.00 12.00 0 0 1 427.22 418.00 L 369.48 418.00 A 12.00 12.00 0 0 1 359.09 412.00 L 275.05 266.45 A 10.00 10.00 0 0 1 275.05 256.45 Z" fill="url(#blade-right)"/>
+      </g>
+      <g filter="url(#core-glow)">
+        <path d="M 264.66 304.45 A 10.00 10.00 0 0 0 247.34 304.45 L 221.78 348.72 A 10.00 10.00 0 0 0 221.78 358.72 L 247.34 403.00 A 10.00 10.00 0 0 0 264.66 403.00 L 290.22 358.72 A 10.00 10.00 0 0 0 290.22 348.72 Z" fill="url(#core-prism)"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- Crisp inner bezel edge -->
+  <path d="M 331.26 33.25 C 450.08 33.25 478.75 61.92 478.75 180.74 L 478.75 331.26 C 478.75 450.08 450.08 478.75 331.26 478.75 L 180.74 478.75 C 61.92 478.75 33.25 450.08 33.25 331.26 L 33.25 180.74 C 33.25 61.92 61.92 33.25 180.74 33.25 Z" fill="none" stroke="url(#rim-grad)" stroke-width="2.25"/>
+</svg>
