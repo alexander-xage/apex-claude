@@ -92,7 +92,7 @@ export interface UIThemeMeta {
 }
 
 export const UI_THEME_META: Record<UITheme, UIThemeMeta> = {
-  'dark-tui': { label: 'Dark TUI', scheme: 'dark', swatches: ['#0d1117', '#e6edf3', '#58a6ff'] },
+  'dark-tui': { label: 'Dark TUI', scheme: 'dark', swatches: ['#0b0c0f', '#eceef2', '#5e9eff'] },
   'midnight-black': {
     label: 'Midnight Black',
     scheme: 'dark',
@@ -119,7 +119,7 @@ export const UI_THEME_META: Record<UITheme, UIThemeMeta> = {
     scheme: 'dark',
     swatches: ['#1e1e2e', '#cdd6f4', '#cba6f7'],
   },
-  'light-tui': { label: 'Light TUI', scheme: 'light', swatches: ['#f6f8fa', '#1f2328', '#0969da'] },
+  'light-tui': { label: 'Light TUI', scheme: 'light', swatches: ['#fafafa', '#14171f', '#0969da'] },
   'solarized-light': {
     label: 'Solarized Light',
     scheme: 'light',
@@ -260,9 +260,11 @@ export function applyUIPrefsToDocument(prefs: UIPrefs, root?: HTMLElement | null
   const topbarGapPx = (8 / scale).toFixed(2);
   const topbarPadXPx = (12 / scale).toFixed(2);
   const topbarIconPx = (18 / scale).toFixed(2);
-  const topbarRadiusPx = (3 / scale).toFixed(2);
+  const topbarRadiusPx = (7 / scale).toFixed(2);
+  const meta = UI_THEME_META[normalized.theme];
   target.dataset.theme = normalized.theme;
-  target.dataset.colorScheme = UI_THEME_META[normalized.theme].scheme;
+  target.dataset.colorScheme = meta.scheme;
+  target.style.colorScheme = meta.scheme;
   target.style.setProperty('--tui-font-size', `${normalized.fontSize}px`);
   target.style.setProperty('--mac-traffic-inset', `${macInsetPx}px`);
   target.style.setProperty('--topbar-min-height', `${topbarHeightPx}px`);
@@ -272,4 +274,12 @@ export function applyUIPrefsToDocument(prefs: UIPrefs, root?: HTMLElement | null
   target.style.setProperty('--topbar-pad-x', `${topbarPadXPx}px`);
   target.style.setProperty('--topbar-icon-size', `${topbarIconPx}px`);
   target.style.setProperty('--topbar-radius', `${topbarRadiusPx}px`);
+
+  const doc = target.ownerDocument ?? (typeof document !== 'undefined' ? document : null);
+  if (doc && typeof doc.querySelector === 'function') {
+    const themeColorMeta = doc.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (themeColorMeta) {
+      themeColorMeta.content = meta.swatches[0];
+    }
+  }
 }

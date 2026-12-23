@@ -27,7 +27,7 @@
   $effect(() => {
     if (!menu.open || !menuEl) return;
     const rect = menuEl.getBoundingClientRect();
-    const pad = 6;
+    const pad = 8;
     const maxX = Math.max(pad, window.innerWidth - rect.width - pad);
     const maxY = Math.max(pad, window.innerHeight - rect.height - pad);
     left = Math.max(pad, Math.min(menu.x, maxX));
@@ -76,6 +76,12 @@
         e.preventDefault();
         const curPos = indices.indexOf(activeIndex);
         activeIndex = indices[(curPos - 1 + indices.length) % indices.length];
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        activeIndex = indices[0];
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        activeIndex = indices[indices.length - 1];
       } else if (e.key === 'Enter' && activeIndex >= 0) {
         e.preventDefault();
         const item = menu.items[activeIndex];
@@ -103,6 +109,8 @@
   <div
     bind:this={menuEl}
     class="ctx-menu"
+    data-slot="context-menu"
+    data-state="open"
     role="menu"
     tabindex="-1"
     style={`left:${left}px;top:${top}px;`}
@@ -110,13 +118,15 @@
   >
     {#each menu.items as item, idx (idx)}
       {#if item.kind === 'separator'}
-        <div class="ctx-sep" role="separator"></div>
+        <div class="ctx-sep" data-slot="context-menu-separator" role="separator"></div>
       {:else}
         <button
           type="button"
           class="ctx-item"
           class:danger={item.danger}
           class:active={idx === activeIndex}
+          data-slot="context-menu-item"
+          data-highlighted={idx === activeIndex ? '' : undefined}
           role="menuitem"
           disabled={item.disabled}
           onpointerenter={() => (activeIndex = idx)}
@@ -124,7 +134,7 @@
         >
           <span class="ctx-label">{item.label}</span>
           {#if item.shortcut}
-            <span class="ctx-shortcut">{item.shortcut}</span>
+            <kbd class="ctx-shortcut">{item.shortcut}</kbd>
           {/if}
         </button>
       {/if}
@@ -136,38 +146,62 @@
   .ctx-menu {
     position: fixed;
     z-index: 9999;
-    min-width: 190px;
-    max-width: 280px;
+    min-width: 196px;
+    max-width: 288px;
     padding: 4px;
-    background: var(--bg-elevated);
+    background: color-mix(in srgb, var(--bg-surface) 94%, transparent);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
     border: 1px solid var(--border);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
     display: flex;
     flex-direction: column;
     gap: 1px;
-    font-size: 12px;
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
     user-select: none;
+    overscroll-behavior: contain;
+    transform-origin: top left;
+    animation: ctx-in var(--dur-fast) var(--ease-out);
+  }
+
+  @keyframes ctx-in {
+    from {
+      opacity: 0;
+      transform: scale(0.97);
+    }
+    to {
+      opacity: 1;
+      transform: scale(1);
+    }
   }
 
   .ctx-item {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 18px;
     width: 100%;
-    padding: 5px 9px;
+    padding: 6px 10px;
     border: none;
+    border-radius: var(--radius-xs);
     background: transparent;
     color: var(--fg);
-    font-size: 12px;
+    font-size: 12.5px;
+    font-weight: 450;
+    line-height: 1.3;
     font-family: inherit;
     text-align: left;
     cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
   }
 
   .ctx-item:hover:not(:disabled),
   .ctx-item.active:not(:disabled) {
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    background: var(--accent-soft);
     color: var(--fg);
   }
 
@@ -177,17 +211,18 @@
 
   .ctx-item.danger:hover:not(:disabled),
   .ctx-item.danger.active:not(:disabled) {
-    background: color-mix(in srgb, var(--err) 16%, transparent);
+    background: var(--err-soft);
     color: var(--err);
   }
 
   .ctx-item:disabled {
     color: var(--fg-dim);
-    opacity: 0.5;
+    opacity: 0.45;
     cursor: default;
   }
 
   .ctx-label {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -195,13 +230,20 @@
 
   .ctx-shortcut {
     color: var(--fg-dim);
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-variant-numeric: tabular-nums;
     flex-shrink: 0;
+  }
+
+  .ctx-item:hover:not(:disabled) .ctx-shortcut,
+  .ctx-item.active:not(:disabled) .ctx-shortcut {
+    color: var(--fg-muted);
   }
 
   .ctx-sep {
     height: 1px;
-    margin: 3px 6px;
-    background: var(--border);
+    margin: 4px 6px;
+    background: var(--border-subtle);
   }
 </style>

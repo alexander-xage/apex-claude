@@ -137,60 +137,85 @@
   class="block"
   class:focused
   class:expanded={!block.collapsed}
+  class:thought-block={block.kind === 'thought'}
   class:tool-group={block.kind === 'tool_group'}
   class:tool-group-err={block.kind === 'tool_group' && block.counts.err > 0}
   class:tool-group-running={block.kind === 'tool_group' && block.counts.err === 0 && block.counts.running > 0}
   class:a2a-incoming={block.kind === 'a2a_message' && block.direction !== 'outgoing'}
   class:a2a-outgoing={block.kind === 'a2a_message' && block.direction === 'outgoing'}
+  data-slot="collapsible-block"
+  data-state={block.collapsed ? 'closed' : 'open'}
 >
   <button
     type="button"
     class="summary"
+    data-slot="collapsible-trigger"
     data-block-id={block.id}
     aria-expanded={!block.collapsed}
     onclick={() => onToggle(block.id)}
     onfocus={() => onFocus(block.id)}
   >
-    <span class="caret" aria-hidden="true">{block.collapsed ? '▸' : '▾'}</span>
+    <span class="caret" class:open={!block.collapsed} aria-hidden="true">
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+        <path
+          d="M4.5 3L7.5 6L4.5 9"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+    </span>
 
     {#if block.kind === 'tool_group'}
-      <span class="tag tool">tools</span>
-      <span class="meta">({block.counts.total})</span>
+      <span class="pill pill-tool">Tools</span>
+      <span class="meta tabular-nums">{block.counts.total}</span>
       <span class="group-counts">
         {#if block.counts.running > 0}
-          <span class="status status-in_progress">{block.counts.running} running</span>
+          <span class="status-pill status-in_progress tabular-nums">
+            <span class="dot" aria-hidden="true"></span>
+            {block.counts.running} running
+          </span>
         {/if}
         {#if block.counts.pending > 0}
-          <span class="status status-pending">{block.counts.pending} pending</span>
+          <span class="status-pill status-pending tabular-nums">{block.counts.pending} pending</span>
         {/if}
         {#if block.counts.ok > 0}
-          <span class="status status-completed">{block.counts.ok} ok</span>
+          <span class="status-pill status-completed tabular-nums">{block.counts.ok} ok</span>
         {/if}
         {#if block.counts.err > 0}
-          <span class="status status-failed">{block.counts.err} err</span>
+          <span class="status-pill status-failed tabular-nums">{block.counts.err} err</span>
         {/if}
         {#if block.counts.diffs > 0}
-          <span class="kind-pill">{block.counts.diffs} {block.counts.diffs === 1 ? 'diff' : 'diffs'}</span>
+          <span class="kind-pill tabular-nums">
+            {block.counts.diffs} {block.counts.diffs === 1 ? 'diff' : 'diffs'}
+          </span>
         {/if}
       </span>
       {#if block.previewTitle}
         <span class="summary-text muted">{block.previewTitle}</span>
       {/if}
       {#if block.collapsed && blockMatchCount > 0}
-        <span class="match-pill">{blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}</span>
+        <span class="match-pill tabular-nums">
+          {blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}
+        </span>
       {/if}
     {:else if block.kind === 'thought'}
-      <span class="tag thought">thought</span>
-      <span class="summary-text muted">
+      <span class="tag thought">Thought</span>
+      <span class="summary-text thought-preview">
         {singleLinePreview(block.text) || '(empty)'}
       </span>
       {#if block.collapsed && blockMatchCount > 0}
-        <span class="match-pill">{blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}</span>
+        <span class="match-pill tabular-nums">
+          {blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}
+        </span>
       {/if}
-      <span class="meta">{block.text.length}c</span>
+      <span class="meta tabular-nums">{block.text.length}c</span>
     {:else if block.kind === 'tool_call'}
-      <span class="tag tool">tool</span>
-      <span class="status status-{block.status}">[{toolStatusLabel(block.status)}]</span>
+      <span class="status-pill status-{block.status}">
+        <span class="dot" aria-hidden="true"></span>
+        {toolStatusLabel(block.status)}
+      </span>
       {#if block.toolKind}
         <span class="kind-pill">{block.toolKind}</span>
       {/if}
@@ -203,14 +228,16 @@
         />
       </span>
       {#if block.collapsed && blockMatchCount > 0}
-        <span class="match-pill">{blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}</span>
+        <span class="match-pill tabular-nums">
+          {blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}
+        </span>
       {/if}
       {#if block.locations.length > 0}
-        <span class="meta truncate-meta">{formatLocations(block)}</span>
+        <span class="meta mono truncate-meta">{formatLocations(block)}</span>
       {/if}
     {:else if block.kind === 'diff'}
-      <span class="tag diff">diff</span>
-      <span class="summary-text">
+      <span class="pill pill-diff">Diff</span>
+      <span class="summary-text mono">
         <HighlightedText
           text={block.path}
           query={searchQuery}
@@ -219,18 +246,20 @@
         />
       </span>
       {#if block.collapsed && blockMatchCount > 0}
-        <span class="match-pill">{blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}</span>
+        <span class="match-pill tabular-nums">
+          {blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}
+        </span>
       {/if}
       {#if diffData}
-        <span class="diff-stat">
+        <span class="diff-stat tabular-nums">
           <span class="add">+{diffData.added}</span>
           <span class="del">-{diffData.removed}</span>
         </span>
       {/if}
     {:else if block.kind === 'a2a_message'}
       {@const isOutgoing = block.direction === 'outgoing'}
-      <span class="tag a2a" class:a2a-out={isOutgoing}>
-        [a2a {isOutgoing ? '→' : '←'} {isOutgoing ? (block.to || 'target') : block.from}]
+      <span class="pill pill-a2a" class:a2a-out={isOutgoing}>
+        A2A {isOutgoing ? '→' : '←'} {isOutgoing ? (block.to || 'target') : block.from}
       </span>
       <span class="summary-text muted">
         <HighlightedText
@@ -241,13 +270,19 @@
         />
       </span>
       {#if block.collapsed && blockMatchCount > 0}
-        <span class="match-pill">{blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}</span>
+        <span class="match-pill tabular-nums">
+          {blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}
+        </span>
       {/if}
     {/if}
   </button>
 
   {#if !block.collapsed}
-    <div class="detail" class:group-detail={block.kind === 'tool_group'}>
+    <div
+      class="detail"
+      class:group-detail={block.kind === 'tool_group'}
+      data-slot="collapsible-content"
+    >
       {#if block.kind === 'tool_group'}
         {#each block.blocks as child (child.id)}
           <CollapsibleBlock
@@ -265,17 +300,17 @@
           />
         {/each}
       {:else if block.kind === 'thought'}
-        <pre class="pre thought-body"><HighlightedText
+        <div class="thought-body"><HighlightedText
             text={block.text}
             query={searchQuery}
             baseMatchIndex={blockMatchOffset}
             {activeMatchIndex}
-          /></pre>
+          /></div>
       {:else if block.kind === 'tool_call'}
         {#if block.locations.length > 0}
           <div class="detail-row">
-            <span class="label">files</span>
-            <span class="value">{formatLocations(block)}</span>
+            <span class="label">Files</span>
+            <span class="value mono">{formatLocations(block)}</span>
           </div>
         {/if}
 
@@ -283,10 +318,12 @@
           {@const inputText = formatToolJsonForSearch(block.rawInput)}
           <div class="detail-section">
             <div class="section-bar">
-              <span class="label">input</span>
+              <span class="label">Input</span>
               <button
                 type="button"
                 class="copy-btn"
+                class:copied={copiedKey === 'input'}
+                aria-label="Copy tool input"
                 onclick={() => void handleCopy('input', inputText)}
               >
                 {copiedKey === 'input' ? 'Copied' : 'Copy'}
@@ -304,11 +341,13 @@
         {#if block.content.length > 0}
           <div class="detail-section">
             <div class="section-bar">
-              <span class="label">output</span>
+              <span class="label">Output</span>
               {#if toolTextOutputsCombined.length > 0}
                 <button
                   type="button"
                   class="copy-btn"
+                  class:copied={copiedKey === 'output'}
+                  aria-label="Copy tool output"
                   onclick={() => void handleCopy('output', toolTextOutputsCombined)}
                 >
                   {copiedKey === 'output' ? 'Copied' : 'Copy'}
@@ -324,9 +363,9 @@
                     {activeMatchIndex}
                   /></pre>
               {:else if item.type === 'diff'}
-                <div class="muted">[diff: {item.path ?? '(file)'} — see diff block below]</div>
+                <div class="muted note">Diff: {item.path ?? '(file)'} — see diff block below</div>
               {:else if item.type === 'terminal'}
-                <div class="muted">[terminal: {item.terminalId ?? 'attached'}]</div>
+                <div class="muted note">Terminal: {item.terminalId ?? 'attached'}</div>
               {/if}
             {/each}
           </div>
@@ -336,10 +375,12 @@
           {@const resultText = formatToolJsonForSearch(block.rawOutput)}
           <div class="detail-section">
             <div class="section-bar">
-              <span class="label">result</span>
+              <span class="label">Result</span>
               <button
                 type="button"
                 class="copy-btn"
+                class:copied={copiedKey === 'result'}
+                aria-label="Copy tool result"
                 onclick={() => void handleCopy('result', resultText)}
               >
                 {copiedKey === 'result' ? 'Copied' : 'Copy'}
@@ -355,11 +396,11 @@
         {/if}
 
         {#if block.locations.length === 0 && block.rawInput === undefined && block.content.length === 0 && block.rawOutput === undefined}
-          <div class="muted">(no details)</div>
+          <div class="muted note">(no details)</div>
         {/if}
       {:else if block.kind === 'diff' && diffData}
         {#if diffData.lines.length === 0}
-          <div class="muted">(no changes)</div>
+          <div class="muted note">(no changes)</div>
         {:else}
           <div class="diff-view">
             {#each diffData.lines as line, idx (idx)}
@@ -381,21 +422,21 @@
         {/if}
       {:else if block.kind === 'a2a_message'}
         <div class="detail-row">
-          <span class="label">dir</span>
-          <span class="value">{block.direction === 'outgoing' ? 'outgoing' : 'incoming'}</span>
-          <span class="label">from</span>
-          <span class="value">
+          <span class="label">Direction</span>
+          <span class="value">{block.direction === 'outgoing' ? 'Outgoing' : 'Incoming'}</span>
+          <span class="label">From</span>
+          <span class="value mono">
             {block.from}{#if block.fromThreadId && block.fromThreadId !== block.from}{' '}({block.fromThreadId}){/if}
           </span>
           {#if block.to}
-            <span class="label">to</span>
-            <span class="value">
+            <span class="label">To</span>
+            <span class="value mono">
               {block.to}{#if block.toThreadId && block.toThreadId !== block.to}{' '}({block.toThreadId}){/if}
             </span>
           {/if}
           {#if block.timestamp}
-            <span class="label">at</span>
-            <span class="value">{block.timestamp}</span>
+            <span class="label">At</span>
+            <span class="value mono tabular-nums">{block.timestamp}</span>
           {/if}
         </div>
         <pre class="pre"><HighlightedText
@@ -411,52 +452,58 @@
 
 <style>
   .block {
-    border-left: 2px solid var(--border);
-    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-md);
+    background: var(--bg-subtle);
+    overflow: hidden;
+    transition:
+      border-color var(--dur-fast) var(--ease-out),
+      background-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out);
+  }
+
+  .block.thought-block {
+    background: transparent;
+    border-color: var(--border-subtle);
   }
 
   .block.a2a-incoming {
-    border-left-color: var(--ok);
+    border-color: color-mix(in srgb, var(--ok) 28%, var(--border-subtle));
   }
 
   .block.a2a-outgoing {
-    border-left-color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 28%, var(--border-subtle));
   }
 
   .block.tool-group-running {
-    border-left-color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 32%, var(--border-subtle));
   }
 
   .block.tool-group-err {
-    border-left-color: var(--err);
+    border-color: color-mix(in srgb, var(--err) 34%, var(--border-subtle));
   }
 
   .block.focused {
-    border-left-color: var(--accent);
-  }
-
-  .group-counts {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
-  .detail.group-detail {
-    padding: 5px 6px 5px 8px;
-    gap: 4px;
+    border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+    box-shadow: var(--ring);
   }
 
   .summary {
     width: 100%;
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 3px 8px;
+    gap: 7px;
+    padding: 6px 10px;
     border: 0;
+    border-radius: 0;
     background: transparent;
     text-align: left;
     min-width: 0;
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    font-weight: 450;
+    line-height: 1.35;
+    transition: background-color var(--dur-fast) var(--ease-out);
   }
 
   .summary:hover {
@@ -464,74 +511,135 @@
   }
 
   .summary:focus-visible {
-    outline: 1px solid var(--accent);
-    outline-offset: -1px;
+    outline: 2px solid color-mix(in srgb, var(--accent) 80%, transparent);
+    outline-offset: -2px;
   }
 
   .caret {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     color: var(--fg-dim);
     flex-shrink: 0;
-    width: 10px;
+    width: 12px;
+    height: 12px;
+    transition:
+      transform var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+
+  .summary:hover .caret {
+    color: var(--fg-muted);
+  }
+
+  .caret.open {
+    transform: rotate(90deg);
   }
 
   .tag {
-    font-size: 11px;
+    font-size: var(--text-xs);
+    font-weight: 500;
     flex-shrink: 0;
-    text-transform: lowercase;
   }
 
   .tag.thought {
     color: var(--fg-dim);
   }
 
-  .tag.tool {
-    color: var(--accent);
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill);
+    line-height: 1.4;
+    flex-shrink: 0;
   }
 
-  .tag.diff {
+  .pill-tool {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .pill-diff {
     color: var(--warn);
+    background: var(--warn-soft);
   }
 
-  .tag.a2a {
+  .pill-a2a {
     color: var(--ok);
-    text-transform: none;
-    font-weight: 600;
+    background: var(--ok-soft);
   }
 
-  .tag.a2a.a2a-out {
+  .pill-a2a.a2a-out {
     color: var(--accent);
+    background: var(--accent-soft);
   }
 
-  .status {
-    font-size: 11px;
+  .group-counts {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex-shrink: 0;
+  }
+
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill);
+    line-height: 1.4;
+    flex-shrink: 0;
+  }
+
+  .dot {
+    width: 5px;
+    height: 5px;
+    border-radius: var(--radius-pill);
+    background: currentColor;
     flex-shrink: 0;
   }
 
   .status-pending {
-    color: var(--fg-dim);
+    color: var(--fg-muted);
+    background: var(--bg-hover);
   }
 
   .status-in_progress {
     color: var(--accent);
+    background: var(--accent-soft);
   }
 
   .status-completed {
     color: var(--ok);
+    background: var(--ok-soft);
   }
 
   .status-failed {
     color: var(--err);
+    background: var(--err-soft);
   }
 
   .kind-pill {
     color: var(--fg-muted);
-    font-size: 11px;
+    background: var(--bg-hover);
+    border-radius: var(--radius-pill);
+    padding: 1px 6px;
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1.4;
     flex-shrink: 0;
   }
 
   .match-pill {
+    font-family: var(--font-mono);
     font-size: 10px;
-    padding: 0 4px;
+    padding: 1px 6px;
+    border-radius: var(--radius-pill);
     background: var(--match-bg);
     color: var(--fg);
     flex-shrink: 0;
@@ -540,15 +648,26 @@
   .summary-text {
     flex: 1;
     min-width: 0;
+    color: var(--fg);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
+  .thought-preview {
+    color: var(--fg-muted);
+    font-style: italic;
+  }
+
   .meta {
     color: var(--fg-dim);
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
     flex-shrink: 0;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
   }
 
   .truncate-meta {
@@ -560,8 +679,11 @@
 
   .diff-stat {
     display: inline-flex;
+    align-items: center;
     gap: 5px;
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 500;
     flex-shrink: 0;
   }
 
@@ -574,12 +696,18 @@
   }
 
   .detail {
-    border-top: 1px solid var(--border);
-    padding: 6px 10px;
-    background: var(--bg);
+    border-top: 1px solid var(--border-subtle);
+    padding: 8px 10px;
+    background: var(--bg-elevated);
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
+  }
+
+  .detail.group-detail {
+    padding: 6px;
+    gap: 5px;
+    background: var(--bg);
   }
 
   .detail-row {
@@ -587,13 +715,13 @@
     align-items: baseline;
     gap: 8px;
     flex-wrap: wrap;
-    font-size: 12px;
+    font-size: var(--text-sm);
   }
 
   .detail-section {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
   }
 
   .section-bar {
@@ -604,24 +732,37 @@
   }
 
   .copy-btn {
-    font-size: 10px;
-    padding: 0 6px;
+    font-family: var(--font-sans);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs);
     color: var(--fg-muted);
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
-    line-height: 1.5;
+    background: transparent;
+    border: 1px solid var(--border-subtle);
+    line-height: 1.35;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
   }
 
   .copy-btn:hover {
-    color: var(--accent);
-    border-color: var(--accent);
+    color: var(--fg);
+    background: var(--bg-hover);
+    border-color: var(--border);
+  }
+
+  .copy-btn.copied {
+    color: var(--ok);
+    border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+    background: var(--ok-soft);
   }
 
   .label {
     color: var(--fg-dim);
-    font-size: 11px;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    font-size: var(--text-xs);
+    font-weight: 500;
   }
 
   .value {
@@ -631,30 +772,50 @@
 
   .pre {
     margin: 0;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle);
     white-space: pre-wrap;
     word-break: break-word;
-    font-family: inherit;
-    font-size: 12px;
-    line-height: 1.4;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: 1.48;
     max-height: 360px;
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .thought-body {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: var(--font-sans);
+    font-size: var(--text-base);
+    line-height: 1.58;
     color: var(--fg-muted);
+    max-height: 360px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .diff-view {
-    font-size: 12px;
-    line-height: 1.4;
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    line-height: 1.45;
     max-height: 360px;
     overflow: auto;
+    overscroll-behavior: contain;
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    padding: 4px 0;
   }
 
   .diff-line {
     display: flex;
     gap: 6px;
-    padding: 0 4px;
+    padding: 0 8px;
     white-space: pre-wrap;
     word-break: break-word;
   }
@@ -676,12 +837,16 @@
 
   .diff-add {
     color: var(--ok);
-    background: color-mix(in srgb, var(--syn-add) 10%, transparent);
+    background: color-mix(in srgb, var(--syn-add) 11%, transparent);
   }
 
   .diff-del {
     color: var(--err);
-    background: color-mix(in srgb, var(--syn-del) 10%, transparent);
+    background: color-mix(in srgb, var(--syn-del) 11%, transparent);
+  }
+
+  .note {
+    font-size: var(--text-sm);
   }
 
   .muted {

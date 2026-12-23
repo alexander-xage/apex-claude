@@ -36,11 +36,15 @@
     background: var(--match-bg);
     color: inherit;
     padding: 0;
+    border-radius: 2px;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
   }
 
   .search-mark.active {
     background: var(--match-active-bg);
     color: var(--match-active-fg);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--match-active-bg) 80%, transparent);
   }
 
   .syn-keyword {

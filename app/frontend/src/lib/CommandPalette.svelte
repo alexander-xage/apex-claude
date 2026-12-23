@@ -20,6 +20,8 @@
 
   let { open, items, loadingLedger = false, onSelect, onClose }: Props = $props();
 
+  const listId = $props.id();
+
   let query = $state('');
   let selectedIndex = $state(0);
   let inputScrollLeft = $state(0);
@@ -132,6 +134,8 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
   <div
     class="backdrop"
+    data-slot="command-backdrop"
+    data-state="open"
     role="dialog"
     aria-modal="true"
     aria-label="Quick Jump Console"
@@ -143,9 +147,19 @@
     }}
     onkeydown={handleKeydown}
   >
-    <div class="palette" data-tui-arrow-scope="trap">
+    <div class="palette" data-slot="command-palette" data-tui-arrow-scope="trap">
       <div class="input-row">
-        <span class="prompt-glyph" aria-hidden="true">&gt;</span>
+        <span class="search-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+            <circle cx="7.2" cy="7.2" r="4.6" stroke="currentColor" stroke-width="1.4" />
+            <path
+              d="M10.7 10.7L13.6 13.6"
+              stroke="currentColor"
+              stroke-width="1.4"
+              stroke-linecap="round"
+            />
+          </svg>
+        </span>
         <div class="input-stage">
           {#if autofillHint && inputScrollLeft === 0}
             <div class="ghost-layer" aria-hidden="true">
@@ -156,8 +170,15 @@
             bind:this={inputEl}
             bind:value={query}
             type="text"
+            name="command-palette-query"
             class="search-input"
+            data-slot="command-input"
             data-tui-autofocus
+            role="combobox"
+            aria-expanded="true"
+            aria-controls={listId}
+            aria-autocomplete="both"
+            aria-activedescendant={selectedIndex >= 0 ? `${listId}-opt-${selectedIndex}` : undefined}
             placeholder="Jump to window, tab, settings, files, thread, or command…"
             aria-label="Quick jump and command filter"
             autocomplete="off"
@@ -172,26 +193,35 @@
           />
         </div>
         {#if autofillHint}
-          <span class="kbd kbd-accent" title="Press Tab to autofill">Tab ↹</span>
+          <kbd class="kbd kbd-accent" title="Press Tab to autofill">Tab ↹</kbd>
         {/if}
         {#if loadingLedger}
-          <span class="meta">loading…</span>
+          <span class="meta" aria-live="polite">Loading…</span>
         {/if}
-        <span class="kbd">Ctrl+~</span>
+        <kbd class="kbd">Ctrl+~</kbd>
       </div>
 
-      <ul class="results" bind:this={listEl} role="listbox" aria-label="Matching commands">
+      <ul
+        id={listId}
+        class="results"
+        data-slot="command-list"
+        bind:this={listEl}
+        role="listbox"
+        aria-label="Matching commands"
+      >
         {#if ranked.length === 0}
-          <li class="empty">No matching destination or command for “{query}”.</li>
+          <li class="empty" aria-live="polite">No matching destination or command for “{query}”.</li>
         {:else}
           {#each ranked as entry, idx (entry.item.id)}
             {@const isSelected = idx === selectedIndex}
             {@const titleSpans = splitMatchedIndices(entry.item.title, entry.titleIndices)}
-            <li role="option" aria-selected={isSelected}>
+            <li id={`${listId}-opt-${idx}`} role="option" aria-selected={isSelected}>
               <button
                 type="button"
                 class="row"
                 class:selected={isSelected}
+                data-slot="command-item"
+                data-state={isSelected ? 'active' : 'inactive'}
                 data-palette-index={idx}
                 onmouseenter={() => (selectedIndex = idx)}
                 onclick={() => executeIndex(idx)}
@@ -206,7 +236,10 @@
                   {/if}
                 </span>
                 {#if entry.item.active}
-                  <span class="active-tag">active</span>
+                  <span class="active-tag">
+                    <span class="active-dot" aria-hidden="true"></span>
+                    Active
+                  </span>
                 {/if}
               </button>
             </li>
@@ -215,14 +248,13 @@
       </ul>
 
       <footer class="foot">
-        <span>↑/↓ pick</span>
-        <span>·</span>
-        <span>Tab autofill</span>
-        <span>·</span>
-        <span>Enter jump</span>
-        <span>·</span>
-        <span>Ctrl+~ / Esc close</span>
-        <span class="count">{ranked.length} {ranked.length === 1 ? 'result' : 'results'}</span>
+        <span class="foot-hint"><kbd class="foot-kbd">↑</kbd><kbd class="foot-kbd">↓</kbd> Navigate</span>
+        <span class="foot-hint"><kbd class="foot-kbd">Tab</kbd> Autofill</span>
+        <span class="foot-hint"><kbd class="foot-kbd">↵</kbd> Jump</span>
+        <span class="foot-hint"><kbd class="foot-kbd">Esc</kbd> Close</span>
+        <span class="count tabular-nums" aria-live="polite">
+          {ranked.length} {ranked.length === 1 ? 'result' : 'results'}
+        </span>
       </footer>
     </div>
   </div>
@@ -232,44 +264,78 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: color-mix(in srgb, var(--backdrop) 65%, transparent);
+    background: var(--backdrop);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     display: flex;
     align-items: flex-start;
     justify-content: center;
-    padding-top: 12px;
+    padding: min(14vh, 108px) 16px 24px;
     z-index: 80;
+    overscroll-behavior: contain;
+    animation: cp-fade var(--dur-fast) var(--ease-out);
+  }
+
+  @keyframes cp-fade {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
   }
 
   .palette {
-    width: min(680px, calc(100vw - 24px));
-    max-height: 68vh;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-    border-top: 2px solid var(--accent);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
+    width: min(640px, 100%);
+    max-height: min(66vh, 520px);
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl);
+    box-shadow: var(--shadow-lg);
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    font-family: var(--font-sans);
+    transform-origin: top center;
+    animation: cp-pop var(--dur-med) var(--ease-out);
+  }
+
+  @keyframes cp-pop {
+    from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
   }
 
   .input-row {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg);
+    gap: 10px;
+    padding: 12px 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    background: transparent;
+    transition: border-color var(--dur-fast) var(--ease-out);
   }
 
   .input-row:focus-within {
-    border-bottom-color: var(--accent);
-    box-shadow: inset 0 -1px 0 var(--accent);
+    border-bottom-color: color-mix(in srgb, var(--accent) 45%, var(--border));
   }
 
-  .prompt-glyph {
-    color: var(--accent);
-    font-weight: 700;
+  .search-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--fg-dim);
     flex-shrink: 0;
+    transition: color var(--dur-fast) var(--ease-out);
+  }
+
+  .input-row:focus-within .search-icon {
+    color: var(--accent);
   }
 
   .input-stage {
@@ -280,6 +346,16 @@
     align-items: center;
   }
 
+  .ghost-layer,
+  .search-input {
+    font-family: var(--font-sans);
+    font-size: var(--text-md);
+    font-weight: 400;
+    letter-spacing: 0;
+    line-height: 1.4;
+    padding: 2px 0;
+  }
+
   .ghost-layer {
     position: absolute;
     inset: 0;
@@ -288,9 +364,6 @@
     align-items: center;
     overflow: hidden;
     white-space: pre;
-    padding: 2px 0;
-    font: inherit;
-    line-height: 1.35;
   }
 
   .ghost-typed {
@@ -300,7 +373,7 @@
 
   .ghost-suffix {
     color: var(--fg-dim);
-    opacity: 0.85;
+    opacity: 0.78;
     white-space: pre;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -312,8 +385,8 @@
     width: 100%;
     min-width: 0;
     border: 0;
+    border-radius: 0;
     background: transparent;
-    padding: 2px 0;
     color: var(--fg);
   }
 
@@ -322,24 +395,29 @@
     outline: none;
     border-color: transparent;
     background: transparent;
+    box-shadow: none;
   }
 
   .kbd {
-    font-size: 10px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
     color: var(--fg-dim);
+    background: var(--bg-subtle);
     border: 1px solid var(--border);
-    padding: 1px 5px;
+    border-radius: var(--radius-xs);
+    padding: 2px 6px;
+    line-height: 1.25;
     flex-shrink: 0;
   }
 
   .kbd-accent {
     color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 50%, transparent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+    background: var(--accent-soft);
   }
 
   .meta {
-    font-size: 11px;
+    font-size: var(--text-xs);
     color: var(--fg-dim);
     flex-shrink: 0;
   }
@@ -347,85 +425,84 @@
   .results {
     list-style: none;
     margin: 0;
-    padding: 4px 0;
+    padding: 6px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     flex: 1;
     min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
 
   .empty {
-    padding: 14px 12px;
+    padding: 28px 16px;
+    text-align: center;
     color: var(--fg-muted);
-    font-size: 12px;
+    font-size: var(--text-base);
   }
 
   .row {
     width: 100%;
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 10px;
-    border: 0;
-    border-left: 2px solid transparent;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-md);
     background: transparent;
     text-align: left;
+    font-weight: 450;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out);
   }
 
   .row:hover,
   .row.selected {
-    background: var(--bg-hover);
-    border-left-color: var(--accent);
+    background: var(--bg-active);
+    border-color: transparent;
   }
 
   .badge {
+    font-family: var(--font-mono);
     font-size: 10px;
-    padding: 0 5px;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    font-weight: 500;
+    padding: 2px 7px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-hover);
     color: var(--fg-muted);
     flex-shrink: 0;
-    min-width: 54px;
+    min-width: 56px;
     text-align: center;
-    letter-spacing: 0.04em;
+    letter-spacing: 0.02em;
+    line-height: 1.3;
   }
 
-  .cat-window {
-    color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  }
-
-  .cat-tab {
-    color: var(--ok);
-    border-color: color-mix(in srgb, var(--ok) 45%, transparent);
-  }
-
-  .cat-nav {
-    color: var(--accent);
-  }
-
-  .cat-workspace {
-    color: var(--accent);
-  }
-
-  .cat-thread {
-    color: var(--ok);
-  }
-
+  .cat-window,
+  .cat-nav,
+  .cat-workspace,
   .cat-launch {
     color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .cat-tab,
+  .cat-thread,
+  .cat-health {
+    color: var(--ok);
+    background: var(--ok-soft);
   }
 
   .cat-ledger {
     color: var(--warn);
+    background: var(--warn-soft);
   }
 
   .cat-theme,
   .cat-font {
     color: var(--fg-muted);
-  }
-
-  .cat-health {
-    color: var(--ok);
+    background: var(--bg-hover);
   }
 
   .row-body {
@@ -433,48 +510,86 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
   }
 
   .row-title {
     color: var(--fg);
+    font-size: var(--text-base);
+    font-weight: 500;
+    line-height: 1.3;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .row-sub {
-    font-size: 11px;
-    color: var(--fg-dim);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    line-height: 1.3;
   }
 
   .hl {
     background: var(--match-bg);
     color: var(--fg);
-    padding: 0;
+    padding: 0 1px;
+    border-radius: 2px;
   }
 
   .active-tag {
-    font-size: 10px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10.5px;
+    font-weight: 500;
     color: var(--ok);
-    border: 1px solid var(--border);
-    padding: 0 5px;
+    background: var(--ok-soft);
+    border-radius: var(--radius-pill);
+    padding: 2px 8px;
     flex-shrink: 0;
+  }
+
+  .active-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: var(--radius-pill);
+    background: var(--ok);
   }
 
   .foot {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 5px 10px;
-    border-top: 1px solid var(--border);
-    background: var(--bg);
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 8px 14px;
+    border-top: 1px solid var(--border-subtle);
+    background: var(--bg-subtle);
     color: var(--fg-dim);
-    font-size: 11px;
+    font-size: var(--text-xs);
+  }
+
+  .foot-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .foot-kbd {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--fg-muted);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xs);
+    padding: 0 4px;
+    line-height: 1.45;
   }
 
   .count {
     margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-dim);
   }
 
   .truncate {

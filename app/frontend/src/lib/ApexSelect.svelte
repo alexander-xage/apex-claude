@@ -28,6 +28,8 @@
     onChange,
   }: Props = $props();
 
+  const menuId = $props.id();
+
   let open = $state(false);
   let activeIndex = $state(-1);
   let openUp = $state(false);
@@ -37,6 +39,7 @@
 
   let selectedOption = $derived(options.find((o) => o.value === value) ?? null);
   let displayLabel = $derived(selectedOption?.label ?? placeholder);
+  let isPlaceholder = $derived(selectedOption === null);
 
   function enabledIndices(): number[] {
     const out: number[] = [];
@@ -177,27 +180,56 @@
   });
 </script>
 
-<div class="apex-select" class:compact class:full-width={fullWidth} class:open bind:this={rootEl}>
+<div
+  class="apex-select"
+  class:compact
+  class:full-width={fullWidth}
+  class:open
+  data-slot="select"
+  data-state={open ? 'open' : 'closed'}
+  data-disabled={disabled ? '' : undefined}
+  data-tui-arrow-scope={open ? 'trap' : undefined}
+  bind:this={rootEl}
+>
   <button
     type="button"
+    role="combobox"
     bind:this={triggerEl}
     class="apex-select-trigger"
+    class:is-placeholder={isPlaceholder}
+    data-slot="select-trigger"
+    data-state={open ? 'open' : 'closed'}
     aria-label={ariaLabel}
     aria-haspopup="listbox"
     aria-expanded={open}
+    aria-controls={menuId}
+    aria-activedescendant={open && activeIndex >= 0 ? `${menuId}-opt-${activeIndex}` : undefined}
     {disabled}
     onclick={() => (open ? closeMenu(true) : openMenu())}
     onkeydown={handleTriggerKeydown}
   >
     <span class="apex-select-label truncate">{displayLabel}</span>
-    <span class="apex-select-caret" aria-hidden="true">{open ? '▴' : '▾'}</span>
+    <span class="apex-select-caret" class:rotated={open} aria-hidden="true">
+      <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+        <path
+          d="M3 4.5L6 7.5L9 4.5"
+          stroke="currentColor"
+          stroke-width="1.4"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+    </span>
   </button>
 
   {#if open}
     <div
+      id={menuId}
       bind:this={listEl}
       class="apex-select-menu"
       class:open-up={openUp}
+      data-slot="select-content"
+      data-side={openUp ? 'top' : 'bottom'}
       role="listbox"
       aria-label={ariaLabel}
     >
@@ -205,10 +237,14 @@
         {@const isSelected = opt.value === value}
         {@const isActive = idx === activeIndex}
         <button
+          id={`${menuId}-opt-${idx}`}
           type="button"
           class="apex-select-option"
           class:selected={isSelected}
           class:active={isActive}
+          data-slot="select-item"
+          data-state={isSelected ? 'checked' : 'unchecked'}
+          data-highlighted={isActive ? '' : undefined}
           role="option"
           aria-selected={isSelected}
           data-opt-idx={idx}
@@ -217,7 +253,19 @@
           onmouseenter={() => (activeIndex = idx)}
           onclick={() => selectOption(opt)}
         >
-          <span class="opt-mark" aria-hidden="true">{isSelected ? '●' : ' '}</span>
+          <span class="opt-mark" aria-hidden="true">
+            {#if isSelected}
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
+                <path
+                  d="M2.5 6.2L4.9 8.6L9.5 3.6"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            {/if}
+          </span>
           <span class="opt-label truncate">{opt.label}</span>
           {#if opt.detail}
             <span class="opt-detail truncate">{opt.detail}</span>
@@ -248,26 +296,44 @@
     gap: 6px;
     width: 100%;
     min-width: 0;
-    background: var(--bg);
+    background: var(--bg-subtle);
     color: var(--fg);
     border: 1px solid var(--border);
-    padding: 3px 8px;
-    font: inherit;
-    font-size: 0.9em;
-    line-height: 1.3;
+    border-radius: var(--radius-sm);
+    padding: 5px 9px;
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    font-weight: 450;
+    line-height: 1.35;
     text-align: left;
     cursor: pointer;
+    box-shadow: var(--shadow-xs);
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      border-color var(--dur-fast) var(--ease-out),
+      box-shadow var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+
+  .apex-select-trigger.is-placeholder {
+    color: var(--fg-muted);
   }
 
   .apex-select.compact .apex-select-trigger {
-    padding: 2px 7px;
-    font-size: 0.85em;
+    padding: 3px 8px;
+    font-size: var(--text-xs);
+    gap: 5px;
   }
 
-  .apex-select-trigger:hover:not(:disabled),
+  .apex-select-trigger:hover:not(:disabled) {
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+  }
+
   .apex-select.open .apex-select-trigger {
     border-color: var(--accent);
-    background: var(--bg-hover);
+    background: var(--bg-surface);
+    box-shadow: var(--ring);
   }
 
   .apex-select-label {
@@ -276,64 +342,126 @@
   }
 
   .apex-select-caret {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex-shrink: 0;
     color: var(--fg-dim);
-    font-size: 0.85em;
+    transition:
+      transform var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
+  }
+
+  .apex-select-trigger:hover:not(:disabled) .apex-select-caret,
+  .apex-select.open .apex-select-caret {
+    color: var(--fg-muted);
+  }
+
+  .apex-select-caret.rotated {
+    transform: rotate(180deg);
   }
 
   .apex-select-menu {
     position: absolute;
     left: 0;
-    top: calc(100% + 2px);
+    top: calc(100% + 4px);
     min-width: 100%;
     max-width: 340px;
-    max-height: 240px;
+    max-height: 256px;
     overflow-y: auto;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-    padding: 3px;
+    overscroll-behavior: contain;
+    background: var(--bg-surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
+    padding: 4px;
     display: flex;
     flex-direction: column;
     gap: 1px;
     z-index: 60;
+    transform-origin: top center;
+    animation: select-in var(--dur-fast) var(--ease-out);
   }
 
   .apex-select-menu.open-up {
     top: auto;
-    bottom: calc(100% + 2px);
+    bottom: calc(100% + 4px);
+    transform-origin: bottom center;
+    animation-name: select-in-up;
+  }
+
+  @keyframes select-in {
+    from {
+      opacity: 0;
+      transform: translateY(-4px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @keyframes select-in-up {
+    from {
+      opacity: 0;
+      transform: translateY(4px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
   }
 
   .apex-select-option {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     width: 100%;
-    padding: 4px 8px;
+    padding: 6px 8px;
     background: transparent;
     border: 1px solid transparent;
+    border-radius: var(--radius-xs);
     color: var(--fg);
-    font: inherit;
-    font-size: 0.88em;
+    font-family: var(--font-sans);
+    font-size: var(--text-sm);
+    font-weight: 450;
+    line-height: 1.3;
     text-align: left;
     cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-out),
+      color var(--dur-fast) var(--ease-out);
   }
 
   .apex-select-option.active,
   .apex-select-option:hover:not(:disabled) {
     background: var(--bg-hover);
-    border-color: var(--border);
+    border-color: transparent;
   }
 
   .apex-select-option.selected {
-    color: var(--accent);
+    color: var(--fg);
+    font-weight: 500;
+  }
+
+  .apex-select-option.selected.active,
+  .apex-select-option.selected:hover:not(:disabled) {
+    background: var(--accent-soft);
+  }
+
+  .apex-select-option:disabled {
+    color: var(--fg-dim);
+    opacity: 0.45;
   }
 
   .opt-mark {
-    width: 10px;
+    width: 14px;
+    height: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex-shrink: 0;
     color: var(--accent);
-    font-size: 0.8em;
   }
 
   .opt-label {
@@ -343,9 +471,10 @@
 
   .opt-detail {
     flex-shrink: 0;
-    max-width: 120px;
+    max-width: 132px;
     color: var(--fg-dim);
-    font-size: 0.85em;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
   }
 
   .truncate {
