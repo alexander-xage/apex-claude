@@ -809,7 +809,7 @@
           ondblclick={startEditingPath}
         >
           {#each breadcrumbs as crumb, idx (crumb.path)}
-            {#if idx > 0 && crumb.label !== '/'}
+            {#if idx > 0 && breadcrumbs[idx - 1]?.label !== '/'}
               <span class="crumb-sep" aria-hidden="true">/</span>
             {/if}
             <button
@@ -1321,7 +1321,7 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
     padding: 2px 4px 2px 8px;
     border-radius: var(--radius-md, 8px);
     border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
@@ -1368,9 +1368,12 @@
     flex-wrap: nowrap;
     overflow-x: auto;
     gap: 1px;
+    padding-right: 12px;
     font-family: var(--font-mono);
     font-size: 12px;
     scrollbar-width: none;
+    mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 14px), transparent);
   }
 
   .breadcrumbs::-webkit-scrollbar {
@@ -1786,13 +1789,17 @@
   .browser-hints {
     display: flex;
     align-items: center;
-    gap: 10px;
+    flex-wrap: wrap;
+    row-gap: 4px;
+    column-gap: 10px;
     padding: 6px 10px;
     border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     color: var(--fg-dim);
     font-size: 10.5px;
     flex-shrink: 0;
-    overflow: hidden;
+  }
+
+  .browser-hints span {
     white-space: nowrap;
   }
 
@@ -1822,7 +1829,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 6px 10px;
     padding: 8px 14px;
     border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-elevated);
@@ -1836,7 +1843,8 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
-    flex: 1;
+    flex: 1 1 180px;
+    overflow: hidden;
   }
 
   .viewer-name {
@@ -1844,6 +1852,9 @@
     font-size: 13px;
     color: var(--fg);
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
   }
 
   .viewer-badge {
