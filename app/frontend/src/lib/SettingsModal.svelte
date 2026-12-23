@@ -114,7 +114,6 @@
   let hasLoaded = $state(false);
   let cmdInputEl = $state<HTMLInputElement | null>(null);
   let cmdText = $state('');
-  let cmdFeedback = $state<string | null>(null);
   let cmdFocused = $state(false);
   let cmdMenuDismissed = $state(false);
   let cmdActiveIdx = $state(0);
@@ -281,7 +280,6 @@
       };
       const updated = await client.updateVoiceConfig(nextCfg);
       syncVoiceDrafts(updated);
-      cmdFeedback = 'Updated local Voice Mode settings';
     } catch (err) {
       voiceError = formatError(err);
     } finally {
@@ -296,7 +294,6 @@
     try {
       const updated = await client.installVoiceEngine();
       syncVoiceDrafts(updated);
-      cmdFeedback = 'Installed open-source whisper.cpp engine';
     } catch (err) {
       voiceError = formatError(err);
     } finally {
@@ -311,7 +308,6 @@
     try {
       const updated = await client.downloadVoiceModel(modelId);
       syncVoiceDrafts(updated);
-      cmdFeedback = `Downloaded Whisper model ${modelId}`;
     } catch (err) {
       voiceError = formatError(err);
     } finally {
@@ -326,9 +322,6 @@
     try {
       const updated = await client.warmUpVoice();
       syncVoiceDrafts(updated);
-      cmdFeedback = updated.serverRunning
-        ? `Local whisper-server warm (${updated.activeModelId})`
-        : 'Voice engine verified';
     } catch (err) {
       voiceError = formatError(err);
     } finally {
@@ -372,10 +365,6 @@
         defaultOffloadRootDraft = picked;
       }
       saveDirectoryPref(field, picked);
-      cmdFeedback =
-        field === 'defaultProjectsDir'
-          ? `Default Projects Directory → ${picked}`
-          : `Default Offload Root → ${picked}`;
     } catch (err) {
       dirPickError = formatError(err);
     }
@@ -460,9 +449,8 @@
 
   let browserActiveEngineLabel = $derived(browserEngineBadgeLabel(browserMCP));
 
-  function flashBrowserCopy(key: string, label: string): void {
+  function flashBrowserCopy(key: string): void {
     browserCopiedKey = key;
-    cmdFeedback = label;
     if (browserCopyTimer) clearTimeout(browserCopyTimer);
     browserCopyTimer = setTimeout(() => {
       if (browserCopiedKey === key) browserCopiedKey = null;
@@ -470,11 +458,11 @@
     }, 1500);
   }
 
-  async function copyBrowserValue(key: string, value: string, label: string): Promise<void> {
+  async function copyBrowserValue(key: string, value: string): Promise<void> {
     if (!value) return;
     const ok = await copyTextToClipboard(value);
     if (ok) {
-      flashBrowserCopy(key, label);
+      flashBrowserCopy(key);
     } else {
       browserMCPError = 'Clipboard copy failed.';
     }
@@ -502,7 +490,6 @@
       };
       const updated = await client.updateBrowserMCPConfig(nextCfg);
       syncBrowserDrafts(updated);
-      cmdFeedback = 'Updated apexcode-browser configuration';
     } catch (err) {
       browserMCPError = formatError(err);
       void client
@@ -521,7 +508,7 @@
     try {
       const updated = await client.rotateBrowserExternalToken();
       syncBrowserDrafts(updated);
-      cmdFeedback = 'Rotated external Browser MCP bearer token';
+      flashBrowserCopy('rotate');
     } catch (err) {
       browserMCPError = formatError(err);
     } finally {
@@ -542,7 +529,7 @@
       browserMCPError = 'Enable External MCP to generate a bearer token.';
       return;
     }
-    await copyBrowserValue('token', st.externalToken, 'Copied external Browser MCP bearer token');
+    await copyBrowserValue('token', st.externalToken);
   }
 
   async function handleCopyBrowserSnippet(): Promise<void> {
@@ -554,11 +541,7 @@
       browserMCPError = formatError(err);
       return;
     }
-    await copyBrowserValue(
-      'snippet',
-      buildBrowserExternalSnippet(st),
-      'Copied apexcode-browser MCP JSON snippet',
-    );
+    await copyBrowserValue('snippet', buildBrowserExternalSnippet(st));
   }
 
   async function refreshHarnesses(): Promise<void> {
@@ -594,9 +577,8 @@
     }
   }
 
-  function flashVaultCopy(key: string, label: string): void {
+  function flashVaultCopy(key: string): void {
     vaultCopiedKey = key;
-    cmdFeedback = label;
     if (vaultCopyTimer) clearTimeout(vaultCopyTimer);
     vaultCopyTimer = setTimeout(() => {
       if (vaultCopiedKey === key) vaultCopiedKey = null;
@@ -604,11 +586,11 @@
     }, 1500);
   }
 
-  async function copyVaultValue(key: string, value: string, label: string): Promise<void> {
+  async function copyVaultValue(key: string, value: string): Promise<void> {
     if (!value) return;
     const ok = await copyTextToClipboard(value);
     if (ok) {
-      flashVaultCopy(key, label);
+      flashVaultCopy(key);
     } else {
       vaultMCPError = 'Clipboard copy failed.';
     }
@@ -652,7 +634,7 @@
     vaultMCPError = null;
     try {
       vaultMCP = await client.rotateExternalToken();
-      cmdFeedback = 'Rotated external MCP bearer token';
+      flashVaultCopy('rotate');
     } catch (err) {
       vaultMCPError = formatError(err);
     } finally {
@@ -674,7 +656,7 @@
       vaultMCPError = 'Enable External MCP to generate a bearer token.';
       return;
     }
-    await copyVaultValue('token', st.externalToken, 'Copied external MCP bearer token');
+    await copyVaultValue('token', st.externalToken);
   }
 
   async function handleCopyExternalSnippet(): Promise<void> {
@@ -687,11 +669,7 @@
       vaultMCPError = formatError(err);
       return;
     }
-    await copyVaultValue(
-      'snippet',
-      buildExternalMCPConfigSnippet(st),
-      'Copied Streamable HTTP MCP JSON snippet',
-    );
+    await copyVaultValue('snippet', buildExternalMCPConfigSnippet(st));
   }
 
   function parseKeyValueLines(raw: string, sep: '=' | ':'): Record<string, string> {
@@ -772,7 +750,6 @@
       };
       mcpServers = await client.saveMCPServer(payload);
       mcpFormOpen = false;
-      cmdFeedback = `Saved MCP server ${payload.name}`;
     } catch (err) {
       mcpError = formatError(err);
     } finally {
@@ -1285,7 +1262,6 @@
     const parts = normalized.split(/\s+/);
     const cmd = parts[0].toLowerCase();
     const arg = parts.slice(1).join(' ').trim().toLowerCase();
-    cmdFeedback = null;
     error = null;
 
     switch (cmd) {
@@ -1293,7 +1269,6 @@
         const match = SETTINGS_TABS.find((t) => t === arg || t.startsWith(arg));
         if (match) {
           activeTab = match;
-          cmdFeedback = `Switched to ${match}`;
           cmdText = '';
         } else {
           error = `Unknown tab "${arg}". Try: ${SETTINGS_TABS.join(', ')}`;
@@ -1304,7 +1279,6 @@
         const match = UI_THEMES.find((t) => t === arg || t.includes(arg));
         if (match) {
           setTheme(match);
-          cmdFeedback = `Theme → ${UI_THEME_LABELS[match]}`;
           cmdText = '';
         } else {
           error = `Unknown theme "${arg}". Try: ${UI_THEMES.join(', ')}`;
@@ -1314,7 +1288,6 @@
       case '/scale': {
         if (arg === 'reset' || arg === '100' || arg === '100%') {
           setUIScale(DEFAULT_UI_SCALE);
-          cmdFeedback = 'UI Scale → 100%';
           cmdText = '';
           return;
         }
@@ -1322,7 +1295,6 @@
         if (Number.isFinite(num) && num > 0) {
           const factor = num > 10 ? num / 100 : num;
           setUIScale(factor);
-          cmdFeedback = `UI Scale → ${formatUIScalePercent(clampUIScale(factor))}`;
           cmdText = '';
         } else {
           error = 'Usage: /scale 100 | /scale 1.25 | /scale reset';
@@ -1333,7 +1305,6 @@
         const sz = Number(arg.replace('px', ''));
         if (Number.isFinite(sz)) {
           setFontSize(sz);
-          cmdFeedback = `Font Size → ${clampFontSize(sz)}px`;
           cmdText = '';
         } else {
           error = `Usage: /font <${MIN_FONT_SIZE}-${MAX_FONT_SIZE}>`;
@@ -1345,7 +1316,6 @@
         const match = agents.find((a) => a.id === arg || a.name.toLowerCase().includes(arg));
         if (match) {
           onUpdatePrefs({ ...prefs, defaultHarness: match.id });
-          cmdFeedback = `Default harness → ${match.name}`;
           cmdText = '';
         } else {
           error = `Unknown harness "${arg}". Try: ${agents.map((a) => a.id).join(', ')}`;
@@ -1355,12 +1325,10 @@
       case '/discover':
         activeTab = 'models';
         cmdText = '';
-        cmdFeedback = 'Discovering models…';
         void handleDiscoverModels('');
         return;
       case '/refresh':
         cmdText = '';
-        cmdFeedback = 'Refreshing…';
         void refreshHarnesses();
         return;
       case '/install': {
@@ -1368,7 +1336,6 @@
         if (h) {
           activeTab = 'models';
           beginInstall(h);
-          cmdFeedback = `Confirm install for ${h.name}`;
           cmdText = '';
         } else {
           error = `Unknown harness "${arg}". Try: agy, claude, codex`;
@@ -1701,7 +1668,6 @@
                     oninput={() => {
                       cmdMenuDismissed = false;
                       cmdActiveIdx = 0;
-                      cmdFeedback = null;
                     }}
                     onkeydown={handleCmdKeydown}
                   />
@@ -1750,20 +1716,6 @@
               </button>
             </div>
           </header>
-
-          {#if cmdFeedback}
-            <div class="cmd-feedback-bar" role="status" aria-live="polite">
-              <span class="cmd-feedback-text">✓ {cmdFeedback}</span>
-              <button
-                type="button"
-                class="dismiss-feedback"
-                aria-label="Dismiss status message"
-                onclick={() => (cmdFeedback = null)}
-              >
-                ×
-              </button>
-            </div>
-          {/if}
 
           <div
             class="modal-body"
@@ -2333,9 +2285,6 @@
 
                   {#if error}
                     <div class="banner err-banner" role="alert">{error}</div>
-                  {/if}
-                  {#if signInNotice}
-                    <div class="banner accent-banner" role="status" aria-live="polite">{signInNotice}</div>
                   {/if}
 
                   {#if harnesses.length === 0}
@@ -3118,7 +3067,8 @@
                             <button
                               type="button"
                               class="btn-secondary btn-sm"
-                              onclick={() => void copyVaultValue('url', extUrl, 'Copied external MCP URL')}
+                              class:is-flashed={vaultCopiedKey === 'url'}
+                              onclick={() => void copyVaultValue('url', extUrl)}
                             >
                               {vaultCopiedKey === 'url' ? 'Copied ✓' : 'Copy URL'}
                             </button>
@@ -3142,6 +3092,7 @@
                               <button
                                 type="button"
                                 class="btn-secondary btn-sm"
+                                class:is-flashed={vaultCopiedKey === 'token'}
                                 disabled={vaultMCPBusy}
                                 onclick={() => void handleCopyExternalToken()}
                               >
@@ -3150,6 +3101,7 @@
                               <button
                                 type="button"
                                 class="btn-secondary btn-sm"
+                                class:is-flashed={vaultCopiedKey === 'snippet'}
                                 disabled={vaultMCPBusy}
                                 onclick={() => void handleCopyExternalSnippet()}
                               >
@@ -3158,10 +3110,11 @@
                               <button
                                 type="button"
                                 class="btn-secondary btn-sm"
+                                class:is-flashed={vaultCopiedKey === 'rotate'}
                                 disabled={vaultMCPBusy}
                                 onclick={() => void handleRotateExternalToken()}
                               >
-                                Rotate Token
+                                {vaultCopiedKey === 'rotate' ? 'Rotated ✓' : 'Rotate Token'}
                               </button>
                             </div>
                           </div>
@@ -3376,8 +3329,8 @@
                             <button
                               type="button"
                               class="btn-secondary btn-sm"
-                              onclick={() =>
-                                void copyBrowserValue('url', extBrowserUrl, 'Copied external Browser MCP URL')}
+                              class:is-flashed={browserCopiedKey === 'url'}
+                              onclick={() => void copyBrowserValue('url', extBrowserUrl)}
                             >
                               {browserCopiedKey === 'url' ? 'Copied ✓' : 'Copy URL'}
                             </button>
@@ -3401,6 +3354,7 @@
                               <button
                                 type="button"
                                 class="btn-secondary btn-sm"
+                                class:is-flashed={browserCopiedKey === 'token'}
                                 disabled={browserMCPBusy}
                                 onclick={() => void handleCopyBrowserToken()}
                               >
@@ -3409,6 +3363,7 @@
                               <button
                                 type="button"
                                 class="btn-secondary btn-sm"
+                                class:is-flashed={browserCopiedKey === 'snippet'}
                                 disabled={browserMCPBusy}
                                 onclick={() => void handleCopyBrowserSnippet()}
                               >
@@ -3417,10 +3372,11 @@
                               <button
                                 type="button"
                                 class="btn-secondary btn-sm"
+                                class:is-flashed={browserCopiedKey === 'rotate'}
                                 disabled={browserMCPBusy}
                                 onclick={() => void handleRotateBrowserToken()}
                               >
-                                Rotate Token
+                                {browserCopiedKey === 'rotate' ? 'Rotated ✓' : 'Rotate Token'}
                               </button>
                             </div>
                           </div>
@@ -3658,6 +3614,20 @@
               </div>
             {/if}
           </div>
+
+          {#if signInNotice && activeTab === 'models'}
+            <div class="floating-notice" role="status" aria-live="polite">
+              <span class="floating-notice-text">{signInNotice}</span>
+              <button
+                type="button"
+                class="floating-notice-dismiss"
+                aria-label="Dismiss sign-in instructions"
+                onclick={() => (signInNotice = null)}
+              >
+                ×
+              </button>
+            </div>
+          {/if}
         </div>
       </div>
     </div>
@@ -3820,6 +3790,7 @@
 
   /* Right Main Pane */
   .settings-main {
+    position: relative;
     flex: 1 1 auto;
     min-width: 0;
     min-height: 0;
@@ -3986,38 +3957,48 @@
     white-space: nowrap;
   }
 
-  .cmd-feedback-bar {
+  .floating-notice {
+    position: absolute;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 35;
+    max-width: min(560px, calc(100% - 40px));
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 7px 20px;
-    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
-    border-bottom: 1px solid color-mix(in srgb, var(--ok) 25%, transparent);
-    color: var(--ok);
+    align-items: flex-start;
+    gap: 10px;
+    padding: 9px 14px;
+    border-radius: var(--radius-lg, 12px);
+    background: color-mix(in srgb, var(--accent) 12%, var(--bg-surface, var(--bg-elevated)));
+    border: 1px solid color-mix(in srgb, var(--accent) 36%, transparent);
+    color: var(--fg);
     font-size: 12px;
-    font-weight: 500;
-    flex-shrink: 0;
+    line-height: 1.45;
+    box-shadow: var(--shadow-lg, 0 20px 56px rgba(0, 0, 0, 0.48));
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    user-select: text;
+    animation: settings-fade-in var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .cmd-feedback-text {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .floating-notice-text {
+    word-break: break-word;
   }
 
-  .dismiss-feedback {
+  .floating-notice-dismiss {
     border: none;
     background: transparent;
-    color: inherit;
+    color: var(--fg-muted);
     padding: 0 4px;
     font-size: 14px;
     line-height: 1;
     border-radius: var(--radius-xs, 4px);
+    flex-shrink: 0;
   }
 
-  .dismiss-feedback:hover {
-    background: color-mix(in srgb, var(--ok) 16%, transparent);
+  .floating-notice-dismiss:hover {
+    color: var(--fg);
+    background: var(--bg-hover);
   }
 
   .icon-close-btn {
@@ -4251,7 +4232,8 @@
     opacity: 1;
   }
 
-  .btn-secondary.pill-accent-btn {
+  .btn-secondary.pill-accent-btn,
+  .btn-secondary.is-flashed {
     border-color: color-mix(in srgb, var(--ok) 35%, transparent);
     background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
     color: var(--ok);
@@ -4592,7 +4574,7 @@
   /* Focus Visible Rings */
   .tab-nav button:focus-visible,
   .icon-close-btn:focus-visible,
-  .dismiss-feedback:focus-visible,
+  .floating-notice-dismiss:focus-visible,
   .btn-primary:focus-visible,
   .btn-secondary:focus-visible,
   .btn-ghost:focus-visible,
@@ -4687,12 +4669,6 @@
     color: var(--warn);
     background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
     border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
-  }
-
-  .accent-banner {
-    color: var(--accent);
-    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
-    border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
   }
 
   .empty-state {
@@ -5443,7 +5419,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .backdrop,
-    .modal {
+    .modal,
+    .floating-notice {
       animation: none;
     }
 

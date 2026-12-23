@@ -120,6 +120,14 @@
   let notice = $state<string | null>(null);
   let showJsonPreview = $state(false);
 
+  $effect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => {
+      notice = null;
+    }, 4000);
+    return () => clearTimeout(timer);
+  });
+
   // --- Onboard Wizard state ---
   let step = $state<ProjectOnboardingStep>(1);
   let source = $state<ProjectSourceMode>('existing');
@@ -2387,20 +2395,6 @@
           </div>
         {/if}
 
-        {#if notice}
-          <div class="banner ok-banner" role="status" aria-live="polite">
-            <span>✓ {notice}</span>
-            <button
-              type="button"
-              class="dismiss-btn"
-              aria-label="Dismiss notice"
-              onclick={() => (notice = null)}
-            >
-              ×
-            </button>
-          </div>
-        {/if}
-
         <!-- ==================== GUIDED ONBOARDING WIZARD ==================== -->
         {#if mode === 'onboard'}
           {#if step === 1}
@@ -3906,6 +3900,25 @@
           </div>
         </footer>
       {/if}
+
+      {#if notice}
+        <div
+          class="floating-notice"
+          class:above-footer={mode === 'onboard'}
+          role="status"
+          aria-live="polite"
+        >
+          <span class="floating-notice-text">✓ {notice}</span>
+          <button
+            type="button"
+            class="dismiss-btn"
+            aria-label="Dismiss notice"
+            onclick={() => (notice = null)}
+          >
+            ×
+          </button>
+        </div>
+      {/if}
     </div>
   </div>
 {/if}
@@ -3927,6 +3940,7 @@
   }
 
   .modal {
+    position: relative;
     width: min(820px, calc(100vw - 40px));
     max-height: min(88vh, 820px);
     display: flex;
@@ -4972,10 +4986,36 @@
     background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
-  .ok-banner {
-    border: 1px solid color-mix(in srgb, var(--ok) 30%, transparent);
+  .floating-notice {
+    position: absolute;
+    bottom: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 30;
+    max-width: min(620px, calc(100% - 40px));
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 9px 14px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid color-mix(in srgb, var(--ok) 36%, transparent);
     color: var(--ok);
-    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    background: color-mix(in srgb, var(--ok) 12%, var(--bg-surface, var(--bg-elevated)));
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.45;
+    box-shadow: var(--shadow-lg, 0 20px 56px rgba(0, 0, 0, 0.48));
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    animation: onboard-fade-in var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .floating-notice.above-footer {
+    bottom: 70px;
+  }
+
+  .floating-notice-text {
+    word-break: break-word;
   }
 
   .dismiss-btn {
@@ -5056,7 +5096,8 @@
 
   @media (prefers-reduced-motion: reduce) {
     .backdrop,
-    .modal {
+    .modal,
+    .floating-notice {
       animation: none;
     }
 
