@@ -1,5 +1,10 @@
 import { parseMessageSegments } from './markdown';
-import { computeLineDiff, isCollapsibleBlock, type StreamBlock } from './stream';
+import {
+  computeLineDiff,
+  isCollapsibleBlock,
+  type DisplayBlock,
+  type StreamBlock,
+} from './stream';
 
 export interface HighlightSpan {
   text: string;
@@ -13,6 +18,8 @@ export interface ScrollbackMatch {
   blockId: string;
   blockKind: StreamBlock['kind'];
   collapsible: boolean;
+  /** Set when `blockId` resides inside a condensed `ToolGroupBlock`. */
+  parentGroupId?: string;
 }
 
 export interface ScrollbackSearchResult {
@@ -151,10 +158,14 @@ export function getBlockSearchTexts(block: StreamBlock): string[] {
 }
 
 /**
- * Searches all stream blocks for `query` (case-insensitive plain substring) and returns
- * ordered match descriptors plus per-block start offsets and match counts.
+ * Searches all display blocks (including inner blocks of `ToolGroupBlock`) for `query`
+ * (case-insensitive plain substring) and returns ordered match descriptors plus per-block
+ * start offsets and match counts.
  */
-export function searchStreamBlocks(blocks: StreamBlock[], query: string): ScrollbackSearchResult {
+export function searchStreamBlocks(
+  blocks: readonly DisplayBlock[],
+  query: string,
+): ScrollbackSearchResult {
   const trimmed = query.trim();
   if (!trimmed) {
     return {
@@ -169,19 +180,23 @@ export function searchStreamBlocks(blocks: StreamBlock[], query: string): Scroll
   const blockOffsets: Record<string, number> = {};
   const blockMatchCounts: Record<string, number> = {};
 
-  for (const block of blocks) {
+  function scanStreamBlock(block: StreamBlock, parentGroupId?: string): number {
     const startOffset = matches.length;
     let blockCount = 0;
     const collapsible = isCollapsibleBlock(block);
     for (const fragment of getBlockSearchTexts(block)) {
       const count = countMatchesInText(fragment, trimmed);
       for (let i = 0; i < count; i++) {
-        matches.push({
+        const entry: ScrollbackMatch = {
           index: matches.length,
           blockId: block.id,
           blockKind: block.kind,
           collapsible,
-        });
+        };
+        if (parentGroupId) {
+          entry.parentGroupId = parentGroupId;
+        }
+        matches.push(entry);
       }
       blockCount += count;
     }
@@ -189,6 +204,23 @@ export function searchStreamBlocks(blocks: StreamBlock[], query: string): Scroll
       blockOffsets[block.id] = startOffset;
       blockMatchCounts[block.id] = blockCount;
     }
+    return blockCount;
+  }
+
+  for (const block of blocks) {
+    if (block.kind === 'tool_group') {
+      const groupStartOffset = matches.length;
+      let groupCount = 0;
+      for (const child of block.blocks) {
+        groupCount += scanStreamBlock(child, block.id);
+      }
+      if (groupCount > 0) {
+        blockOffsets[block.id] = groupStartOffset;
+        blockMatchCounts[block.id] = groupCount;
+      }
+      continue;
+    }
+    scanStreamBlock(block);
   }
 
   return {

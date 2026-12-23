@@ -1,20 +1,24 @@
 <script lang="ts">
   import { copyTextToClipboard } from './clipboard';
+  import CollapsibleBlock from './CollapsibleBlock.svelte';
   import HighlightedText from './HighlightedText.svelte';
   import { countMatchesInText, formatToolJsonForSearch } from './search';
   import {
     computeLineDiff,
     toolStatusLabel,
-    type CollapsibleStreamBlock,
+    type DisplayCollapsibleBlock,
     type ToolCallBlock,
   } from './stream';
 
   interface Props {
-    block: CollapsibleStreamBlock;
+    block: DisplayCollapsibleBlock;
     focused: boolean;
+    focusedBlockId?: string | null;
     searchQuery?: string;
     blockMatchOffset?: number;
     blockMatchCount?: number;
+    blockMatchOffsets?: Readonly<Record<string, number>>;
+    blockMatchCounts?: Readonly<Record<string, number>>;
     activeMatchIndex?: number;
     onToggle: (id: string) => void;
     onFocus: (id: string) => void;
@@ -23,9 +27,12 @@
   let {
     block,
     focused,
+    focusedBlockId = null,
     searchQuery = '',
     blockMatchOffset = 0,
     blockMatchCount = 0,
+    blockMatchOffsets = {},
+    blockMatchCounts = {},
     activeMatchIndex = -1,
     onToggle,
     onFocus,
@@ -130,6 +137,9 @@
   class="block"
   class:focused
   class:expanded={!block.collapsed}
+  class:tool-group={block.kind === 'tool_group'}
+  class:tool-group-err={block.kind === 'tool_group' && block.counts.err > 0}
+  class:tool-group-running={block.kind === 'tool_group' && block.counts.err === 0 && block.counts.running > 0}
   class:a2a-incoming={block.kind === 'a2a_message' && block.direction !== 'outgoing'}
   class:a2a-outgoing={block.kind === 'a2a_message' && block.direction === 'outgoing'}
 >
@@ -143,7 +153,33 @@
   >
     <span class="caret" aria-hidden="true">{block.collapsed ? '▸' : '▾'}</span>
 
-    {#if block.kind === 'thought'}
+    {#if block.kind === 'tool_group'}
+      <span class="tag tool">tools</span>
+      <span class="meta">({block.counts.total})</span>
+      <span class="group-counts">
+        {#if block.counts.running > 0}
+          <span class="status status-in_progress">{block.counts.running} running</span>
+        {/if}
+        {#if block.counts.pending > 0}
+          <span class="status status-pending">{block.counts.pending} pending</span>
+        {/if}
+        {#if block.counts.ok > 0}
+          <span class="status status-completed">{block.counts.ok} ok</span>
+        {/if}
+        {#if block.counts.err > 0}
+          <span class="status status-failed">{block.counts.err} err</span>
+        {/if}
+        {#if block.counts.diffs > 0}
+          <span class="kind-pill">{block.counts.diffs} {block.counts.diffs === 1 ? 'diff' : 'diffs'}</span>
+        {/if}
+      </span>
+      {#if block.previewTitle}
+        <span class="summary-text muted">{block.previewTitle}</span>
+      {/if}
+      {#if block.collapsed && blockMatchCount > 0}
+        <span class="match-pill">{blockMatchCount} {blockMatchCount === 1 ? 'hit' : 'hits'}</span>
+      {/if}
+    {:else if block.kind === 'thought'}
       <span class="tag thought">thought</span>
       <span class="summary-text muted">
         {singleLinePreview(block.text) || '(empty)'}
@@ -211,8 +247,24 @@
   </button>
 
   {#if !block.collapsed}
-    <div class="detail">
-      {#if block.kind === 'thought'}
+    <div class="detail" class:group-detail={block.kind === 'tool_group'}>
+      {#if block.kind === 'tool_group'}
+        {#each block.blocks as child (child.id)}
+          <CollapsibleBlock
+            block={child}
+            focused={focusedBlockId === child.id}
+            {focusedBlockId}
+            {searchQuery}
+            blockMatchOffset={blockMatchOffsets[child.id] ?? 0}
+            blockMatchCount={blockMatchCounts[child.id] ?? 0}
+            {blockMatchOffsets}
+            {blockMatchCounts}
+            {activeMatchIndex}
+            {onToggle}
+            {onFocus}
+          />
+        {/each}
+      {:else if block.kind === 'thought'}
         <pre class="pre thought-body"><HighlightedText
             text={block.text}
             query={searchQuery}
@@ -371,8 +423,28 @@
     border-left-color: var(--accent);
   }
 
+  .block.tool-group-running {
+    border-left-color: var(--accent);
+  }
+
+  .block.tool-group-err {
+    border-left-color: var(--err);
+  }
+
   .block.focused {
     border-left-color: var(--accent);
+  }
+
+  .group-counts {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .detail.group-detail {
+    padding: 5px 6px 5px 8px;
+    gap: 4px;
   }
 
   .summary {

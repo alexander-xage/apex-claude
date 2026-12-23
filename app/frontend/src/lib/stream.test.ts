@@ -6,9 +6,11 @@ import {
   computeLineDiff,
   createInitialSessionState,
   expandBlock,
+  groupToolBlocks,
   hydrateSnapshot,
   isCollapsibleBlock,
   moveBlockFocus,
+  nextDisplayBlockFocus,
   setAllCollapsible,
   summarizeA2ABody,
   toggleBlock,
@@ -736,5 +738,126 @@ describe('CP7 stream caps and crash recovery state', () => {
       events: [],
     };
     expect(hydrateSnapshot(snap).ultracode).toBe(true);
+  });
+});
+
+describe('groupToolBlocks and nextDisplayBlockFocus', () => {
+  function makeTool(
+    id: string,
+    status: ToolCallBlock['status'],
+    title: string,
+  ): ToolCallBlock {
+    return {
+      id: `tool:${id}`,
+      kind: 'tool_call',
+      toolCallId: id,
+      title,
+      toolKind: 'read',
+      status,
+      content: [],
+      locations: [],
+      collapsed: true,
+    };
+  }
+
+  function makeThought(id: string, text: string): ThoughtBlock {
+    return { id: `thought:${id}`, kind: 'thought', text, collapsed: true };
+  }
+
+  function makeDiff(id: string, toolCallId: string, path: string): DiffBlock {
+    return {
+      id: `diff:${id}`,
+      kind: 'diff',
+      toolCallId,
+      path,
+      oldText: 'a',
+      newText: 'b',
+      collapsed: true,
+    };
+  }
+
+  it('condenses multi-tool runs with interleaved thoughts and owned diffs while keeping leading/trailing thoughts outside', () => {
+    const blocks = [
+      { id: 'user:1', kind: 'user' as const, text: 'hello' },
+      makeThought('1', 'leading'),
+      makeTool('tc1', 'completed', 'read a.ts'),
+      makeThought('2', 'between tools'),
+      makeTool('tc2', 'failed', 'read missing.ts'),
+      makeTool('tc3', 'in_progress', 'edit b.ts'),
+      makeDiff('d1', 'tc3', 'b.ts'),
+      makeThought('3', 'trailing'),
+      { id: 'assistant:9', kind: 'assistant' as const, text: 'done' },
+    ];
+
+    const display = groupToolBlocks(blocks);
+    expect(display.map((b) => b.kind)).toEqual([
+      'user',
+      'thought',
+      'tool_group',
+      'thought',
+      'assistant',
+    ]);
+
+    const group = display[2];
+    expect(group.kind).toBe('tool_group');
+    if (group.kind !== 'tool_group') return;
+
+    expect(group.id).toBe('tool_group:tool:tc1');
+    expect(group.collapsed).toBe(true);
+    expect(group.counts).toEqual({
+      total: 3,
+      ok: 1,
+      err: 1,
+      running: 1,
+      pending: 0,
+      thoughts: 1,
+      diffs: 1,
+    });
+    expect(group.previewTitle).toBe('edit b.ts');
+    expect(group.blocks.map((b) => b.id)).toEqual([
+      'tool:tc1',
+      'thought:2',
+      'tool:tc2',
+      'tool:tc3',
+      'diff:d1',
+    ]);
+  });
+
+  it('leaves isolated single tool calls ungrouped and honors collapse overrides', () => {
+    const single = groupToolBlocks([
+      makeTool('tc1', 'completed', 'single read'),
+      { id: 'assistant:2', kind: 'assistant', text: 'ok' },
+    ]);
+    expect(single.map((b) => b.kind)).toEqual(['tool_call', 'assistant']);
+
+    const pair = [
+      makeTool('tc1', 'completed', 'read 1'),
+      makeTool('tc2', 'pending', 'read 2'),
+    ];
+    const expanded = groupToolBlocks(pair, { 'tool_group:tool:tc1': false }, true);
+    expect(expanded[0].kind).toBe('tool_group');
+    if (expanded[0].kind === 'tool_group') {
+      expect(expanded[0].collapsed).toBe(false);
+      expect(expanded[0].previewTitle).toBe('read 2');
+    }
+  });
+
+  it('navigates focus across collapsed groups and into expanded groups', () => {
+    const blocks = [
+      makeThought('1', 'lead'),
+      makeTool('tc1', 'completed', 'read 1'),
+      makeTool('tc2', 'completed', 'read 2'),
+      makeThought('2', 'tail'),
+    ];
+
+    const collapsedDisplay = groupToolBlocks(blocks);
+    expect(nextDisplayBlockFocus(collapsedDisplay, null, 1)).toBe('thought:1');
+    expect(nextDisplayBlockFocus(collapsedDisplay, 'thought:1', 1)).toBe('tool_group:tool:tc1');
+    expect(nextDisplayBlockFocus(collapsedDisplay, 'tool_group:tool:tc1', 1)).toBe('thought:2');
+
+    const expandedDisplay = groupToolBlocks(blocks, { 'tool_group:tool:tc1': false });
+    expect(nextDisplayBlockFocus(expandedDisplay, 'tool_group:tool:tc1', 1)).toBe('tool:tc1');
+    expect(nextDisplayBlockFocus(expandedDisplay, 'tool:tc1', 1)).toBe('tool:tc2');
+    expect(nextDisplayBlockFocus(expandedDisplay, 'tool:tc2', 1)).toBe('thought:2');
   });
 });

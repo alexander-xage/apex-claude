@@ -4,6 +4,7 @@ import {
   applySessionEvent,
   createInitialSessionState,
   expandBlock,
+  groupToolBlocks,
   moveBlockFocus,
   type StreamBlock,
 } from './stream';
@@ -281,5 +282,43 @@ describe('virtualized TUI scrollback', () => {
     for (const b of remaining) {
       expect(measured.has(blockMeasureKey(b))).toBe(true);
     }
+  });
+
+  it('measures and jumps cleanly to condensed tool_group blocks and their children', () => {
+    const raw: StreamBlock[] = [
+      { id: 'user:1', kind: 'user', text: 'run checks' },
+      {
+        id: 'tool:1',
+        kind: 'tool_call',
+        toolCallId: '1',
+        title: 'read a',
+        toolKind: 'read',
+        status: 'completed',
+        content: [],
+        locations: [],
+        collapsed: true,
+      },
+      {
+        id: 'tool:2',
+        kind: 'tool_call',
+        toolCallId: '2',
+        title: 'read b',
+        toolKind: 'read',
+        status: 'failed',
+        content: [],
+        locations: [],
+        collapsed: true,
+      },
+    ];
+
+    const collapsed = groupToolBlocks(raw);
+    const expanded = groupToolBlocks(raw, { 'tool_group:tool:1': false });
+    expect(blockMeasureKey(collapsed[1])).toBe('tool_group:tool:1:c');
+    expect(blockMeasureKey(expanded[1])).toBe('tool_group:tool:1:e:2:cc');
+    expect(estimateBlockHeight(expanded[1])).toBeGreaterThan(estimateBlockHeight(collapsed[1]));
+
+    const metrics = buildLayoutMetrics(expanded);
+    const jump = resolveOffscreenJumpTarget(expanded, metrics, 'tool:2', 0, 400, 'center');
+    expect(jump?.index).toBe(1);
   });
 });

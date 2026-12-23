@@ -92,12 +92,37 @@ export interface SystemBlock {
 
 export type CollapsibleStreamBlock = ThoughtBlock | ToolCallBlock | DiffBlock | A2AMessageBlock;
 
+export interface ToolGroupCounts {
+  total: number;
+  ok: number;
+  err: number;
+  running: number;
+  pending: number;
+  thoughts: number;
+  diffs: number;
+}
+
+export interface ToolGroupBlock {
+  id: string;
+  kind: 'tool_group';
+  blocks: CollapsibleStreamBlock[];
+  counts: ToolGroupCounts;
+  /** Latest active (in_progress/pending) tool title, or the latest failed/last tool title. */
+  previewTitle: string;
+  collapsed: boolean;
+  timestamp?: string;
+}
+
+export type DisplayCollapsibleBlock = CollapsibleStreamBlock | ToolGroupBlock;
+
 export type StreamBlock =
   | UserBlock
   | AssistantBlock
   | CollapsibleStreamBlock
   | PlanBlock
   | SystemBlock;
+
+export type DisplayBlock = StreamBlock | ToolGroupBlock;
 
 export interface SessionState {
   sessionId: string;
@@ -152,6 +177,169 @@ export function isCollapsibleBlock(block: StreamBlock): block is CollapsibleStre
     block.kind === 'diff' ||
     block.kind === 'a2a_message'
   );
+}
+
+export function isDisplayCollapsibleBlock(block: DisplayBlock): block is DisplayCollapsibleBlock {
+  return block.kind === 'tool_group' || isCollapsibleBlock(block);
+}
+
+/**
+ * Condenses runs containing 2+ `tool_call` blocks (bridging interleaved `thought` blocks and
+ * tool-owned `diff` blocks) into a single `ToolGroupBlock` with a stable ID (`tool_group:<firstId>`).
+ * Isolated single tool calls and trailing non-owned thoughts/diffs stay ungrouped.
+ */
+export function groupToolBlocks(
+  blocks: readonly StreamBlock[],
+  groupCollapsedOverrides?: Readonly<Record<string, boolean>>,
+  defaultCollapsed = true,
+): DisplayBlock[] {
+  if (blocks.length < 2) {
+    return blocks.slice();
+  }
+
+  const out: DisplayBlock[] = [];
+  for (let i = 0; i < blocks.length; i++) {
+    const start = blocks[i];
+    if (start.kind !== 'tool_call') {
+      out.push(start);
+      continue;
+    }
+
+    const run: CollapsibleStreamBlock[] = [];
+    const toolCallIds = new Set<string>();
+    let toolCount = 0;
+    let lastToolOrOwnedDiffIdx = -1;
+
+    let j = i;
+    while (j < blocks.length) {
+      const cur = blocks[j];
+      if (cur.kind === 'tool_call') {
+        run.push(cur);
+        toolCallIds.add(cur.toolCallId);
+        toolCount++;
+        lastToolOrOwnedDiffIdx = run.length - 1;
+      } else if (cur.kind === 'thought') {
+        run.push(cur);
+      } else if (cur.kind === 'diff') {
+        run.push(cur);
+        if (cur.toolCallId && toolCallIds.has(cur.toolCallId)) {
+          lastToolOrOwnedDiffIdx = run.length - 1;
+        }
+      } else {
+        break;
+      }
+      j++;
+    }
+
+    if (toolCount < 2) {
+      for (const item of run) {
+        out.push(item);
+      }
+      i = j - 1;
+      continue;
+    }
+
+    const included = run.slice(0, lastToolOrOwnedDiffIdx + 1);
+    const trailing = run.slice(lastToolOrOwnedDiffIdx + 1);
+
+    const counts: ToolGroupCounts = {
+      total: toolCount,
+      ok: 0,
+      err: 0,
+      running: 0,
+      pending: 0,
+      thoughts: 0,
+      diffs: 0,
+    };
+
+    let lastRunningTitle = '';
+    let lastPendingTitle = '';
+    let lastFailedTitle = '';
+    let lastToolTitle = '';
+
+    for (const item of included) {
+      if (item.kind === 'tool_call') {
+        lastToolTitle = item.title;
+        switch (item.status) {
+          case 'completed':
+            counts.ok++;
+            break;
+          case 'failed':
+            counts.err++;
+            lastFailedTitle = item.title;
+            break;
+          case 'in_progress':
+            counts.running++;
+            lastRunningTitle = item.title;
+            break;
+          case 'pending':
+            counts.pending++;
+            lastPendingTitle = item.title;
+            break;
+        }
+      } else if (item.kind === 'thought') {
+        counts.thoughts++;
+      } else if (item.kind === 'diff') {
+        counts.diffs++;
+      }
+    }
+
+    const id = `tool_group:${included[0].id}`;
+    const collapsed =
+      groupCollapsedOverrides && Object.prototype.hasOwnProperty.call(groupCollapsedOverrides, id)
+        ? groupCollapsedOverrides[id]
+        : defaultCollapsed;
+
+    out.push({
+      id,
+      kind: 'tool_group',
+      blocks: included,
+      counts,
+      previewTitle: lastRunningTitle || lastPendingTitle || lastFailedTitle || lastToolTitle,
+      collapsed,
+      timestamp: included[included.length - 1].timestamp ?? included[0].timestamp,
+    });
+
+    for (const item of trailing) {
+      out.push(item);
+    }
+    i = j - 1;
+  }
+
+  return out;
+}
+
+/**
+ * Computes the next focusable collapsible block ID across `displayBlocks` (stepping into
+ * expanded `tool_group` children and skipping children of collapsed groups).
+ */
+export function nextDisplayBlockFocus(
+  blocks: readonly DisplayBlock[],
+  currentFocusedId: string | null,
+  direction: 1 | -1,
+): string | null {
+  const focusableIds: string[] = [];
+  for (const block of blocks) {
+    if (block.kind === 'tool_group') {
+      focusableIds.push(block.id);
+      if (!block.collapsed) {
+        for (const child of block.blocks) {
+          focusableIds.push(child.id);
+        }
+      }
+    } else if (isCollapsibleBlock(block)) {
+      focusableIds.push(block.id);
+    }
+  }
+  if (focusableIds.length === 0) {
+    return null;
+  }
+  const currentIdx = currentFocusedId ? focusableIds.indexOf(currentFocusedId) : -1;
+  if (currentIdx === -1) {
+    return focusableIds[direction === -1 ? focusableIds.length - 1 : 0];
+  }
+  const nextIdx = Math.max(0, Math.min(focusableIds.length - 1, currentIdx + direction));
+  return focusableIds[nextIdx];
 }
 
 export function toolStatusLabel(status: ToolCallStatus): string {

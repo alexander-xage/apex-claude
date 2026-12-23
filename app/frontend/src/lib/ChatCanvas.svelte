@@ -31,12 +31,13 @@
     expandBlock,
     formatContextUsage,
     formatSessionCost,
-    isCollapsibleBlock,
+    groupToolBlocks,
+    isDisplayCollapsibleBlock,
     MAX_CRASH_RETRIES,
-    moveBlockFocus,
+    nextDisplayBlockFocus,
     toggleBlock,
+    type DisplayBlock,
     type SessionState,
-    type StreamBlock,
   } from './stream';
   import type { ThreadRecord } from './threads';
   import { buildAgySwarmCommand, isSwarmBoardCommand, latestPostSnippet } from './swarm';
@@ -589,12 +590,19 @@
     }
   });
 
-  let displayBlocks = $derived(
+  // Explicit user collapse/expand overrides for condensed tool_group blocks (`true` = collapsed).
+  let groupCollapsedOverrides = $state<Record<string, boolean>>({});
+
+  let filteredBlocks = $derived(
     session.blocks.filter((b) => {
       if (!showSystemLogs && b.kind === 'system' && b.level !== 'error') return false;
       if (!showThoughts && b.kind === 'thought') return false;
       return true;
     }),
+  );
+
+  let displayBlocks = $derived(
+    groupToolBlocks(filteredBlocks, groupCollapsedOverrides, !autoExpandTools),
   );
 
   // Honor per-ACP autoExpandTools pref for newly arriving tool_call blocks without overriding manual collapses.
@@ -694,7 +702,7 @@
       configBusy = false;
     }
   }
-  let hasCollapsible = $derived(displayBlocks.some(isCollapsibleBlock));
+  let hasCollapsible = $derived(displayBlocks.some(isDisplayCollapsibleBlock));
 
   let activeSearchQuery = $derived(searchOpen ? searchQuery.trim() : '');
   let searchResult = $derived(searchStreamBlocks(displayBlocks, activeSearchQuery));
@@ -751,6 +759,7 @@
       fileMenuItems = [];
       fileMenuDismissed = false;
       measuredHeights.clear();
+      groupCollapsedOverrides = {};
       scrollTop = 0;
       measureRevision += 1;
     }
@@ -758,7 +767,7 @@
 
   // Prune stale height measurements whenever blocks are evicted or cleared.
   $effect(() => {
-    pruneMeasuredHeights(measuredHeights, session.blocks);
+    pruneMeasuredHeights(measuredHeights, displayBlocks);
   });
 
   // Keep activeMatchIdx clamped when search results change.
@@ -797,7 +806,7 @@
   interface MeasureParams {
     key: string;
     index: number;
-    block: StreamBlock;
+    block: DisplayBlock;
   }
 
   function recordMeasuredHeight(params: MeasureParams, rawHeight: number): void {
@@ -860,13 +869,18 @@
   async function scrollToActiveMatch(index: number): Promise<void> {
     if (index < 0 || index >= searchResult.matches.length) return;
     const hit = searchResult.matches[index];
+    if (hit.parentGroupId) {
+      groupCollapsedOverrides = { ...groupCollapsedOverrides, [hit.parentGroupId]: false };
+    }
     if (hit.collapsible) {
       onUpdateSession(threadId, (s) => expandBlock(s, hit.blockId));
+    }
+    if (hit.parentGroupId || hit.collapsible) {
       await tick();
     }
     if (!streamEl) return;
     const jump = resolveOffscreenJumpTarget(
-      session.blocks,
+      displayBlocks,
       layoutMetrics,
       hit.blockId,
       streamEl.scrollTop,
@@ -1490,13 +1504,11 @@
     if (event.key === 'j' || event.key === 'ArrowDown') {
       if (hasCollapsible) {
         event.preventDefault();
-        let nextFocus: string | null = null;
-        onUpdateSession(threadId, (s) => {
-          const updated = moveBlockFocus(s, 1);
-          nextFocus = updated.focusedBlockId;
-          return updated;
-        });
-        void focusBlockElement(nextFocus);
+        const nextFocus = nextDisplayBlockFocus(displayBlocks, session.focusedBlockId, 1);
+        if (nextFocus) {
+          onUpdateSession(threadId, (s) => ({ ...s, focusedBlockId: nextFocus }));
+          void focusBlockElement(nextFocus);
+        }
       }
       return;
     }
@@ -1504,13 +1516,11 @@
     if (event.key === 'k' || event.key === 'ArrowUp') {
       if (hasCollapsible) {
         event.preventDefault();
-        let nextFocus: string | null = null;
-        onUpdateSession(threadId, (s) => {
-          const updated = moveBlockFocus(s, -1);
-          nextFocus = updated.focusedBlockId;
-          return updated;
-        });
-        void focusBlockElement(nextFocus);
+        const nextFocus = nextDisplayBlockFocus(displayBlocks, session.focusedBlockId, -1);
+        if (nextFocus) {
+          onUpdateSession(threadId, (s) => ({ ...s, focusedBlockId: nextFocus }));
+          void focusBlockElement(nextFocus);
+        }
       }
       return;
     }
@@ -1549,6 +1559,12 @@
   }
 
   function handleToggleBlock(id: string): void {
+    const group = displayBlocks.find((b) => b.kind === 'tool_group' && b.id === id);
+    if (group && group.kind === 'tool_group') {
+      groupCollapsedOverrides = { ...groupCollapsedOverrides, [id]: !group.collapsed };
+      onUpdateSession(threadId, (s) => ({ ...s, focusedBlockId: id }));
+      return;
+    }
     onUpdateSession(threadId, (s) => toggleBlock(s, id));
   }
 
@@ -1839,9 +1855,12 @@
                   <CollapsibleBlock
                     {block}
                     focused={focused && session.focusedBlockId === block.id}
+                    focusedBlockId={focused ? session.focusedBlockId : null}
                     searchQuery={activeSearchQuery}
                     blockMatchOffset={blockOffset}
                     blockMatchCount={blockCount}
+                    blockMatchOffsets={searchResult.blockOffsets}
+                    blockMatchCounts={searchResult.blockMatchCounts}
                     activeMatchIndex={activeMatchIdx}
                     onToggle={handleToggleBlock}
                     onFocus={handleFocusBlock}

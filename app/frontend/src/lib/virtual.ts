@@ -1,4 +1,4 @@
-import { isCollapsibleBlock, type StreamBlock } from './stream';
+import { isCollapsibleBlock, type DisplayBlock } from './stream';
 
 export const VIRTUAL_ROW_GAP = 6;
 export const DEFAULT_OVERSCAN_PX = 400;
@@ -68,7 +68,14 @@ function estimateWrappedLines(text: string, charsPerLine = 80): number {
  * Measurement cache key for a block. Collapsible blocks include their collapsed flag so
  * toggling a block off-screen (e.g. expanding a search match) never reuses a stale height.
  */
-export function blockMeasureKey(block: StreamBlock): string {
+export function blockMeasureKey(block: DisplayBlock): string {
+  if (block.kind === 'tool_group') {
+    if (block.collapsed) {
+      return `${block.id}:c`;
+    }
+    const childSig = block.blocks.map((b) => (b.collapsed ? 'c' : 'e')).join('');
+    return `${block.id}:e:${block.blocks.length}:${childSig}`;
+  }
   if (isCollapsibleBlock(block)) {
     return `${block.id}:${block.collapsed ? 'c' : 'e'}`;
   }
@@ -79,9 +86,20 @@ export function blockMeasureKey(block: StreamBlock): string {
  * Deterministic, fast height estimate (in px, including the row's bottom gap) for a stream block
  * prior to DOM measurement via `ResizeObserver`.
  */
-export function estimateBlockHeight(block: StreamBlock, lineHeight = 20): number {
+export function estimateBlockHeight(block: DisplayBlock, lineHeight = 20): number {
   let raw: number;
   switch (block.kind) {
+    case 'tool_group':
+      if (block.collapsed) {
+        raw = 28 + VIRTUAL_ROW_GAP;
+      } else {
+        let inner = 0;
+        for (const child of block.blocks) {
+          inner += estimateBlockHeight(child, lineHeight);
+        }
+        raw = 34 + inner;
+      }
+      break;
     case 'user':
       raw = 14 + estimateWrappedLines(block.text, 78) * lineHeight + VIRTUAL_ROW_GAP;
       break;
@@ -136,7 +154,7 @@ export function estimateBlockHeight(block: StreamBlock, lineHeight = 20): number
  * measured block heights with fallback to `estimateBlockHeight`.
  */
 export function buildLayoutMetrics(
-  blocks: readonly StreamBlock[],
+  blocks: readonly DisplayBlock[],
   measuredHeights?: ReadonlyMap<string, number>,
   lineHeight = 20,
 ): VirtualLayoutMetrics {
@@ -272,7 +290,7 @@ export function computeScrollOffsetForIndex(
  * block by ID (including off-screen search matches or keyboard-focused collapsible blocks).
  */
 export function resolveOffscreenJumpTarget(
-  blocks: readonly StreamBlock[],
+  blocks: readonly DisplayBlock[],
   metrics: VirtualLayoutMetrics,
   targetBlockId: string,
   currentScrollTop: number,
@@ -280,7 +298,11 @@ export function resolveOffscreenJumpTarget(
   align: ScrollAlign = 'center',
   options?: VirtualWindowOptions,
 ): OffscreenJumpTarget | null {
-  const index = blocks.findIndex((b) => b.id === targetBlockId);
+  const index = blocks.findIndex(
+    (b) =>
+      b.id === targetBlockId ||
+      (b.kind === 'tool_group' && b.blocks.some((child) => child.id === targetBlockId)),
+  );
   if (index === -1) {
     return null;
   }
@@ -326,7 +348,7 @@ export function computeScrollAnchorDelta(params: {
  */
 export function pruneMeasuredHeights(
   measured: Map<string, number>,
-  blocks: readonly StreamBlock[],
+  blocks: readonly DisplayBlock[],
 ): number {
   if (measured.size === 0) {
     return 0;

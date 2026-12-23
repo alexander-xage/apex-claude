@@ -5,7 +5,7 @@ import {
   splitHighlightSegments,
   stepMatchIndex,
 } from './search';
-import type { StreamBlock } from './stream';
+import { groupToolBlocks, type StreamBlock } from './stream';
 
 describe('splitHighlightSegments', () => {
   it('returns unhighlighted text when query is empty or absent', () => {
@@ -127,5 +127,49 @@ describe('searchStreamBlocks', () => {
     expect(stepMatchIndex(-1, 3, -1)).toBe(2);
     expect(stepMatchIndex(2, 3, 1)).toBe(0);
     expect(stepMatchIndex(0, 3, -1)).toBe(2);
+  });
+
+  it('searches inside condensed tool_group blocks and tags parentGroupId', () => {
+    const grouped = groupToolBlocks([
+      {
+        id: 'tool:1',
+        kind: 'tool_call',
+        toolCallId: '1',
+        title: 'read oauth config',
+        toolKind: 'read',
+        status: 'completed',
+        content: [],
+        locations: [],
+        collapsed: true,
+      },
+      {
+        id: 'tool:2',
+        kind: 'tool_call',
+        toolCallId: '2',
+        title: 'verify token',
+        toolKind: 'execute',
+        status: 'failed',
+        content: [{ type: 'text', text: 'oauth error' }],
+        locations: [],
+        collapsed: true,
+      },
+    ]);
+
+    const result = searchStreamBlocks(grouped, 'oauth');
+    expect(result.matches).toHaveLength(2);
+    expect(result.matches[0]).toMatchObject({
+      blockId: 'tool:1',
+      parentGroupId: 'tool_group:tool:1',
+      collapsible: true,
+    });
+    expect(result.matches[1]).toMatchObject({
+      blockId: 'tool:2',
+      parentGroupId: 'tool_group:tool:1',
+      collapsible: true,
+    });
+    expect(result.blockOffsets['tool_group:tool:1']).toBe(0);
+    expect(result.blockMatchCounts['tool_group:tool:1']).toBe(2);
+    expect(result.blockOffsets['tool:1']).toBe(0);
+    expect(result.blockOffsets['tool:2']).toBe(1);
   });
 });
