@@ -1154,19 +1154,27 @@
         </button>
       </div>
 
-      {#if launchMode === 'workspace'}
+      <div class="launch-scope-slot" data-slot="launch-workspace-slot" data-state={launchMode}>
         <ApexSelect
-          bind:value={launchWorkspaceId}
-          ariaLabel="Target workspace"
+          value={launchMode === 'workspace' ? launchWorkspaceId : ''}
+          placeholder={launchMode === 'scratch' ? 'No workspace (scratch)' : 'No workspaces'}
+          ariaLabel={launchMode === 'scratch' ? 'No workspace (scratch mode)' : 'Target workspace'}
           compact={true}
           fullWidth={true}
-          disabled={launching || workspaces.length === 0}
-          options={workspaces.map((ws) => ({
-            value: ws.id,
-            label: `${ws.name} (${workspaceKindBadge(ws)})`,
-          }))}
+          disabled={launchMode === 'scratch' || launching || workspaces.length === 0}
+          options={launchMode === 'workspace'
+            ? workspaces.map((ws) => ({
+                value: ws.id,
+                label: `${ws.name} (${workspaceKindBadge(ws)})`,
+              }))
+            : []}
+          onChange={(nextId) => {
+            if (launchMode === 'workspace') {
+              launchWorkspaceId = nextId;
+            }
+          }}
         />
-      {/if}
+      </div>
 
       <div class="harness-picker" role="radiogroup" aria-label="Harness">
         {#each agents as agent (agent.id)}
@@ -2180,6 +2188,15 @@
     background: color-mix(in srgb, var(--fg) 5%, transparent);
   }
 
+  .launch-scope-slot {
+    min-width: 0;
+    transition: opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .launch-scope-slot[data-state='scratch'] {
+    opacity: 0.72;
+  }
+
   .seg-btn {
     padding: 4px 8px;
     border: none;
@@ -3078,6 +3095,7 @@
     .head-btn,
     .filter-btn,
     .mini-form input,
+    .launch-scope-slot,
     .seg-btn,
     .mini,
     .mini.primary,
