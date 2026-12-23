@@ -71,6 +71,7 @@
     setSplitRatio,
     settingsTab,
     splitPane,
+    subagentTab,
     swarmTab,
     swapActiveWithNext,
     swapPanes,
@@ -586,6 +587,22 @@
     });
   }
 
+  function handleOpenNativeSubagent(
+    parentThreadId: string,
+    subagentId: string,
+    label?: string,
+  ): void {
+    const tab = subagentTab(parentThreadId, subagentId, label || 'Subagent');
+    updateLayout((l) => {
+      const existing = findPaneContainingTab(l.root, tab.id);
+      if (existing) {
+        return openTabInPane(l, existing.id, tab);
+      }
+      const parentPane = findPaneContainingTab(l.root, parentThreadId);
+      return openTabInPane(l, parentPane?.id ?? l.activePaneId, tab);
+    });
+  }
+
   function handleOpenVault(paneId?: string): void {
     handleOpenSettingsTab('vault', paneId);
   }
@@ -673,6 +690,9 @@
     }
     if (meta.kind === 'swarm') {
       return meta.label ?? 'Swarm';
+    }
+    if (meta.kind === 'subagent') {
+      return meta.label ?? 'Subagent';
     }
     if (meta.kind === 'browser') {
       return meta.label ?? 'Browser';
@@ -2325,6 +2345,8 @@
       {visibleThreadIds}
       {detachedWindows}
       {activeThreadId}
+      activeTabId={activeTab?.id ?? null}
+      agySwarms={agySwarmsByThread}
       {agents}
       {windows}
       {apexRevision}
@@ -2337,6 +2359,7 @@
       onDismissWorkspaceError={() => (workspaceError = null)}
       onLaunchThread={handleLaunchThread}
       onFocusThread={handleFocusThread}
+      onOpenNativeSubagent={handleOpenNativeSubagent}
       onSplitOpenThread={handleSplitOpenThread}
       onDetachThread={handleDetachThread}
       onRedockThread={handleRedockThread}
@@ -2467,6 +2490,8 @@
       {visibleThreadIds}
       {detachedWindows}
       {activeThreadId}
+      activeTabId={activeTab?.id ?? null}
+      agySwarms={agySwarmsByThread}
       {agents}
       {windows}
       {apexRevision}
@@ -2479,6 +2504,7 @@
       onDismissWorkspaceError={() => (workspaceError = null)}
       onLaunchThread={handleLaunchThread}
       onFocusThread={handleFocusThread}
+      onOpenNativeSubagent={handleOpenNativeSubagent}
       onSplitOpenThread={handleSplitOpenThread}
       onDetachThread={handleDetachThread}
       onRedockThread={handleRedockThread}
@@ -2568,6 +2594,12 @@
         <span class="status-harness">[SETTINGS]</span>
       {:else if activeTab?.kind === 'swarm'}
         <span class="status-harness">[SWARM]</span>
+      {:else if activeTab?.kind === 'subagent'}
+        <span class="status-harness">[SUBAGENT]</span>
+        {#if activeTab.label}
+          <span>·</span>
+          <span class="truncate" title={activeTab.label}>{activeTab.label}</span>
+        {/if}
       {:else if activeTab?.kind === 'browser'}
         <span class="status-harness">[BROWSER]</span>
         {#if activeTab.label}

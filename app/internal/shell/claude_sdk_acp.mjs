@@ -313,6 +313,25 @@ async function handlePrompt(id, params) {
   let streamedAnyText = false;
   let stopReason = 'end_turn';
   const seenTools = new Set();
+  /** @type {Map<string, string>} */
+  const taskIdToToolCallId = new Map();
+  /** @type {Map<string, string[]>} */
+  const subagentProgress = new Map();
+
+  function appendSubagentLine(tcId, line) {
+    const clean = String(line ?? '').trim();
+    if (!clean) return '';
+    let lines = subagentProgress.get(tcId);
+    if (!lines) {
+      lines = [];
+      subagentProgress.set(tcId, lines);
+    }
+    if (lines[lines.length - 1] !== clean) {
+      lines.push(clean);
+      if (lines.length > 80) lines.splice(0, lines.length - 80);
+    }
+    return lines.join('\n');
+  }
 
   try {
     const stream = query({ prompt: promptText, options });
@@ -325,7 +344,9 @@ async function handlePrompt(id, params) {
             sess.sdkSessionId = msg.session_id;
           }
         } else if (msg.subtype === 'task_started' && msg.task_id) {
-          const tcId = `task:${msg.task_id}`;
+          const linkedToolId = typeof msg.tool_use_id === 'string' && msg.tool_use_id ? msg.tool_use_id : '';
+          const tcId = linkedToolId && seenTools.has(linkedToolId) ? linkedToolId : `task:${msg.task_id}`;
+          taskIdToToolCallId.set(String(msg.task_id), tcId);
           if (!seenTools.has(tcId)) {
             seenTools.add(tcId);
             const label = String(msg.description || msg.task_type || 'subagent');
@@ -339,33 +360,47 @@ async function handlePrompt(id, params) {
                 taskId: msg.task_id,
                 taskType: msg.task_type ?? 'subagent',
                 description: msg.description ?? '',
+                ...(msg.prompt ? { prompt: msg.prompt } : {}),
               },
+            });
+          } else {
+            const logText = appendSubagentLine(tcId, `started (${msg.task_type || 'subagent'})`);
+            sendUpdate(sessionId, {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: tcId,
+              status: 'in_progress',
+              content: logText ? [{ type: 'text', text: logText }] : undefined,
             });
           }
         } else if (msg.subtype === 'task_progress' && msg.task_id) {
-          const tcId = `task:${msg.task_id}`;
+          const tcId = taskIdToToolCallId.get(String(msg.task_id)) || `task:${msg.task_id}`;
           const summary = String(msg.summary || msg.description || msg.last_tool_name || '');
+          const logText = appendSubagentLine(tcId, summary ? `• ${summary}` : '');
           sendUpdate(sessionId, {
             sessionUpdate: 'tool_call_update',
             toolCallId: tcId,
             status: 'in_progress',
-            content: summary ? [{ type: 'text', text: summary }] : undefined,
+            content: logText ? [{ type: 'text', text: logText }] : undefined,
           });
         } else if (msg.subtype === 'task_notification' && msg.task_id) {
-          const tcId = `task:${msg.task_id}`;
+          const tcId = taskIdToToolCallId.get(String(msg.task_id)) || `task:${msg.task_id}`;
           const status = msg.status === 'failed' || msg.status === 'stopped' ? 'failed' : 'completed';
           const summary = String(msg.summary || '');
+          const logText = appendSubagentLine(tcId, summary ? `[${status}] ${summary}` : `[${status}]`);
           sendUpdate(sessionId, {
             sessionUpdate: 'tool_call_update',
             toolCallId: tcId,
             status,
-            content: summary ? [{ type: 'text', text: summary }] : undefined,
+            content: logText ? [{ type: 'text', text: logText }] : undefined,
           });
         }
         continue;
       }
 
       if (msg.type === 'stream_event' && msg.event && typeof msg.event === 'object') {
+        if (msg.parent_tool_use_id) {
+          continue;
+        }
         const ev = msg.event;
         if (ev.type === 'content_block_delta' && ev.delta) {
           if (ev.delta.type === 'text_delta' && typeof ev.delta.text === 'string' && ev.delta.text) {
@@ -385,6 +420,32 @@ async function handlePrompt(id, params) {
       }
 
       if (msg.type === 'assistant' && msg.message && Array.isArray(msg.message.content)) {
+        const parentToolId = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id ? msg.parent_tool_use_id : '';
+        if (parentToolId) {
+          // Route nested Claude subagent steps directly into its parent subagent tool call log.
+          let updatedLog = '';
+          for (const block of msg.message.content) {
+            if (!block || typeof block !== 'object') continue;
+            if (block.type === 'tool_use' && block.name) {
+              const hint =
+                block.input && typeof block.input === 'object'
+                  ? String(block.input.description || block.input.file_path || block.input.path || block.input.pattern || block.input.command || '').slice(0, 120)
+                  : '';
+              updatedLog = appendSubagentLine(parentToolId, hint ? `• ${block.name}: ${hint}` : `• ${block.name}`);
+            } else if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+              updatedLog = appendSubagentLine(parentToolId, block.text.trim().slice(0, 400));
+            }
+          }
+          if (updatedLog) {
+            sendUpdate(sessionId, {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: parentToolId,
+              status: 'in_progress',
+              content: [{ type: 'text', text: updatedLog }],
+            });
+          }
+          continue;
+        }
         for (const block of msg.message.content) {
           if (!block || typeof block !== 'object') continue;
           if (block.type === 'text' && typeof block.text === 'string' && block.text && !streamedAnyText) {
@@ -395,10 +456,16 @@ async function handlePrompt(id, params) {
           } else if (block.type === 'tool_use' && block.id) {
             if (!seenTools.has(block.id)) {
               seenTools.add(block.id);
+              const toolName = String(block.name || 'tool');
+              const isNativeSubagent = toolName === 'Agent' || toolName === 'Task';
+              const desc =
+                isNativeSubagent && block.input && typeof block.input === 'object'
+                  ? String(block.input.description || block.input.subagent_type || '').trim()
+                  : '';
               sendUpdate(sessionId, {
                 sessionUpdate: 'tool_call',
                 toolCallId: String(block.id),
-                title: String(block.name || 'tool'),
+                title: isNativeSubagent && desc ? `[subagent] ${desc}` : toolName,
                 kind: 'other',
                 status: 'in_progress',
                 rawInput: block.input ?? {},
@@ -410,6 +477,9 @@ async function handlePrompt(id, params) {
       }
 
       if (msg.type === 'user' && msg.message && Array.isArray(msg.message.content)) {
+        if (msg.parent_tool_use_id) {
+          continue;
+        }
         for (const block of msg.message.content) {
           if (!block || typeof block !== 'object') continue;
           if (block.type === 'tool_result' && block.tool_use_id) {
@@ -422,11 +492,19 @@ async function handlePrompt(id, params) {
                       .filter(Boolean)
                       .join('\n')
                   : '';
+            const prevLog = subagentProgress.get(String(block.tool_use_id));
+            const combinedContent = [];
+            if (prevLog && prevLog.length > 0) {
+              combinedContent.push({ type: 'text', text: prevLog.join('\n') });
+            }
+            if (outputText) {
+              combinedContent.push({ type: 'text', text: outputText });
+            }
             sendUpdate(sessionId, {
               sessionUpdate: 'tool_call_update',
               toolCallId: String(block.tool_use_id),
               status: block.is_error ? 'failed' : 'completed',
-              content: outputText ? [{ type: 'text', text: outputText }] : undefined,
+              content: combinedContent.length > 0 ? combinedContent : undefined,
             });
           }
         }

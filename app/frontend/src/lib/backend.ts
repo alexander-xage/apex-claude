@@ -314,6 +314,7 @@ export const SESSION_METHODS = {
   getAgySwarm: `${SESSION_SERVICE_FQN}.GetAgySwarm`,
   listAgySwarms: `${SESSION_SERVICE_FQN}.ListAgySwarms`,
   getAgySwarmMemberLog: `${SESSION_SERVICE_FQN}.GetAgySwarmMemberLog`,
+  getAgyConversationLog: `${SESSION_SERVICE_FQN}.GetAgyConversationLog`,
 } as const;
 
 export const WORKSPACE_METHODS = {
@@ -544,6 +545,7 @@ export interface BackendClient {
   getAgySwarm(threadId: string): Promise<AgySwarmSnapshot>;
   listAgySwarms(): Promise<AgySwarmSnapshot[]>;
   getAgySwarmMemberLog(threadId: string, memberName: string): Promise<AgySwarmLogEntry[]>;
+  getAgyConversationLog(threadId: string, conversationId: string): Promise<AgySwarmLogEntry[]>;
   onAgySwarmChanged(handler: (snap: AgySwarmSnapshot) => void): () => void;
   onSessionEvent(handler: (event: SessionEvent) => void): () => void;
   onThreadsChanged(handler: (roster: ThreadRoster) => void): () => void;
@@ -4155,6 +4157,18 @@ export function createWailsBackend(input?: BackendAdapterInput): BackendClient {
         SESSION_METHODS.getAgySwarmMemberLog,
         threadId,
         memberName,
+      );
+      return normalizeAgySwarmLogEntryList(result);
+    },
+
+    async getAgyConversationLog(
+      threadId: string,
+      conversationId: string,
+    ): Promise<AgySwarmLogEntry[]> {
+      const result = await adapter.callByName(
+        SESSION_METHODS.getAgyConversationLog,
+        threadId,
+        conversationId,
       );
       return normalizeAgySwarmLogEntryList(result);
     },

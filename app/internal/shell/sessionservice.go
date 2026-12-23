@@ -149,6 +149,11 @@ func (s *SessionService) GetAgySwarmMemberLog(threadID, memberName string) ([]Ag
 	return s.m.GetAgySwarmMemberLog(threadID, memberName)
 }
 
+// GetAgyConversationLog returns recent steps from a native Antigravity subagent's transcript.jsonl.
+func (s *SessionService) GetAgyConversationLog(threadID, conversationID string) ([]AgySwarmLogEntry, error) {
+	return s.m.GetAgyConversationLog(threadID, conversationID)
+}
+
 // ClearEvents empties the thread's history.
 func (s *SessionService) ClearEvents(threadID string) error { return s.m.ClearEvents(threadID) }
 

@@ -24,6 +24,8 @@
   import LedgerPane from './LedgerPane.svelte';
   import SettingsModal from './SettingsModal.svelte';
   import type { SettingsTab } from './settingsCommands';
+  import SubagentPane from './SubagentPane.svelte';
+  import { extractNativeSubagents } from './subagents';
   import SwarmPane from './SwarmPane.svelte';
   import type { SessionState } from './stream';
   import {
@@ -216,6 +218,12 @@
   let activeChildCount = $derived(
     activeThread ? countChildWorkers(threads, activeThread.info.threadId) : 0,
   );
+  let activeNativeSubagentCount = $derived(
+    activeThread
+      ? extractNativeSubagents(activeThread, agySwarms[activeThread.info.threadId]).length
+      : 0,
+  );
+  let activeTotalSubagentCount = $derived(activeChildCount + activeNativeSubagentCount);
   let swarmActiveCount = $derived.by(() => {
     let total = 0;
     for (const snap of Object.values(agySwarms)) {
@@ -638,6 +646,34 @@
                 </span>
               {/if}
             </div>
+          {:else if tab.kind === 'subagent'}
+            {@const parentRec = threads.byId[tab.parentThreadId] ?? null}
+            {@const nativeItem = extractNativeSubagents(
+              parentRec,
+              agySwarms[tab.parentThreadId],
+            ).find((s) => s.id === tab.subagentId)}
+            {@const subTitle = nativeItem?.title ?? tab.label ?? 'Subagent'}
+            <div
+              class="tab tab-inspector"
+              class:selected={isSelected}
+              role="tab"
+              aria-selected={isSelected}
+              tabindex={isSelected ? 0 : -1}
+              onclick={() => onActivateTab(pane.id, tabId)}
+              oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
+              onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
+            >
+              <span
+                class="dot state-{nativeItem?.status === 'running'
+                  ? 'running'
+                  : nativeItem?.status === 'failed'
+                    ? 'error'
+                    : 'idle'}"
+                aria-hidden="true"
+              ></span>
+              <span class="tab-badge badge-subagent">SUB</span>
+              <span class="tab-title" title={subTitle}>{subTitle}</span>
+            </div>
           {:else}
             {@const title = tab.label ?? `w${tab.workerId}`}
             <div
@@ -699,15 +735,23 @@
     </div>
   </header>
 
-  {#if activeTab?.kind === 'thread' && activeThread && (activeIsWorker || activeChildCount > 0)}
+  {#if activeTab?.kind === 'thread' && activeThread && (activeIsWorker || activeTotalSubagentCount > 0)}
     <div class="context-bar" aria-label="Thread relationship context">
       <div class="context-left">
         {#if activeIsWorker}
           <span
             class="ctx-pill worker"
-            title={activeWorkerId ? `Delegated worker ${activeWorkerId}` : 'Delegated child thread'}
+            title={activeWorkerId
+              ? `Delegated worker ${activeWorkerId}`
+              : activeThread.info.role === 'subagent'
+                ? 'ApexCode subagent'
+                : 'Delegated child thread'}
           >
-            ↳ {activeWorkerId ? `worker ${activeWorkerId}` : 'child'}
+            ↳ {activeWorkerId
+              ? `worker ${activeWorkerId}`
+              : activeThread.info.role === 'subagent'
+                ? 'subagent'
+                : 'child'}
           </span>
           {#if activeParentThreadId}
             {#if activeParentRec}
@@ -735,7 +779,7 @@
           {/if}
         {:else}
           <span class="ctx-pill orch">
-            orchestrator · {activeChildCount} {activeChildCount === 1 ? 'worker' : 'workers'}
+            {activeTotalSubagentCount} {activeTotalSubagentCount === 1 ? 'subagent' : 'subagents'}
           </span>
         {/if}
       </div>
@@ -873,6 +917,16 @@
         {onSwarmSnapshot}
         rootThreadId={activeTab.rootThreadId ?? ''}
         {onOpenThreadInPane}
+      />
+    {:else if activeTab?.kind === 'subagent'}
+      <SubagentPane
+        {client}
+        parentThread={threads.byId[activeTab.parentThreadId] ?? null}
+        parentThreadId={activeTab.parentThreadId}
+        subagentId={activeTab.subagentId}
+        agySwarm={agySwarms[activeTab.parentThreadId] ?? null}
+        onFocusParent={onFocusThread}
+        onOpenSwarm={onOpenSwarm ? (tid) => onOpenSwarm(pane.id, tid) : undefined}
       />
     {:else}
       <LauncherPane
@@ -1027,6 +1081,10 @@
   }
 
   .tab-badge.badge-swarm {
+    color: var(--accent);
+  }
+
+  .tab-badge.badge-subagent {
     color: var(--accent);
   }
 

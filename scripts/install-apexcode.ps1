@@ -65,6 +65,7 @@ param(
   [switch]$SkipHelpers,
   [switch]$DesktopShortcut,
   [switch]$Launch,
+  [switch]$HotSwap,
   [string]$StartMenuDir,
   [string]$DesktopDir,
   [switch]$NoUninstallEntry
@@ -98,6 +99,59 @@ function Copy-DirectoryContents {
     } else {
       Copy-Item -LiteralPath $entry.FullName -Destination $target -Force
     }
+  }
+}
+
+function Test-DirHasAncestorProcess {
+  param([string]$Dir)
+  if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) { return $false }
+  $prefix = ([IO.Path]::GetFullPath($Dir)).TrimEnd('\', '/') + '\'
+  try {
+    $procs = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, ExecutablePath -ErrorAction Stop
+  } catch {
+    return $false
+  }
+  $byId = @{}
+  foreach ($p in $procs) {
+    $byId[[int]$p.ProcessId] = $p
+  }
+  $curId = [int]$PID
+  for ($hop = 0; $hop -lt 32; $hop++) {
+    if (-not $byId.ContainsKey($curId)) { break }
+    $entry = $byId[$curId]
+    if ($entry.ExecutablePath -and $entry.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+      return $true
+    }
+    $nextId = [int]$entry.ParentProcessId
+    if ($nextId -le 0 -or $nextId -eq $curId) { break }
+    $curId = $nextId
+  }
+  return $false
+}
+
+function Move-TreeFilesToArchive {
+  param([string]$SourceDir, [string]$ArchiveDir, [string]$SkipPrefix = '.hot-old-')
+  New-Item -ItemType Directory -Force -Path $ArchiveDir | Out-Null
+  foreach ($entry in @(Get-ChildItem -LiteralPath $SourceDir -Force -ErrorAction SilentlyContinue)) {
+    if ($SkipPrefix -and $entry.Name.StartsWith($SkipPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+      continue
+    }
+    $dest = Join-Path $ArchiveDir $entry.Name
+    if ($entry.PSIsContainer) {
+      # Move files recursively rather than moving the directory handle itself, because Windows
+      # rejects directory renames when a running process holds an open file inside that directory.
+      Move-TreeFilesToArchive -SourceDir $entry.FullName -ArchiveDir $dest -SkipPrefix ''
+    } else {
+      Move-Item -LiteralPath $entry.FullName -Destination $dest -Force
+    }
+  }
+}
+
+function Remove-StaleHotOldDirs {
+  param([string]$Dir)
+  if (-not $Dir -or -not (Test-Path -LiteralPath $Dir -PathType Container)) { return }
+  foreach ($old in @(Get-ChildItem -LiteralPath $Dir -Directory -Force -Filter '.hot-old-*' -ErrorAction SilentlyContinue)) {
+    Remove-Item -LiteralPath $old.FullName -Recurse -Force -ErrorAction SilentlyContinue
   }
 }
 
@@ -245,19 +299,32 @@ try {
     $sourceBundle = $stageDir
   }
 
-  # Stop any running processes rooted inside InstallDir (main exe, apexcode-helper.exe, etc.).
-  Stop-ProcessesInDir -Dir $InstallDir
-
-  Write-Host "[2/2] Installing $appName to $InstallDir..."
-  New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+  $isSelfUpdate = $HotSwap.IsPresent -or (Test-DirHasAncestorProcess -Dir $InstallDir)
+  if ($isSelfUpdate) {
+    Write-Host "[2/2] Self-updating running $appName via hot-swap into $InstallDir..."
+    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+    Remove-StaleHotOldDirs -Dir $InstallDir
+  } else {
+    # Stop any running processes rooted inside InstallDir (main exe, apexcode-helper.exe, etc.).
+    Stop-ProcessesInDir -Dir $InstallDir
+    Write-Host "[2/2] Installing $appName to $InstallDir..."
+    New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+  }
 
   if ($sourceBundle) {
     if ($sourceBundle -ine $InstallDir) {
-      # Clear previous ApexCode-owned runtime files so stale DLLs do not linger across upgrades.
-      foreach ($oldItem in @(Get-ChildItem -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue)) {
-        Remove-Item -LiteralPath $oldItem.FullName -Recurse -Force
+      if ($isSelfUpdate) {
+        $hotOldDir = Join-Path $InstallDir ('.hot-old-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+        Move-TreeFilesToArchive -SourceDir $InstallDir -ArchiveDir $hotOldDir
+        try { (Get-Item -LiteralPath $hotOldDir -Force).Attributes = 'Hidden' } catch {}
+        Copy-DirectoryContents -SourceDir $sourceBundle -DestDir $InstallDir
+      } else {
+        # Clear previous ApexCode-owned runtime files so stale DLLs do not linger across upgrades.
+        foreach ($oldItem in @(Get-ChildItem -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue)) {
+          Remove-Item -LiteralPath $oldItem.FullName -Recurse -Force
+        }
+        Copy-DirectoryContents -SourceDir $sourceBundle -DestDir $InstallDir
       }
-      Copy-DirectoryContents -SourceDir $sourceBundle -DestDir $InstallDir
     }
   } else {
     # Legacy / test compatibility mode: -Bin copies the binary plus any CEF/helper siblings present alongside it.
@@ -372,7 +439,11 @@ try {
     Set-ItemProperty -Path $regKey -Name 'NoRepair' -Type DWord -Value 1
   }
 
-  Write-Host "[ok] $appName installed -> $exeDest" -ForegroundColor Green
+  if ($isSelfUpdate) {
+    Write-Host "[ok] $appName hot-swapped in place -> $exeDest (restart $appName to run the new build)" -ForegroundColor Green
+  } else {
+    Write-Host "[ok] $appName installed -> $exeDest" -ForegroundColor Green
+  }
   Write-Host "     Start Menu: $startLink"
   if ($desktopLink) { Write-Host "     Desktop:    $desktopLink" }
   Write-Host '     (apex CLI and T3 Code skills were not modified)'

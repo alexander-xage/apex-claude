@@ -3,7 +3,12 @@
   import ApexDrawers from './ApexDrawers.svelte';
   import { harnessBadge, type BackendClient } from './backend';
   import { copyText, openContextMenu, type ContextMenuItem } from './contextMenu';
-  import { THREAD_DRAG_MIME } from './layout';
+  import { subagentTabId, THREAD_DRAG_MIME } from './layout';
+  import {
+    extractNativeSubagents,
+    nativeSubagentBadge,
+    type NativeSubagentItem,
+  } from './subagents';
   import {
     envStateLabel,
     envStateTone,
@@ -16,10 +21,12 @@
     buildThreadTree,
     resolveWorkerRepoRoot,
     type ThreadsState,
+    type ThreadTreeRow,
   } from './threads';
   import type {
     AddWorkspaceRequest,
     AgentInfo,
+    AgySwarmSnapshot,
     ApexChangedEvent,
     CreateThreadRequest,
     EnvironmentStatus,
@@ -48,6 +55,8 @@
     visibleThreadIds: ReadonlySet<string>;
     detachedWindows: ReadonlyMap<string, WindowInfo>;
     activeThreadId: string | null;
+    activeTabId?: string | null;
+    agySwarms?: Record<string, AgySwarmSnapshot>;
     agents: AgentInfo[];
     windows: WindowInfo[];
     apexRevision: number;
@@ -60,6 +69,7 @@
     onDismissWorkspaceError: () => void;
     onLaunchThread: (req: CreateThreadRequest, mode: 'active' | 'split') => Promise<boolean>;
     onFocusThread: (threadId: string) => void;
+    onOpenNativeSubagent?: (parentThreadId: string, subagentId: string, label?: string) => void;
     onSplitOpenThread: (threadId: string) => void;
     onDetachThread: (threadId: string) => Promise<void>;
     onRedockThread: (threadId: string) => Promise<void>;
@@ -108,6 +118,8 @@
     visibleThreadIds,
     detachedWindows,
     activeThreadId,
+    activeTabId = null,
+    agySwarms = {},
     agents,
     windows,
     apexRevision,
@@ -120,6 +132,7 @@
     onDismissWorkspaceError,
     onLaunchThread,
     onFocusThread,
+    onOpenNativeSubagent,
     onSplitOpenThread,
     onDetachThread,
     onRedockThread,
@@ -282,6 +295,43 @@
   });
 
   let treeRows = $derived(buildThreadTree(rosterThreads));
+
+  // Group child MCP subagents/workers under their root conversation so they appear as a single
+  // clickable collapsed subagents row alongside harness-native subagents.
+  let expandedSubagentGroups = $state<Record<string, boolean>>({});
+
+  function toggleSubagentGroup(parentThreadId: string): void {
+    expandedSubagentGroups = {
+      ...expandedSubagentGroups,
+      [parentThreadId]: !expandedSubagentGroups[parentThreadId],
+    };
+  }
+
+  let groupedThreadTree = $derived.by(() => {
+    const roots: ThreadTreeRow[] = [];
+    const childrenByParent: Record<string, ThreadTreeRow[]> = {};
+    let currentRootId = '';
+    for (const row of treeRows) {
+      if (row.depth === 0) {
+        currentRootId = row.record.info.threadId;
+        roots.push(row);
+      } else if (currentRootId) {
+        if (!childrenByParent[currentRootId]) {
+          childrenByParent[currentRootId] = [];
+        }
+        childrenByParent[currentRootId].push(row);
+      }
+    }
+    const nativeByParent: Record<string, NativeSubagentItem[]> = {};
+    for (const root of roots) {
+      const tid = root.record.info.threadId;
+      const native = extractNativeSubagents(root.record, agySwarms[tid] ?? null);
+      if (native.length > 0) {
+        nativeByParent[tid] = native;
+      }
+    }
+    return { roots, childrenByParent, nativeByParent };
+  });
 
   // Child windows grouped per workspace (detached thread windows belonging to that workspace).
   let workspaceChildWindows = $derived.by(() => {
@@ -1142,13 +1192,28 @@
       </div>
     </div>
 
-    {#if treeRows.length === 0}
+    {#if groupedThreadTree.roots.length === 0}
       <div class="muted">no threads yet — launch one above</div>
     {:else}
       <ul class="list thread-list">
-        {#each treeRows as row (row.record.info.threadId)}
+        {#each groupedThreadTree.roots as row (row.record.info.threadId)}
           {@const rec = row.record}
           {@const tid = rec.info.threadId}
+          {@const mcpKids = groupedThreadTree.childrenByParent[tid] ?? []}
+          {@const nativeKids = groupedThreadTree.nativeByParent[tid] ?? []}
+          {@const totalSubagents = mcpKids.length + nativeKids.length}
+          {@const runningSubagents =
+            mcpKids.filter((c) => {
+              const st = c.record.session.runState;
+              return st === 'running' || st === 'starting' || st === 'waiting-permission';
+            }).length + nativeKids.filter((n) => n.status === 'running').length}
+          {@const hasActiveSubagent =
+            mcpKids.some((c) => c.record.info.threadId === activeThreadId) ||
+            nativeKids.some((n) => activeTabId === subagentTabId(tid, n.id))}
+          {@const hasUnreadSubagent = mcpKids.some(
+            (c) => (c.record.unreadA2A || c.record.unread) && !detachedWindows.has(c.record.info.threadId),
+          )}
+          {@const subagentsOpen = Boolean(expandedSubagentGroups[tid])}
           {@const runState = rec.session.runState}
           {@const isRecovering = Boolean(rec.session.recovering || rec.info.recovering)}
           {@const crashCount = rec.session.crashCount || rec.info.crashCount || 0}
@@ -1350,6 +1415,177 @@
               </button>
             </div>
           </li>
+
+          {#if totalSubagents > 0}
+            <li
+              class="subagent-group-row"
+              class:expanded={subagentsOpen}
+              class:has-active={hasActiveSubagent}
+            >
+              <button
+                type="button"
+                class="subagent-group-toggle"
+                aria-expanded={subagentsOpen}
+                title={`Toggle ${totalSubagents} ${totalSubagents === 1 ? 'subagent' : 'subagents'} under ${rec.info.title}`}
+                onclick={() => toggleSubagentGroup(tid)}
+              >
+                <span class="tree-prefix" aria-hidden="true">└─</span>
+                <span class="sa-caret" aria-hidden="true">{subagentsOpen ? '▾' : '▸'}</span>
+                {#if runningSubagents > 0}
+                  <span class="dot state-running" aria-hidden="true"></span>
+                {/if}
+                <span class="sa-group-label">
+                  subagents ({totalSubagents})
+                </span>
+                {#if runningSubagents > 0}
+                  <span class="sa-group-running">{runningSubagents} running</span>
+                {/if}
+                {#if hasUnreadSubagent && !subagentsOpen}
+                  <span class="unread-dot" title="Unread subagent activity" aria-label="Unread"></span>
+                {/if}
+              </button>
+            </li>
+
+            {#if subagentsOpen}
+              {#each mcpKids as childRow, cIdx (childRow.record.info.threadId)}
+                {@const cRec = childRow.record}
+                {@const cTid = cRec.info.threadId}
+                {@const cRunState = cRec.session.runState}
+                {@const cRecovering = Boolean(cRec.session.recovering || cRec.info.recovering)}
+                {@const cDotState = cRecovering ? 'recovering' : cRunState}
+                {@const cVisible = visibleThreadIds.has(cTid)}
+                {@const cActive = activeThreadId === cTid}
+                {@const cDetachedWin = detachedWindows.get(cTid) ?? null}
+                {@const cDetached = cDetachedWin !== null}
+                {@const cWorkerId = cRec.info.workerId}
+                {@const cWorkerRepoRoot = cWorkerId ? resolveWorkerRepoRoot(cRec.info, workspaces) : null}
+                {@const cUnreadA2A = cRec.unreadA2A && !cDetached}
+                {@const isLastChild = cIdx === mcpKids.length - 1 && nativeKids.length === 0}
+                <li
+                  class="thread-item child-row subagent-child-row"
+                  class:active={cActive}
+                  class:visible={cVisible && !cActive}
+                  class:detached={cDetached}
+                  class:recovering={cRecovering}
+                  class:unread-a2a={cUnreadA2A}
+                  draggable={!cDetached}
+                  ondragstart={(e) => {
+                    if (!cDetached) handleThreadDragStart(e, cTid);
+                  }}
+                  oncontextmenu={(e) =>
+                    handleThreadContextMenu(e, cTid, cRec.info.title, cDetached, cWorkerId, cWorkerRepoRoot)}
+                >
+                  <button
+                    type="button"
+                    class="thread-main"
+                    onclick={() => {
+                      if (cDetached) {
+                        void onFocusDetachedThread(cTid);
+                      } else {
+                        onFocusThread(cTid);
+                      }
+                    }}
+                    title={`${cRec.info.title} [${cRec.info.harness}] (${cRunState}) — click to open subagent thread`}
+                  >
+                    <span class="tree-prefix subagent-indent" aria-hidden="true">
+                      {isLastChild ? '└─' : '├─'}
+                    </span>
+                    <span class="dot state-{cDotState}" aria-hidden="true"></span>
+                    <span class="thread-badge">{harnessBadge(cRec.info.harness, agents)}</span>
+                    <span class="thread-meta">
+                      <span class="thread-title truncate">{cRec.info.title}</span>
+                      <span class="thread-sub-row">
+                        {#if cWorkerId}
+                          <span class="worker-chip">w{cWorkerId}</span>
+                        {:else}
+                          <span class="subagent-chip">mcp</span>
+                        {/if}
+                      </span>
+                    </span>
+                    {#if cUnreadA2A}
+                      <span class="a2a-pulse" aria-label="Unread A2A">a2a</span>
+                    {/if}
+                    {#if cRec.unread && !cDetached && !cUnreadA2A}
+                      <span class="unread-dot" aria-label="Unread"></span>
+                    {/if}
+                  </button>
+                  <div class="row-actions">
+                    {#if cWorkerId && cWorkerRepoRoot}
+                      <button
+                        type="button"
+                        class="icon-btn diff-btn"
+                        title={`Open worker ${cWorkerId} diff`}
+                        onclick={() =>
+                          onOpenWorkerDiff(
+                            cWorkerRepoRoot,
+                            cWorkerId,
+                            'split',
+                            `w${cWorkerId} ${cRec.info.title}`,
+                          )}
+                      >
+                        ±
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      title="Open in split pane"
+                      onclick={() => onSplitOpenThread(cTid)}
+                    >
+                      ◫
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn danger"
+                      title="Close subagent thread"
+                      onclick={() => void onCloseThread(cTid)}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </li>
+              {/each}
+
+              {#each nativeKids as native, nIdx (native.id)}
+                {@const nTabId = subagentTabId(tid, native.id)}
+                {@const nActive = activeTabId === nTabId}
+                {@const isLastNative = nIdx === nativeKids.length - 1}
+                <li
+                  class="thread-item child-row subagent-child-row native-subagent-row"
+                  class:active={nActive}
+                >
+                  <button
+                    type="button"
+                    class="thread-main"
+                    onclick={() => onOpenNativeSubagent?.(tid, native.id, native.title)}
+                    title={`${native.title} [${nativeSubagentBadge(native.source)}] (${native.status}) — click to view live native subagent tab`}
+                  >
+                    <span class="tree-prefix subagent-indent" aria-hidden="true">
+                      {isLastNative ? '└─' : '├─'}
+                    </span>
+                    <span
+                      class="dot state-{native.status === 'running'
+                        ? 'running'
+                        : native.status === 'failed'
+                          ? 'error'
+                          : 'idle'}"
+                      aria-hidden="true"
+                    ></span>
+                    <span class="thread-badge native-badge">{nativeSubagentBadge(native.source)}</span>
+                    <span class="thread-meta">
+                      <span class="thread-title truncate">{native.title}</span>
+                      <span class="thread-sub-row">
+                        <span class="subagent-chip native-chip">{native.status}</span>
+                        {#if native.model}
+                          <span class="thread-sub truncate">{native.model}</span>
+                        {/if}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              {/each}
+            {/if}
+          {/if}
         {/each}
       </ul>
     {/if}
@@ -2386,6 +2622,77 @@
 
   .archived-row:hover {
     opacity: 1;
+  }
+
+  .subagent-group-row {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .subagent-group-toggle {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 6px 2px 10px;
+    border: 0;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 11px;
+    text-align: left;
+    min-width: 0;
+  }
+
+  .subagent-group-toggle:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+
+  .subagent-group-row.has-active .subagent-group-toggle {
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+
+  .sa-caret {
+    color: var(--fg-dim);
+    width: 9px;
+    flex-shrink: 0;
+  }
+
+  .sa-group-label {
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+
+  .sa-group-running {
+    color: var(--accent);
+    font-size: 10px;
+    flex-shrink: 0;
+  }
+
+  .subagent-indent {
+    padding-left: 14px;
+  }
+
+  .subagent-chip {
+    font-size: 9px;
+    line-height: 1;
+    padding: 1px 4px;
+    border: 1px solid var(--border);
+    border-radius: 2px;
+    color: var(--fg-dim);
+    text-transform: lowercase;
+    flex-shrink: 0;
+  }
+
+  .subagent-chip.native-chip {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  }
+
+  .thread-badge.native-badge {
+    color: var(--accent);
   }
 
   .muted {

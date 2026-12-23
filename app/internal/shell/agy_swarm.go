@@ -399,6 +399,30 @@ func (m *SessionManager) GetAgySwarmMemberLog(threadID, memberName string) ([]Ag
 	return readAgyTranscript(logPath, agySwarmMaxLogEntries)
 }
 
+// GetAgyConversationLog reads the recent steps from an Antigravity native subagent's on-disk transcript.jsonl
+// by conversationId (validated to prevent path traversal). Non-agy threads return an empty slice.
+func (m *SessionManager) GetAgyConversationLog(threadID, conversationID string) ([]AgySwarmLogEntry, error) {
+	t, err := m.get(threadID)
+	if err != nil {
+		return []AgySwarmLogEntry{}, err
+	}
+	ref := m.threadAgyRef(t)
+	if !strings.EqualFold(ref.harness, "agy") {
+		return []AgySwarmLogEntry{}, nil
+	}
+	cid := strings.TrimSpace(conversationID)
+	if !isSafePathSegment(cid) {
+		return []AgySwarmLogEntry{}, fmt.Errorf("invalid conversation id: %q", conversationID)
+	}
+	for _, appDataDir := range m.agyAppDataDirs(ref.accountID) {
+		logPath := filepath.Join(appDataDir, "brain", cid, ".system_generated", "logs", "transcript.jsonl")
+		if info, statErr := os.Stat(logPath); statErr == nil && !info.IsDir() {
+			return readAgyTranscript(logPath, 80)
+		}
+	}
+	return []AgySwarmLogEntry{}, nil
+}
+
 func isAgySwarmToolHint(toolCallID, title, kind string) bool {
 	for _, s := range []string{toolCallID, title, kind} {
 		if s == "" {

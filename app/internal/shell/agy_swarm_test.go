@@ -455,6 +455,18 @@ func TestGetAgySwarmMemberLogLargeLinesAndValidation(t *testing.T) {
 	if _, err := m.GetAgySwarmMemberLog("t1", "evil"); err == nil {
 		t.Fatalf("expected error for invalid conversation_id with path traversal")
 	}
+
+	// Direct native subagent transcript lookup by conversationId (outside /swarm).
+	directEntries, err := m.GetAgyConversationLog("t1", "conv-log-1")
+	if err != nil {
+		t.Fatalf("GetAgyConversationLog: %v", err)
+	}
+	if len(directEntries) != 75 {
+		t.Fatalf("expected 75 direct entries, got %d", len(directEntries))
+	}
+	if _, err := m.GetAgyConversationLog("t1", "../escape"); err == nil {
+		t.Fatalf("expected error for path-traversal conversationId")
+	}
 }
 
 func TestSwarmWatcherEmitsOnChangeAndStopsOnShutdown(t *testing.T) {

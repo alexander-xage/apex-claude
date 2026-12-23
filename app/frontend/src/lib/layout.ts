@@ -9,6 +9,7 @@ export type PaneTabKind =
   | 'settings'
   | 'files'
   | 'swarm'
+  | 'subagent'
   | 'browser';
 
 export interface ThreadPaneTab {
@@ -55,6 +56,14 @@ export interface SwarmPaneTab {
   rootThreadId?: string;
 }
 
+export interface SubagentPaneTab {
+  kind: 'subagent';
+  id: string;
+  parentThreadId: string;
+  subagentId: string;
+  label?: string;
+}
+
 export interface BrowserPaneTab {
   kind: 'browser';
   id: string;
@@ -69,6 +78,7 @@ export type PaneTab =
   | SettingsPaneTab
   | FilesPaneTab
   | SwarmPaneTab
+  | SubagentPaneTab
   | BrowserPaneTab;
 
 export interface LeafNode {
@@ -197,6 +207,24 @@ export function swarmTab(rootThreadId = '', label = 'Swarm'): SwarmPaneTab {
     tab.rootThreadId = rootThreadId;
   }
   return tab;
+}
+
+export function subagentTabId(parentThreadId: string, subagentId: string): string {
+  return `subagent:${encodeURIComponent(parentThreadId)}:${encodeURIComponent(subagentId)}`;
+}
+
+export function subagentTab(
+  parentThreadId: string,
+  subagentId: string,
+  label = 'Subagent',
+): SubagentPaneTab {
+  return {
+    kind: 'subagent',
+    id: subagentTabId(parentThreadId, subagentId),
+    parentThreadId,
+    subagentId,
+    label,
+  };
 }
 
 export function browserTabId(tabId: string): string {
@@ -614,8 +642,14 @@ export function openTabInPaneBackground(
       return { ...leaf, activeTabId: nextActiveTabId };
     }
     let tabs: string[];
-    if (tab.kind === 'swarm' && tab.rootThreadId) {
-      const hostIdx = leaf.tabs.indexOf(tab.rootThreadId);
+    const anchorThreadId =
+      tab.kind === 'swarm' && tab.rootThreadId
+        ? tab.rootThreadId
+        : tab.kind === 'subagent' && tab.parentThreadId
+          ? tab.parentThreadId
+          : '';
+    if (anchorThreadId) {
+      const hostIdx = leaf.tabs.indexOf(anchorThreadId);
       if (hostIdx >= 0) {
         tabs = [...leaf.tabs.slice(0, hostIdx + 1), tabId, ...leaf.tabs.slice(hostIdx + 1)];
       } else {
@@ -990,7 +1024,8 @@ export function pruneThread(state: LayoutState, threadId: string): LayoutState {
     state,
     (tab) =>
       (tab.kind === 'thread' && tab.threadId === threadId) ||
-      (tab.kind === 'swarm' && (tab.id === associatedSwarmId || tab.rootThreadId === threadId)),
+      (tab.kind === 'swarm' && (tab.id === associatedSwarmId || tab.rootThreadId === threadId)) ||
+      (tab.kind === 'subagent' && tab.parentThreadId === threadId),
   );
 }
 
@@ -1108,6 +1143,22 @@ function sanitizeTabsById(raw: unknown): Record<string, PaneTab> {
         tab.rootThreadId = value.rootThreadId;
       }
       out[key] = tab;
+    } else if (value.kind === 'subagent') {
+      if (
+        typeof value.parentThreadId === 'string' &&
+        value.parentThreadId.length > 0 &&
+        typeof value.subagentId === 'string' &&
+        value.subagentId.length > 0
+      ) {
+        const tab: SubagentPaneTab = {
+          kind: 'subagent',
+          id: key,
+          parentThreadId: value.parentThreadId,
+          subagentId: value.subagentId,
+          label: typeof value.label === 'string' && value.label.length > 0 ? value.label : 'Subagent',
+        };
+        out[key] = tab;
+      }
     } else if (value.kind === 'browser') {
       if (typeof value.tabId === 'string' && value.tabId.trim().length > 0) {
         const tab: BrowserPaneTab = {
@@ -1149,6 +1200,9 @@ function isValidPersistedTab(
         return ctx.validThreadIds.has(meta.rootThreadId);
       }
       return true;
+    }
+    if (meta.kind === 'subagent') {
+      return ctx.validThreadIds.has(meta.parentThreadId);
     }
     if (meta.kind === 'ledger' || meta.kind === 'worker-diff') {
       if (ctx.validWorkspaceRoots && ctx.validWorkspaceRoots.size > 0) {
