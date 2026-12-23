@@ -1355,9 +1355,11 @@
     color: var(--fg);
   }
 
+  .path-input:focus,
   .path-input:focus-visible {
     outline: 2px solid transparent;
     background: transparent;
+    box-shadow: none;
   }
 
   .breadcrumbs {
@@ -1623,9 +1625,11 @@
     color: var(--fg);
   }
 
+  .filter-input:focus,
   .filter-input:focus-visible {
     outline: 2px solid transparent;
     background: transparent;
+    box-shadow: none;
   }
 
   .filter-kbd {

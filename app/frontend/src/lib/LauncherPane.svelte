@@ -2579,6 +2579,7 @@
     outline: none;
     border-color: transparent;
     background: transparent;
+    box-shadow: none;
   }
 
   /* Floating non-shifting slash menu */

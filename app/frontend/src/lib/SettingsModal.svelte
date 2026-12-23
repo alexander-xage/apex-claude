@@ -3894,10 +3894,12 @@
     outline: 2px solid transparent;
   }
 
-  .cmd-input:focus {
+  .cmd-input:focus,
+  .cmd-input:focus-visible {
     background: transparent;
     border: none;
     outline: 2px solid transparent;
+    box-shadow: none;
   }
 
   .cmd-menu {

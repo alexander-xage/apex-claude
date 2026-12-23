@@ -4632,6 +4632,7 @@
     outline: none;
     border-color: transparent;
     background: transparent;
+    box-shadow: none;
   }
 
   .composer-textarea::-webkit-scrollbar {
