@@ -2177,10 +2177,15 @@
 
 <svelte:window onkeydown={handleShellKeydown} />
 
-<div class="shell" bind:this={shellEl}>
+<div class="shell" data-slot="app-shell" bind:this={shellEl}>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <header class="topbar" class:mac-inset={isMac} oncontextmenu={handleTopbarContextMenu}>
-    <div class="ghostty-tab-track" role="tablist" aria-label="Open tabs">
+  <header
+    class="topbar"
+    class:mac-inset={isMac}
+    data-slot="topbar"
+    oncontextmenu={handleTopbarContextMenu}
+  >
+    <div class="ghostty-tab-track" data-slot="tab-track" role="tablist" aria-label="Open tabs">
       {#each tabStrip.tabs as tab, idx (tab.id)}
         {@const pageSelected = tab.id === tabStrip.activeTabId}
         {@const nextTabSelected =
@@ -2193,6 +2198,8 @@
           class="ghostty-tab"
           class:selected={pageSelected}
           class:has-divider={showDivider}
+          data-slot="workspace-tab"
+          data-state={pageSelected ? 'active' : 'inactive'}
           role="tab"
           aria-selected={pageSelected}
           tabindex={pageSelected ? 0 : -1}
@@ -2221,7 +2228,10 @@
               applyTabStripMutation(closeWorkspaceTab(tabStrip, tab.id));
             }}
           >
-            ×
+            <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+              <line x1="2.5" y1="2.5" x2="9.5" y2="9.5" />
+              <line x1="9.5" y1="2.5" x2="2.5" y2="9.5" />
+            </svg>
           </button>
 
           {#if leaves.length > 1}
@@ -2229,7 +2239,7 @@
               {#each leaves as leaf, leafIdx (leaf.id)}
                 {@const paneSelected = pageSelected && tab.layout.activePaneId === leaf.id}
                 {#if leafIdx > 0}
-                  <span class="ghostty-split-sep" aria-hidden="true">│</span>
+                  <span class="ghostty-split-sep" aria-hidden="true">/</span>
                 {/if}
                 <button
                   type="button"
@@ -2257,15 +2267,15 @@
       {/each}
     </div>
 
-    <div class="topbar-right">
+    <div class="topbar-right" data-slot="topbar-actions">
       {#if layout.zoomedPaneId}
         <button
           type="button"
           class="zoom-pill"
           onclick={() => updateLayout((l) => toggleZoom(l, l.zoomedPaneId ?? undefined))}
-          title="Unzoom"
+          title="Unzoom active pane"
         >
-          ZOOMED ⤡
+          Zoomed ⤡
         </button>
       {/if}
       {#if popout?.initialThreadId}
@@ -2285,7 +2295,10 @@
         aria-label="New Tab"
         onclick={() => (tabStrip = addWorkspaceTab(tabStrip))}
       >
-        +
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+          <line x1="8" y1="3" x2="8" y2="13" />
+          <line x1="3" y1="8" x2="13" y2="8" />
+        </svg>
       </button>
       {#if showFramelessControls}
         <div class="win-controls" aria-label="Window controls">
@@ -2380,13 +2393,23 @@
     />
     {/if}
 
-    <main class="stage">
-      {#if globalError}
-        <div class="error-bar" role="alert">
-          <span class="truncate">[err] {globalError}</span>
-          <button type="button" onclick={() => (globalError = null)}>dismiss</button>
-        </div>
-      {/if}
+    <main class="stage" data-slot="stage">
+      <div class="toast-region" aria-live="polite" aria-atomic="true">
+        {#if globalError}
+          <div class="error-bar" role="alert" data-slot="toast-banner">
+            <span class="error-dot" aria-hidden="true"></span>
+            <span class="error-text truncate" title={globalError}>{globalError}</span>
+            <button
+              type="button"
+              class="error-dismiss"
+              aria-label="Dismiss error"
+              onclick={() => (globalError = null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        {/if}
+      </div>
 
       <div class="pane-stage">
         <PaneTree
@@ -2527,36 +2550,36 @@
   </div>
 
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <footer class="statusline" oncontextmenu={handleStatuslineContextMenu}>
+  <footer class="statusline" data-slot="statusline" oncontextmenu={handleStatuslineContextMenu}>
     <div class="status-left">
       {#if activeThread}
+        {@const threadStateKey = activeThread.session.recovering
+          ? 'recovering'
+          : activeThread.session.runState}
+        <span class="status-dot state-dot-{threadStateKey}" aria-hidden="true"></span>
         <span class="status-harness">
-          [{harnessBadge(activeThread.session.harness || activeThread.info.harness, agents)}{#if activeThread.session.model}{' '}· {activeThread.session.model}{#if activeThread.session.effort}{' '}({activeThread.session.effort}){/if}{/if}{#if activeThread.session.ultracode && (activeThread.session.harness || activeThread.info.harness) === 'claude'}{' '}· ultracode{/if}]
+          <span class="status-mono">{harnessBadge(activeThread.session.harness || activeThread.info.harness, agents)}</span>{#if activeThread.session.model}<span class="status-sep" aria-hidden="true">·</span><span class="status-model">{activeThread.session.model}{#if activeThread.session.effort}{' '}({activeThread.session.effort}){/if}</span>{/if}{#if activeThread.session.ultracode && (activeThread.session.harness || activeThread.info.harness) === 'claude'}<span class="status-sep" aria-hidden="true">·</span><span class="status-tag">ultracode</span>{/if}
         </span>
         {#if activeThread.session.branch}
-          <span>·</span>
-          <span>{activeThread.session.branch}</span>
+          <span class="status-sep" aria-hidden="true">·</span>
+          <span class="status-mono status-branch">{activeThread.session.branch}</span>
         {/if}
-        <span>·</span>
-        <span class="truncate" title={activeThread.session.cwd || activeThread.info.cwd}>
+        <span class="status-sep" aria-hidden="true">·</span>
+        <span class="status-path truncate" title={activeThread.session.cwd || activeThread.info.cwd}>
           {activeThread.session.cwd || activeThread.info.cwd || '—'}
         </span>
-        <span>·</span>
-        <span
-          class="status-state state-text-{activeThread.session.recovering
-            ? 'recovering'
-            : activeThread.session.runState}"
-        >
+        <span class="status-sep" aria-hidden="true">·</span>
+        <span class="status-state state-text-{threadStateKey}">
           {activeThread.session.recovering
             ? activeThread.session.runState === 'starting'
-              ? 'reconnecting'
-              : 'recovering'
+              ? 'Reconnecting…'
+              : 'Recovering…'
             : activeThread.session.runState}
         </span>
         {@const activeSbxMode = activeThread.info.sandboxMode || ''}
         {@const activeSbxBackend = activeThread.info.sandboxBackend || ''}
         {#if isActiveSandboxMode(activeSbxMode)}
-          <span>·</span>
+          <span class="status-sep" aria-hidden="true">·</span>
           <span
             class="status-sbx"
             title={`OS Sandbox: ${activeSbxMode}${activeSbxBackend ? ` (${activeSbxBackend})` : ''}`}
@@ -2573,72 +2596,74 @@
           activeThread.session.costCurrency,
         )}
         {#if ctxInfo}
-          <span>·</span>
-          <span class="status-ctx ctx-{ctxInfo.level}" title={ctxInfo.tooltip}>
+          <span class="status-sep" aria-hidden="true">·</span>
+          <span class="status-ctx status-mono ctx-{ctxInfo.level}" title={ctxInfo.tooltip}>
             {ctxInfo.label}
           </span>
         {/if}
         {#if costLabel}
-          <span>·</span>
-          <span class="status-cost" title="Session cost">{costLabel}</span>
+          <span class="status-sep" aria-hidden="true">·</span>
+          <span class="status-cost status-mono" title="Session cost">{costLabel}</span>
         {/if}
       {:else if activeTab?.kind === 'ledger'}
-        <span class="status-harness">[LEDGER · {activeTab.agent} · #{formatLedgerId(activeTab.itemId)}]</span>
-        <span>·</span>
-        <span class="truncate" title={activeTab.repoPath}>{activeTab.repoPath}</span>
+        <span class="status-harness">Ledger</span>
+        <span class="status-sep" aria-hidden="true">·</span>
+        <span class="status-mono">{activeTab.agent} #{formatLedgerId(activeTab.itemId)}</span>
+        <span class="status-sep" aria-hidden="true">·</span>
+        <span class="status-path truncate" title={activeTab.repoPath}>{activeTab.repoPath}</span>
       {:else if activeTab?.kind === 'worker-diff'}
-        <span class="status-harness">[DIFF · worker {activeTab.workerId}]</span>
-        <span>·</span>
-        <span class="truncate" title={activeTab.repoPath}>{activeTab.repoPath}</span>
+        <span class="status-harness">Diff</span>
+        <span class="status-sep" aria-hidden="true">·</span>
+        <span class="status-mono">worker {activeTab.workerId}</span>
+        <span class="status-sep" aria-hidden="true">·</span>
+        <span class="status-path truncate" title={activeTab.repoPath}>{activeTab.repoPath}</span>
       {:else if activeTab?.kind === 'settings'}
-        <span class="status-harness">[SETTINGS]</span>
+        <span class="status-harness">Settings</span>
       {:else if activeTab?.kind === 'swarm'}
-        <span class="status-harness">[SWARM]</span>
+        <span class="status-harness">Swarm</span>
       {:else if activeTab?.kind === 'subagent'}
-        <span class="status-harness">[SUBAGENT]</span>
+        <span class="status-harness">Subagent</span>
         {#if activeTab.label}
-          <span>·</span>
+          <span class="status-sep" aria-hidden="true">·</span>
           <span class="truncate" title={activeTab.label}>{activeTab.label}</span>
         {/if}
       {:else if activeTab?.kind === 'browser'}
-        <span class="status-harness">[BROWSER]</span>
+        <span class="status-harness">Browser</span>
         {#if activeTab.label}
-          <span>·</span>
+          <span class="status-sep" aria-hidden="true">·</span>
           <span class="truncate" title={activeTab.label}>{activeTab.label}</span>
         {/if}
       {:else if activeWorkspace}
-        <span class="status-harness">[{activeWorkspace.name}]</span>
-        <span>·</span>
-        <span class="truncate" title={activeWorkspace.roots[0] ?? ''}>
+        <span class="status-harness">{activeWorkspace.name}</span>
+        <span class="status-sep" aria-hidden="true">·</span>
+        <span class="status-path truncate" title={activeWorkspace.roots[0] ?? ''}>
           {activeWorkspace.roots[0] ?? '—'}
         </span>
       {:else}
-        <span>{loading ? 'connecting…' : 'no workspace'}</span>
+        <span class="status-empty" aria-live="polite">{loading ? 'Connecting…' : 'No workspace'}</span>
       {/if}
     </div>
     <div class="status-right">
-      <span>{paneCount} {paneCount === 1 ? 'pane' : 'panes'}</span>
-      <span>·</span>
-      <span>{threads.order.length} {threads.order.length === 1 ? 'thread' : 'threads'}</span>
-      <span>·</span>
-      <span>{windows.length} {windows.length === 1 ? 'window' : 'windows'}</span>
+      <span class="status-count">{paneCount} {paneCount === 1 ? 'pane' : 'panes'}</span>
+      <span class="status-sep" aria-hidden="true">·</span>
+      <span class="status-count">{threads.order.length} {threads.order.length === 1 ? 'thread' : 'threads'}</span>
+      <span class="status-sep" aria-hidden="true">·</span>
+      <span class="status-count">{windows.length} {windows.length === 1 ? 'window' : 'windows'}</span>
       {#if detachedWindows.size > 0}
-        <span>·</span>
-        <span class="status-detached">↗ {detachedWindows.size} detached</span>
+        <span class="status-sep" aria-hidden="true">·</span>
+        <span class="status-detached status-count">↗ {detachedWindows.size} detached</span>
       {/if}
       {#if pendingVaultRequests.length > 0}
-        <span>·</span>
         <button
           type="button"
           class="status-pill-btn warn"
           title="Pending agent Vault credential request"
           onclick={() => handleOpenVault(layout.activePaneId)}
         >
-          vault req ({pendingVaultRequests.length})
+          Vault ({pendingVaultRequests.length})
         </button>
       {/if}
       {#if voiceStatus}
-        <span>·</span>
         <button
           type="button"
           class="status-pill-btn"
@@ -2646,26 +2671,25 @@
           title="Local whisper.cpp Voice Mode (click for Voice Settings)"
           onclick={handleOpenVoiceSettings}
         >
-          {voiceStatus.config.enabled
-            ? voiceStatus.engineInstalled && voiceStatus.activeModelReady
-              ? `voice:${voiceStatus.activeModelId}`
-              : 'voice:setup'
-            : 'voice:off'}
+          <span class="voice-dot" aria-hidden="true"></span>
+          <span>
+            {voiceStatus.config.enabled
+              ? voiceStatus.engineInstalled && voiceStatus.activeModelReady
+                ? voiceStatus.activeModelId
+                : 'Voice setup'
+              : 'Voice off'}
+          </span>
         </button>
       {/if}
-      <span>·</span>
       <button
         type="button"
-        class="status-pill-btn"
+        class="status-pill-btn status-kbd"
         title="Open Quick Jump Console (Ctrl+~)"
         onclick={() => (paletteOpen = !paletteOpen)}
       >
         Ctrl+~
       </button>
-      <span>·</span>
-      <span>{uiPrefs.fontSize}px</span>
-      <span>·</span>
-      <span>CP7</span>
+      <span class="status-count status-dim">{uiPrefs.fontSize}px</span>
     </div>
   </footer>
 </div>
@@ -2701,63 +2725,38 @@
     flex-direction: column;
     height: 100%;
     width: 100%;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
+    background: var(--bg);
+    color: var(--fg);
   }
 
   .topbar {
     display: flex;
     align-items: center;
     gap: var(--topbar-gap, 8px);
-    padding: 0 var(--topbar-gap, 8px);
-    height: var(--topbar-min-height, 34px);
-    min-height: var(--topbar-min-height, 34px);
-    max-height: var(--topbar-min-height, 34px);
-    font-size: var(--topbar-font-size, 11.5px);
+    padding: 0 var(--topbar-gap, 10px);
+    height: var(--topbar-min-height, 38px);
+    min-height: var(--topbar-min-height, 38px);
+    max-height: var(--topbar-min-height, 38px);
+    font-size: var(--topbar-font-size, 12.5px);
     overflow: hidden;
     min-width: 320px;
-    background: var(--bg-elevated);
-    border-bottom: none;
-    box-shadow: 0 1px 6px rgba(0, 0, 0, 0.22);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    box-shadow: none;
     flex-shrink: 0;
     --wails-draggable: drag;
     -webkit-app-region: drag;
   }
 
-  :global([data-color-scheme='light']) .topbar {
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
-  }
-
   .topbar.mac-inset {
-    padding-left: var(--mac-traffic-inset, 74px);
-  }
-
-  .status-pill-btn {
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--fg-muted);
-    font-size: inherit;
-    padding: 0 4px;
-    line-height: 1.3;
-    cursor: pointer;
-  }
-
-  .status-pill-btn:hover {
-    color: var(--fg);
-    border-color: var(--border);
-  }
-
-  .status-pill-btn.ok {
-    color: var(--ok);
-  }
-
-  .status-pill-btn.warn {
-    color: var(--warn);
-    border-color: color-mix(in srgb, var(--warn) 50%, transparent);
+    padding-left: var(--mac-traffic-inset, 78px);
   }
 
   .topbar-right {
     display: flex;
     align-items: center;
-    gap: var(--topbar-gap, 6px);
+    gap: 6px;
     flex-shrink: 0;
   }
 
@@ -2771,18 +2770,19 @@
   .ghostty-tab-track {
     flex: 1 1 auto;
     min-width: 0;
-    height: var(--topbar-pill-height, 36px);
+    height: var(--topbar-pill-height, 30px);
     display: flex;
     align-items: stretch;
-    border-radius: var(--topbar-radius, 3px);
-    background: rgba(255, 255, 255, 0.035);
-    border: none;
-    padding: 0;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--topbar-radius, var(--radius-md, 8px));
+    background: color-mix(in srgb, var(--fg) 4%, transparent);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     overflow: hidden;
   }
 
   :global([data-color-scheme='light']) .ghostty-tab-track {
-    background: rgba(0, 0, 0, 0.045);
+    background: color-mix(in srgb, var(--fg) 5%, transparent);
   }
 
   .ghostty-tab {
@@ -2793,49 +2793,50 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--topbar-gap, 8px);
-    padding: 0 var(--topbar-pad-x, 12px);
-    border-radius: var(--topbar-radius, 3px);
+    padding: 0 var(--topbar-pad-x, 10px);
+    border-radius: max(2px, calc(var(--topbar-radius, var(--radius-md, 8px)) - 2px));
     color: var(--fg-muted);
     font-size: inherit;
+    font-weight: 450;
     cursor: pointer;
     user-select: none;
-    transition: background 100ms ease, color 100ms ease;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .ghostty-tab:hover:not(.selected) {
     color: var(--fg);
-    background: rgba(255, 255, 255, 0.04);
-  }
-
-  :global([data-color-scheme='light']) .ghostty-tab:hover:not(.selected) {
-    background: rgba(0, 0, 0, 0.04);
+    background: var(--bg-hover);
   }
 
   .ghostty-tab.selected {
     color: var(--fg);
     font-weight: 500;
-    background: rgba(255, 255, 255, 0.085);
-    box-shadow: none;
+    background: var(--bg-surface, var(--bg-elevated));
+    box-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.16),
+      inset 0 0 0 1px var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
   :global([data-color-scheme='light']) .ghostty-tab.selected {
-    background: rgba(255, 255, 255, 0.92);
-    box-shadow: none;
+    background: var(--bg-elevated);
+    box-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.08),
+      inset 0 0 0 1px var(--border);
   }
 
   .ghostty-tab.has-divider::after {
     content: '';
     position: absolute;
-    right: 0;
-    top: 26%;
-    bottom: 26%;
+    right: -1.5px;
+    top: 24%;
+    bottom: 24%;
     width: 1px;
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     pointer-events: none;
-  }
-
-  :global([data-color-scheme='light']) .ghostty-tab.has-divider::after {
-    background: rgba(0, 0, 0, 0.07);
   }
 
   .ghostty-tab-label {
@@ -2860,27 +2861,38 @@
   .ghostty-split-seg {
     display: inline-flex;
     align-items: center;
+    flex: 0 1 auto;
     min-width: 0;
-    max-width: 140px;
-    padding: 0 3px;
+    padding: 1px 6px;
     border: none;
+    border-radius: var(--radius-xs, 4px);
     background: transparent;
     color: inherit;
     font-size: inherit;
     font-weight: inherit;
     cursor: pointer;
-    opacity: 0.72;
+    opacity: 0.68;
+    touch-action: manipulation;
+    transition:
+      opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .ghostty-split-seg.pane-selected,
+  .ghostty-split-seg.pane-selected {
+    opacity: 1;
+    font-weight: 500;
+  }
+
   .ghostty-split-seg:hover {
     opacity: 1;
+    background: var(--bg-hover);
   }
 
   .ghostty-split-sep {
     color: var(--fg-dim);
     flex-shrink: 0;
-    font-size: 0.9em;
+    font-size: 0.85em;
+    opacity: 0.6;
   }
 
   .ghostty-tab-close {
@@ -2891,7 +2903,7 @@
     align-items: center;
     justify-content: center;
     border: none;
-    border-radius: var(--topbar-radius, 3px);
+    border-radius: var(--radius-xs, 4px);
     background: transparent;
     padding: 0;
     color: var(--fg-dim);
@@ -2899,7 +2911,16 @@
     line-height: 1;
     opacity: 0;
     cursor: pointer;
-    transition: opacity 100ms ease, color 100ms ease, background 100ms ease;
+    touch-action: manipulation;
+    transition:
+      opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .ghostty-tab-close :global(svg) {
+    width: calc(var(--topbar-icon-size, 18px) * 0.6);
+    height: calc(var(--topbar-icon-size, 18px) * 0.6);
   }
 
   .ghostty-tab:hover .ghostty-tab-close,
@@ -2910,7 +2931,7 @@
 
   .ghostty-tab-close:hover {
     color: var(--fg);
-    background: rgba(255, 255, 255, 0.12);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
   }
 
   .ghostty-tab-shortcut {
@@ -2918,58 +2939,71 @@
     min-width: var(--topbar-icon-size, 18px);
     text-align: right;
     color: var(--fg-dim);
-    font-size: 0.92em;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 0.82em;
     font-weight: 400;
     letter-spacing: -0.02em;
+    opacity: 0.72;
     pointer-events: none;
   }
 
   .ghostty-tab.selected .ghostty-tab-shortcut {
     color: var(--fg-muted);
+    opacity: 0.88;
   }
 
   .ghostty-add-btn {
-    width: var(--topbar-pill-height, 36px);
-    height: var(--topbar-pill-height, 36px);
+    width: var(--topbar-pill-height, 30px);
+    height: var(--topbar-pill-height, 30px);
     padding: 0;
-    border-radius: var(--topbar-radius, 3px);
+    border-radius: var(--topbar-radius, var(--radius-sm, 6px));
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    background: rgba(255, 255, 255, 0.05);
-    border: 1px solid rgba(255, 255, 255, 0.11);
+    background: transparent;
+    border: 1px solid transparent;
     color: var(--fg-muted);
-    font-size: 1.25em;
     line-height: 1;
     cursor: pointer;
     flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  :global([data-color-scheme='light']) .ghostty-add-btn {
-    background: rgba(0, 0, 0, 0.04);
-    border-color: rgba(0, 0, 0, 0.12);
+  .ghostty-add-btn :global(svg) {
+    width: calc(var(--topbar-icon-size, 18px) * 0.78);
+    height: calc(var(--topbar-icon-size, 18px) * 0.78);
   }
 
   .ghostty-add-btn:hover {
     color: var(--fg);
-    background: rgba(255, 255, 255, 0.12);
-    border-color: rgba(255, 255, 255, 0.2);
+    background: var(--bg-hover);
+    border-color: var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
   .win-controls {
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    margin-left: 4px;
+    margin-left: 2px;
     --wails-draggable: no-drag;
     -webkit-app-region: no-drag;
+  }
+
+  .topbar-btn {
+    font-size: 12px;
+    color: var(--fg-muted);
   }
 
   .win-ctrl-btn {
     width: 28px;
     height: var(--topbar-pill-height, 26px);
     padding: 0;
-    border-radius: var(--topbar-radius, 3px);
+    border-radius: var(--radius-sm, 6px);
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -2978,63 +3012,46 @@
     color: var(--fg-muted);
     font-size: 12px;
     line-height: 1;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .win-ctrl-btn:hover {
     background: var(--bg-hover);
     color: var(--fg);
-    border-color: var(--border);
+    border-color: transparent;
   }
 
   .win-close-btn:hover {
-    background: color-mix(in srgb, var(--err) 22%, transparent);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
     color: var(--err);
-    border-color: color-mix(in srgb, var(--err) 45%, transparent);
-  }
-
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-weight: 600;
-  }
-
-  .title {
-    letter-spacing: 0.02em;
-  }
-
-  .badge {
-    color: var(--accent);
-    font-weight: 400;
+    border-color: transparent;
   }
 
   .zoom-pill {
-    font-size: 11px;
-    padding: 1px 7px;
-    color: var(--accent);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-  }
-
-  .spawn-form {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 6px;
-  }
-
-  .topbar-btn {
-    font-size: 12px;
-    color: var(--fg-muted);
-  }
-
-  .topbar-btn:hover:not(:disabled) {
+    gap: 4px;
+    height: calc(var(--topbar-pill-height, 30px) * 0.82);
+    font-size: calc(var(--topbar-font-size, 12px) * 0.88);
+    font-weight: 500;
+    padding: 0 var(--topbar-pad-x, 10px);
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid transparent;
     color: var(--accent);
-    border-color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .topbar-btn.active-toggle {
+  .zoom-pill:hover {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+    border-color: transparent;
     color: var(--accent);
-    border-color: var(--accent);
   }
 
   .body {
@@ -3047,13 +3064,17 @@
 
   .stage {
     flex: 1 1 auto;
-    padding: 6px;
+    padding: 0;
     overflow: hidden;
     display: flex;
     flex-direction: column;
-    gap: 6px;
     min-width: 0;
     min-height: 0;
+    position: relative;
+  }
+
+  .toast-region {
+    flex-shrink: 0;
   }
 
   .pane-stage {
@@ -3066,14 +3087,51 @@
   .error-bar {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     gap: 8px;
-    border: 1px solid var(--err);
-    color: var(--err);
-    padding: 4px 10px;
-    background: color-mix(in srgb, var(--err) 8%, transparent);
-    flex-shrink: 0;
+    margin: 8px 12px 0;
+    padding: 7px 10px 7px 12px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid color-mix(in srgb, var(--err) 28%, transparent);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+    color: var(--fg);
     font-size: 12px;
+    min-width: 0;
+  }
+
+  .error-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--err);
+    flex-shrink: 0;
+  }
+
+  .error-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--err);
+  }
+
+  .error-dismiss {
+    flex-shrink: 0;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 3px 8px;
+    border-radius: var(--radius-xs, 4px);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .error-dismiss:hover {
+    background: var(--bg-hover);
+    border-color: transparent;
+    color: var(--fg);
   }
 
   .statusline {
@@ -3081,11 +3139,15 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 4px 10px;
-    background: var(--bg-elevated);
-    border-top: 1px solid var(--border);
+    padding: 0 12px;
+    height: 26px;
+    min-height: 26px;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     color: var(--fg-muted);
-    font-size: 12px;
+    font-size: 11px;
+    white-space: nowrap;
+    overflow: hidden;
     flex-shrink: 0;
   }
 
@@ -3093,7 +3155,7 @@
   .status-right {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     min-width: 0;
   }
 
@@ -3101,9 +3163,67 @@
     flex-shrink: 0;
   }
 
-  .status-harness {
-    color: var(--fg);
+  .status-sep {
+    color: var(--fg-dim);
+    opacity: 0.55;
     flex-shrink: 0;
+    user-select: none;
+  }
+
+  .status-harness {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--fg);
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+
+  .status-model {
+    color: var(--fg-muted);
+    font-weight: 400;
+  }
+
+  .status-tag {
+    color: var(--accent);
+    font-size: 10px;
+    font-weight: 500;
+  }
+
+  .status-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .status-branch {
+    color: var(--fg-muted);
+    flex-shrink: 0;
+    max-width: 180px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .status-path {
+    font-family: var(--font-mono);
+    color: var(--fg-dim);
+    min-width: 0;
+  }
+
+  .status-count {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    color: var(--fg-muted);
+    flex-shrink: 0;
+  }
+
+  .status-dim {
+    color: var(--fg-dim);
+  }
+
+  .status-empty {
+    color: var(--fg-dim);
   }
 
   .status-detached {
@@ -3112,12 +3232,19 @@
   }
 
   .status-sbx {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 500;
     color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    padding: 0 5px;
+    border-radius: var(--radius-xs, 4px);
     flex-shrink: 0;
   }
 
   .status-ctx {
     color: var(--fg-muted);
+    font-size: 10.5px;
     flex-shrink: 0;
   }
 
@@ -3129,8 +3256,42 @@
     color: var(--err);
   }
 
+  .status-cost {
+    color: var(--fg-dim);
+    font-size: 10.5px;
+    flex-shrink: 0;
+  }
+
   .status-state {
     flex-shrink: 0;
+    font-weight: 500;
+    text-transform: capitalize;
+  }
+
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: var(--fg-dim);
+  }
+
+  .state-dot-idle {
+    background: var(--ok);
+  }
+
+  .state-dot-running,
+  .state-dot-starting {
+    background: var(--accent);
+  }
+
+  .state-dot-waiting-permission,
+  .state-dot-recovering {
+    background: var(--warn);
+  }
+
+  .state-dot-error {
+    background: var(--err);
   }
 
   .state-text-idle {
@@ -3155,22 +3316,87 @@
     color: var(--fg-dim);
   }
 
+  .status-pill-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs, 4px);
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 6px;
+    line-height: 1.4;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .status-pill-btn:hover {
+    color: var(--fg);
+    background: var(--bg-hover);
+    border-color: transparent;
+  }
+
+  .status-pill-btn.ok {
+    color: var(--ok);
+  }
+
+  .voice-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--fg-dim);
+    flex-shrink: 0;
+  }
+
+  .status-pill-btn.ok .voice-dot {
+    background: var(--ok);
+  }
+
+  .status-pill-btn.warn {
+    color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    border-color: transparent;
+  }
+
+  .status-pill-btn.warn:hover {
+    background: color-mix(in srgb, var(--warn) 20%, transparent);
+    color: var(--warn);
+  }
+
+  .status-kbd {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--fg-dim);
+    background: color-mix(in srgb, var(--fg) 5%, transparent);
+    padding: 1px 5px;
+  }
+
+  .status-kbd:hover {
+    color: var(--fg);
+    background: var(--bg-hover);
+  }
+
   .truncate {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    display: inline-block;
-    flex-shrink: 0;
-    background: var(--fg-dim);
-  }
-
-  .dot.ok {
-    background: var(--ok);
+  @media (prefers-reduced-motion: reduce) {
+    .ghostty-tab,
+    .ghostty-split-seg,
+    .ghostty-tab-close,
+    .ghostty-add-btn,
+    .win-ctrl-btn,
+    .zoom-pill,
+    .error-dismiss,
+    .status-pill-btn {
+      transition: none;
+    }
   }
 </style>

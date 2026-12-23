@@ -683,6 +683,9 @@
   class:sidebar-shell-right={side === 'right'}
   class:collapsed
   class:peeking={collapsed && peekOpen}
+  data-slot="sidebar-shell"
+  data-side={side}
+  data-state={collapsed ? (peekOpen ? 'peeking' : 'collapsed') : 'pinned'}
   onmouseenter={handleShellMouseEnter}
   onmouseleave={handleShellMouseLeave}
 >
@@ -695,11 +698,12 @@
 <aside
   class="sidebar"
   class:sidebar-right={side === 'right'}
+  data-slot="sidebar"
   aria-label={side === 'left' ? 'Left sidebar' : 'Right sidebar'}
   aria-hidden={collapsed && !peekOpen}
   inert={collapsed && !peekOpen}
 >
-  <div class="sidebar-top">
+  <div class="sidebar-top" data-slot="sidebar-header">
     {#if side === 'left'}
       <button
         type="button"
@@ -707,7 +711,11 @@
         title="Settings (Cmd/Ctrl+K)"
         onclick={onOpenSettings}
       >
-        ⚙ Settings
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="2.2" />
+          <path d="M13.2 8a5.2 5.2 0 0 0-.08-.9l1.38-1.08-1.3-2.25-1.64.54a5.2 5.2 0 0 0-1.56-.9L9.65 1.7h-2.6l-.35 1.71a5.2 5.2 0 0 0-1.56.9l-1.64-.54-1.3 2.25L3.58 7.1a5.2 5.2 0 0 0 0 1.8L2.2 9.98l1.3 2.25 1.64-.54c.47.38 1 .69 1.56.9l.35 1.71h2.6l.35-1.71c.56-.21 1.09-.52 1.56-.9l1.64.54 1.3-2.25-1.38-1.08c.05-.3.08-.6.08-.9Z" />
+        </svg>
+        <span>Settings</span>
       </button>
       <button
         type="button"
@@ -752,27 +760,32 @@
         title="New external window (Cmd/Ctrl+Shift+T)"
         onclick={onSpawnWindow}
       >
-        + Window
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
+          <line x1="8" y1="3" x2="8" y2="13" />
+          <line x1="3" y1="8" x2="13" y2="8" />
+        </svg>
+        <span>Window</span>
       </button>
     {/if}
   </div>
 
   {#if !hasAnySection}
-    <div class="muted empty-sidebar">Empty</div>
+    <div class="muted empty-sidebar">No sections assigned</div>
   {/if}
 
   <!-- WORKSPACES -->
   {#if showWorkspaces}
-  <section class="panel">
+  <section class="panel" data-slot="sidebar-section">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="section-head" oncontextmenu={(e) => handleSectionHeadContextMenu(e, 'workspaces')}>
-      <span>▾ Workspaces</span>
+      <span class="section-title">Workspaces</span>
       <div class="head-actions">
         {#if onOpenOnboarding}
           <button
             type="button"
             class="head-btn onboard-head-btn"
             title="Guided Project Onboarding (new, clone, offload, config)"
+            aria-label="Guided project onboarding"
             onclick={onOpenOnboarding}
           >
             ✦
@@ -782,6 +795,7 @@
           type="button"
           class="head-btn"
           title="Quick add workspace"
+          aria-label={showAddWorkspace ? 'Close add workspace form' : 'Add workspace'}
           aria-expanded={showAddWorkspace}
           onclick={() => (showAddWorkspace = !showAddWorkspace)}
         >
@@ -800,9 +814,9 @@
     </div>
 
     {#if workspaceError}
-      <div class="inline-err" role="alert">
-        <span>[err] {workspaceError}</span>
-        <button type="button" class="icon-btn" onclick={onDismissWorkspaceError} aria-label="Dismiss">
+      <div class="inline-err" role="alert" aria-live="polite">
+        <span>{workspaceError}</span>
+        <button type="button" class="icon-btn" onclick={onDismissWorkspaceError} aria-label="Dismiss error">
           ×
         </button>
       </div>
@@ -813,8 +827,10 @@
         <div class="mode-tabs" role="tablist" aria-label="Workspace source">
           <button
             type="button"
-            class="mini"
-            class:accent={addWsMode === 'folder'}
+            class="seg-btn"
+            class:seg-active={addWsMode === 'folder'}
+            role="tab"
+            aria-selected={addWsMode === 'folder'}
             onclick={() => {
               addWsMode = 'folder';
               addWsLocalError = null;
@@ -824,8 +840,10 @@
           </button>
           <button
             type="button"
-            class="mini"
-            class:accent={addWsMode === 'git'}
+            class="seg-btn"
+            class:seg-active={addWsMode === 'git'}
+            role="tab"
+            aria-selected={addWsMode === 'git'}
             onclick={() => {
               addWsMode = 'git';
               addWsLocalError = null;
@@ -843,6 +861,8 @@
               bind:value={newWsRoots}
               placeholder="Select folder…"
               aria-label="Workspace folder"
+              autocomplete="off"
+              spellcheck="false"
               disabled={addingWs}
               required
             />
@@ -861,6 +881,8 @@
             bind:value={cloneGitUrl}
             placeholder="https://github.com/org/repo.git"
             aria-label="Git repository URL"
+            autocomplete="off"
+            spellcheck="false"
             disabled={addingWs}
             required
           />
@@ -869,8 +891,10 @@
               type="text"
               class="grow"
               bind:value={cloneParentDir}
-              placeholder="Destination (default ~/Documents/GitHub)"
+              placeholder="Destination (default ~/Documents/GitHub)…"
               aria-label="Clone destination directory"
+              autocomplete="off"
+              spellcheck="false"
               disabled={addingWs}
             />
             <button
@@ -887,22 +911,30 @@
         <input
           type="text"
           bind:value={newWsName}
-          placeholder="Name (optional)"
+          placeholder="Name (optional)…"
           aria-label="Workspace name"
+          autocomplete="off"
           disabled={addingWs}
         />
 
         {#if addWsLocalError}
-          <div class="inline-err" role="alert">
-            <span>[err] {addWsLocalError}</span>
-            <button type="button" class="icon-btn" onclick={() => (addWsLocalError = null)}>×</button>
+          <div class="inline-err" role="alert" aria-live="polite">
+            <span>{addWsLocalError}</span>
+            <button
+              type="button"
+              class="icon-btn"
+              aria-label="Dismiss error"
+              onclick={() => (addWsLocalError = null)}
+            >
+              ×
+            </button>
           </div>
         {/if}
 
         <div class="form-row">
           <button
             type="submit"
-            class="mini accent"
+            class="mini primary"
             disabled={addingWs || (addWsMode === 'folder' ? !newWsRoots.trim() : !cloneGitUrl.trim())}
           >
             {addingWs ? (addWsMode === 'git' ? 'Cloning…' : 'Adding…') : addWsMode === 'git' ? 'Clone' : 'Add'}
@@ -928,9 +960,9 @@
 
     {#if workspaces.length === 0}
       <div class="empty-ws-box">
-        <div class="muted">no workspaces</div>
+        <div class="muted">No workspaces yet</div>
         {#if onOpenOnboarding}
-          <button type="button" class="mini accent" onclick={onOpenOnboarding}>
+          <button type="button" class="mini primary" onclick={onOpenOnboarding}>
             + Guided Onboarding…
           </button>
         {/if}
@@ -944,73 +976,83 @@
           {@const envTone = envStateTone(envSt?.state)}
           {@const envRunning = envSt?.state === 'running' || envSt?.state === 'ready'}
           {@const wsSandboxMode = ws.sandboxMode || envSt?.sandboxMode || ''}
-          <li class="ws-item" class:active oncontextmenu={(e) => handleWorkspaceContextMenu(e, ws)}>
-            <button
-              type="button"
-              class="ws-main"
-              onclick={() => onSelectWorkspace(ws.id)}
-              title={ws.roots.join('\n')}
-            >
-              <span class="glyph" class:active-glyph={active} aria-hidden="true">
-                {active ? '●' : '○'}
-              </span>
-              <span class="name truncate">{ws.name}</span>
-              {#if ws.offloaded}
-                <span class="ws-meta-badge offload-badge" title={`Offloaded state: ${ws.stateDir || 'external'}`}>
-                  offload
-                </span>
-              {/if}
-              <span class="kind-badge kind-{ws.kind}">{workspaceKindBadge(ws)}</span>
-            </button>
-            {#if isActiveSandboxMode(wsSandboxMode)}
+          <li
+            class="ws-item"
+            class:active
+            data-slot="sidebar-row"
+            data-state={active ? 'active' : 'inactive'}
+            oncontextmenu={(e) => handleWorkspaceContextMenu(e, ws)}
+          >
+            <div class="ws-row-top">
               <button
                 type="button"
-                class="ws-meta-badge sbx-badge sbx-btn"
-                class:strict={wsSandboxMode === 'strict'}
-                title={`OS Sandbox: ${sandboxModeLabel(wsSandboxMode)}${envSt?.sandboxBackend ? ` (${envSt.sandboxBackend})` : ''} — click for Environment & Sandbox controls`}
-                onclick={(e) => {
-                  e.stopPropagation();
-                  onManageProject?.(ws, 'environment');
-                }}
+                class="ws-main"
+                onclick={() => onSelectWorkspace(ws.id)}
+                title={ws.roots.join('\n')}
               >
-                sbx
+                <span class="ws-dot" class:active-dot={active} aria-hidden="true"></span>
+                <span class="name truncate">{ws.name}</span>
+                <span class="kind-badge kind-{ws.kind}">{workspaceKindBadge(ws)}</span>
               </button>
-            {/if}
-            {#if envBadge}
-              <button
-                type="button"
-                class="ws-meta-badge env-badge env-btn tone-{envTone}"
-                title={`${ws.envSummary || envSt?.summary || envBadge} (${envStateLabel(envSt?.state)}) — click for Environment controls`}
-                onclick={(e) => {
-                  e.stopPropagation();
-                  onManageProject?.(ws, 'environment');
-                }}
-              >
-                <span class="env-state-glyph" aria-hidden="true">{envRunning ? '●' : '○'}</span>
-                <span>{envBadge}</span>
-              </button>
-            {/if}
-            <div class="row-actions">
-              <button
-                type="button"
-                class="icon-btn"
-                class:pinned={ws.pinned}
-                title={ws.pinned ? 'Unpin workspace' : 'Pin workspace'}
-                aria-label={ws.pinned ? `Unpin ${ws.name}` : `Pin ${ws.name}`}
-                onclick={() => void onPinWorkspace(ws.id, !ws.pinned)}
-              >
-                {ws.pinned ? '★' : '☆'}
-              </button>
-              <button
-                type="button"
-                class="icon-btn danger"
-                title="Remove workspace"
-                aria-label={`Remove ${ws.name}`}
-                onclick={() => void onRemoveWorkspace(ws.id)}
-              >
-                ×
-              </button>
+              <div class="row-actions">
+                <button
+                  type="button"
+                  class="icon-btn"
+                  class:pinned={ws.pinned}
+                  title={ws.pinned ? 'Unpin workspace' : 'Pin workspace'}
+                  aria-label={ws.pinned ? `Unpin ${ws.name}` : `Pin ${ws.name}`}
+                  onclick={() => void onPinWorkspace(ws.id, !ws.pinned)}
+                >
+                  {ws.pinned ? '★' : '☆'}
+                </button>
+                <button
+                  type="button"
+                  class="icon-btn danger"
+                  title="Remove workspace"
+                  aria-label={`Remove ${ws.name}`}
+                  onclick={() => void onRemoveWorkspace(ws.id)}
+                >
+                  ×
+                </button>
+              </div>
             </div>
+            {#if ws.offloaded || isActiveSandboxMode(wsSandboxMode) || envBadge}
+              <div class="ws-badges-row">
+                {#if ws.offloaded}
+                  <span class="ws-meta-badge offload-badge" title={`Offloaded state: ${ws.stateDir || 'external'}`}>
+                    offload
+                  </span>
+                {/if}
+                {#if isActiveSandboxMode(wsSandboxMode)}
+                  <button
+                    type="button"
+                    class="ws-meta-badge sbx-badge sbx-btn"
+                    class:strict={wsSandboxMode === 'strict'}
+                    title={`OS Sandbox: ${sandboxModeLabel(wsSandboxMode)}${envSt?.sandboxBackend ? ` (${envSt.sandboxBackend})` : ''} — click for Environment & Sandbox controls`}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      onManageProject?.(ws, 'environment');
+                    }}
+                  >
+                    sbx
+                  </button>
+                {/if}
+                {#if envBadge}
+                  <button
+                    type="button"
+                    class="ws-meta-badge env-badge env-btn tone-{envTone}"
+                    title={`${ws.envSummary || envSt?.summary || envBadge} (${envStateLabel(envSt?.state)}) — click for Environment controls`}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      onManageProject?.(ws, 'environment');
+                    }}
+                  >
+                    <span class="env-state-glyph" aria-hidden="true">{envRunning ? '●' : '○'}</span>
+                    <span>{envBadge}</span>
+                  </button>
+                {/if}
+              </div>
+            {/if}
           </li>
           {#if (workspaceChildWindows[ws.id]?.length ?? 0) > 0}
             <li class="ws-children">
@@ -1026,15 +1068,17 @@
                     <span class="glyph active-glyph" aria-hidden="true">↳</span>
                     <span class="truncate name">{cwin.title}</span>
                   </button>
-                  <button
-                    type="button"
-                    class="icon-btn redock"
-                    title="Re-dock"
-                    aria-label={`Re-dock ${cwin.title}`}
-                    onclick={() => void onCloseWindow(cwin.id)}
-                  >
-                    ↙
-                  </button>
+                  <div class="row-actions">
+                    <button
+                      type="button"
+                      class="icon-btn redock"
+                      title="Re-dock"
+                      aria-label={`Re-dock ${cwin.title}`}
+                      onclick={() => void onCloseWindow(cwin.id)}
+                    >
+                      ↙
+                    </button>
+                  </div>
                 </div>
               {/each}
             </li>
@@ -1063,10 +1107,10 @@
 
   <!-- QUICK LAUNCH NEW THREAD + LIVE THREAD ROSTER -->
   {#if showThreads}
-  <section class="panel">
+  <section class="panel" data-slot="sidebar-section">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="section-head" oncontextmenu={(e) => handleSectionHeadContextMenu(e, 'threads')}>
-      <span>▾ New Thread</span>
+      <span class="section-title">New Thread</span>
       <div class="head-actions">
         <button
           type="button"
@@ -1090,16 +1134,20 @@
       <div class="mode-tabs" role="tablist" aria-label="Thread scope">
         <button
           type="button"
-          class="mini"
-          class:accent={launchMode === 'workspace'}
+          class="seg-btn"
+          class:seg-active={launchMode === 'workspace'}
+          role="tab"
+          aria-selected={launchMode === 'workspace'}
           onclick={() => (launchMode = 'workspace')}
         >
           Workspace
         </button>
         <button
           type="button"
-          class="mini"
-          class:accent={launchMode === 'scratch'}
+          class="seg-btn"
+          class:seg-active={launchMode === 'scratch'}
+          role="tab"
+          aria-selected={launchMode === 'scratch'}
           onclick={() => (launchMode = 'scratch')}
         >
           Scratch
@@ -1127,6 +1175,8 @@
             class="harness-btn"
             class:selected={launchHarness === agent.id}
             class:unavail={!agent.available}
+            role="radio"
+            aria-checked={launchHarness === agent.id}
             title={agent.available
               ? `${agent.name} (${agent.detail || 'ready'})`
               : `${agent.name} — unavailable: ${agent.detail || 'binary not found'}`}
@@ -1139,20 +1189,27 @@
       </div>
 
       {#if launchError}
-        <div class="inline-err" role="alert">
-          <span>[err] {launchError}</span>
-          <button type="button" class="icon-btn" onclick={() => (launchError = null)}>×</button>
+        <div class="inline-err" role="alert" aria-live="polite">
+          <span>{launchError}</span>
+          <button
+            type="button"
+            class="icon-btn"
+            aria-label="Dismiss error"
+            onclick={() => (launchError = null)}
+          >
+            ×
+          </button>
         </div>
       {/if}
 
       <div class="form-row">
         <button
           type="submit"
-          class="mini accent grow"
+          class="mini primary grow"
           disabled={launching || (launchMode === 'workspace' && !launchWorkspaceId)}
           title="Launch new thread in active pane"
         >
-          {launching ? 'launching…' : '+ Launch'}
+          {launching ? 'Launching…' : 'Launch'}
         </button>
         <button
           type="button"
@@ -1161,39 +1218,41 @@
           title="Launch new thread in a split pane"
           onclick={() => void handleLaunch('split')}
         >
-          ◫ Split
+          Split
         </button>
       </div>
     </form>
   </section>
 
   <!-- LIVE THREAD ROSTER -->
-  <section class="panel threads-panel">
+  <section class="panel threads-panel" data-slot="sidebar-section">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="section-head" oncontextmenu={(e) => handleSectionHeadContextMenu(e, 'threads')}>
-      <span>▾ Threads</span>
+      <span class="section-title">Threads</span>
       <div class="filter-toggle" role="group" aria-label="Filter threads">
         <button
           type="button"
           class="filter-btn"
           class:active-filter={threadFilter === 'all'}
+          aria-pressed={threadFilter === 'all'}
           onclick={() => (threadFilter = 'all')}
         >
-          all
+          All
         </button>
         <button
           type="button"
           class="filter-btn"
           class:active-filter={threadFilter === 'workspace'}
+          aria-pressed={threadFilter === 'workspace'}
           onclick={() => (threadFilter = 'workspace')}
         >
-          ws
+          Workspace
         </button>
       </div>
     </div>
 
     {#if groupedThreadTree.roots.length === 0}
-      <div class="muted">no threads yet — launch one above</div>
+      <div class="muted empty-hint">No threads yet — launch one above</div>
     {:else}
       <ul class="list thread-list">
         {#each groupedThreadTree.roots as row (row.record.info.threadId)}
@@ -1244,6 +1303,8 @@
             class:child-row={row.depth > 0}
             class:orphan-row={row.isOrphan}
             class:unread-a2a={hasUnreadA2A}
+            data-slot="sidebar-row"
+            data-state={isActive ? 'active' : 'inactive'}
             draggable={!isDetached}
             ondragstart={(e) => {
               if (!isDetached) handleThreadDragStart(e, tid);
@@ -1303,7 +1364,7 @@
                       <span class="orphan-chip" title="Parent thread closed or hidden">orphan</span>
                     {/if}
                     {#if workerId && branch}
-                      <span class="thread-sub truncate" title={branch}>{branch}</span>
+                      <span class="thread-sub thread-sub-mono truncate" title={branch}>{branch}</span>
                     {:else if threadFilter === 'all' && wsName}
                       <span class="thread-sub truncate">{wsName}</span>
                     {/if}
@@ -1340,7 +1401,7 @@
                 </span>
               {/if}
               {#if runState === 'waiting-permission'}
-                <span class="perm-flag" title="Waiting for permission">!</span>
+                <span class="perm-flag" title="Waiting for permission" aria-label="Waiting for permission">!</span>
               {/if}
               {#if rec.unread && !isDetached && !hasUnreadA2A}
                 <span class="unread-dot" title="Unread activity" aria-label="Unread"></span>
@@ -1429,13 +1490,12 @@
                 title={`Toggle ${totalSubagents} ${totalSubagents === 1 ? 'subagent' : 'subagents'} under ${rec.info.title}`}
                 onclick={() => toggleSubagentGroup(tid)}
               >
-                <span class="tree-prefix" aria-hidden="true">└─</span>
                 <span class="sa-caret" aria-hidden="true">{subagentsOpen ? '▾' : '▸'}</span>
                 {#if runningSubagents > 0}
                   <span class="dot state-running" aria-hidden="true"></span>
                 {/if}
                 <span class="sa-group-label">
-                  subagents ({totalSubagents})
+                  Subagents <span class="sa-count">({totalSubagents})</span>
                 </span>
                 {#if runningSubagents > 0}
                   <span class="sa-group-running">{runningSubagents} running</span>
@@ -1447,7 +1507,7 @@
             </li>
 
             {#if subagentsOpen}
-              {#each mcpKids as childRow, cIdx (childRow.record.info.threadId)}
+              {#each mcpKids as childRow (childRow.record.info.threadId)}
                 {@const cRec = childRow.record}
                 {@const cTid = cRec.info.threadId}
                 {@const cRunState = cRec.session.runState}
@@ -1460,7 +1520,6 @@
                 {@const cWorkerId = cRec.info.workerId}
                 {@const cWorkerRepoRoot = cWorkerId ? resolveWorkerRepoRoot(cRec.info, workspaces) : null}
                 {@const cUnreadA2A = cRec.unreadA2A && !cDetached}
-                {@const isLastChild = cIdx === mcpKids.length - 1 && nativeKids.length === 0}
                 <li
                   class="thread-item child-row subagent-child-row"
                   class:active={cActive}
@@ -1468,6 +1527,8 @@
                   class:detached={cDetached}
                   class:recovering={cRecovering}
                   class:unread-a2a={cUnreadA2A}
+                  data-slot="sidebar-row"
+                  data-state={cActive ? 'active' : 'inactive'}
                   draggable={!cDetached}
                   ondragstart={(e) => {
                     if (!cDetached) handleThreadDragStart(e, cTid);
@@ -1487,9 +1548,6 @@
                     }}
                     title={`${cRec.info.title} [${cRec.info.harness}] (${cRunState}) — click to open subagent thread`}
                   >
-                    <span class="tree-prefix subagent-indent" aria-hidden="true">
-                      {isLastChild ? '└─' : '├─'}
-                    </span>
                     <span class="dot state-{cDotState}" aria-hidden="true"></span>
                     <span class="thread-badge">{harnessBadge(cRec.info.harness, agents)}</span>
                     <span class="thread-meta">
@@ -1515,6 +1573,7 @@
                         type="button"
                         class="icon-btn diff-btn"
                         title={`Open worker ${cWorkerId} diff`}
+                        aria-label={`Open diff for worker ${cWorkerId}`}
                         onclick={() =>
                           onOpenWorkerDiff(
                             cWorkerRepoRoot,
@@ -1530,6 +1589,7 @@
                       type="button"
                       class="icon-btn"
                       title="Open in split pane"
+                      aria-label={`Split open ${cRec.info.title}`}
                       onclick={() => onSplitOpenThread(cTid)}
                     >
                       ◫
@@ -1538,6 +1598,7 @@
                       type="button"
                       class="icon-btn danger"
                       title="Close subagent thread"
+                      aria-label={`Close ${cRec.info.title}`}
                       onclick={() => void onCloseThread(cTid)}
                     >
                       ×
@@ -1546,13 +1607,14 @@
                 </li>
               {/each}
 
-              {#each nativeKids as native, nIdx (native.id)}
+              {#each nativeKids as native (native.id)}
                 {@const nTabId = subagentTabId(tid, native.id)}
                 {@const nActive = activeTabId === nTabId}
-                {@const isLastNative = nIdx === nativeKids.length - 1}
                 <li
                   class="thread-item child-row subagent-child-row native-subagent-row"
                   class:active={nActive}
+                  data-slot="sidebar-row"
+                  data-state={nActive ? 'active' : 'inactive'}
                 >
                   <button
                     type="button"
@@ -1560,9 +1622,6 @@
                     onclick={() => onOpenNativeSubagent?.(tid, native.id, native.title)}
                     title={`${native.title} [${nativeSubagentBadge(native.source)}] (${native.status}) — click to view live native subagent tab`}
                   >
-                    <span class="tree-prefix subagent-indent" aria-hidden="true">
-                      {isLastNative ? '└─' : '├─'}
-                    </span>
                     <span
                       class="dot state-{native.status === 'running'
                         ? 'running'
@@ -1577,7 +1636,7 @@
                       <span class="thread-sub-row">
                         <span class="subagent-chip native-chip">{native.status}</span>
                         {#if native.model}
-                          <span class="thread-sub truncate">{native.model}</span>
+                          <span class="thread-sub thread-sub-mono truncate">{native.model}</span>
                         {/if}
                       </span>
                     </span>
@@ -1598,7 +1657,7 @@
           aria-expanded={showArchived}
           onclick={() => (showArchived = !showArchived)}
         >
-          <span>{showArchived ? '▾' : '▸'} Archived ({archivedThreads.length})</span>
+          <span>{showArchived ? '▾' : '▸'} Archived <span class="sa-count">({archivedThreads.length})</span></span>
         </button>
         {#if showArchived}
           <ul class="item-list archived-list">
@@ -1656,10 +1715,10 @@
 
   <!-- APEX AGENTIC STATE DRAWERS (CP4: Ledger, Worktrees, Skills & Tiers) -->
   {#if showApex}
-  <section class="panel">
+  <section class="panel" data-slot="sidebar-section">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="section-head" oncontextmenu={(e) => handleSectionHeadContextMenu(e, 'apex')}>
-      <span>▾ Apex</span>
+      <span class="section-title">Apex</span>
       <div class="head-actions">
         <button
           type="button"
@@ -1687,7 +1746,7 @@
 
   <!-- WINDOWS (preserved from CP0/CP1) -->
   {#if showWindows}
-  <section class="panel">
+  <section class="panel" data-slot="sidebar-section">
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="section-head" oncontextmenu={(e) => handleSectionHeadContextMenu(e, 'windows')}>
       <button
@@ -1696,7 +1755,8 @@
         aria-expanded={windowsExpanded}
         onclick={() => (windowsExpanded = !windowsExpanded)}
       >
-        <span>{windowsExpanded ? '▾' : '▸'} Windows</span>
+        <span class="section-caret" aria-hidden="true">{windowsExpanded ? '▾' : '▸'}</span>
+        <span>Windows</span>
       </button>
       <div class="head-actions">
         <button
@@ -1722,7 +1782,7 @@
 
     {#if windowsExpanded}
       {#if externalWindows.length === 0}
-        <div class="muted">None</div>
+        <div class="muted empty-hint">No external windows</div>
       {:else}
         <ul class="list">
           {#each externalWindows as win (win.id)}
@@ -1754,6 +1814,7 @@
                     type="button"
                     class="icon-btn danger"
                     title="Close window"
+                    aria-label={`Close ${win.title}`}
                     onclick={() => void onCloseWindow(win.id)}
                   >
                     ×
@@ -1779,7 +1840,8 @@
     min-height: 0;
     overflow: visible;
     z-index: 20;
-    transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
+    transition: width 200ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
     will-change: width;
   }
 
@@ -1811,52 +1873,6 @@
     pointer-events: auto;
   }
 
-  .sidebar-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    padding-bottom: 4px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .sidebar-top-btn {
-    font-size: 11px;
-    padding: 2px 6px;
-    color: var(--fg-muted);
-    background: transparent;
-    border-color: transparent;
-    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
-  }
-
-  .sidebar-top-btn:hover {
-    color: var(--fg);
-    border-color: var(--border);
-    background: var(--bg-hover);
-  }
-
-  .pin-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 3px 5px;
-  }
-
-  .pin-btn .pin-icon {
-    transform: rotate(45deg);
-    transition: transform 160ms ease, color 140ms ease;
-  }
-
-  .pin-btn.pinned {
-    color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-  }
-
-  .pin-btn.pinned .pin-icon {
-    transform: rotate(0deg);
-  }
-
   .sidebar {
     position: absolute;
     top: 0;
@@ -1864,29 +1880,33 @@
     left: 0;
     width: 268px;
     height: 100%;
-    border-right: none;
-    box-shadow: 4px 0 14px rgba(0, 0, 0, 0.22);
-    background: var(--bg-elevated);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-left: none;
+    box-shadow: none;
     overflow-y: auto;
-    padding: 8px;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    padding: 10px 8px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 14px;
     min-height: 0;
     opacity: 1;
     transform: translateX(0);
     transition:
-      opacity 180ms ease,
-      transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
-      box-shadow 180ms ease;
+      opacity 180ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      transform 200ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow 180ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color 180ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .sidebar.sidebar-right {
     left: auto;
     right: 0;
     border-right: none;
-    border-left: none;
-    box-shadow: -4px 0 14px rgba(0, 0, 0, 0.22);
+    border-left: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    box-shadow: none;
   }
 
   .sidebar-shell.collapsed:not(.peeking) .sidebar {
@@ -1903,87 +1923,93 @@
     opacity: 1;
     transform: translateX(0);
     pointer-events: auto;
-    box-shadow: 6px 0 24px rgba(0, 0, 0, 0.45);
+    background: color-mix(in srgb, var(--bg-elevated) 90%, transparent);
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
+    border-right: 1px solid var(--border);
+    box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
   }
 
   .sidebar-shell.sidebar-shell-right.peeking .sidebar {
-    box-shadow: -6px 0 24px rgba(0, 0, 0, 0.45);
+    border-right: none;
+    border-left: 1px solid var(--border);
+    box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
   }
 
-  @media (prefers-reduced-motion: reduce) {
-    .sidebar-shell,
-    .sidebar,
-    .sidebar-top-btn {
-      transition: none !important;
-    }
+  .sidebar-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 0 2px 8px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .sidebar-top-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm, 6px);
+    color: var(--fg-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .sidebar-top-btn:hover {
+    color: var(--fg);
+    border-color: transparent;
+    background: var(--bg-hover);
+  }
+
+  .pin-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+  }
+
+  .pin-btn .pin-icon {
+    transform: rotate(45deg);
+    transition:
+      transform 160ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .pin-btn.pinned {
+    color: var(--accent);
+    border-color: transparent;
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .pin-btn.pinned:hover {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent);
+  }
+
+  .pin-btn.pinned .pin-icon {
+    transform: rotate(0deg);
   }
 
   .empty-sidebar {
-    padding: 12px 6px;
+    padding: 16px 8px;
     text-align: center;
     line-height: 1.5;
-  }
-
-  .head-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .section-toggle-inline {
-    background: transparent;
-    border: none;
-    padding: 0;
-    color: inherit;
-    font: inherit;
-    letter-spacing: inherit;
-    cursor: pointer;
-    text-align: left;
-  }
-
-  .section-toggle-inline:hover {
-    color: var(--fg);
-  }
-
-  .mode-tabs {
-    display: flex;
-    gap: 4px;
-  }
-
-  .ws-children {
-    padding-left: 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .child-win {
-    font-size: 11px;
-  }
-
-  .win-main {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    background: transparent;
-    border: none;
-    color: var(--fg);
-    padding: 2px 0;
-    text-align: left;
-    cursor: pointer;
-    font: inherit;
-  }
-
-  .win-main:hover {
-    color: var(--accent);
   }
 
   .panel {
     display: flex;
     flex-direction: column;
     gap: 6px;
+    min-width: 0;
   }
 
   .threads-panel {
@@ -1995,56 +2021,141 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 6px;
+    padding: 2px 6px;
+    min-height: 24px;
     color: var(--fg-muted);
-    font-size: 11px;
-    letter-spacing: 0.06em;
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 3px;
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
   }
 
-  .section-toggle {
-    border: 0;
-    border-bottom: 1px solid var(--border);
+  .section-title {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .section-toggle-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     background: transparent;
-    padding: 0 0 3px;
-    width: 100%;
+    border: none;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    cursor: pointer;
     text-align: left;
+    touch-action: manipulation;
+    transition: color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .section-toggle:hover {
-    background: transparent;
+  .section-toggle-inline:hover {
     color: var(--fg);
+    background: transparent;
+  }
+
+  .section-caret {
+    color: var(--fg-dim);
+    width: 10px;
+    text-align: center;
+    flex-shrink: 0;
+  }
+
+  .head-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
   }
 
   .head-btn {
-    padding: 0 5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs, 4px);
+    background: transparent;
+    color: var(--fg-dim);
     font-size: 12px;
-    line-height: 1.2;
+    line-height: 1;
+    opacity: 0.55;
+    touch-action: manipulation;
+    transition:
+      opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .head-btn.move-btn {
+    opacity: 0;
+  }
+
+  .panel:hover .head-btn,
+  .section-head:focus-within .head-btn,
+  .head-btn:focus-visible {
+    opacity: 1;
+  }
+
+  .head-btn:hover {
+    background: var(--bg-hover);
+    border-color: transparent;
+    color: var(--fg);
+  }
+
+  .onboard-head-btn {
+    color: var(--accent);
   }
 
   .filter-toggle {
-    display: flex;
+    display: inline-flex;
+    align-items: center;
     gap: 2px;
+    padding: 2px;
+    border-radius: var(--radius-sm, 6px);
+    background: color-mix(in srgb, var(--fg) 5%, transparent);
   }
 
   .filter-btn {
-    padding: 0 5px;
-    font-size: 10px;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs, 4px);
+    font-size: 10.5px;
+    font-weight: 500;
     color: var(--fg-dim);
-    border-color: transparent;
+    border: none;
+    background: transparent;
+    line-height: 1.3;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .filter-btn:hover:not(.active-filter) {
+    color: var(--fg-muted);
     background: transparent;
   }
 
   .filter-btn.active-filter {
-    color: var(--accent);
-    border-color: var(--border);
-    background: var(--bg);
+    color: var(--fg);
+    background: var(--bg-surface, var(--bg-elevated));
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
   }
 
   .mini-form {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 7px;
+    padding: 8px;
+    border-radius: var(--radius-md, 8px);
+    background: color-mix(in srgb, var(--fg) 2.5%, transparent);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
   .mini-form input {
@@ -2054,58 +2165,136 @@
     background: var(--bg);
     color: var(--fg);
     border: 1px solid var(--border);
-    padding: 3px 6px;
+    border-radius: var(--radius-sm, 6px);
+    padding: 5px 8px;
+    min-width: 0;
+    transition: border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .mode-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--radius-sm, 6px);
+    background: color-mix(in srgb, var(--fg) 5%, transparent);
+  }
+
+  .seg-btn {
+    padding: 4px 8px;
+    border: none;
+    border-radius: var(--radius-xs, 4px);
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 1.25;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .seg-btn:hover:not(.seg-active) {
+    color: var(--fg);
+    background: transparent;
+  }
+
+  .seg-btn.seg-active {
+    color: var(--fg);
+    background: var(--bg-surface, var(--bg-elevated));
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
   }
 
   .form-row {
     display: flex;
-    gap: 4px;
+    gap: 6px;
+    min-width: 0;
   }
 
   .grow {
-    flex: 1;
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .mini {
-    padding: 2px 7px;
-    font-size: 11px;
+    padding: 5px 10px;
+    border-radius: var(--radius-sm, 6px);
+    font-size: 11.5px;
+    font-weight: 500;
+    border: 1px solid var(--border);
+    background: var(--bg-surface, var(--bg-elevated));
+    color: var(--fg-muted);
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .mini.accent {
+  .mini:hover:not(:disabled) {
+    background: var(--bg-hover);
     border-color: var(--border-strong);
+    color: var(--fg);
   }
 
-  .mini.accent:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
+  .mini.primary {
+    background: var(--accent);
+    border-color: transparent;
+    color: var(--accent-fg, #fff);
+    transition:
+      opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .mini.primary:hover:not(:disabled) {
+    opacity: 0.88;
+    background: var(--accent);
+    border-color: transparent;
+    color: var(--accent-fg, #fff);
   }
 
   .harness-picker {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 3px;
+    gap: 4px;
   }
 
   .harness-btn {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 3px;
-    padding: 2px 4px;
-    font-size: 10px;
+    gap: 4px;
+    padding: 4px 4px;
+    border-radius: var(--radius-sm, 6px);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 500;
     background: var(--bg);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     color: var(--fg-muted);
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .harness-btn:hover:not(.selected) {
+    background: var(--bg-hover);
+    color: var(--fg);
+    border-color: var(--border);
   }
 
   .harness-btn.selected {
-    border-color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
     color: var(--fg);
-    background: var(--bg-hover);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .harness-btn.unavail {
-    opacity: 0.6;
+    opacity: 0.52;
   }
 
   .avail-dot {
@@ -2120,13 +2309,18 @@
     background: var(--ok);
   }
 
-  .list {
+  .list,
+  .archived-list {
     list-style: none;
     margin: 0;
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 2px;
+  }
+
+  .archived-list {
+    margin-top: 4px;
   }
 
   .thread-list {
@@ -2134,48 +2328,217 @@
     min-height: 0;
   }
 
-  .ws-item,
-  .thread-item,
-  .win-item {
+  .ws-item {
+    position: relative;
     display: flex;
-    align-items: center;
+    flex-direction: column;
+    align-items: stretch;
     gap: 4px;
     border: 1px solid transparent;
-    background: var(--bg);
-    padding: 2px 4px;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    padding: 6px 8px;
     min-width: 0;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .ws-row-top {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .ws-badges-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-left: 13px;
+    min-width: 0;
+  }
+
+  .thread-item,
+  .win-item,
+  .archived-row {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    padding: 6px 8px;
+    min-width: 0;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .ws-item:hover,
+  .thread-item:hover,
+  .win-item:hover,
+  .archived-row:hover {
+    background: var(--bg-hover);
   }
 
   .ws-item.active,
   .thread-item.active {
-    border-color: var(--accent);
-    background: var(--bg-hover);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    border-color: transparent;
+  }
+
+  .ws-item.active::before,
+  .thread-item.active::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 6px;
+    bottom: 6px;
+    width: 2px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--accent);
+    pointer-events: none;
   }
 
   .thread-item.visible {
-    border-color: var(--border-strong);
+    background: color-mix(in srgb, var(--fg) 3.5%, transparent);
   }
 
   .thread-item.detached {
-    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
     border-style: dashed;
   }
 
   .thread-item.child-row {
-    padding-left: 6px;
+    padding-left: 10px;
+  }
+
+  .thread-item.subagent-child-row {
+    margin-left: 14px;
+    padding: 5px 8px;
+    border-left: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+
+  .thread-item.subagent-child-row.active::before {
+    left: -1px;
   }
 
   .thread-item.unread-a2a {
-    border-color: color-mix(in srgb, var(--ok) 55%, transparent);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    border-color: color-mix(in srgb, var(--ok) 30%, transparent);
+  }
+
+  .ws-children {
+    list-style: none;
+    padding-left: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .child-win {
+    padding: 4px 8px;
+    font-size: 11.5px;
+  }
+
+  .ws-main,
+  .thread-main,
+  .win-main {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--fg-muted);
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+    touch-action: manipulation;
+    transition: color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .ws-item:hover .ws-main,
+  .ws-item.active .ws-main,
+  .thread-item:hover .thread-main,
+  .thread-item.active .thread-main,
+  .win-item:hover .win-main,
+  .archived-row:hover .thread-main {
+    color: var(--fg);
+    background: transparent;
+  }
+
+  .ws-item.active .name,
+  .thread-item.active .thread-title {
+    font-weight: 500;
+    color: var(--fg);
+  }
+
+  .ws-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background: transparent;
+    border: 1.5px solid var(--fg-dim);
+    opacity: 0.65;
+  }
+
+  .ws-dot.active-dot {
+    background: var(--accent);
+    border-color: var(--accent);
+    opacity: 1;
+  }
+
+  .ws-repos {
+    list-style: none;
+    padding: 2px 8px 4px 21px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .repo-line {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--fg-dim);
+    min-width: 0;
+  }
+
+  .glyph {
+    color: var(--fg-dim);
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+
+  .glyph.active-glyph {
+    color: var(--accent);
+  }
+
+  .name {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 12.5px;
   }
 
   .tree-prefix {
+    font-family: var(--font-mono);
     color: var(--fg-dim);
-    font-size: 11px;
+    font-size: 10.5px;
     line-height: 1;
     flex-shrink: 0;
     white-space: pre;
     user-select: none;
+    opacity: 0.65;
   }
 
   .tree-guide {
@@ -2188,33 +2551,174 @@
     align-items: center;
     gap: 4px;
     min-width: 0;
+    margin-top: 2px;
+  }
+
+  .kind-badge,
+  .ws-meta-badge,
+  .thread-badge,
+  .worker-chip,
+  .orphan-chip,
+  .scratch-chip,
+  .thread-env-chip,
+  .thread-sbx-chip,
+  .subagent-chip {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 500;
+    line-height: 1.25;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs, 4px);
+    border: 1px solid transparent;
+    flex-shrink: 0;
+  }
+
+  .kind-badge {
+    color: var(--fg-dim);
+    background: color-mix(in srgb, var(--fg) 5%, transparent);
+  }
+
+  .kind-badge.kind-single-repo {
+    color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+  }
+
+  .kind-badge.kind-multi-repo {
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .ws-meta-badge.offload-badge {
+    color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+  }
+
+  .ws-meta-badge.env-badge {
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .ws-meta-badge.env-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
+    padding: 1px 6px;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .ws-meta-badge.env-btn:hover {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+    border-color: transparent;
+  }
+
+  .ws-meta-badge.env-btn.tone-ok {
+    color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+  }
+
+  .ws-meta-badge.env-btn.tone-warn {
+    color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+  }
+
+  .ws-meta-badge.env-btn.tone-err {
+    color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+  }
+
+  .ws-meta-badge.env-btn.tone-muted {
+    color: var(--fg-muted);
+    background: color-mix(in srgb, var(--fg) 7%, transparent);
+  }
+
+  .ws-meta-badge.sbx-badge {
+    color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    text-transform: lowercase;
+  }
+
+  .ws-meta-badge.sbx-badge.strict {
+    color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+  }
+
+  .ws-meta-badge.sbx-btn {
+    cursor: pointer;
+    padding: 1px 5px;
+    touch-action: manipulation;
+  }
+
+  .ws-meta-badge.sbx-btn:hover {
+    background: color-mix(in srgb, var(--ok) 20%, transparent);
+    border-color: transparent;
+  }
+
+  .env-state-glyph {
+    font-size: 7px;
+    line-height: 1;
+  }
+
+  .thread-badge {
+    color: var(--fg-muted);
+    background: color-mix(in srgb, var(--fg) 6%, transparent);
+  }
+
+  .thread-item.active .thread-badge {
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .thread-badge.native-badge {
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .worker-chip {
-    font-size: 9px;
     color: var(--warn);
-    border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
-    padding: 0 3px;
-    line-height: 1.25;
-    flex-shrink: 0;
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
-  .orphan-chip {
-    font-size: 9px;
+  .orphan-chip,
+  .scratch-chip,
+  .subagent-chip {
     color: var(--fg-dim);
-    border: 1px solid var(--border);
-    padding: 0 3px;
-    line-height: 1.25;
-    flex-shrink: 0;
+    background: color-mix(in srgb, var(--fg) 6%, transparent);
+    text-transform: lowercase;
+  }
+
+  .subagent-chip.native-chip {
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .thread-env-chip {
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    text-transform: lowercase;
+  }
+
+  .thread-sbx-chip {
+    color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    text-transform: lowercase;
+  }
+
+  .thread-sbx-chip.strict {
+    color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
   .a2a-pulse {
-    font-size: 9px;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 9.5px;
     font-weight: 600;
     color: var(--ok);
-    border: 1px solid color-mix(in srgb, var(--ok) 65%, transparent);
-    background: color-mix(in srgb, var(--ok) 14%, transparent);
-    padding: 0 4px;
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    border-radius: var(--radius-pill, 999px);
+    padding: 1px 6px;
     line-height: 1.3;
     flex-shrink: 0;
     animation: a2a-pulse-glow 1.6s ease-in-out infinite;
@@ -2230,273 +2734,140 @@
     }
   }
 
-  .icon-btn.diff-btn {
-    color: var(--warn);
-  }
-
-  .icon-btn.diff-btn:hover {
-    color: var(--fg);
-  }
-
-  .ws-main,
-  .thread-main {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-    flex: 1;
-    min-width: 0;
-    border: 0;
-    background: transparent;
-    padding: 2px;
-    text-align: left;
-  }
-
-  .ws-main:hover,
-  .thread-main:hover {
-    background: transparent;
-  }
-
-  .ws-repos {
-    padding: 0 6px 2px 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-
-  .repo-line {
-    font-size: 11px;
-    color: var(--fg-dim);
-  }
-
-  .glyph {
-    color: var(--fg-dim);
-    font-size: 10px;
-    flex-shrink: 0;
-  }
-
-  .glyph.active-glyph {
-    color: var(--accent);
-  }
-
-  .name {
-    flex: 1;
-    font-size: 12px;
-  }
-
-  .kind-badge {
-    font-size: 10px;
-    padding: 0 4px;
-    border: 1px solid var(--border);
-    color: var(--fg-muted);
-    flex-shrink: 0;
-  }
-
-  .kind-badge.kind-single-repo {
-    color: var(--ok);
-  }
-
-  .kind-badge.kind-multi-repo {
-    color: var(--accent);
-  }
-
-  .kind-badge.kind-directory {
-    color: var(--fg-dim);
-  }
-
-  .ws-meta-badge {
-    font-size: 9px;
-    padding: 0 3px;
-    border: 1px solid var(--border);
-    line-height: 1.3;
-    flex-shrink: 0;
-  }
-
-  .ws-meta-badge.offload-badge {
-    color: var(--warn);
-    border-color: color-mix(in srgb, var(--warn) 45%, transparent);
-  }
-
-  .ws-meta-badge.env-badge {
-    color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-  }
-
-  .ws-meta-badge.env-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    background: var(--bg);
-    cursor: pointer;
-    padding: 0 4px;
-  }
-
-  .ws-meta-badge.env-btn:hover {
-    background: var(--bg-hover);
-    border-color: var(--accent);
-  }
-
-  .ws-meta-badge.env-btn.tone-ok {
-    color: var(--ok);
-    border-color: color-mix(in srgb, var(--ok) 50%, transparent);
-  }
-
-  .ws-meta-badge.env-btn.tone-warn {
-    color: var(--warn);
-    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
-  }
-
-  .ws-meta-badge.env-btn.tone-err {
-    color: var(--err);
-    border-color: color-mix(in srgb, var(--err) 55%, transparent);
-  }
-
-  .ws-meta-badge.env-btn.tone-muted {
-    color: var(--fg-muted);
-    border-color: var(--border-strong);
-  }
-
-  .ws-meta-badge.sbx-badge {
-    color: var(--ok);
-    border-color: color-mix(in srgb, var(--ok) 45%, transparent);
-    text-transform: lowercase;
-  }
-
-  .ws-meta-badge.sbx-badge.strict {
-    color: var(--warn);
-    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
-  }
-
-  .ws-meta-badge.sbx-btn {
-    background: var(--bg);
-    cursor: pointer;
-    padding: 0 4px;
-  }
-
-  .ws-meta-badge.sbx-btn:hover {
-    background: var(--bg-hover);
-    border-color: var(--accent);
-  }
-
-  .env-state-glyph {
-    font-size: 8px;
-    line-height: 1;
-  }
-
-  .thread-env-chip {
-    font-size: 9px;
-    line-height: 1;
-    padding: 1px 4px;
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-    border-radius: 2px;
-    color: var(--accent);
-    text-transform: lowercase;
-    flex-shrink: 0;
-  }
-
-  .thread-sbx-chip {
-    font-size: 9px;
-    line-height: 1;
-    padding: 1px 4px;
-    border: 1px solid color-mix(in srgb, var(--ok) 45%, transparent);
-    border-radius: 2px;
-    color: var(--ok);
-    text-transform: lowercase;
-    flex-shrink: 0;
-  }
-
-  .thread-sbx-chip.strict {
-    color: var(--warn);
-    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
-  }
-
-  .onboard-head-btn {
-    color: var(--accent);
-  }
-
   .empty-ws-box {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    gap: 6px;
+    gap: 8px;
+    padding: 6px;
   }
 
-  .thread-badge {
-    font-size: 10px;
-    color: var(--accent);
-    border: 1px solid var(--border);
-    padding: 0 3px;
-    flex-shrink: 0;
+  .empty-hint {
+    padding: 4px 6px;
   }
 
   .thread-meta {
     display: flex;
     flex-direction: column;
     min-width: 0;
-    flex: 1;
+    flex: 1 1 auto;
   }
 
   .thread-title {
-    font-size: 12px;
-    line-height: 1.25;
+    font-size: 12.5px;
+    line-height: 1.3;
   }
 
   .thread-sub {
-    font-size: 10px;
+    font-size: 11px;
     color: var(--fg-dim);
-    line-height: 1.2;
+    line-height: 1.25;
+    min-width: 0;
+  }
+
+  .thread-sub-mono {
+    font-family: var(--font-mono);
+    font-size: 10px;
   }
 
   .perm-flag {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
     color: var(--warn);
     font-weight: 700;
-    font-size: 11px;
+    font-size: 10px;
     flex-shrink: 0;
   }
 
   .detached-badge {
     color: var(--accent);
-    font-size: 11px;
+    font-size: 10.5px;
     font-weight: 600;
-    padding: 0 3px;
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-    line-height: 1.25;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs, 4px);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    line-height: 1.2;
     flex-shrink: 0;
   }
 
   .recovery-badge {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     color: var(--warn);
-    font-size: 10px;
+    font-size: 9.5px;
     font-weight: 600;
-    padding: 0 4px;
-    border: 1px solid color-mix(in srgb, var(--warn) 55%, transparent);
-    background: color-mix(in srgb, var(--warn) 12%, transparent);
+    padding: 1px 5px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
     line-height: 1.3;
     flex-shrink: 0;
   }
 
   .unread-dot {
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
     background: var(--accent);
     flex-shrink: 0;
   }
 
+  /* Quiet floating row actions: reveal cleanly on hover or keyboard focus-within so titles stay full-width at rest;
+     workspace env/sandbox badges live on .ws-badges-row so they are never obscured. */
   .row-actions {
+    position: absolute;
+    right: 4px;
+    top: 50%;
+    transform: translateY(-50%);
     display: flex;
     align-items: center;
     gap: 2px;
-    flex-shrink: 0;
+    padding: 2px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-surface, var(--bg-elevated));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+    opacity: 0;
+    z-index: 2;
+    transition: opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .ws-row-top > .row-actions {
+    right: -2px;
+  }
+
+  .ws-item:hover .ws-row-top > .row-actions,
+  .ws-item:focus-within .ws-row-top > .row-actions,
+  .thread-item:hover > .row-actions,
+  .thread-item:focus-within > .row-actions,
+  .win-item:hover > .row-actions,
+  .win-item:focus-within > .row-actions,
+  .archived-row:hover > .row-actions,
+  .archived-row:focus-within > .row-actions {
+    opacity: 1;
   }
 
   .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 20px;
+    height: 20px;
     border: 0;
+    border-radius: var(--radius-xs, 4px);
     background: transparent;
-    color: var(--fg-dim);
-    padding: 1px 4px;
+    color: var(--fg-muted);
+    padding: 0 4px;
     font-size: 11px;
     line-height: 1;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .icon-btn:hover {
@@ -2508,6 +2879,14 @@
     color: var(--warn);
   }
 
+  .icon-btn.diff-btn {
+    color: var(--warn);
+  }
+
+  .icon-btn.diff-btn:hover {
+    color: var(--fg);
+  }
+
   .icon-btn.redock {
     color: var(--accent);
   }
@@ -2517,6 +2896,7 @@
   }
 
   .icon-btn.danger:hover {
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
     color: var(--err);
   }
 
@@ -2524,18 +2904,19 @@
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 4px;
-    font-size: 11px;
+    gap: 6px;
+    font-size: 11.5px;
     color: var(--err);
-    border: 1px solid var(--err);
-    background: color-mix(in srgb, var(--err) 8%, transparent);
-    padding: 4px 6px;
+    border: 1px solid color-mix(in srgb, var(--err) 28%, transparent);
+    border-radius: var(--radius-sm, 6px);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    padding: 6px 8px;
     word-break: break-word;
   }
 
   .dot {
-    width: 7px;
-    height: 7px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
     flex-shrink: 0;
     background: var(--fg-dim);
@@ -2582,23 +2963,13 @@
   .meta {
     color: var(--fg-dim);
     font-size: 10px;
-  }
-
-  .scratch-chip {
-    font-size: 9px;
-    line-height: 1;
-    padding: 1px 4px;
-    border: 1px solid var(--border);
-    border-radius: 2px;
-    color: var(--fg-dim);
-    text-transform: lowercase;
-    flex-shrink: 0;
+    margin-left: 3px;
   }
 
   .archived-group {
-    margin-top: 6px;
-    border-top: 1px solid var(--border);
-    padding-top: 4px;
+    margin-top: 8px;
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    padding-top: 6px;
   }
 
   .archived-toggle {
@@ -2606,13 +2977,20 @@
     text-align: left;
     background: transparent;
     border: none;
+    border-radius: var(--radius-sm, 6px);
     color: var(--fg-dim);
-    font-size: 11px;
-    padding: 3px 4px;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 5px 8px;
     cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .archived-toggle:hover {
+    background: var(--bg-hover);
     color: var(--fg);
   }
 
@@ -2627,21 +3005,26 @@
   .subagent-group-row {
     list-style: none;
     margin: 0;
-    padding: 0;
+    padding: 0 0 0 12px;
   }
 
   .subagent-group-toggle {
     width: 100%;
     display: flex;
     align-items: center;
-    gap: 5px;
-    padding: 2px 6px 2px 10px;
+    gap: 6px;
+    padding: 5px 8px;
     border: 0;
+    border-radius: var(--radius-sm, 6px);
     background: transparent;
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: 11.5px;
     text-align: left;
     min-width: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .subagent-group-toggle:hover {
@@ -2651,12 +3034,13 @@
 
   .subagent-group-row.has-active .subagent-group-toggle {
     color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .sa-caret {
     color: var(--fg-dim);
-    width: 9px;
+    width: 10px;
+    text-align: center;
     flex-shrink: 0;
   }
 
@@ -2665,38 +3049,57 @@
     flex-shrink: 0;
   }
 
+  .sa-count {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--fg-dim);
+    font-weight: 400;
+  }
+
   .sa-group-running {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     color: var(--accent);
     font-size: 10px;
     flex-shrink: 0;
   }
 
-  .subagent-indent {
-    padding-left: 14px;
-  }
-
-  .subagent-chip {
-    font-size: 9px;
-    line-height: 1;
-    padding: 1px 4px;
-    border: 1px solid var(--border);
-    border-radius: 2px;
-    color: var(--fg-dim);
-    text-transform: lowercase;
-    flex-shrink: 0;
-  }
-
-  .subagent-chip.native-chip {
-    color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  }
-
-  .thread-badge.native-badge {
-    color: var(--accent);
-  }
-
   .muted {
-    color: var(--fg-muted);
+    color: var(--fg-dim);
     font-size: 12px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sidebar-shell,
+    .sidebar,
+    .sidebar-top-btn,
+    .pin-btn .pin-icon,
+    .section-toggle-inline,
+    .head-btn,
+    .filter-btn,
+    .mini-form input,
+    .seg-btn,
+    .mini,
+    .mini.primary,
+    .harness-btn,
+    .ws-item,
+    .thread-item,
+    .win-item,
+    .archived-row,
+    .ws-main,
+    .thread-main,
+    .win-main,
+    .ws-meta-badge.env-btn,
+    .row-actions,
+    .icon-btn,
+    .archived-toggle,
+    .subagent-group-toggle {
+      transition: none;
+    }
+
+    .a2a-pulse,
+    .dot.state-recovering {
+      animation: none;
+    }
   }
 </style>

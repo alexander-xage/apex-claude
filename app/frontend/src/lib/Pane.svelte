@@ -513,6 +513,8 @@
   class:active={isActive}
   class:zoomed={isZoomed}
   bind:this={paneEl}
+  data-slot="pane"
+  data-state={isActive ? 'active' : 'inactive'}
   data-pane-id={pane.id}
   role="region"
   aria-label={`Pane ${pane.id}`}
@@ -522,9 +524,8 @@
   ondragleave={handleDragLeave}
   ondrop={handleDrop}
 >
-  <header class="pane-bar">
-    <div class="pane-bar-spacer" aria-hidden="true"></div>
-    <div class="tabs" role="tablist" aria-label={`Tabs in ${pane.id}`}>
+  <header class="pane-bar" data-slot="pane-bar">
+    <div class="tabs" role="tablist" aria-label={`Tabs in ${pane.id}`} data-slot="pane-tabs">
       {#if pane.tabs.length === 0}
         <span class="pane-plain-title">New Tab</span>
       {:else}
@@ -536,6 +537,8 @@
             <div
               class="tab"
               class:selected={isSelected}
+              data-slot="pane-tab"
+              data-state={isSelected ? 'active' : 'inactive'}
               role="tab"
               aria-selected={isSelected}
               tabindex={isSelected ? 0 : -1}
@@ -572,19 +575,23 @@
             <div
               class="tab tab-inspector"
               class:selected={isSelected}
+              data-slot="pane-tab"
+              data-state={isSelected ? 'active' : 'inactive'}
               role="tab"
               aria-selected={isSelected}
               tabindex={isSelected ? 0 : -1}
               onclick={() => onActivateTab(pane.id, tabId)}
               onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
-              <span class="tab-badge badge-ledger">LDG</span>
+              <span class="tab-badge badge-ledger">Ledger</span>
               <span class="tab-title" {title}>{title}</span>
             </div>
           {:else if tab.kind === 'settings'}
             <div
               class="tab tab-inspector"
               class:selected={isSelected}
+              data-slot="pane-tab"
+              data-state={isSelected ? 'active' : 'inactive'}
               role="tab"
               aria-selected={isSelected}
               tabindex={isSelected ? 0 : -1}
@@ -592,13 +599,15 @@
               oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
               onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
-              <span class="tab-badge badge-settings">SET</span>
+              <span class="tab-badge badge-settings">Settings</span>
               <span class="tab-title" title={tab.label ?? 'Settings'}>{tab.label ?? 'Settings'}</span>
             </div>
           {:else if tab.kind === 'files'}
             <div
               class="tab tab-inspector"
               class:selected={isSelected}
+              data-slot="pane-tab"
+              data-state={isSelected ? 'active' : 'inactive'}
               role="tab"
               aria-selected={isSelected}
               tabindex={isSelected ? 0 : -1}
@@ -606,13 +615,15 @@
               oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
               onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
-              <span class="tab-badge badge-files">FILES</span>
+              <span class="tab-badge badge-files">Files</span>
               <span class="tab-title" title={tab.label ?? 'Files'}>{tab.label ?? 'Files'}</span>
             </div>
           {:else if tab.kind === 'browser'}
             <div
               class="tab tab-inspector"
               class:selected={isSelected}
+              data-slot="pane-tab"
+              data-state={isSelected ? 'active' : 'inactive'}
               role="tab"
               aria-selected={isSelected}
               tabindex={isSelected ? 0 : -1}
@@ -620,7 +631,7 @@
               oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
               onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
-              <span class="tab-badge badge-browser">WEB</span>
+              <span class="tab-badge badge-browser">Web</span>
               <span class="tab-title" title={tab.label ?? 'Browser'}>{tab.label ?? 'Browser'}</span>
             </div>
           {:else if tab.kind === 'swarm'}
@@ -631,6 +642,8 @@
             <div
               class="tab tab-inspector"
               class:selected={isSelected}
+              data-slot="pane-tab"
+              data-state={isSelected ? 'active' : 'inactive'}
               role="tab"
               aria-selected={isSelected}
               tabindex={isSelected ? 0 : -1}
@@ -638,7 +651,7 @@
               oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
               onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
-              <span class="tab-badge badge-swarm">SWARM</span>
+              <span class="tab-badge badge-swarm">Swarm</span>
               <span class="tab-title" title={tab.label ?? 'Swarm'}>{tab.label ?? 'Swarm'}</span>
               {#if tabWorkingCount > 0}
                 <span class="tab-swarm-count" aria-label={`${tabWorkingCount} active`}>
@@ -656,6 +669,8 @@
             <div
               class="tab tab-inspector"
               class:selected={isSelected}
+              data-slot="pane-tab"
+              data-state={isSelected ? 'active' : 'inactive'}
               role="tab"
               aria-selected={isSelected}
               tabindex={isSelected ? 0 : -1}
@@ -671,7 +686,7 @@
                     : 'idle'}"
                 aria-hidden="true"
               ></span>
-              <span class="tab-badge badge-subagent">SUB</span>
+              <span class="tab-badge badge-subagent">Sub</span>
               <span class="tab-title" title={subTitle}>{subTitle}</span>
             </div>
           {:else}
@@ -679,13 +694,15 @@
             <div
               class="tab tab-inspector"
               class:selected={isSelected}
+              data-slot="pane-tab"
+              data-state={isSelected ? 'active' : 'inactive'}
               role="tab"
               aria-selected={isSelected}
               tabindex={isSelected ? 0 : -1}
               onclick={() => onActivateTab(pane.id, tabId)}
               onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
-              <span class="tab-badge badge-diff">DIFF</span>
+              <span class="tab-badge badge-diff">Diff</span>
               <span class="tab-title" {title}>{title}</span>
             </div>
           {/if}
@@ -693,7 +710,7 @@
       {/if}
     </div>
 
-    <div class="pane-actions">
+    <div class="pane-actions" data-slot="pane-actions">
       <button
         type="button"
         class="pane-btn"
@@ -704,7 +721,10 @@
           onSplit(pane.id, 'horizontal');
         }}
       >
-        ◫
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="2.5" width="12" height="11" rx="2" />
+          <line x1="8" y1="2.5" x2="8" y2="13.5" />
+        </svg>
       </button>
       <button
         type="button"
@@ -716,7 +736,10 @@
           onSplit(pane.id, 'vertical');
         }}
       >
-        ⊟
+        <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2" y="2.5" width="12" height="11" rx="2" />
+          <line x1="2" y1="8" x2="14" y2="8" />
+        </svg>
       </button>
       {#if canClose}
         <button
@@ -729,7 +752,10 @@
             onClosePane(pane.id);
           }}
         >
-          ✕
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+            <line x1="4" y1="4" x2="12" y2="12" />
+            <line x1="12" y1="4" x2="4" y2="12" />
+          </svg>
         </button>
       {/if}
     </div>
@@ -975,153 +1001,169 @@
     min-width: 0;
     min-height: 0;
     border: none;
-    background: color-mix(in srgb, var(--bg) 94%, var(--bg-elevated));
-    overflow: hidden;
-    transition: background-color 120ms ease;
-  }
-
-  .pane.active {
     background: var(--bg);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
+    overflow: hidden;
   }
 
   .pane-bar {
-    display: grid;
-    grid-template-columns: 1fr auto 1fr;
+    display: flex;
     align-items: center;
-    gap: 6px;
-    background: color-mix(in srgb, var(--bg-elevated) 72%, var(--bg));
-    border-bottom: none;
-    box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.025);
-    padding: 0 4px;
-    height: 28px;
+    justify-content: space-between;
+    gap: 8px;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    padding: 0 8px;
+    height: 32px;
     flex-shrink: 0;
     min-width: 0;
-  }
-
-  .pane-bar-spacer {
-    min-width: 0;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .pane.active .pane-bar {
-    background: var(--bg-elevated);
+    background: var(--bg);
   }
 
   .tabs {
     display: flex;
-    align-items: stretch;
-    justify-content: center;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 3px;
+    flex: 1 1 auto;
     min-width: 0;
-    max-width: 100%;
     height: 100%;
     overflow-x: auto;
+    overflow-y: hidden;
     scrollbar-width: none;
-  }
-
-  .pane-actions {
-    justify-self: end;
   }
 
   .tabs::-webkit-scrollbar {
     display: none;
   }
 
-  .empty-tab {
-    display: flex;
-    align-items: center;
-    padding: 0 8px;
-    font-size: 11px;
+  .pane-plain-title {
     color: var(--fg-dim);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 2px 10px;
+    user-select: none;
   }
 
-  .pane-plain-title {
+  .pane.active .pane-plain-title {
     color: var(--fg-muted);
-    font-size: 11px;
-    padding: 3px 8px;
-    user-select: none;
   }
 
   .tab {
-    display: flex;
+    position: relative;
+    display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 3px 8px;
+    gap: 6px;
+    padding: 0 9px;
+    height: 24px;
     border: none;
+    border-radius: var(--radius-sm, 6px);
     background: transparent;
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: 12px;
+    font-weight: 450;
     cursor: pointer;
-    max-width: 190px;
+    max-width: 210px;
     min-width: 0;
     flex-shrink: 0;
     user-select: none;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .pane:not(.active) .tab {
+    opacity: 0.72;
   }
 
   .tab:hover {
     color: var(--fg);
+    background: var(--bg-hover);
+    opacity: 1;
   }
 
   .tab.selected {
-    background: transparent;
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
     color: var(--fg);
-    font-weight: 600;
+    font-weight: 500;
+    opacity: 1;
+  }
+
+  .tab.selected::after {
+    content: '';
+    position: absolute;
+    left: 10px;
+    right: 10px;
+    bottom: -3px;
+    height: 1.5px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--border-strong);
+    pointer-events: none;
+  }
+
+  .pane.active .tab.selected::after {
+    background: var(--accent);
   }
 
   .tab-badge {
-    font-size: 10px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    font-weight: 500;
+    line-height: 1.2;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs, 4px);
     color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
     flex-shrink: 0;
   }
 
-  .tab-badge.badge-ledger {
+  .tab-badge.badge-ledger,
+  .tab-badge.badge-browser {
     color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
   }
 
   .tab-badge.badge-diff {
     color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
-  .tab-badge.badge-swarm {
-    color: var(--accent);
+  .tab-badge.badge-settings,
+  .tab-badge.badge-files {
+    color: var(--fg-muted);
+    background: color-mix(in srgb, var(--fg) 7%, transparent);
   }
 
+  .tab-badge.badge-swarm,
   .tab-badge.badge-subagent {
     color: var(--accent);
-  }
-
-  .tab-badge.badge-browser {
-    color: var(--ok);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .tab-swarm-count {
-    font-size: 9px;
-    font-weight: 700;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 9.5px;
+    font-weight: 600;
     color: var(--ok);
-    border: 1px solid color-mix(in srgb, var(--ok) 65%, transparent);
-    background: color-mix(in srgb, var(--ok) 14%, transparent);
-    padding: 0 3px;
-    line-height: 1.25;
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    padding: 0 5px;
+    border-radius: var(--radius-pill, 999px);
+    line-height: 1.4;
     flex-shrink: 0;
   }
 
   .tab-title {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .tab-close {
-    border: 0;
-    background: transparent;
-    padding: 0 3px;
-    font-size: 12px;
-    line-height: 1;
-    color: var(--fg-dim);
-    flex-shrink: 0;
-  }
-
-  .tab-close:hover {
-    background: transparent;
-    color: var(--err);
   }
 
   .pane-actions {
@@ -1129,31 +1171,47 @@
     align-items: center;
     gap: 2px;
     flex-shrink: 0;
+    opacity: 0.35;
+    transition: opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .pane.active .pane-actions {
+    opacity: 0.55;
+  }
+
+  .pane-bar:hover .pane-actions,
+  .pane-actions:focus-within {
+    opacity: 1;
   }
 
   .pane-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
     border: 1px solid transparent;
+    border-radius: var(--radius-xs, 4px);
     background: transparent;
     color: var(--fg-muted);
-    padding: 1px 5px;
-    font-size: 11px;
-    line-height: 1.2;
+    padding: 0;
+    line-height: 1;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .pane-btn:hover {
     background: var(--bg-hover);
-    border-color: var(--border);
+    border-color: transparent;
     color: var(--fg);
   }
 
-  .pane-btn.active-btn {
-    color: var(--accent);
-    border-color: var(--accent);
-  }
-
   .pane-btn.danger:hover {
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    border-color: transparent;
     color: var(--err);
-    border-color: var(--err);
   }
 
   .pane-body {
@@ -1163,56 +1221,6 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-  }
-
-  .empty-pane {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: center;
-    gap: 10px;
-    padding: 20px;
-    color: var(--fg-muted);
-  }
-
-  .empty-title {
-    color: var(--fg);
-    font-weight: 600;
-  }
-
-  .empty-hint {
-    font-size: 12px;
-    color: var(--fg-muted);
-  }
-
-  .shortcut-hint {
-    font-size: 11px;
-    color: var(--fg-dim);
-  }
-
-  .quick-launch-row {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .launch-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    padding: 3px 8px;
-    font-size: 12px;
-  }
-
-  .launch-chip:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-
-  .chip-name {
-    color: var(--fg-dim);
-    font-size: 11px;
   }
 
   .dot {
@@ -1249,13 +1257,14 @@
   }
 
   .tab-a2a-pulse {
-    font-size: 9px;
+    font-family: var(--font-mono);
+    font-size: 9.5px;
     font-weight: 600;
     color: var(--ok);
-    border: 1px solid color-mix(in srgb, var(--ok) 65%, transparent);
-    background: color-mix(in srgb, var(--ok) 14%, transparent);
-    padding: 0 3px;
-    line-height: 1.25;
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    border-radius: var(--radius-pill, 999px);
+    padding: 0 5px;
+    line-height: 1.4;
     flex-shrink: 0;
   }
 
@@ -1264,10 +1273,10 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 2px 8px;
-    background: color-mix(in srgb, var(--bg-elevated) 55%, var(--bg));
-    border-bottom: none;
-    font-size: 11px;
+    padding: 4px 10px;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    font-size: 11.5px;
     flex-shrink: 0;
     min-width: 0;
   }
@@ -1290,59 +1299,73 @@
   }
 
   .ctx-pill {
-    font-size: 10px;
-    padding: 0 5px;
-    border: 1px solid var(--border);
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 8px;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid transparent;
     flex-shrink: 0;
   }
 
   .ctx-pill.worker {
     color: var(--warn);
-    border-color: color-mix(in srgb, var(--warn) 45%, transparent);
-    background: color-mix(in srgb, var(--warn) 8%, transparent);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
   .ctx-pill.orch {
     color: var(--ok);
-    border-color: color-mix(in srgb, var(--ok) 45%, transparent);
-    background: color-mix(in srgb, var(--ok) 8%, transparent);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    font-variant-numeric: tabular-nums;
   }
 
   .ctx-btn {
-    font-size: 10px;
-    padding: 0 6px;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm, 6px);
     color: var(--fg-muted);
-    background: var(--bg);
-    border: 1px solid var(--border);
-    max-width: 180px;
+    background: transparent;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    max-width: 200px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .ctx-btn:hover {
-    border-color: var(--accent);
-    color: var(--accent);
+    background: var(--bg-hover);
+    border-color: var(--border);
+    color: var(--fg);
   }
 
   .ctx-btn.diff {
     color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    border-color: transparent;
   }
 
   .ctx-btn.diff:hover {
-    border-color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 20%, transparent);
+    border-color: transparent;
     color: var(--fg);
   }
 
   .ctx-branch {
+    font-family: var(--font-mono);
     color: var(--fg-dim);
-    font-size: 10px;
+    font-size: 10.5px;
+    min-width: 0;
   }
 
   .ctx-muted {
     color: var(--fg-dim);
-    font-size: 10px;
+    font-size: 11px;
     flex-shrink: 0;
   }
 
@@ -1355,8 +1378,11 @@
   .drop-overlay {
     position: absolute;
     pointer-events: none;
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
-    border: 2px dashed var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border: 1.5px solid color-mix(in srgb, var(--accent) 55%, transparent);
+    border-radius: var(--radius-md, 8px);
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1364,42 +1390,56 @@
   }
 
   .drop-overlay.zone-center {
-    inset: 8px;
+    inset: 10px;
   }
 
   .drop-overlay.zone-left {
-    top: 4px;
-    bottom: 4px;
-    left: 4px;
-    width: 48%;
+    top: 8px;
+    bottom: 8px;
+    left: 8px;
+    width: calc(50% - 12px);
   }
 
   .drop-overlay.zone-right {
-    top: 4px;
-    bottom: 4px;
-    right: 4px;
-    width: 48%;
+    top: 8px;
+    bottom: 8px;
+    right: 8px;
+    width: calc(50% - 12px);
   }
 
   .drop-overlay.zone-top {
-    left: 4px;
-    right: 4px;
-    top: 4px;
-    height: 48%;
+    left: 8px;
+    right: 8px;
+    top: 8px;
+    height: calc(50% - 12px);
   }
 
   .drop-overlay.zone-bottom {
-    left: 4px;
-    right: 4px;
-    bottom: 4px;
-    height: 48%;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    height: calc(50% - 12px);
   }
 
   .drop-label {
-    background: var(--bg-elevated);
-    border: 1px solid var(--accent);
-    color: var(--accent);
-    padding: 2px 8px;
-    font-size: 11px;
+    background: var(--bg-surface, var(--bg-elevated));
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    border-radius: var(--radius-pill, 999px);
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+    color: var(--fg);
+    padding: 4px 12px;
+    font-size: 12px;
+    font-weight: 500;
+    text-transform: capitalize;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .pane-bar,
+    .tab,
+    .pane-actions,
+    .pane-btn,
+    .ctx-btn {
+      transition: none;
+    }
   }
 </style>

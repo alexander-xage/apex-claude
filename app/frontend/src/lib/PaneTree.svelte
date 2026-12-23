@@ -354,9 +354,12 @@
     class="split split-{node.direction}"
     class:dragging
     bind:this={splitEl}
+    data-slot="pane-split"
+    data-state={dragging ? 'dragging' : 'idle'}
+    data-orientation={node.direction}
     data-split-id={node.id}
   >
-    <div class="slot" style="flex: 0 0 calc({node.ratio * 100}% - 3px);">
+    <div class="slot" style="flex: 0 0 calc({node.ratio * 100}% - 0.5px);">
       <PaneTree
         node={node.first}
         {tabsById}
@@ -423,6 +426,9 @@
     <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
     <div
       class="divider divider-{node.direction}"
+      data-slot="pane-divider"
+      data-orientation={node.direction === 'horizontal' ? 'vertical' : 'horizontal'}
+      data-state={dragging ? 'dragging' : 'idle'}
       role="separator"
       aria-orientation={node.direction === 'horizontal' ? 'vertical' : 'horizontal'}
       aria-label="Resize split pane"
@@ -533,46 +539,96 @@
   }
 
   .divider {
-    flex-shrink: 0;
-    background: color-mix(in srgb, var(--bg-elevated) 55%, var(--bg));
+    flex: 0 0 1px;
+    background: var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     position: relative;
-    transition: background-color 120ms ease;
+    z-index: 4;
+    touch-action: none;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .divider::after {
+  /* Invisible expanded hit target for effortless pointer resizing */
+  .divider::before {
     content: '';
     position: absolute;
     background: transparent;
-    transition: background-color 120ms ease;
+  }
+
+  /* Expanding highlight pill shown smoothly on hover, focus, or active drag */
+  .divider::after {
+    content: '';
+    position: absolute;
+    background: color-mix(in srgb, var(--accent) 62%, transparent);
+    border-radius: var(--radius-pill, 999px);
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      transform var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .divider-horizontal {
-    width: 4px;
+    width: 1px;
     cursor: col-resize;
+  }
+
+  .divider-horizontal::before {
+    top: 0;
+    bottom: 0;
+    left: -4px;
+    right: -4px;
   }
 
   .divider-horizontal::after {
     top: 0;
     bottom: 0;
-    left: 1px;
-    width: 2px;
+    left: -1px;
+    width: 3px;
+    transform-origin: center;
+    transform: scaleX(0.35);
   }
 
   .divider-vertical {
-    height: 4px;
+    height: 1px;
     cursor: row-resize;
+  }
+
+  .divider-vertical::before {
+    left: 0;
+    right: 0;
+    top: -4px;
+    bottom: -4px;
   }
 
   .divider-vertical::after {
     left: 0;
     right: 0;
-    top: 1px;
-    height: 2px;
+    top: -1px;
+    height: 3px;
+    transform-origin: center;
+    transform: scaleY(0.35);
   }
 
   .divider:hover::after,
-  .divider:focus-visible::after,
-  .split.dragging .divider::after {
-    background: color-mix(in srgb, var(--accent) 55%, transparent);
+  .split.dragging > .divider::after {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  .divider:focus-visible::after {
+    opacity: 1;
+    transform: scale(1);
+    background: var(--accent);
+  }
+
+  .divider:focus-visible {
+    outline: none;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .divider,
+    .divider::after {
+      transition: none;
+    }
   }
 </style>
