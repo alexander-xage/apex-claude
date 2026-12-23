@@ -881,39 +881,46 @@
   }
 </script>
 
-<div class="browser-pane" class:focused>
-  <!-- Top Chrome Bar -->
-  <header class="chrome-bar">
-    <div class="nav-group">
+<div class="browser-pane" data-slot="browser-pane" class:focused>
+  <!-- Sleek Minimalist Top Chrome Bar -->
+  <header class="chrome-bar" data-slot="browser-chrome">
+    <div class="nav-group" role="group" aria-label="Browser history">
       <button
         type="button"
-        class="chrome-btn"
+        class="icon-chrome-btn"
         title="Back"
         aria-label="Back"
         disabled={navigating || tabNotFound}
         onclick={() => void handleNavigate('back')}
       >
-        ←
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 3.5 5.5 8 10 12.5" />
+        </svg>
       </button>
       <button
         type="button"
-        class="chrome-btn"
+        class="icon-chrome-btn"
         title="Forward"
         aria-label="Forward"
         disabled={navigating || tabNotFound}
         onclick={() => void handleNavigate('forward')}
       >
-        →
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6 3.5 10.5 8 6 12.5" />
+        </svg>
       </button>
       <button
         type="button"
-        class="chrome-btn"
+        class="icon-chrome-btn"
         title="Reload"
         aria-label="Reload"
         disabled={navigating || tabNotFound}
         onclick={() => void handleNavigate('reload')}
       >
-        {navigating ? '…' : '↻'}
+        <svg class:spinning={navigating} viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65" />
+          <path d="M13.5 2.75v2.75h-2.75" />
+        </svg>
       </button>
     </div>
 
@@ -933,14 +940,36 @@
         title={urlSecurity.title}
         aria-label={urlSecurity.title}
       >
-        {urlSecurity.glyph}
+        {#if urlSecurity.kind === 'https'}
+          <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3.5" y="7.25" width="9" height="6.25" rx="1.5" />
+            <path d="M5.5 7.25V5.25a2.5 2.5 0 0 1 5 0v2" />
+          </svg>
+        {:else if urlSecurity.kind === 'local'}
+          <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.5 7.25 8 2.75l5.5 4.5" />
+            <path d="M4.25 6.5V13h7.5V6.5" />
+          </svg>
+        {:else if urlSecurity.kind === 'http'}
+          <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8 2.5 14 13H2L8 2.5Z" />
+            <path d="M8 6.25v3" />
+            <circle cx="8" cy="11.25" r="0.5" fill="currentColor" />
+          </svg>
+        {:else}
+          <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="5.5" />
+            <path d="M2.75 8h10.5M8 2.5c1.6 1.5 2.25 3.4 2.25 5.5S9.6 12 8 13.5C6.4 12 5.75 10.1 5.75 8S6.4 4 8 2.5Z" />
+          </svg>
+        {/if}
       </span>
       <input
         bind:this={urlInputEl}
         type="text"
+        name="browser-url"
         class="url-input"
         bind:value={urlDraft}
-        placeholder="Enter URL (e.g. example.com) and press Enter…"
+        placeholder="Enter URL (e.g. example.com)…"
         aria-label="Browser URL"
         spellcheck="false"
         autocomplete="off"
@@ -971,7 +1000,10 @@
           disabled={actionBusy || tabNotFound}
           onclick={() => void handleFocusBrowserWindow()}
         >
-          ↗ {focusButtonLabel}
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 11 11.5 4.5M6.5 4.5h5v5" />
+          </svg>
+          <span>{focusButtonLabel}</span>
         </button>
       {/if}
 
@@ -986,7 +1018,8 @@
         disabled={actionBusy || tabNotFound}
         onclick={() => void handleToggleInputMode()}
       >
-        {inputMode === 'agent' ? '● Agent' : '○ Human'}
+        <span class="mode-dot" aria-hidden="true"></span>
+        <span>{inputMode === 'agent' ? 'Agent' : 'Human'}</span>
       </button>
 
       <div class="vault-wrap" bind:this={vaultPopoverEl}>
@@ -995,17 +1028,31 @@
           class="chrome-btn vault-btn"
           class:has-matches={vaultMatches.length > 0}
           class:active={vaultPopoverOpen}
+          aria-expanded={vaultPopoverOpen}
+          aria-haspopup="dialog"
           title="Blind Vault autofill for the committed origin"
           disabled={tabNotFound}
           onclick={() => (vaultPopoverOpen = !vaultPopoverOpen)}
         >
-          🔑 Vault{vaultMatches.length > 0 ? ` (${vaultMatches.length})` : ''}
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="5.75" cy="9.25" r="2.75" />
+            <path d="M7.75 7.25 13 2m-2.25 2.25 1.75 1.75M12 3l1.5 1.5" />
+          </svg>
+          <span>Vault</span>
+          {#if vaultMatches.length > 0}
+            <span class="pill-count">{vaultMatches.length}</span>
+          {/if}
         </button>
 
         {#if vaultPopoverOpen}
           <div class="vault-popover" role="dialog" aria-label="Vault autofill matches">
             <div class="vault-pop-head">
-              <span class="truncate">VAULT AUTOFILL · {tab?.origin || 'no origin'}</span>
+              <div class="vault-pop-title-row">
+                <span class="vault-pop-title">Vault Autofill</span>
+                <span class="vault-pop-origin truncate" translate="no">
+                  {tab?.origin || 'no origin'}
+                </span>
+              </div>
               <span class="vault-pop-note">Domain-verified blind fill · passwords never revealed</span>
             </div>
 
@@ -1020,13 +1067,13 @@
             {:else}
               {#if passwordMatches.length > 0}
                 <div class="vault-pop-group">
-                  <div class="vault-pop-label">PASSWORDS</div>
+                  <div class="vault-pop-label">Passwords</div>
                   {#each passwordMatches as m (m.id)}
                     <div class="vault-pop-row">
                       <div class="vault-pop-meta">
                         <span class="vault-pop-name truncate">{m.name}</span>
                         {#if m.username}
-                          <span class="vault-pop-sub truncate">{m.username}</span>
+                          <span class="vault-pop-sub truncate" translate="no">{m.username}</span>
                         {/if}
                       </div>
                       <button
@@ -1044,7 +1091,7 @@
 
               {#if authCodeMatches.length > 0}
                 <div class="vault-pop-group">
-                  <div class="vault-pop-label">LIVE 2FA / TOTP</div>
+                  <div class="vault-pop-label">Live 2FA / TOTP</div>
                   {#each authCodeMatches as m (m.id)}
                     {@const entry = liveCodes[m.id]}
                     {@const rem = remainingSecondsFor(entry, nowMs)}
@@ -1058,7 +1105,7 @@
                         {/if}
                         {#if entry?.code}
                           <span class="totp-live">
-                            <code class="totp-code">{formatTotpCode(entry.code)}</code>
+                            <code class="totp-code" translate="no">{formatTotpCode(entry.code)}</code>
                             <span class="totp-rem" class:expiring={rem <= 5}>{rem}s</span>
                           </span>
                         {:else if entry?.error}
@@ -1085,25 +1132,33 @@
       {#if isEmbedded}
         <button
           type="button"
-          class="chrome-btn"
+          class="icon-chrome-btn"
           title="Toggle Chromium DevTools for this tab"
+          aria-label="Toggle Chromium DevTools"
           disabled={actionBusy || tabNotFound}
           onclick={() => void handleToggleDevTools()}
         >
-          DevTools
+          <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m5.25 4.5-3 3.5 3 3.5M10.75 4.5l3 3.5-3 3.5M8.75 3.5 7.25 12.5" />
+          </svg>
         </button>
 
         <button
           type="button"
-          class="chrome-btn"
+          class="chrome-btn inspector-toggle-btn"
           class:active={inspectorOpen}
+          aria-pressed={inspectorOpen}
           title={inspectorOpen
             ? 'Collapse Agent Inspector drawer'
             : 'Open Agent Inspector (DOM Refs, Network, Console, Snapshot)'}
           disabled={tabNotFound}
           onclick={handleToggleInspector}
         >
-          Inspector
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.75" />
+            <path d="M9.75 2.75v10.5" />
+          </svg>
+          <span>Inspect</span>
         </button>
       {/if}
     </div>
@@ -1113,12 +1168,12 @@
   {#if isAwaitingHuman}
     <div class="human-banner" role="alert">
       <div class="human-banner-text">
-        <span class="human-tag">HUMAN ACTION REQUIRED:</span>
+        <span class="human-tag">Human action required</span>
         <span>
           {#if isEmbedded}
-            {activeHumanReason} — Complete verification/SSO directly in the browser below, then click Resume Agent
+            {activeHumanReason} — Complete verification or SSO in the browser below, then click Resume Agent.
           {:else}
-            {activeHumanReason} — Complete verification/SSO in the {browserWindowLabel} window, then click Resume Agent
+            {activeHumanReason} — Complete verification or SSO in the {browserWindowLabel} window, then click Resume Agent.
           {/if}
         </span>
       </div>
@@ -1130,7 +1185,7 @@
             disabled={actionBusy || tabNotFound}
             onclick={() => void handleFocusBrowserWindow()}
           >
-            ↗ {focusButtonLabel}
+            {focusButtonLabel}
           </button>
         {/if}
         <button
@@ -1157,7 +1212,7 @@
                   disabled={actionBusy}
                   onclick={() => void handleFillVaultLogin(m.id)}
                 >
-                  🔑 Fill {m.name}
+                  Fill {m.name}
                 </button>
               {/each}
               {#each authCodeMatches.slice(0, 2) as m (m.id)}
@@ -1168,7 +1223,7 @@
                   disabled={actionBusy}
                   onclick={() => void handleFillVaultAuthCode(m.id)}
                 >
-                  ⏱ 2FA {m.name}
+                  2FA {m.name}
                 </button>
               {/each}
             </div>
@@ -1179,7 +1234,7 @@
             class="badge-tainted"
             title="Page contains Vault-tainted secret fields; agent JS reads are blocked/redacted"
           >
-            🔒 Vault-tainted
+            Vault-tainted
           </span>
         {/if}
       </div>
@@ -1196,13 +1251,20 @@
           <span class="session-title truncate" title={tab.title}>{tab.title}</span>
         {/if}
 
-        <span class="session-origin truncate" title={tab?.origin || effectiveUrl || 'about:blank'}>
+        <span
+          class="session-origin truncate"
+          title={tab?.origin || effectiveUrl || 'about:blank'}
+          translate="no"
+        >
           {tab?.origin || effectiveUrl || 'about:blank'}
         </span>
 
         {#if tab?.hasTaintedFields}
-          <span class="badge-tainted" title="Page contains Vault-tainted secret fields; agent JS reads are blocked/redacted">
-            🔒 Vault-tainted
+          <span
+            class="badge-tainted"
+            title="Page contains Vault-tainted secret fields; agent JS reads are blocked/redacted"
+          >
+            Vault-tainted
           </span>
         {/if}
       </div>
@@ -1215,7 +1277,7 @@
             disabled={navigating}
             onclick={() => void handleNavigate('reload')}
           >
-            ↻ Reload
+            Reload
           </button>
           {#if onReopenTab}
             <button
@@ -1248,7 +1310,7 @@
                 disabled={actionBusy}
                 onclick={() => void handleFillVaultLogin(m.id)}
               >
-                🔑 Fill {m.name}
+                Fill {m.name}
               </button>
             {/each}
             {#each authCodeMatches.slice(0, 2) as m (m.id)}
@@ -1259,7 +1321,7 @@
                 disabled={actionBusy}
                 onclick={() => void handleFillVaultAuthCode(m.id)}
               >
-                ⏱ 2FA {m.name}
+                2FA {m.name}
               </button>
             {/each}
           </div>
@@ -1270,22 +1332,32 @@
 
   {#if paneError}
     <div class="notice-strip err" role="alert">
-      <span class="truncate">[err] {paneError}</span>
-      <button type="button" class="strip-dismiss" aria-label="Dismiss error" onclick={() => (paneError = null)}>
+      <span class="truncate">{paneError}</span>
+      <button
+        type="button"
+        class="strip-dismiss"
+        aria-label="Dismiss error"
+        onclick={() => (paneError = null)}
+      >
         ×
       </button>
     </div>
   {:else if notice}
-    <div class="notice-strip ok" role="status">
+    <div class="notice-strip ok" role="status" aria-live="polite">
       <span class="truncate">{notice}</span>
-      <button type="button" class="strip-dismiss" aria-label="Dismiss notice" onclick={() => (notice = null)}>
+      <button
+        type="button"
+        class="strip-dismiss"
+        aria-label="Dismiss notice"
+        onclick={() => (notice = null)}
+      >
         ×
       </button>
     </div>
   {/if}
 
   {#snippet inspectorSection()}
-  <section class="inspector" aria-label="Browser Control Center Inspector">
+  <section class="inspector" data-slot="browser-inspector" aria-label="Browser Control Center Inspector">
     <div class="inspector-bar">
       <div class="inspector-tabs" role="tablist">
         <button
@@ -1350,20 +1422,25 @@
         {#if activeTab === 'refs'}
           <input
             type="text"
+            name="dom-ref-filter"
+            autocomplete="off"
+            spellcheck="false"
             class="filter-input"
             bind:value={refSearch}
             placeholder="Filter @e refs…"
             aria-label="Filter DOM refs"
             disabled={tabNotFound}
           />
-          <span class="epoch-badge" title="Current snapshot epoch">epoch:{snapshotEpoch}</span>
+          <span class="epoch-badge" title="Current snapshot epoch" translate="no">
+            epoch:{snapshotEpoch}
+          </span>
           <button
             type="button"
             class="chrome-btn"
             disabled={inspectorLoading || tabNotFound}
             onclick={() => void refreshInspectorTab('refs')}
           >
-            {inspectorLoading ? 'Refreshing…' : '↻ Refresh Snapshot'}
+            {inspectorLoading ? 'Refreshing…' : 'Refresh'}
           </button>
         {:else if activeTab === 'network'}
           <button
@@ -1372,7 +1449,7 @@
             disabled={inspectorLoading || tabNotFound}
             onclick={() => void refreshInspectorTab('network')}
           >
-            {inspectorLoading ? 'Refreshing…' : '↻ Refresh'}
+            {inspectorLoading ? 'Refreshing…' : 'Refresh'}
           </button>
         {:else if activeTab === 'console'}
           <button
@@ -1381,7 +1458,7 @@
             disabled={inspectorLoading || tabNotFound}
             onclick={() => void refreshInspectorTab('console')}
           >
-            {inspectorLoading ? 'Refreshing…' : '↻ Refresh'}
+            {inspectorLoading ? 'Refreshing…' : 'Refresh'}
           </button>
         {:else if capturedSnapshot}
           <button
@@ -1390,7 +1467,7 @@
             disabled={capturingSnapshot || tabNotFound}
             onclick={() => void handleCaptureSnapshot()}
           >
-            {capturingSnapshot ? 'Capturing…' : '↻ Recapture'}
+            {capturingSnapshot ? 'Capturing…' : 'Recapture'}
           </button>
           <button
             type="button"
@@ -1409,7 +1486,7 @@
         <div class="empty-state">
           <div class="empty-title">Browser tab closed</div>
           <div class="empty-sub">
-            Tab <code>{tabId}</code> is no longer open in the {browserWindowLabel} browser session.
+            Tab <code translate="no">{tabId}</code> is no longer open in the {browserWindowLabel} browser session.
           </div>
           {#if onReopenTab}
             <button
@@ -1435,7 +1512,7 @@
               disabled={navigating}
               onclick={() => void handleNavigate('reload')}
             >
-              ↻ Reload Tab
+              Reload Tab
             </button>
             {#if onReopenTab}
               <button
@@ -1457,7 +1534,7 @@
             </div>
             <div class="empty-sub">
               {#if refs.length === 0}
-                Navigate in the URL bar or click Refresh Snapshot to index interactive elements (@e1..@eN).
+                Navigate in the URL bar or click Refresh to index interactive elements (@e1..@eN).
               {:else}
                 Clear or broaden your filter query to see all {refs.length} interactive refs.
               {/if}
@@ -1469,7 +1546,7 @@
                 disabled={inspectorLoading}
                 onclick={() => void refreshInspectorTab('refs')}
               >
-                {inspectorLoading ? 'Refreshing…' : '↻ Refresh Snapshot'}
+                {inspectorLoading ? 'Refreshing…' : 'Refresh Snapshot'}
               </button>
             {/if}
           </div>
@@ -1478,8 +1555,8 @@
             {#each filteredRefs as r (r.ref)}
               {@const isSensitive = Boolean(r.tainted || r.inputType === 'password')}
               <li class="inspector-row ref-row" class:row-tainted={r.tainted}>
-                <code class="ref-badge">{r.ref}</code>
-                <span class="ref-role" title={`tag: <${r.tag}>`}>
+                <code class="ref-badge" translate="no">{r.ref}</code>
+                <span class="ref-role" title={`tag: <${r.tag}>`} translate="no">
                   {r.role}{#if r.tag && r.tag !== r.role}<span class="ref-tag-dim">·{r.tag}</span>{/if}{#if r.inputType}[{r.inputType}]{/if}
                 </span>
                 <span
@@ -1489,14 +1566,17 @@
                   {r.label || r.name || r.text || r.placeholder || `<${r.tag}>`}
                 </span>
                 {#if r.tainted}
-                  <span class="badge-tainted" title="Vault-filled secret field protected by isolated-world WeakSet taint">
-                    🔒 TAINTED
+                  <span
+                    class="badge-tainted"
+                    title="Vault-filled secret field protected by isolated-world WeakSet taint"
+                  >
+                    Tainted
                   </span>
                 {/if}
                 {#if isSensitive}
-                  <span class="badge-redacted">[REDACTED:vault]</span>
+                  <span class="badge-redacted" translate="no">[REDACTED:vault]</span>
                 {:else if r.value}
-                  <span class="ref-val truncate" title={r.value}>="{r.value}"</span>
+                  <span class="ref-val truncate" title={r.value} translate="no">="{r.value}"</span>
                 {/if}
                 {#if r.focused}
                   <span class="badge-accent">focused</span>
@@ -1524,7 +1604,7 @@
               disabled={inspectorLoading}
               onclick={() => void refreshInspectorTab('network')}
             >
-              {inspectorLoading ? 'Refreshing…' : '↻ Refresh Network'}
+              {inspectorLoading ? 'Refreshing…' : 'Refresh Network'}
             </button>
           </div>
         {:else}
@@ -1543,24 +1623,26 @@
                 {#each networkEntries as n (n.requestId)}
                   {@const host = extractHost(n)}
                   <tr class:row-blocked={n.blocked}>
-                    <td class="col-method"><span class="net-method">{n.method}</span></td>
+                    <td class="col-method">
+                      <span class="net-method" translate="no">{n.method}</span>
+                    </td>
                     <td class="col-status">
-                      <span class="net-status {formatStatusClass(n.status, n.blocked)}">
+                      <span class="net-status {formatStatusClass(n.status, n.blocked)}" translate="no">
                         {n.blocked ? 'BLK' : n.status || '—'}
                       </span>
                     </td>
-                    <td class="col-host truncate" title={host}>{host || '—'}</td>
-                    <td class="col-url truncate" title={n.url}>{n.url}</td>
+                    <td class="col-host truncate" title={host} translate="no">{host || '—'}</td>
+                    <td class="col-url truncate" title={n.url} translate="no">{n.url}</td>
                     <td class="col-policy">
                       {#if n.blocked}
                         <span
                           class="badge-blocked"
                           title={n.blockReason || 'Blocked by SSRF/exfiltration policy'}
                         >
-                          ⚠ BLOCKED{n.blockReason ? ` · ${n.blockReason}` : ''}
+                          Blocked{n.blockReason ? ` · ${n.blockReason}` : ''}
                         </span>
                       {:else if n.contentType}
-                        <span class="badge-muted truncate" title={n.contentType}>
+                        <span class="badge-muted truncate" title={n.contentType} translate="no">
                           {n.contentType}
                         </span>
                       {:else}
@@ -1586,18 +1668,20 @@
               disabled={inspectorLoading}
               onclick={() => void refreshInspectorTab('console')}
             >
-              {inspectorLoading ? 'Refreshing…' : '↻ Refresh Console'}
+              {inspectorLoading ? 'Refreshing…' : 'Refresh Console'}
             </button>
           </div>
         {:else}
           <ul class="inspector-list">
             {#each consoleEntries as c (`${c.seq}-${c.timestamp}`)}
               <li class="inspector-row console-row">
-                <span class="con-level level-{c.level.toLowerCase()}">{c.level}</span>
-                <span class="con-time" title={c.timestamp}>{formatTimestamp(c.timestamp)}</span>
+                <span class="con-level level-{c.level.toLowerCase()}" translate="no">{c.level}</span>
+                <span class="con-time" title={c.timestamp} translate="no">
+                  {formatTimestamp(c.timestamp)}
+                </span>
                 <span class="con-text">{c.text}</span>
                 {#if c.sourceUrl}
-                  <span class="con-source truncate" title={c.sourceUrl}>
+                  <span class="con-source truncate" title={c.sourceUrl} translate="no">
                     {c.sourceUrl}{c.line ? `:${c.line}` : ''}
                   </span>
                 {/if}
@@ -1635,7 +1719,7 @@
                   disabled={actionBusy}
                   onclick={() => void handleFocusBrowserWindow()}
                 >
-                  ↗ {focusButtonLabel}
+                  {focusButtonLabel}
                 </button>
               {/if}
             </div>
@@ -1643,24 +1727,26 @@
         {:else}
           <div class="snapshot-view">
             <div class="snapshot-meta">
-              <span class="badge-muted">
+              <span class="badge-muted mono-meta">
                 {capturedSnapshot.width}×{capturedSnapshot.height} · {capturedSnapshot.mimeType}
               </span>
               {#if (capturedSnapshot.redactedCount ?? 0) > 0}
                 <span class="badge-tainted">
-                  🔒 {capturedSnapshot.redactedCount} sensitive {capturedSnapshot.redactedCount === 1 ? 'field' : 'fields'} redacted
+                  {capturedSnapshot.redactedCount} sensitive {capturedSnapshot.redactedCount === 1 ? 'field' : 'fields'} redacted
                 </span>
               {:else}
-                <span class="badge-ok">🔒 Vault redaction verified (0 sensitive fields)</span>
+                <span class="badge-ok">Vault redaction verified (0 sensitive fields)</span>
               {/if}
               {#if capturedAt}
-                <span class="dim">Captured {capturedAt}</span>
+                <span class="dim mono-meta">Captured {capturedAt}</span>
               {/if}
             </div>
             <div class="snapshot-stage">
               <img
                 class="snapshot-img"
                 src={snapshotImageSrc}
+                width={capturedSnapshot.width || undefined}
+                height={capturedSnapshot.height || undefined}
                 alt={`On-demand redacted snapshot of ${effectiveUrl || 'browser tab'}`}
               />
             </div>
@@ -1678,7 +1764,7 @@
           <div class="empty-state">
             <div class="empty-title">Browser tab closed</div>
             <div class="empty-sub">
-              Tab <code>{tabId}</code> is no longer open in the embedded Chromium session.
+              Tab <code translate="no">{tabId}</code> is no longer open in the embedded Chromium session.
             </div>
             {#if onReopenTab}
               <button
@@ -1704,7 +1790,7 @@
                 disabled={navigating}
                 onclick={() => void handleNavigate('reload')}
               >
-                ↻ Reload Tab
+                Reload Tab
               </button>
               {#if onReopenTab}
                 <button
@@ -1751,19 +1837,19 @@
     min-height: 0;
     background: var(--bg);
     color: var(--fg);
-    font-family: var(--font-mono);
-    font-size: 12px;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
+    font-size: 13px;
   }
 
-  /* Top Chrome Bar */
+  /* Top Chrome Bar (Arc / Chrome minimalist) */
 
   .chrome-bar {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 5px 8px;
+    gap: 8px;
+    padding: 7px 10px;
     background: var(--bg-elevated);
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-shrink: 0;
     min-width: 0;
     flex-wrap: wrap;
@@ -1777,23 +1863,75 @@
     flex-shrink: 0;
   }
 
+  .icon-chrome-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .icon-chrome-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+
+  .icon-chrome-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .spinning {
+    animation: browser-spin 0.9s linear infinite;
+  }
+
+  @keyframes browser-spin {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  /* Rounded Address Bar Pill */
   .url-form {
     flex: 1 1 200px;
-    min-width: 140px;
+    min-width: 150px;
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 2px 8px;
-    background: var(--bg-code);
-    border: 1px solid var(--border);
+    gap: 7px;
+    padding: 3px 5px 3px 10px;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-md, 8px);
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .url-form:focus-within {
+    background: var(--bg);
     border-color: var(--accent);
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
   }
 
   .url-scheme {
-    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex-shrink: 0;
     user-select: none;
   }
@@ -1821,103 +1959,195 @@
     background: transparent;
     color: var(--fg);
     font-family: var(--font-mono);
-    font-size: 11.5px;
+    font-size: 12px;
     padding: 2px 0;
-    outline: none;
+  }
+
+  .url-input:focus-visible {
+    outline: 2px solid transparent;
+    background: transparent;
   }
 
   .url-go-btn {
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs, 4px);
+    background: transparent;
     color: var(--fg-muted);
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    padding: 1px 7px;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
     line-height: 1.4;
     cursor: pointer;
     flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .url-go-btn:hover:not(:disabled) {
-    border-color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
     color: var(--accent);
   }
 
   .url-go-btn:disabled {
-    opacity: 0.4;
-    cursor: not-allowed;
+    opacity: 0.35;
+    cursor: default;
   }
 
   .engine-pill {
-    font-size: 10px;
-    padding: 2px 6px;
-    border: 1px solid var(--border);
-    color: var(--fg-muted);
-    background: var(--bg);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    color: var(--fg-dim);
     user-select: none;
+    flex-shrink: 0;
   }
 
   .chrome-btn {
-    border: 1px solid var(--border);
-    background: var(--bg);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     color: var(--fg-muted);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    padding: 2px 8px;
-    line-height: 1.4;
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 9px;
+    line-height: 1.3;
     cursor: pointer;
     white-space: nowrap;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .chrome-btn:hover:not(:disabled) {
     background: var(--bg-hover);
-    border-color: var(--border-strong);
+    border-color: var(--border);
     color: var(--fg);
   }
 
   .chrome-btn:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
+    opacity: 0.4;
+    cursor: default;
   }
 
   .chrome-btn.active,
   .chrome-btn.primary {
-    border-color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
     color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, var(--bg));
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .chrome-btn.primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    color: var(--accent);
   }
 
   .chrome-btn.focus-browser-btn {
-    border-color: var(--accent);
-    color: var(--fg);
-    background: color-mix(in srgb, var(--accent) 18%, var(--bg));
-    font-weight: 600;
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .chrome-btn.focus-browser-btn:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--accent) 28%, var(--bg));
-    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+
+  .chrome-btn.mode-pill {
+    border-radius: var(--radius-pill, 999px);
+    padding: 3px 9px;
+  }
+
+  .mode-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-pill, 999px);
+    flex-shrink: 0;
   }
 
   .chrome-btn.mode-agent {
-    border-color: var(--ok);
+    border-color: transparent;
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
     color: var(--ok);
   }
 
+  .chrome-btn.mode-agent .mode-dot {
+    background: var(--ok);
+  }
+
   .chrome-btn.mode-human {
-    border-color: var(--warn);
+    border-color: transparent;
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
     color: var(--warn);
   }
 
-  .chrome-btn.vault-btn.has-matches {
-    border-color: var(--accent);
-    color: var(--fg);
-    background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+  .chrome-btn.mode-human .mode-dot {
+    background: var(--warn);
   }
 
-  /* Vault Autofill Dropdown */
+  .chrome-btn.vault-btn {
+    background: transparent;
+    border-color: transparent;
+  }
+
+  .chrome-btn.vault-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: transparent;
+  }
+
+  .chrome-btn.vault-btn.has-matches,
+  .chrome-btn.vault-btn.active {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+    color: var(--accent);
+  }
+
+  .chrome-btn.inspector-toggle-btn {
+    background: transparent;
+    border-color: transparent;
+  }
+
+  .chrome-btn.inspector-toggle-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: transparent;
+  }
+
+  .chrome-btn.inspector-toggle-btn.active {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+    color: var(--accent);
+  }
+
+  .pill-count {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 0 5px;
+    border-radius: var(--radius-pill, 999px);
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+
+  .icon-chrome-btn:focus-visible,
+  .url-go-btn:focus-visible,
+  .chrome-btn:focus-visible,
+  .vault-chip:focus-visible,
+  .strip-dismiss:focus-visible,
+  .inspector-tab:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+
+  /* Vault Autofill Popover */
 
   .vault-wrap {
     position: relative;
@@ -1925,60 +2155,89 @@
 
   .vault-popover {
     position: absolute;
-    top: calc(100% + 4px);
+    top: calc(100% + 6px);
     right: 0;
     z-index: 40;
-    width: 320px;
+    width: 336px;
     max-width: 85vw;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
-    padding: 8px;
+    max-height: 70vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--bg-surface, var(--bg-elevated));
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg, 12px);
+    padding: 12px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+    gap: 10px;
+    box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
   }
 
   .vault-pop-head {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    font-size: 10px;
+    gap: 3px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    padding-bottom: 8px;
+    min-width: 0;
+  }
+
+  .vault-pop-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .vault-pop-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+    flex-shrink: 0;
+  }
+
+  .vault-pop-origin {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
     color: var(--fg-muted);
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 5px;
+    min-width: 0;
   }
 
   .vault-pop-note {
+    font-size: 11px;
     color: var(--fg-dim);
   }
 
   .vault-pop-empty {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--fg-muted);
     padding: 6px 2px;
+    line-height: 1.45;
   }
 
   .vault-pop-group {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 5px;
   }
 
   .vault-pop-label {
-    font-size: 9.5px;
+    font-size: 11px;
+    font-weight: 600;
     color: var(--fg-dim);
-    letter-spacing: 0.06em;
   }
 
   .vault-pop-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 5px 6px;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    gap: 10px;
+    padding: 7px 9px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    min-width: 0;
   }
 
   .vault-pop-meta {
@@ -1990,13 +2249,14 @@
 
   .vault-pop-name {
     color: var(--fg);
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
   }
 
   .vault-pop-sub {
     color: var(--fg-muted);
-    font-size: 10px;
+    font-family: var(--font-mono);
+    font-size: 11px;
   }
 
   .totp-live {
@@ -2007,22 +2267,27 @@
   }
 
   .totp-code {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     color: var(--accent);
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 700;
     letter-spacing: 0.06em;
   }
 
   .totp-rem {
-    font-size: 10px;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
     color: var(--fg-muted);
-    padding: 0 4px;
-    border: 1px solid var(--border);
+    padding: 1px 6px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
   }
 
   .totp-rem.expiring {
     color: var(--warn);
-    border-color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
   /* Status & Handoff Header */
@@ -2032,11 +2297,11 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 7px 10px;
-    background: color-mix(in srgb, var(--warn) 16%, var(--bg-elevated));
-    border-bottom: 1px solid var(--warn);
+    padding: 8px 12px;
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    border-bottom: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
     color: var(--fg);
-    font-size: 11.5px;
+    font-size: 12px;
     flex-shrink: 0;
     flex-wrap: wrap;
   }
@@ -2044,15 +2309,19 @@
   .human-banner-text {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     min-width: 0;
     flex: 1;
     flex-wrap: wrap;
   }
 
   .human-tag {
+    font-size: 11px;
+    font-weight: 600;
     color: var(--warn);
-    font-weight: 700;
+    background: color-mix(in srgb, var(--warn) 18%, transparent);
+    padding: 1px 8px;
+    border-radius: var(--radius-pill, 999px);
     flex-shrink: 0;
   }
 
@@ -2064,10 +2333,16 @@
   }
 
   .resume-btn {
+    border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+    color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    font-weight: 600;
+  }
+
+  .resume-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ok) 20%, transparent);
     border-color: var(--ok);
     color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 12%, var(--bg));
-    font-weight: 600;
   }
 
   .session-strip {
@@ -2075,9 +2350,9 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 5px 10px;
-    background: var(--bg-code);
-    border-bottom: 1px solid var(--border);
+    padding: 6px 12px;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-shrink: 0;
     min-width: 0;
     flex-wrap: wrap;
@@ -2094,11 +2369,12 @@
   .session-pill {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    font-size: 10.5px;
-    padding: 1px 7px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
+    gap: 6px;
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 9px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
     white-space: nowrap;
     flex-shrink: 0;
   }
@@ -2106,13 +2382,13 @@
   .session-dot {
     width: 6px;
     height: 6px;
-    border-radius: 50%;
+    border-radius: var(--radius-pill, 999px);
     background: var(--fg-dim);
   }
 
   .session-pill.status-live {
     color: var(--ok);
-    border-color: color-mix(in srgb, var(--ok) 55%, var(--border));
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
   }
 
   .session-pill.status-live .session-dot {
@@ -2121,7 +2397,7 @@
 
   .session-pill.status-crashed {
     color: var(--err);
-    border-color: color-mix(in srgb, var(--err) 55%, var(--border));
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
   .session-pill.status-crashed .session-dot {
@@ -2135,11 +2411,12 @@
   .session-title {
     color: var(--fg);
     font-weight: 600;
-    font-size: 11.5px;
+    font-size: 12px;
     max-width: 240px;
   }
 
   .session-origin {
+    font-family: var(--font-mono);
     color: var(--fg-dim);
     font-size: 11px;
     min-width: 0;
@@ -2155,39 +2432,41 @@
   .quick-vault-chips {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     flex-wrap: wrap;
   }
 
   .vault-chip {
-    border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
-    background: color-mix(in srgb, var(--accent) 10%, var(--bg));
-    color: var(--fg);
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    padding: 1px 7px;
+    border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+    border-radius: var(--radius-pill, 999px);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 9px;
     cursor: pointer;
     white-space: nowrap;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .vault-chip:hover:not(:disabled) {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 20%, var(--bg));
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
   }
 
   .vault-chip.totp-chip {
-    border-color: color-mix(in srgb, var(--ok) 55%, var(--border));
-    background: color-mix(in srgb, var(--ok) 10%, var(--bg));
+    border-color: color-mix(in srgb, var(--ok) 32%, transparent);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    color: var(--ok);
   }
 
   .vault-chip.totp-chip:hover:not(:disabled) {
-    border-color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 20%, var(--bg));
+    background: color-mix(in srgb, var(--ok) 20%, transparent);
   }
 
   .vault-chip:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
+    opacity: 0.4;
+    cursor: default;
   }
 
   /* Inline Notice / Error Strip */
@@ -2197,29 +2476,36 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 3px 10px;
-    font-size: 11px;
-    border-bottom: 1px solid var(--border);
+    padding: 5px 12px;
+    font-size: 12px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-shrink: 0;
   }
 
   .notice-strip.err {
     color: var(--err);
-    background: color-mix(in srgb, var(--err) 10%, var(--bg));
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
   .notice-strip.ok {
     color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 10%, var(--bg));
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
   }
 
   .strip-dismiss {
     border: none;
+    border-radius: var(--radius-xs, 4px);
     background: transparent;
     color: inherit;
     cursor: pointer;
-    font-size: 13px;
-    padding: 0 4px;
+    font-size: 14px;
+    padding: 0 5px;
+    line-height: 1.2;
+    touch-action: manipulation;
+  }
+
+  .strip-dismiss:hover {
+    background: var(--bg-hover);
   }
 
   /* Native Embedded Chromium Workspace & Viewport Slot */
@@ -2229,9 +2515,9 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 3px 8px;
-    background: var(--bg-code);
-    border-bottom: 1px solid var(--border);
+    padding: 5px 10px;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-shrink: 0;
     min-width: 0;
     flex-wrap: wrap;
@@ -2262,7 +2548,7 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    background: #0d0e10;
+    background: var(--bg-code);
     overflow: hidden;
   }
 
@@ -2272,34 +2558,35 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    padding: 16px;
+    gap: 8px;
+    padding: 20px;
     text-align: center;
-    background: color-mix(in srgb, var(--bg) 92%, var(--bg-elevated));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     user-select: none;
   }
 
   .overlay-paused-pill {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     color: var(--fg-muted);
-    padding: 2px 9px;
-    border: 1px solid var(--border);
+    padding: 4px 12px;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-elevated);
   }
 
   .overlay-paused-sub {
-    font-size: 10.5px;
+    font-size: 12px;
     color: var(--fg-dim);
   }
 
   .inspector-drawer {
-    flex: 0 0 clamp(280px, 38%, 480px);
+    flex: 0 0 clamp(300px, 38%, 490px);
     min-width: 0;
     min-height: 0;
     display: flex;
     flex-direction: column;
-    border-left: 1px solid var(--border);
+    border-left: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg);
     overflow: hidden;
   }
@@ -2312,11 +2599,11 @@
     .inspector-drawer {
       flex: 0 0 42%;
       border-left: none;
-      border-top: 1px solid var(--border);
+      border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     }
   }
 
-  /* Full-Pane Inspector */
+  /* Refined Console / Network / Refs Inspector with Clean Hairline Tabs */
 
   .inspector {
     display: flex;
@@ -2332,18 +2619,26 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 4px 8px;
-    border-bottom: 1px solid var(--border);
+    padding: 0 10px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-elevated);
     flex-shrink: 0;
     flex-wrap: wrap;
+    min-height: 36px;
   }
 
-  .inspector-tabs,
+  .inspector-tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex-wrap: wrap;
+  }
+
   .inspector-controls {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
+    padding: 4px 0;
     flex-wrap: wrap;
   }
 
@@ -2351,13 +2646,20 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    border: 1px solid transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: var(--radius-xs, 4px) var(--radius-xs, 4px) 0 0;
     background: transparent;
     color: var(--fg-muted);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    padding: 3px 9px;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 8px 9px 6px;
     cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .inspector-tab:hover {
@@ -2366,46 +2668,63 @@
   }
 
   .inspector-tab.selected {
-    color: var(--accent);
-    border-color: var(--border-strong);
-    background: var(--bg);
+    color: var(--fg);
+    border-bottom-color: var(--accent);
     font-weight: 600;
   }
 
   .tab-count {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     font-size: 10px;
     color: var(--fg-dim);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    padding: 0 5px;
+    border-radius: var(--radius-pill, 999px);
   }
 
   .inspector-tab.selected .tab-count {
-    color: var(--fg-muted);
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .tab-alert {
-    font-size: 9.5px;
-    padding: 0 4px;
-    border: 1px solid var(--err);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10px;
+    font-weight: 600;
+    padding: 0 5px;
+    border-radius: var(--radius-pill, 999px);
     color: var(--err);
-    background: color-mix(in srgb, var(--err) 10%, transparent);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
   .filter-input {
-    width: 170px;
-    padding: 2px 7px;
-    border: 1px solid var(--border);
-    background: var(--bg-code);
+    width: 164px;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     color: var(--fg);
     font-family: var(--font-mono);
-    font-size: 11px;
-    outline: none;
+    font-size: 11.5px;
+    transition:
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .filter-input:focus {
+  .filter-input:focus-visible {
+    outline: 2px solid transparent;
+    background: var(--bg);
     border-color: var(--accent);
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
   }
 
   .epoch-badge {
-    font-size: 10px;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
     color: var(--fg-dim);
     padding: 0 4px;
   }
@@ -2415,6 +2734,7 @@
     min-height: 0;
     min-width: 0;
     overflow: auto;
+    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
   }
@@ -2428,32 +2748,43 @@
     align-items: center;
     justify-content: center;
     gap: 10px;
-    padding: 28px 20px;
+    padding: 32px 24px;
     text-align: center;
   }
 
   .empty-title {
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 600;
     color: var(--fg);
+    text-wrap: balance;
   }
 
   .empty-sub {
-    font-size: 11.5px;
+    font-size: 12.5px;
     color: var(--fg-muted);
-    max-width: 480px;
-    line-height: 1.5;
+    max-width: 440px;
+    line-height: 1.55;
+    text-wrap: pretty;
+  }
+
+  .empty-sub code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--fg);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    padding: 1px 5px;
+    border-radius: var(--radius-xs, 4px);
   }
 
   .empty-actions {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-top: 2px;
+    margin-top: 4px;
   }
 
   .capture-btn {
-    padding: 5px 14px;
+    padding: 6px 14px;
     font-weight: 600;
   }
 
@@ -2463,7 +2794,12 @@
 
   .dim {
     color: var(--fg-dim);
-    font-size: 10.5px;
+    font-size: 11px;
+  }
+
+  .mono-meta {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
   }
 
   /* DOM Refs & Console Lists */
@@ -2471,20 +2807,21 @@
   .inspector-list {
     list-style: none;
     margin: 0;
-    padding: 4px 8px;
+    padding: 6px 8px;
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
   }
 
   .inspector-row {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 4px 6px;
-    font-size: 11.5px;
-    border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+    padding: 5px 8px;
+    border-radius: var(--radius-sm, 6px);
+    font-size: 12px;
     min-width: 0;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .inspector-row:hover {
@@ -2492,22 +2829,25 @@
   }
 
   .inspector-row.row-tainted {
-    background: color-mix(in srgb, var(--err) 6%, transparent);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 10%, transparent));
   }
 
   .ref-badge {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, var(--bg-elevated));
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
-    padding: 0 5px;
-    font-size: 10.5px;
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border-radius: var(--radius-xs, 4px);
+    padding: 1px 6px;
+    font-size: 11px;
     font-weight: 600;
     flex-shrink: 0;
-    min-width: 40px;
+    min-width: 38px;
     text-align: center;
   }
 
   .ref-role {
+    font-family: var(--font-mono);
     color: var(--fg-muted);
     flex-shrink: 0;
     font-size: 11px;
@@ -2524,59 +2864,53 @@
   }
 
   .ref-val {
+    font-family: var(--font-mono);
     color: var(--fg-dim);
     max-width: 180px;
+    font-size: 11px;
+  }
+
+  .badge-tainted,
+  .badge-blocked,
+  .badge-redacted,
+  .badge-ok,
+  .badge-accent,
+  .badge-muted {
     font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill, 999px);
+    flex-shrink: 0;
+    white-space: nowrap;
   }
 
   .badge-tainted,
   .badge-blocked {
-    font-size: 9.5px;
-    padding: 0 5px;
-    border: 1px solid var(--err);
     color: var(--err);
-    background: color-mix(in srgb, var(--err) 10%, transparent);
-    flex-shrink: 0;
-    white-space: nowrap;
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
   .badge-redacted {
-    font-size: 9.5px;
-    padding: 0 5px;
-    border: 1px solid var(--warn);
+    font-family: var(--font-mono);
+    font-size: 10px;
     color: var(--warn);
-    background: color-mix(in srgb, var(--warn) 10%, transparent);
-    flex-shrink: 0;
-    white-space: nowrap;
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
   .badge-ok {
-    font-size: 9.5px;
-    padding: 0 5px;
-    border: 1px solid var(--ok);
     color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 10%, transparent);
-    flex-shrink: 0;
-    white-space: nowrap;
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
   }
 
   .badge-accent {
-    font-size: 9.5px;
-    padding: 0 5px;
-    border: 1px solid var(--accent);
     color: var(--accent);
-    flex-shrink: 0;
-    white-space: nowrap;
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .badge-muted {
-    font-size: 9.5px;
-    padding: 0 5px;
-    border: 1px solid var(--border);
-    color: var(--fg-dim);
-    flex-shrink: 0;
-    max-width: 160px;
-    white-space: nowrap;
+    color: var(--fg-muted);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    max-width: 170px;
   }
 
   /* Network Table */
@@ -2590,28 +2924,27 @@
     width: 100%;
     border-collapse: collapse;
     table-layout: fixed;
-    font-size: 11px;
+    font-size: 11.5px;
   }
 
   .net-table th {
     text-align: left;
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
     color: var(--fg-dim);
-    padding: 5px 8px;
-    background: var(--bg-code);
-    border-bottom: 1px solid var(--border);
+    padding: 7px 10px;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     position: sticky;
     top: 0;
     z-index: 1;
   }
 
   .net-table td {
-    padding: 4px 8px;
-    border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     vertical-align: middle;
+    font-family: var(--font-mono);
   }
 
   .net-table tbody tr:hover {
@@ -2619,15 +2952,15 @@
   }
 
   .net-table tbody tr.row-blocked {
-    background: color-mix(in srgb, var(--err) 9%, transparent);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 10%, transparent));
   }
 
   .col-method {
-    width: 66px;
+    width: 68px;
   }
 
   .col-status {
-    width: 58px;
+    width: 60px;
   }
 
   .col-host {
@@ -2650,6 +2983,7 @@
 
   .net-status {
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
 
   .net-status.status-ok {
@@ -2670,38 +3004,46 @@
 
   /* Console Stream */
 
+  .console-row {
+    align-items: baseline;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: 0;
+  }
+
   .con-level {
-    min-width: 48px;
+    min-width: 50px;
     text-transform: uppercase;
     font-size: 9.5px;
-    font-weight: 700;
+    font-weight: 600;
     flex-shrink: 0;
-    padding: 0 4px;
-    border: 1px solid var(--border);
+    padding: 1px 6px;
+    border-radius: var(--radius-pill, 999px);
     text-align: center;
     color: var(--fg-muted);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
   }
 
   .con-level.level-error {
     color: var(--err);
-    border-color: color-mix(in srgb, var(--err) 60%, var(--border));
-    background: color-mix(in srgb, var(--err) 10%, transparent);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
   .con-level.level-warn,
   .con-level.level-warning {
     color: var(--warn);
-    border-color: color-mix(in srgb, var(--warn) 60%, var(--border));
-    background: color-mix(in srgb, var(--warn) 10%, transparent);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
   .con-level.level-info {
     color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 60%, var(--border));
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .con-time {
     color: var(--fg-dim);
+    font-variant-numeric: tabular-nums;
     font-size: 10.5px;
     flex-shrink: 0;
   }
@@ -2727,8 +3069,8 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 8px 10px;
+    gap: 10px;
+    padding: 12px 14px;
   }
 
   .snapshot-meta {
@@ -2746,21 +3088,42 @@
     align-items: flex-start;
     justify-content: center;
     overflow: auto;
-    padding: 8px;
+    overscroll-behavior: contain;
+    padding: 12px;
     background: var(--bg-code);
-    border: 1px solid var(--border);
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
   .snapshot-img {
     max-width: 100%;
     height: auto;
     display: block;
-    border: 1px solid var(--border);
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
   }
 
   .truncate {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .spinning {
+      animation: none;
+    }
+
+    .icon-chrome-btn,
+    .url-form,
+    .url-go-btn,
+    .chrome-btn,
+    .vault-chip,
+    .inspector-tab,
+    .filter-input,
+    .inspector-row {
+      transition: none;
+    }
   }
 </style>

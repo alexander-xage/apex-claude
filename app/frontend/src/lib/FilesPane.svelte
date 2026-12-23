@@ -692,26 +692,20 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
-  function entryBadge(entry: DirEntry): string {
-    if (entry.isDir) return 'DIR';
-    if (entry.kind === 'image') return 'IMG';
-    if (entry.kind === 'pdf') return 'PDF';
-    if (entry.kind === 'binary') return 'BIN';
-    return entry.ext ? entry.ext.slice(0, 4).toUpperCase() : 'TXT';
-  }
-
-  function entryGlyph(entry: DirEntry): string {
-    if (entry.isDir) return '▸';
-    if (entry.kind === 'image') return '▣';
-    if (entry.kind === 'pdf') return '▤';
-    if (entry.kind === 'binary') return '◆';
-    return '·';
+  function entryExtLabel(entry: DirEntry): string {
+    if (entry.isDir) return '';
+    if (entry.ext) return entry.ext.slice(0, 5).toLowerCase();
+    if (entry.kind === 'image') return 'img';
+    if (entry.kind === 'pdf') return 'pdf';
+    if (entry.kind === 'binary') return 'bin';
+    return '';
   }
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
   class="files-pane"
+  data-slot="files-pane"
   bind:this={paneRootEl}
   role="region"
   aria-label="File Explorer"
@@ -720,55 +714,68 @@
   onmouseup={handlePaneMouseUp}
 >
   <!-- Unified Top Explorer Navigation & Breadcrumb Bar -->
-  <header class="explorer-topbar" aria-label="Explorer navigation">
+  <header class="explorer-topbar" data-slot="files-topbar" aria-label="Explorer navigation">
     <div class="nav-group" role="group" aria-label="History and directory controls">
       <button
         type="button"
-        class="tool-btn nav-btn"
+        class="ghost-icon-btn"
         title="Back (Alt+←)"
         aria-label="Back"
         disabled={!canGoBack}
         onclick={goBack}
       >
-        ←
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M10 3.5 5.5 8 10 12.5" />
+        </svg>
       </button>
       <button
         type="button"
-        class="tool-btn nav-btn"
+        class="ghost-icon-btn"
         title="Forward (Alt+→)"
         aria-label="Forward"
         disabled={!canGoForward}
         onclick={goForward}
       >
-        →
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M6 3.5 10.5 8 6 12.5" />
+        </svg>
       </button>
       <button
         type="button"
-        class="tool-btn nav-btn"
+        class="ghost-icon-btn"
         title="Parent directory (Backspace)"
         aria-label="Up to parent directory"
         disabled={!canGoUp}
         onclick={() => void goUp()}
       >
-        ↑
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M8 12.5V3.5" />
+          <path d="M4.25 7.25 8 3.5l3.75 3.75" />
+        </svg>
       </button>
       <button
         type="button"
-        class="tool-btn nav-btn"
+        class="ghost-icon-btn"
         title="Reset to root folder"
         aria-label="Home root folder"
         onclick={goHome}
       >
-        ⌂
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.5 7.25 8 2.75l5.5 4.5" />
+          <path d="M4 6.5V13h3V9.75h2V13h3V6.5" />
+        </svg>
       </button>
       <button
         type="button"
-        class="tool-btn nav-btn"
+        class="ghost-icon-btn"
         title="Refresh directory"
         aria-label="Refresh directory"
         onclick={reloadCurrentDir}
       >
-        ↻
+        <svg class:spinning={dirLoading} viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65" />
+          <path d="M13.5 2.75v2.75h-2.75" />
+        </svg>
       </button>
     </div>
 
@@ -778,6 +785,9 @@
           <input
             bind:this={pathInputEl}
             type="text"
+            name="directory-path"
+            autocomplete="off"
+            spellcheck="false"
             class="path-input"
             bind:value={pathDraft}
             aria-label="Directory path"
@@ -806,6 +816,7 @@
               type="button"
               class="crumb-btn"
               class:current={idx === breadcrumbs.length - 1}
+              translate="no"
               onclick={() => {
                 filterText = '';
                 void loadDir(crumb.path, { historyMode: 'push', focusRow: true });
@@ -817,12 +828,14 @@
         </div>
         <button
           type="button"
-          class="tool-btn path-edit-btn"
+          class="ghost-icon-btn path-edit-btn"
           title="Edit directory path"
           aria-label="Edit directory path"
           onclick={startEditingPath}
         >
-          ✎
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M11.25 2.5a1.5 1.5 0 0 1 2.12 2.12L6 12l-3 .75.75-3 7.5-7.25Z" />
+          </svg>
         </button>
       {/if}
     </div>
@@ -855,9 +868,10 @@
       {/if}
       <button
         type="button"
-        class="tool-btn"
+        class="tool-btn mono-btn"
         class:active={showHidden}
         title={showHidden ? 'Hide dotfiles' : 'Show dotfiles'}
+        aria-label={showHidden ? 'Hide dotfiles' : 'Show dotfiles'}
         aria-pressed={showHidden}
         onclick={handleToggleHidden}
       >
@@ -865,12 +879,14 @@
       </button>
       <button
         type="button"
-        class="tool-btn"
+        class="ghost-icon-btn"
         title="Choose folder…"
         aria-label="Choose folder"
         onclick={() => void handlePickFolder()}
       >
-        …
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2 4.25A1.25 1.25 0 0 1 3.25 3h3l1.25 1.5h5.25A1.25 1.25 0 0 1 14 5.75v6A1.25 1.25 0 0 1 12.75 13h-9.5A1.25 1.25 0 0 1 2 11.75v-7.5Z" />
+        </svg>
       </button>
       <span class="entry-count" title="Visible items in directory">
         {filteredEntries.length}{listing?.truncated ? '+' : ''}
@@ -880,8 +896,8 @@
   </header>
 
   <div class="explorer-body">
-    <!-- Left: Directory Browser -->
-    <aside class="browser-col" aria-label="Directory browser">
+    <!-- Left: Recessed File-Tree Sidebar -->
+    <aside class="browser-col" data-slot="files-sidebar" aria-label="Directory browser">
       {#if workspaces.length > 0}
         <div class="ws-strip" aria-label="Workspace shortcuts">
           {#each workspaces as ws (ws.id)}
@@ -922,38 +938,49 @@
       {/if}
 
       <div class="filter-bar">
-        <input
-          bind:this={filterInputEl}
-          type="text"
-          class="filter-input"
-          bind:value={filterText}
-          placeholder="Filter files… (/)"
-          aria-label="Filter files in directory"
-          onkeydown={handleFilterKeydown}
-        />
-        {#if filterText}
-          <button
-            type="button"
-            class="filter-clear-btn"
-            title="Clear filter"
-            aria-label="Clear filter"
-            onclick={() => {
-              filterText = '';
-              focusEntryRow(0);
-            }}
-          >
-            ×
-          </button>
-        {/if}
+        <div class="filter-input-wrap">
+          <svg class="filter-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="m10.5 10.5 3 3" />
+          </svg>
+          <input
+            bind:this={filterInputEl}
+            type="text"
+            name="file-filter"
+            autocomplete="off"
+            spellcheck="false"
+            class="filter-input"
+            bind:value={filterText}
+            placeholder="Filter files…"
+            aria-label="Filter files in directory"
+            onkeydown={handleFilterKeydown}
+          />
+          {#if filterText}
+            <button
+              type="button"
+              class="filter-clear-btn"
+              title="Clear filter"
+              aria-label="Clear filter"
+              onclick={() => {
+                filterText = '';
+                focusEntryRow(0);
+              }}
+            >
+              ×
+            </button>
+          {:else}
+            <kbd class="filter-kbd" aria-hidden="true">/</kbd>
+          {/if}
+        </div>
       </div>
 
       <div class="list-col-header" aria-hidden="true">
-        <span>NAME</span>
-        <span>SIZE</span>
+        <span>Name</span>
+        <span>Size</span>
       </div>
 
       {#if dirError}
-        <div class="status-err">[err] {dirError}</div>
+        <div class="status-err" role="alert">{dirError}</div>
       {/if}
 
       <div
@@ -973,11 +1000,13 @@
           {#each filteredEntries as entry, idx (entry.path)}
             {@const isSelected = entry.path === selectedFilePath}
             {@const isFocused = idx === focusedIdx}
+            {@const extLabel = entryExtLabel(entry)}
             <button
               type="button"
               role="option"
               aria-selected={isSelected}
               data-entry-idx={idx}
+              data-state={isSelected ? 'selected' : isFocused ? 'focused' : 'idle'}
               data-tui-autofocus={isFocused ? '' : undefined}
               class="entry-row"
               class:is-dir={entry.isDir}
@@ -986,16 +1015,45 @@
               onfocus={() => (focusedIdx = idx)}
               onclick={() => handleSelectEntry(entry, idx)}
             >
-              <span class="entry-glyph" class:dir-glyph={entry.isDir} aria-hidden="true">
-                {entryGlyph(entry)}
+              <span class="entry-icon kind-{entry.kind}" aria-hidden="true">
+                {#if entry.isDir}
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M2 4.25A1.25 1.25 0 0 1 3.25 3h3l1.25 1.5h5.25A1.25 1.25 0 0 1 14 5.75v6A1.25 1.25 0 0 1 12.75 13h-9.5A1.25 1.25 0 0 1 2 11.75v-7.5Z" />
+                  </svg>
+                {:else if entry.kind === 'image'}
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.75" />
+                    <circle cx="6" cy="6.25" r="1" />
+                    <path d="m2.75 11.5 3.25-3 2.5 2.25 2-1.75 3 2.5" />
+                  </svg>
+                {:else if entry.kind === 'pdf'}
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 2.25h5.25L12.75 5.75v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z" />
+                    <path d="M9 2.5v3.5h3.5" />
+                  </svg>
+                {:else if entry.kind === 'binary'}
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M8 2.25 13.25 5.25v5.5L8 13.75 2.75 10.75v-5.5L8 2.25Z" />
+                    <path d="M8 13.5V8m0 0 5-2.75M8 8 3 5.25" />
+                  </svg>
+                {:else}
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 2.25h5.25L12.75 5.75v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-10.5a1 1 0 0 1 1-1Z" />
+                    <path d="M5.5 8.5h5M5.5 11h3.5" />
+                  </svg>
+                {/if}
               </span>
-              <span class="entry-badge kind-{entry.kind}">{entryBadge(entry)}</span>
-              <span class="entry-name" title={entry.name}>
+              <span class="entry-name" title={entry.name} translate="no">
                 {entry.name}
               </span>
               {#if entry.isDir}
-                <span class="entry-chevron" aria-hidden="true">›</span>
+                <svg class="entry-chevron" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 4 4 4-4 4" />
+                </svg>
               {:else}
+                {#if extLabel}
+                  <span class="entry-ext" translate="no">{extLabel}</span>
+                {/if}
                 <span class="entry-size">{formatSize(entry.size)}</span>
               {/if}
             </button>
@@ -1004,42 +1062,46 @@
       </div>
 
       <footer class="browser-hints" aria-hidden="true">
-        <span>↑↓ move</span>
-        <span>·</span>
-        <span>→/↵ open</span>
-        <span>·</span>
-        <span>←/⌫ up</span>
-        <span>·</span>
-        <span>Alt+←/→ hist</span>
+        <span><kbd>↑↓</kbd> move</span>
+        <span><kbd>→</kbd> open</span>
+        <span><kbd>⌫</kbd> up</span>
+        <span><kbd>Alt+←/→</kbd> hist</span>
       </footer>
     </aside>
 
     <!-- Right: File Viewer -->
-    <section class="viewer-col" aria-label="File preview">
+    <section class="viewer-col" data-slot="files-viewer" aria-label="File preview">
       {#if previewLoading}
-        <div class="viewer-empty">Loading preview…</div>
+        <div class="viewer-empty" role="status" aria-live="polite">Loading preview…</div>
       {:else if previewError}
-        <div class="viewer-empty err-text">[err] {previewError}</div>
+        <div class="viewer-empty err-text" role="alert">{previewError}</div>
       {:else if !preview}
         <div class="viewer-empty">
+          <div class="empty-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 7a2 2 0 0 1 2-2h4.2l1.8 2H19a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" />
+            </svg>
+          </div>
           <div class="empty-title">File Explorer</div>
           <div class="empty-hint">
-            Use ↑/↓ to browse, → or Enter to open folders and preview text, code, images, or PDFs.
+            Select a file to preview code, images, or PDFs with syntax highlighting and line numbers.
           </div>
-          <div class="empty-meta">← / Backspace goes up · Alt+← / Alt+→ navigates history</div>
+          <div class="empty-meta">
+            <kbd>↑</kbd>/<kbd>↓</kbd> browse · <kbd>→</kbd>/<kbd>↵</kbd> open · <kbd>⌫</kbd> parent · <kbd>Alt+←/→</kbd> history
+          </div>
         </div>
       {:else}
         <header class="viewer-head" bind:this={viewerHeadEl}>
           <div class="viewer-meta">
-            <span class="viewer-name">{preview.name}</span>
-            <span class="viewer-badge">{preview.kind.toUpperCase()}</span>
+            <span class="viewer-name" translate="no">{preview.name}</span>
+            <span class="viewer-badge">{preview.kind}</span>
             {#if preview.envScope === 'guest'}
               <span class="viewer-badge scope-guest">
-                GUEST{preview.envTarget ? ` · ${preview.envTarget.toUpperCase()}` : ''}
+                Guest{preview.envTarget ? ` · ${preview.envTarget.toUpperCase()}` : ''}
               </span>
             {/if}
             <span class="viewer-size">{formatSize(preview.size)}</span>
-            <span class="viewer-path" title={preview.path}>{preview.path}</span>
+            <span class="viewer-path" title={preview.path} translate="no">{preview.path}</span>
           </div>
           <div class="viewer-actions">
             {#if preview.kind === 'text'}
@@ -1047,6 +1109,7 @@
                 type="button"
                 class="tool-btn"
                 class:active={wrapLines}
+                aria-pressed={wrapLines}
                 onclick={() => (wrapLines = !wrapLines)}
               >
                 Wrap
@@ -1059,16 +1122,33 @@
                 {copiedFeedback === 'content' ? 'Copied' : 'Copy'}
               </button>
             {:else if preview.kind === 'image'}
-              <button type="button" class="tool-btn" onclick={() => stepZoom(-0.25)}>−</button>
-              <button
-                type="button"
-                class="tool-btn"
-                class:active={imageZoom === 'fit'}
-                onclick={() => (imageZoom = 'fit')}
-              >
-                {imageZoom === 'fit' ? 'Fit' : `${Math.round(imageZoom * 100)}%`}
-              </button>
-              <button type="button" class="tool-btn" onclick={() => stepZoom(0.25)}>+</button>
+              <div class="zoom-group" role="group" aria-label="Image zoom controls">
+                <button
+                  type="button"
+                  class="tool-btn zoom-step"
+                  aria-label="Zoom out"
+                  onclick={() => stepZoom(-0.25)}
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  class="tool-btn zoom-val"
+                  class:active={imageZoom === 'fit'}
+                  aria-label="Reset zoom to fit"
+                  onclick={() => (imageZoom = 'fit')}
+                >
+                  {imageZoom === 'fit' ? 'Fit' : `${Math.round(imageZoom * 100)}%`}
+                </button>
+                <button
+                  type="button"
+                  class="tool-btn zoom-step"
+                  aria-label="Zoom in"
+                  onclick={() => stepZoom(0.25)}
+                >
+                  +
+                </button>
+              </div>
             {:else if preview.kind === 'pdf'}
               <button
                 type="button"
@@ -1089,7 +1169,7 @@
         </header>
 
         {#if preview.truncated && preview.message}
-          <div class="trunc-banner">[notice] {preview.message}</div>
+          <div class="trunc-banner" role="status" aria-live="polite">{preview.message}</div>
         {/if}
 
         {#if preview.kind === 'text'}
@@ -1121,19 +1201,23 @@
             aria-label={`Image preview of ${preview.name}`}
             onkeydown={handleViewerStageKeydown}
           >
-            <img
-              src={imageDataUrl}
-              alt={preview.name}
-              class="preview-img"
-              class:fit={imageZoom === 'fit'}
-              style={imageZoom === 'fit'
-                ? undefined
-                : `transform: scale(${imageZoom}); transform-origin: center top;`}
-            />
+            <div class="image-frame">
+              <img
+                src={imageDataUrl}
+                alt={preview.name}
+                class="preview-img"
+                class:fit={imageZoom === 'fit'}
+                style={imageZoom === 'fit'
+                  ? undefined
+                  : `transform: scale(${imageZoom}); transform-origin: center top;`}
+              />
+            </div>
           </div>
         {:else if preview.kind === 'pdf' && pdfBlobUrl}
           <div class="pdf-stage" bind:this={viewerStageEl}>
-            <iframe class="pdf-frame" src={pdfBlobUrl} title={preview.name}></iframe>
+            <div class="pdf-frame-wrap">
+              <iframe class="pdf-frame" src={pdfBlobUrl} title={preview.name}></iframe>
+            </div>
           </div>
         {:else}
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -1146,7 +1230,7 @@
             aria-label={`Binary file info for ${preview.name}`}
             onkeydown={handleViewerStageKeydown}
           >
-            <div class="empty-title">{preview.name}</div>
+            <div class="empty-title" translate="no">{preview.name}</div>
             <div class="empty-hint">
               {preview.message || 'Binary file preview is not supported.'}
             </div>
@@ -1168,14 +1252,16 @@
     overflow: hidden;
     background: var(--bg);
     color: var(--fg);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
+    font-size: 13px;
   }
 
   .explorer-topbar {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--border);
+    gap: 10px;
+    padding: 7px 12px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-elevated);
     flex-shrink: 0;
     min-width: 0;
@@ -1184,14 +1270,50 @@
   .nav-group {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
+    gap: 2px;
     flex-shrink: 0;
   }
 
-  .nav-btn {
-    min-width: 26px;
-    text-align: center;
-    font-weight: 600;
+  .ghost-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .ghost-icon-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+
+  .ghost-icon-btn:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  .spinning {
+    animation: files-spin 0.9s linear infinite;
+  }
+
+  @keyframes files-spin {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   .path-bar {
@@ -1200,10 +1322,21 @@
     display: flex;
     align-items: center;
     gap: 4px;
-    padding: 2px 6px;
-    border: 1px solid var(--border);
+    padding: 2px 4px 2px 8px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    min-height: 28px;
+    transition:
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .path-bar:focus-within {
     background: var(--bg);
-    min-height: 26px;
+    border-color: var(--accent);
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
   }
 
   .path-form {
@@ -1214,11 +1347,17 @@
 
   .path-input {
     width: 100%;
-    font-size: 11.5px;
-    padding: 1px 4px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 2px 4px;
     border: none;
     background: transparent;
     color: var(--fg);
+  }
+
+  .path-input:focus-visible {
+    outline: 2px solid transparent;
+    background: transparent;
   }
 
   .breadcrumbs {
@@ -1228,8 +1367,9 @@
     align-items: center;
     flex-wrap: nowrap;
     overflow-x: auto;
-    gap: 2px;
-    font-size: 11.5px;
+    gap: 1px;
+    font-family: var(--font-mono);
+    font-size: 12px;
     scrollbar-width: none;
   }
 
@@ -1238,68 +1378,102 @@
   }
 
   .crumb-btn {
-    padding: 1px 5px;
+    padding: 2px 6px;
     border: 1px solid transparent;
+    border-radius: var(--radius-xs, 4px);
     background: transparent;
     color: var(--fg-muted);
+    font-family: var(--font-mono);
     font-size: 11.5px;
     white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .crumb-btn.current {
     color: var(--fg);
-    font-weight: 600;
+    font-weight: 500;
   }
 
   .crumb-btn:hover {
-    color: var(--accent);
+    color: var(--fg);
     background: var(--bg-hover);
-    border-color: var(--border);
   }
 
   .crumb-sep {
     color: var(--fg-dim);
+    opacity: 0.65;
     user-select: none;
     flex-shrink: 0;
+    font-size: 11px;
   }
 
   .path-edit-btn {
-    padding: 1px 5px;
-    border-color: transparent;
-    background: transparent;
-    flex-shrink: 0;
+    width: 22px;
+    height: 22px;
   }
 
   .topbar-actions {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     flex-shrink: 0;
   }
 
   .tool-btn {
-    padding: 2px 7px;
-    font-size: 11px;
+    padding: 3px 9px;
+    font-size: 11.5px;
+    font-weight: 500;
     line-height: 1.35;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     color: var(--fg-muted);
     cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .tool-btn.mono-btn {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 3px 7px;
   }
 
   .tool-btn:hover:not(:disabled) {
     color: var(--fg);
-    border-color: var(--border-strong);
+    border-color: var(--border);
     background: var(--bg-hover);
   }
 
   .tool-btn.active {
     color: var(--accent);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .ghost-icon-btn:focus-visible,
+  .crumb-btn:focus-visible,
+  .tool-btn:focus-visible,
+  .scope-btn:focus-visible,
+  .ws-chip:focus-visible,
+  .filter-clear-btn:focus-visible,
+  .entry-row:focus-visible,
+  .code-viewer:focus-visible,
+  .image-stage:focus-visible,
+  .viewer-empty:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
   }
 
   .entry-count {
+    font-family: var(--font-mono);
     font-size: 11px;
     color: var(--fg-dim);
     padding: 0 4px;
@@ -1310,29 +1484,39 @@
   .scope-group {
     display: inline-flex;
     align-items: center;
+    padding: 2px;
     gap: 2px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
   .scope-btn {
-    padding: 2px 6px;
-    font-size: 10.5px;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    padding: 2px 8px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: var(--radius-xs, 4px);
+    border: 1px solid transparent;
+    background: transparent;
     color: var(--fg-muted);
     cursor: pointer;
     white-space: nowrap;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .scope-btn:hover {
     color: var(--fg);
-    border-color: var(--border-strong);
   }
 
   .scope-btn.active {
-    color: var(--accent);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-    font-weight: 600;
+    color: var(--fg);
+    background: var(--bg-surface, var(--bg-elevated));
+    border-color: var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
   }
 
   .explorer-body {
@@ -1343,51 +1527,85 @@
     overflow: hidden;
   }
 
+  /* Recessed File-Tree Sidebar */
   .browser-col {
-    width: 300px;
+    width: 296px;
     min-width: 220px;
-    max-width: 45%;
+    max-width: 44%;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    border-right: 1px solid var(--border);
-    background: var(--bg-elevated);
+    border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     min-height: 0;
   }
 
   .ws-strip {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--border);
+    gap: 5px;
+    padding: 8px 10px 6px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-shrink: 0;
   }
 
   .ws-chip {
-    padding: 1px 6px;
+    padding: 2px 9px;
     font-size: 11px;
-    border: 1px solid var(--border);
+    font-weight: 500;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: transparent;
     color: var(--fg-muted);
-    max-width: 128px;
+    max-width: 136px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .ws-chip:hover {
+    color: var(--fg);
+    background: var(--bg-hover);
   }
 
   .ws-chip.active {
     color: var(--accent);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .filter-bar {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    flex-shrink: 0;
+  }
+
+  .filter-input-wrap {
     display: flex;
     align-items: center;
-    gap: 4px;
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--border);
+    gap: 6px;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg);
+    transition:
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .filter-input-wrap:focus-within {
+    border-color: var(--accent);
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
+  }
+
+  .filter-icon {
+    color: var(--fg-dim);
     flex-shrink: 0;
   }
 
@@ -1395,126 +1613,136 @@
     flex: 1;
     min-width: 0;
     width: 100%;
-    font-size: 11.5px;
-    padding: 3px 7px;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    font-size: 12px;
+    padding: 2px 0;
+    border: none;
+    background: transparent;
     color: var(--fg);
   }
 
-  .filter-clear-btn {
-    padding: 2px 6px;
-    font-size: 11px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--fg-muted);
+  .filter-input:focus-visible {
+    outline: 2px solid transparent;
+    background: transparent;
+  }
+
+  .filter-kbd {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--fg-dim);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-xs, 4px);
+    padding: 0 5px;
+    line-height: 1.5;
     flex-shrink: 0;
+  }
+
+  .filter-clear-btn {
+    padding: 0 5px;
+    font-size: 13px;
+    line-height: 1.2;
+    border-radius: var(--radius-xs, 4px);
+    border: none;
+    background: transparent;
+    color: var(--fg-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+    touch-action: manipulation;
+  }
+
+  .filter-clear-btn:hover {
+    color: var(--fg);
+    background: var(--bg-hover);
   }
 
   .list-col-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 4px 10px;
-    font-size: 10px;
-    letter-spacing: 0.06em;
+    padding: 6px 14px 5px;
+    font-size: 11px;
+    font-weight: 500;
     color: var(--fg-dim);
-    border-bottom: 1px solid var(--border);
-    background: var(--bg);
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-shrink: 0;
     user-select: none;
   }
 
   .status-err {
-    padding: 6px 8px;
-    font-size: 11px;
+    padding: 7px 12px;
+    font-size: 11.5px;
     color: var(--err);
-    background: color-mix(in srgb, var(--err) 8%, transparent);
-    border-bottom: 1px solid var(--border);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    border-bottom: 1px solid color-mix(in srgb, var(--err) 30%, transparent);
   }
 
   .status-muted {
-    padding: 14px 10px;
+    padding: 18px 12px;
     font-size: 12px;
     color: var(--fg-dim);
+    text-align: center;
   }
 
   .entry-list {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
-    padding: 4px;
-    gap: 2px;
+    padding: 6px;
+    gap: 1px;
   }
 
   .entry-row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     width: 100%;
     text-align: left;
-    padding: 4px 7px;
+    padding: 5px 8px;
+    border-radius: var(--radius-sm, 6px);
     border: 1px solid transparent;
-    border-left: 2px solid transparent;
     background: transparent;
     color: var(--fg);
-    font-size: 12px;
+    font-size: 12.5px;
     cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .entry-row:hover {
     background: var(--bg-hover);
-    border-color: var(--border);
   }
 
   .entry-row.focused {
-    border-left-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 8%, var(--bg-hover));
+    background: var(--bg-hover);
   }
 
   .entry-row.selected {
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-    border-left-color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
     color: var(--fg);
   }
 
-  .entry-glyph {
-    width: 10px;
-    text-align: center;
+  .entry-icon {
+    width: 15px;
+    height: 15px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     flex-shrink: 0;
     color: var(--fg-dim);
-    font-size: 11px;
   }
 
-  .entry-glyph.dir-glyph {
+  .entry-icon.kind-dir {
     color: var(--accent);
   }
 
-  .entry-badge {
-    flex-shrink: 0;
-    min-width: 34px;
-    text-align: center;
-    font-size: 9px;
-    letter-spacing: 0.04em;
-    padding: 1px 4px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    color: var(--fg-dim);
-  }
-
-  .entry-badge.kind-dir {
-    color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
-    background: color-mix(in srgb, var(--accent) 8%, var(--bg));
-  }
-
-  .entry-badge.kind-image,
-  .entry-badge.kind-pdf {
+  .entry-icon.kind-image,
+  .entry-icon.kind-pdf {
     color: var(--warn);
-    border-color: color-mix(in srgb, var(--warn) 45%, transparent);
   }
 
   .entry-name {
@@ -1530,14 +1758,26 @@
     color: var(--fg);
   }
 
+  .entry-ext {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--fg-dim);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    padding: 0 5px;
+    border-radius: var(--radius-xs, 4px);
+    flex-shrink: 0;
+    line-height: 1.5;
+  }
+
   .entry-chevron {
     flex-shrink: 0;
     color: var(--fg-dim);
-    font-size: 12px;
+    opacity: 0.7;
   }
 
   .entry-size {
     flex-shrink: 0;
+    font-family: var(--font-mono);
     font-size: 10.5px;
     color: var(--fg-dim);
     font-variant-numeric: tabular-nums;
@@ -1546,18 +1786,29 @@
   .browser-hints {
     display: flex;
     align-items: center;
-    gap: 5px;
-    padding: 4px 8px;
-    border-top: 1px solid var(--border);
-    background: var(--bg);
+    gap: 10px;
+    padding: 6px 10px;
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     color: var(--fg-dim);
-    font-size: 10px;
+    font-size: 10.5px;
     flex-shrink: 0;
     overflow: hidden;
     white-space: nowrap;
   }
 
-  /* Right viewer */
+  .browser-hints kbd,
+  .empty-meta kbd {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--fg-muted);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-xs, 4px);
+    padding: 0 4px;
+    margin-right: 2px;
+  }
+
+  /* Right File Viewer */
   .viewer-col {
     flex: 1;
     min-width: 0;
@@ -1572,11 +1823,12 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--border);
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-elevated);
     flex-shrink: 0;
     flex-wrap: wrap;
+    min-width: 0;
   }
 
   .viewer-meta {
@@ -1589,25 +1841,30 @@
 
   .viewer-name {
     font-weight: 600;
+    font-size: 13px;
     color: var(--fg);
     white-space: nowrap;
   }
 
   .viewer-badge {
-    font-size: 10px;
-    padding: 1px 5px;
-    border: 1px solid var(--border-strong);
+    font-size: 10.5px;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
     color: var(--fg-muted);
     flex-shrink: 0;
   }
 
   .viewer-badge.scope-guest {
     color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .viewer-size {
+    font-family: var(--font-mono);
     font-size: 11px;
     color: var(--fg-dim);
     flex-shrink: 0;
@@ -1615,33 +1872,55 @@
   }
 
   .viewer-path {
+    font-family: var(--font-mono);
     font-size: 11px;
     color: var(--fg-dim);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    min-width: 0;
   }
 
   .viewer-actions {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
     flex-shrink: 0;
   }
 
+  .zoom-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .zoom-step {
+    padding: 3px 7px;
+    font-family: var(--font-mono);
+  }
+
+  .zoom-val {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    min-width: 44px;
+    text-align: center;
+  }
+
   .trunc-banner {
-    padding: 4px 10px;
-    font-size: 11px;
+    padding: 6px 14px;
+    font-size: 11.5px;
     color: var(--warn);
-    background: color-mix(in srgb, var(--warn) 10%, transparent);
-    border-bottom: 1px solid var(--border);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    border-bottom: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
     flex-shrink: 0;
   }
 
   .code-viewer {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     overflow: auto;
+    overscroll-behavior: contain;
     display: flex;
     align-items: flex-start;
     background: var(--bg-code);
@@ -1649,22 +1928,26 @@
 
   .line-gutter {
     margin: 0;
-    padding: 10px 8px 10px 10px;
+    padding: 14px 12px 14px 14px;
     text-align: right;
     color: var(--fg-dim);
-    border-right: 1px solid var(--border);
+    opacity: 0.72;
+    border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     user-select: none;
     flex-shrink: 0;
-    line-height: 1.5;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.6;
     font-size: var(--tui-font-size);
   }
 
   .code-content {
     margin: 0;
-    padding: 10px 14px;
+    padding: 14px 18px;
     flex: 1;
     min-width: 0;
-    line-height: 1.5;
+    font-family: var(--font-mono);
+    line-height: 1.6;
     font-size: var(--tui-font-size);
     white-space: pre;
     overflow-x: visible;
@@ -1678,31 +1961,60 @@
   .image-stage {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     overflow: auto;
+    overscroll-behavior: contain;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 20px;
+    padding: 24px;
     background: var(--bg-code);
+  }
+
+  .image-frame {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    max-width: 100%;
+    max-height: 100%;
+    padding: 6px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
   }
 
   .preview-img {
     display: block;
-    border: 1px solid var(--border);
+    border-radius: var(--radius-md, 8px);
     background: var(--bg);
   }
 
   .preview-img.fit {
     max-width: 100%;
-    max-height: 100%;
+    max-height: calc(100vh - 180px);
     object-fit: contain;
   }
 
   .pdf-stage {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     display: flex;
+    padding: 12px;
     background: var(--bg-code);
+  }
+
+  .pdf-frame-wrap {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    overflow: hidden;
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+    background: var(--bg);
   }
 
   .pdf-frame {
@@ -1719,25 +2031,64 @@
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 6px;
-    padding: 24px;
+    gap: 8px;
+    padding: 28px;
     color: var(--fg-dim);
     text-align: center;
+  }
+
+  .empty-icon {
+    width: 48px;
+    height: 48px;
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--fg-dim);
+    margin-bottom: 4px;
   }
 
   .empty-title {
     font-size: 14px;
     font-weight: 600;
-    color: var(--fg-muted);
+    color: var(--fg);
+    text-wrap: balance;
   }
 
-  .empty-hint,
+  .empty-hint {
+    font-size: 12.5px;
+    color: var(--fg-muted);
+    max-width: 380px;
+    line-height: 1.5;
+    text-wrap: pretty;
+  }
+
   .empty-meta {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--fg-dim);
+    margin-top: 4px;
   }
 
   .err-text {
     color: var(--err);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .spinning {
+      animation: none;
+    }
+
+    .ghost-icon-btn,
+    .path-bar,
+    .crumb-btn,
+    .tool-btn,
+    .scope-btn,
+    .ws-chip,
+    .filter-input-wrap,
+    .entry-row {
+      transition: none;
+    }
   }
 </style>

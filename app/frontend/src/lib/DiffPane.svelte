@@ -9,7 +9,7 @@
     parseWorkerItemRef,
   } from './apex';
   import { parseApexError, type BackendClient } from './backend';
-  import { formatBytes, parseUnifiedDiff } from './diff';
+  import { formatBytes, parseUnifiedDiff, type ParsedDiffLine } from './diff';
   import type {
     ApexChangedEvent,
     GitPolicy,
@@ -47,6 +47,50 @@
 
   // File filter (null = show all files)
   let selectedFilePath = $state<string | null>(null);
+  let diffViewMode = $state<'unified' | 'split'>('unified');
+
+  interface SplitDiffRow {
+    kind: 'pair' | 'meta';
+    left: ParsedDiffLine | null;
+    right: ParsedDiffLine | null;
+    metaText?: string;
+  }
+
+  function buildSplitRows(lines: ParsedDiffLine[]): SplitDiffRow[] {
+    const rows: SplitDiffRow[] = [];
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      if (line.kind === 'del' || line.kind === 'add') {
+        const dels: ParsedDiffLine[] = [];
+        const adds: ParsedDiffLine[] = [];
+        while (i < lines.length && lines[i].kind === 'del') {
+          dels.push(lines[i]);
+          i += 1;
+        }
+        while (i < lines.length && lines[i].kind === 'add') {
+          adds.push(lines[i]);
+          i += 1;
+        }
+        const maxLen = Math.max(dels.length, adds.length);
+        for (let k = 0; k < maxLen; k += 1) {
+          rows.push({
+            kind: 'pair',
+            left: dels[k] ?? null,
+            right: adds[k] ?? null,
+          });
+        }
+        continue;
+      }
+      if (line.kind === 'meta') {
+        rows.push({ kind: 'meta', left: null, right: null, metaText: line.text });
+      } else {
+        rows.push({ kind: 'pair', left: line, right: line });
+      }
+      i += 1;
+    }
+    return rows;
+  }
 
   // Merge form
   let showMergeForm = $state(false);
@@ -218,23 +262,49 @@
   }
 </script>
 
-<div class="diff-pane">
-  <header class="pane-head">
+<div class="diff-pane" data-slot="diff-pane">
+  <header class="pane-head" data-slot="diff-header">
     <div class="head-top">
       <div class="worker-ident">
-        <span class="worker-id">worker {diffData?.worker.id ?? workerId}</span>
+        <span class="worker-id" translate="no">w{diffData?.worker.id ?? workerId}</span>
         {#if diffData?.worker.slug}
-          <span class="worker-slug">{diffData.worker.slug}</span>
+          <span class="worker-slug truncate" title={diffData.worker.slug}>{diffData.worker.slug}</span>
         {/if}
         {#if diffData}
-          <span class="state-pill state-{diffData.worker.state}">{diffData.worker.state}</span>
+          <span class="state-pill state-{diffData.worker.state}" data-state={diffData.worker.state}>
+            <span class="state-dot" aria-hidden="true"></span>
+            {diffData.worker.state}
+          </span>
           {#if diffData.worker.external}
-            <span class="meta-pill">external</span>
+            <span class="meta-pill">External</span>
           {/if}
         {/if}
       </div>
 
       <div class="head-actions">
+        <div class="view-toggle" role="radiogroup" aria-label="Diff view layout">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={diffViewMode === 'unified'}
+            class="toggle-seg"
+            class:active={diffViewMode === 'unified'}
+            onclick={() => (diffViewMode = 'unified')}
+          >
+            Unified
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={diffViewMode === 'split'}
+            class="toggle-seg"
+            class:active={diffViewMode === 'split'}
+            onclick={() => (diffViewMode = 'split')}
+          >
+            Split
+          </button>
+        </div>
+
         {#if diffData && diffData.worker.state === 'active'}
           <button
             type="button"
@@ -245,7 +315,21 @@
               : mergeEligibility.reason}
             onclick={openMergeForm}
           >
-            ✓ Approve &amp; Merge
+            <svg
+              class="btn-icon"
+              viewBox="0 0 16 16"
+              width="13"
+              height="13"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3.25 8.5 6.5 11.75 12.75 4.5" />
+            </svg>
+            <span>Approve &amp; Merge</span>
           </button>
         {/if}
         {#if diffData && diffData.worker.state !== 'removed'}
@@ -255,69 +339,89 @@
             disabled={busy}
             onclick={openRemoveConfirm}
           >
-            ✕ Remove
+            Remove
           </button>
         {/if}
         <button
           type="button"
-          class="act"
+          class="act icon-only"
           disabled={loading || busy}
           onclick={() => void loadDiff()}
           title="Refresh diff"
+          aria-label="Refresh diff"
         >
-          ↻
+          <svg
+            class="btn-icon"
+            class:spinning={loading}
+            viewBox="0 0 16 16"
+            width="13"
+            height="13"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65" />
+            <path d="M13.5 2.75v2.75h-2.75" />
+          </svg>
         </button>
       </div>
     </div>
 
-    {#if diffData}
+    {#if diffData || gitPolicy}
       <div class="meta-bar">
-        <span class="branch-spec">
-          {diffData.worker.branch || '—'} ← {diffData.worker.base || '—'}
-        </span>
-        {#if diffData.from || diffData.to}
-          <span class="dim">({diffData.from.slice(0, 8)}..{diffData.to.slice(0, 8)})</span>
+        {#if diffData}
+          <span class="branch-spec" translate="no">
+            {diffData.worker.branch || '—'} ← {diffData.worker.base || '—'}
+          </span>
+          {#if diffData.from || diffData.to}
+            <span class="sha-range" translate="no">
+              {diffData.from.slice(0, 8)}..{diffData.to.slice(0, 8)}
+            </span>
+          {/if}
+          {#if diffData.worker.ahead > 0}
+            <span class="metric-pill tone-ok">↑{diffData.worker.ahead} ahead</span>
+          {/if}
+          {#if diffData.worker.behind > 0}
+            <span class="metric-pill tone-warn">↓{diffData.worker.behind} behind</span>
+          {/if}
+          {#if diffData.worker.dirty > 0}
+            <span class="metric-pill tone-warn">~{diffData.worker.dirty} dirty</span>
+          {/if}
+          {#if diffData.worker.worktreeState && diffData.worker.worktreeState !== 'ok'}
+            <span class="metric-pill tone-err">wt: {diffData.worker.worktreeState}</span>
+          {/if}
+          {#if diffData.worker.skills.length > 0}
+            <span class="dim">Skills: {diffData.worker.skills.join(', ')}</span>
+          {/if}
+          {#if linkedItem && onOpenLedgerItem}
+            <button
+              type="button"
+              class="item-link"
+              onclick={() => onOpenLedgerItem(repoPath, linkedItem.agent, linkedItem.itemId)}
+              title="Open linked ledger item"
+            >
+              #{formatLedgerId(linkedItem.itemId)} · {linkedItem.agent}
+            </button>
+          {:else if diffData.worker.item}
+            <span class="dim" translate="no">item: {diffData.worker.item}</span>
+          {/if}
         {/if}
-        {#if diffData.worker.ahead > 0}
-          <span class="badge-ahead">↑{diffData.worker.ahead} ahead</span>
-        {/if}
-        {#if diffData.worker.behind > 0}
-          <span class="badge-behind">↓{diffData.worker.behind} behind</span>
-        {/if}
-        {#if diffData.worker.dirty > 0}
-          <span class="badge-dirty">~{diffData.worker.dirty} dirty</span>
-        {/if}
-        {#if diffData.worker.worktreeState && diffData.worker.worktreeState !== 'ok'}
-          <span class="badge-warn">wt: {diffData.worker.worktreeState}</span>
-        {/if}
-        {#if diffData.worker.skills.length > 0}
-          <span class="dim">skills: {diffData.worker.skills.join(', ')}</span>
-        {/if}
-        {#if linkedItem && onOpenLedgerItem}
-          <button
-            type="button"
-            class="item-link"
-            onclick={() => onOpenLedgerItem(repoPath, linkedItem.agent, linkedItem.itemId)}
-            title="Open linked ledger item"
-          >
-            item #{formatLedgerId(linkedItem.itemId)} ({linkedItem.agent})
-          </button>
-        {:else if diffData.worker.item}
-          <span class="dim">item: {diffData.worker.item}</span>
-        {/if}
-      </div>
-    {/if}
 
-    {#if gitPolicy}
-      <div class="policy-bar">
-        <span class="policy-label">git.md:</span>
-        <span>worker merge = <strong>{gitPolicy.workerMerge}</strong></span>
-        {#if gitPolicy.conventional}
-          <span>·</span>
-          <span class="policy-conv">Conventional Commits required</span>
-        {/if}
-        {#if !gitPolicy.exists}
-          <span class="dim">(default policy; no git.md)</span>
+        {#if gitPolicy}
+          <span class="policy-inline">
+            <span class="policy-key" translate="no">git.md</span>
+            <span>merge: <strong>{gitPolicy.workerMerge}</strong></span>
+            {#if gitPolicy.conventional}
+              <span class="policy-sep" aria-hidden="true">·</span>
+              <span class="policy-conv">Conventional Commits</span>
+            {/if}
+            {#if !gitPolicy.exists}
+              <span class="dim">(default)</span>
+            {/if}
+          </span>
         {/if}
       </div>
     {/if}
@@ -326,14 +430,17 @@
       <form class="merge-form" onsubmit={handleMergeSubmit}>
         <label class="merge-label">
           <span>
-            Merge message {requiresConventional ? '(required: type(scope): summary)' : '(optional)'}:
+            Merge message {requiresConventional ? '(required: type(scope): summary)' : '(optional)'}
           </span>
           <input
             type="text"
+            name="merge-message"
+            autocomplete="off"
+            spellcheck="false"
             bind:value={mergeMessage}
             placeholder={requiresConventional
-              ? `feat(${diffData.worker.slug}): summary`
-              : `Merge worker ${diffData.worker.id} (${diffData.worker.slug}) into ${diffData.worker.base}`}
+              ? `feat(${diffData.worker.slug}): summary…`
+              : `Merge worker ${diffData.worker.id} (${diffData.worker.slug}) into ${diffData.worker.base}…`}
             disabled={busy}
             required={requiresConventional}
           />
@@ -355,19 +462,26 @@
 
     {#if showRemoveConfirm && diffData}
       <div class="remove-bar">
-        <span>Remove worker {diffData.worker.id} ({diffData.worker.slug})?</span>
-        <label class="chk">
-          <input type="checkbox" bind:checked={removeForce} disabled={busy} />
-          <span>force (drop uncommitted/unmerged work)</span>
-        </label>
-        {#if diffData.worker.external}
+        <div class="remove-title">Remove worker {diffData.worker.id} ({diffData.worker.slug})?</div>
+        <div class="remove-checks">
           <label class="chk">
-            <input type="checkbox" bind:checked={removePurge} disabled={busy} />
-            <span>purge external worktree &amp; branch</span>
+            <input type="checkbox" bind:checked={removeForce} disabled={busy} />
+            <span>Force (drop uncommitted/unmerged work)</span>
           </label>
-        {/if}
+          {#if diffData.worker.external}
+            <label class="chk">
+              <input type="checkbox" bind:checked={removePurge} disabled={busy} />
+              <span>Purge external worktree &amp; branch</span>
+            </label>
+          {/if}
+        </div>
         <div class="form-btns">
-          <button type="button" class="act danger" disabled={busy} onclick={() => void handleRemoveConfirm()}>
+          <button
+            type="button"
+            class="act danger-solid"
+            disabled={busy}
+            onclick={() => void handleRemoveConfirm()}
+          >
             {busy ? 'Removing…' : 'Confirm Remove'}
           </button>
           <button type="button" class="act" onclick={() => (showRemoveConfirm = false)}>
@@ -381,12 +495,18 @@
   {#if conflictFiles.length > 0}
     <div class="conflict-banner" role="alert">
       <div class="conflict-head">
-        <strong>[conflict] Merge aborted cleanly — {conflictFiles.length} conflicting file{conflictFiles.length === 1 ? '' : 's'}:</strong>
-        <button type="button" class="act" onclick={() => (conflictFiles = [])}>dismiss</button>
+        <div class="conflict-title-wrap">
+          <span class="banner-pill tone-err">Conflict</span>
+          <span>
+            Merge aborted cleanly — {conflictFiles.length} conflicting
+            {conflictFiles.length === 1 ? 'file' : 'files'}
+          </span>
+        </div>
+        <button type="button" class="act" onclick={() => (conflictFiles = [])}>Dismiss</button>
       </div>
       <ul class="conflict-list">
         {#each conflictFiles as file (file)}
-          <li>{file}</li>
+          <li translate="no">{file}</li>
         {/each}
       </ul>
     </div>
@@ -394,23 +514,75 @@
 
   {#if error}
     <div class="err-banner" role="alert">
-      <span>[err] {error}</span>
-      <button type="button" class="act" onclick={() => (error = null)}>dismiss</button>
+      <div class="banner-msg">
+        <span class="banner-pill tone-err">Error</span>
+        <span>{error}</span>
+      </div>
+      <button type="button" class="act" onclick={() => (error = null)}>Dismiss</button>
     </div>
   {/if}
 
   {#if notice}
-    <div class="ok-banner" role="status">
-      <span>[ok] {notice}</span>
-      <button type="button" class="act" onclick={() => (notice = null)}>dismiss</button>
+    <div class="ok-banner" role="status" aria-live="polite">
+      <div class="banner-msg">
+        <span class="banner-pill tone-ok">Done</span>
+        <span>{notice}</span>
+      </div>
+      <button type="button" class="act" onclick={() => (notice = null)}>Dismiss</button>
     </div>
   {/if}
+
+  {#snippet hunkBlock(hunks: typeof visibleParsedFiles[number]['hunks'])}
+    <div class="diff-lines" class:split={diffViewMode === 'split'}>
+      {#each hunks as hunk, hIdx (hIdx)}
+        <div class="diff-line kind-hunk">
+          {#if diffViewMode === 'split'}
+            <span class="ln hunk-ln"></span>
+            <span class="code hunk-code" style="grid-column: 2 / -1;">{hunk.header}</span>
+          {:else}
+            <span class="ln hunk-ln"></span>
+            <span class="ln hunk-ln"></span>
+            <span class="code hunk-code">{hunk.header}</span>
+          {/if}
+        </div>
+        {#if diffViewMode === 'unified'}
+          {#each hunk.lines as line, lIdx (lIdx)}
+            <div class="diff-line kind-{line.kind}">
+              <span class="ln">{line.oldLine ?? ''}</span>
+              <span class="ln">{line.newLine ?? ''}</span>
+              <span class="code">{line.text}</span>
+            </div>
+          {/each}
+        {:else}
+          {#each buildSplitRows(hunk.lines) as row, rIdx (rIdx)}
+            {#if row.kind === 'meta'}
+              <div class="diff-line kind-meta split-meta">
+                <span class="ln"></span>
+                <span class="code" style="grid-column: 2 / -1;">{row.metaText}</span>
+              </div>
+            {:else}
+              <div class="diff-split-row">
+                <div class="split-cell kind-{row.left?.kind ?? 'empty'}">
+                  <span class="ln">{row.left?.oldLine ?? ''}</span>
+                  <span class="code">{row.left?.text ?? ''}</span>
+                </div>
+                <div class="split-cell split-right kind-{row.right?.kind ?? 'empty'}">
+                  <span class="ln">{row.right?.newLine ?? ''}</span>
+                  <span class="code">{row.right?.text ?? ''}</span>
+                </div>
+              </div>
+            {/if}
+          {/each}
+        {/if}
+      {/each}
+    </div>
+  {/snippet}
 
   {#if loading && !diffData}
     <div class="state-msg">Loading worker diff…</div>
   {:else if diffData}
     {#if diffData.truncated || diffData.filesTruncated || diffData.workingTree.truncated}
-      <div class="warn-banner">
+      <div class="warn-banner" role="status" aria-live="polite">
         Diff output capped ({formatBytes(diffData.diffBytes)})
         {#if diffData.filesTruncated} · file list truncated{/if}
         {#if diffData.workingTree.truncated} · working tree diff truncated{/if}
@@ -418,19 +590,22 @@
     {/if}
 
     <div class="diff-body">
-      <!-- File Stat Strip -->
-      <section class="files-panel" aria-label="Changed files">
+      <!-- Slim File Stat Rail -->
+      <aside class="files-panel" aria-label="Changed files">
         <div class="files-head">
-          <span>
-            FILES ({diffData.files.length})
-            <span class="stat-add">+{totalAdditions}</span>
-            <span class="stat-del">-{totalDeletions}</span>
-          </span>
-          {#if selectedFilePath}
-            <button type="button" class="act" onclick={() => (selectedFilePath = null)}>
-              show all
-            </button>
-          {/if}
+          <div class="files-head-meta">
+            <span class="files-title">Changed Files</span>
+            <span class="files-count">{diffData.files.length}</span>
+          </div>
+          <div class="files-head-right">
+            <span class="stat-pill stat-add">+{totalAdditions}</span>
+            <span class="stat-pill stat-del">-{totalDeletions}</span>
+            {#if selectedFilePath}
+              <button type="button" class="clear-filter-btn" onclick={() => (selectedFilePath = null)}>
+                All
+              </button>
+            {/if}
+          </div>
         </div>
         {#if diffData.files.length === 0}
           <div class="muted-small">No committed file changes between base and branch.</div>
@@ -443,18 +618,29 @@
                   type="button"
                   class="file-row"
                   class:active
+                  data-state={active ? 'active' : 'inactive'}
                   onclick={() => (selectedFilePath = active ? null : f.path)}
                 >
-                  <span class="file-status status-{f.status}">{f.status}</span>
-                  <span class="file-path truncate" title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
+                  <span class="file-status status-{f.status}" aria-label={`Status ${f.status}`}>
+                    {f.status}
+                  </span>
+                  <span
+                    class="file-path truncate"
+                    title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
+                    translate="no"
+                  >
                     {f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}
                   </span>
                   <span class="file-stats">
                     {#if f.binary}
-                      <span class="dim">bin</span>
+                      <span class="stat-pill stat-bin">bin</span>
                     {:else}
-                      <span class="stat-add">+{f.additions}</span>
-                      <span class="stat-del">-{f.deletions}</span>
+                      {#if f.additions > 0}
+                        <span class="stat-pill stat-add">+{f.additions}</span>
+                      {/if}
+                      {#if f.deletions > 0}
+                        <span class="stat-pill stat-del">-{f.deletions}</span>
+                      {/if}
                     {/if}
                   </span>
                 </button>
@@ -462,25 +648,25 @@
             {/each}
           </ul>
         {/if}
-      </section>
+      </aside>
 
-      <!-- Unified Diff Viewer -->
-      <section class="patch-scroll" aria-label="Unified diff">
+      <!-- Diff Patch Viewer -->
+      <section class="patch-scroll" aria-label={diffViewMode === 'split' ? 'Split diff' : 'Unified diff'}>
         {#if visibleParsedFiles.length === 0 && !diffData.diff.trim()}
           <div class="state-msg">No committed patch lines to display.</div>
         {:else}
           {#each visibleParsedFiles as file (file.path)}
             <article class="diff-file">
               <div class="diff-file-head">
-                <span class="diff-file-path">
+                <span class="diff-file-path truncate" title={file.oldPath ? `${file.oldPath} → ${file.path}` : file.path} translate="no">
                   {file.oldPath ? `${file.oldPath} → ${file.path}` : file.path}
                 </span>
                 <span class="diff-file-counts">
                   {#if file.binary}
-                    <span class="dim">binary</span>
+                    <span class="stat-pill stat-bin">binary</span>
                   {:else}
-                    <span class="stat-add">+{file.additions}</span>
-                    <span class="stat-del">-{file.deletions}</span>
+                    <span class="stat-pill stat-add">+{file.additions}</span>
+                    <span class="stat-pill stat-del">-{file.deletions}</span>
                   {/if}
                 </span>
               </div>
@@ -494,22 +680,7 @@
                   {/each}
                 </div>
               {:else}
-                <div class="diff-lines">
-                  {#each file.hunks as hunk, hIdx (hIdx)}
-                    <div class="diff-line kind-hunk">
-                      <span class="ln"></span>
-                      <span class="ln"></span>
-                      <span class="code">{hunk.header}</span>
-                    </div>
-                    {#each hunk.lines as line, lIdx (lIdx)}
-                      <div class="diff-line kind-{line.kind}">
-                        <span class="ln">{line.oldLine ?? ''}</span>
-                        <span class="ln">{line.newLine ?? ''}</span>
-                        <span class="code">{line.text}</span>
-                      </div>
-                    {/each}
-                  {/each}
-                </div>
+                {@render hunkBlock(file.hunks)}
               {/if}
             </article>
           {/each}
@@ -519,14 +690,18 @@
         {#if diffData.workingTree.files.length > 0 || diffData.workingTree.diff.trim()}
           <section class="wt-section" aria-label="Uncommitted working tree changes">
             <div class="wt-head">
-              UNCOMMITTED WORKING TREE ({diffData.workingTree.files.length} file{diffData.workingTree.files.length === 1 ? '' : 's'})
+              <span class="wt-pill">Uncommitted Working Tree</span>
+              <span class="wt-count">
+                {diffData.workingTree.files.length}
+                {diffData.workingTree.files.length === 1 ? 'file' : 'files'}
+              </span>
             </div>
             {#if diffData.workingTree.files.length > 0}
               <ul class="wt-files">
                 {#each diffData.workingTree.files as wf (wf.path)}
                   <li>
-                    <span class="wt-status">{wf.status || '?'}</span>
-                    <span>{wf.path}</span>
+                    <span class="wt-status" translate="no">{wf.status || '?'}</span>
+                    <span class="truncate" translate="no">{wf.path}</span>
                   </li>
                 {/each}
               </ul>
@@ -534,25 +709,10 @@
             {#each parsedWorkingTree as file (file.path)}
               <article class="diff-file">
                 <div class="diff-file-head">
-                  <span class="diff-file-path">{file.path}</span>
-                  <span class="dim">working tree</span>
+                  <span class="diff-file-path truncate" translate="no">{file.path}</span>
+                  <span class="meta-pill">Working tree</span>
                 </div>
-                <div class="diff-lines">
-                  {#each file.hunks as hunk, hIdx (hIdx)}
-                    <div class="diff-line kind-hunk">
-                      <span class="ln"></span>
-                      <span class="ln"></span>
-                      <span class="code">{hunk.header}</span>
-                    </div>
-                    {#each hunk.lines as line, lIdx (lIdx)}
-                      <div class="diff-line kind-{line.kind}">
-                        <span class="ln">{line.oldLine ?? ''}</span>
-                        <span class="ln">{line.newLine ?? ''}</span>
-                        <span class="code">{line.text}</span>
-                      </div>
-                    {/each}
-                  {/each}
-                </div>
+                {@render hunkBlock(file.hunks)}
               </article>
             {/each}
           </section>
@@ -573,60 +733,95 @@
     min-width: 0;
     background: var(--bg);
     color: var(--fg);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
+    font-size: 13px;
   }
 
   .pane-head {
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    padding: 8px 12px;
+    gap: 8px;
+    padding: 10px 14px;
     background: var(--bg-elevated);
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-shrink: 0;
+    min-width: 0;
   }
 
   .head-top {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 10px;
     flex-wrap: wrap;
+    min-width: 0;
   }
 
   .worker-ident {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     min-width: 0;
+    flex: 1 1 180px;
   }
 
   .worker-id {
-    color: var(--accent);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
     font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    padding: 2px 7px;
+    border-radius: var(--radius-pill, 999px);
+    flex-shrink: 0;
   }
 
   .worker-slug {
     color: var(--fg);
+    font-size: 13.5px;
     font-weight: 600;
+    min-width: 0;
   }
 
   .state-pill,
   .meta-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     font-size: 11px;
-    padding: 0 6px;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
     color: var(--fg-muted);
+    flex-shrink: 0;
+    text-transform: capitalize;
+  }
+
+  .state-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--fg-dim);
   }
 
   .state-pill.state-active {
     color: var(--ok);
-    border-color: color-mix(in srgb, var(--ok) 50%, transparent);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+  }
+
+  .state-pill.state-active .state-dot {
+    background: var(--ok);
   }
 
   .state-pill.state-merged {
     color: var(--accent);
-    border-color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .state-pill.state-merged .state-dot {
+    background: var(--accent);
   }
 
   .state-pill.state-removed {
@@ -636,23 +831,143 @@
   .head-actions {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
     flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+
+  /* Segmented Split / Unified Pill */
+  .view-toggle {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    gap: 2px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .toggle-seg {
+    padding: 3px 9px;
+    font-size: 11.5px;
+    font-weight: 500;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs, 4px);
+    background: transparent;
+    color: var(--fg-muted);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .toggle-seg:hover {
+    color: var(--fg);
+  }
+
+  .toggle-seg.active {
+    background: var(--bg-surface, var(--bg-elevated));
+    color: var(--fg);
+    border-color: var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
   }
 
   .act {
-    padding: 2px 7px;
-    font-size: 11px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.3;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    color: var(--fg-muted);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .act.icon-only {
+    padding: 5px;
+    width: 28px;
+    height: 28px;
+    justify-content: center;
+    background: transparent;
+    border-color: transparent;
+  }
+
+  .act:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border);
+    color: var(--fg);
+  }
+
+  .act.ok {
+    color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    border-color: color-mix(in srgb, var(--ok) 35%, transparent);
   }
 
   .act.ok:hover:not(:disabled) {
-    border-color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 20%, transparent);
+    border-color: color-mix(in srgb, var(--ok) 55%, transparent);
     color: var(--ok);
   }
 
+  .act.danger {
+    background: transparent;
+    border-color: transparent;
+    color: var(--fg-muted);
+  }
+
   .act.danger:hover:not(:disabled) {
-    border-color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    border-color: color-mix(in srgb, var(--err) 35%, transparent);
     color: var(--err);
+  }
+
+  .act.danger-solid {
+    color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    border-color: color-mix(in srgb, var(--err) 40%, transparent);
+  }
+
+  .act.danger-solid:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--err) 22%, transparent);
+    border-color: var(--err);
+  }
+
+  .act:focus-visible,
+  .toggle-seg:focus-visible,
+  .item-link:focus-visible,
+  .file-row:focus-visible,
+  .clear-filter-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+
+  .btn-icon {
+    flex-shrink: 0;
+  }
+
+  .btn-icon.spinning {
+    animation: diff-spin 0.9s linear infinite;
+  }
+
+  @keyframes diff-spin {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   .meta-bar {
@@ -660,91 +975,163 @@
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
-    font-size: 11px;
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    min-width: 0;
   }
 
   .branch-spec {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
     color: var(--fg);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    padding: 2px 8px;
+    border-radius: var(--radius-xs, 4px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .sha-range {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: var(--fg-dim);
   }
 
   .dim {
     color: var(--fg-dim);
   }
 
-  .badge-ahead {
+  .metric-pill {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill, 999px);
+  }
+
+  .metric-pill.tone-ok {
     color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
   }
 
-  .badge-behind {
+  .metric-pill.tone-warn {
     color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
-  .badge-dirty {
-    color: var(--warn);
-    font-weight: 600;
-  }
-
-  .badge-warn {
+  .metric-pill.tone-err {
     color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
   .item-link {
-    padding: 0 6px;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    padding: 2px 8px;
     font-size: 11px;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
     color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .policy-bar {
-    display: flex;
+  .item-link:hover {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+
+  .policy-inline {
+    display: inline-flex;
     align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
+    gap: 5px;
+    margin-left: auto;
     font-size: 11px;
     color: var(--fg-muted);
-    padding: 3px 6px;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
-  .policy-label {
+  .policy-key {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--fg-dim);
+  }
+
+  .policy-sep {
     color: var(--fg-dim);
   }
 
   .policy-conv {
     color: var(--warn);
+    font-weight: 500;
   }
 
   .merge-form,
   .remove-bar {
     display: flex;
     flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border);
+    background: var(--bg-surface, var(--bg-elevated));
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+    font-size: 12.5px;
+  }
+
+  .remove-title {
+    font-weight: 600;
+    color: var(--fg);
+  }
+
+  .remove-checks {
+    display: flex;
+    flex-direction: column;
     gap: 6px;
-    padding: 6px 8px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg);
-    font-size: 12px;
   }
 
   .merge-label {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    font-size: 11px;
+    gap: 5px;
+    font-size: 11.5px;
     color: var(--fg-muted);
   }
 
   .merge-label input {
     width: 100%;
+    font-family: var(--font-mono);
     font-size: 12px;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+  }
+
+  .merge-label input:focus-visible {
+    outline: 2px solid transparent;
+    border-color: var(--accent);
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
+  }
+
+  .chk input:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
 
   .chk {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 6px;
-    font-size: 11px;
+    gap: 7px;
+    font-size: 12px;
     color: var(--fg-muted);
+    cursor: pointer;
   }
 
   .form-btns {
@@ -752,15 +1139,41 @@
     gap: 6px;
   }
 
+  .banner-pill {
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill, 999px);
+    flex-shrink: 0;
+  }
+
+  .banner-pill.tone-err {
+    color: var(--err);
+    background: color-mix(in srgb, var(--err) 18%, transparent);
+  }
+
+  .banner-pill.tone-ok {
+    color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 18%, transparent);
+  }
+
+  .banner-msg,
+  .conflict-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
   .conflict-banner {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--err);
-    background: color-mix(in srgb, var(--err) 12%, transparent);
-    color: var(--err);
-    font-size: 12px;
+    gap: 6px;
+    padding: 9px 14px;
+    border-bottom: 1px solid color-mix(in srgb, var(--err) 35%, transparent);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    color: var(--fg);
+    font-size: 12.5px;
     flex-shrink: 0;
   }
 
@@ -773,71 +1186,121 @@
 
   .conflict-list {
     margin: 0;
-    padding-left: 18px;
-    color: var(--fg);
-    font-size: 12px;
+    padding-left: 20px;
+    color: var(--fg-muted);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
   }
 
-  .err-banner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 5px 12px;
-    border-bottom: 1px solid var(--err);
-    background: color-mix(in srgb, var(--err) 8%, transparent);
-    color: var(--err);
-    font-size: 12px;
-    flex-shrink: 0;
-  }
-
+  .err-banner,
   .ok-banner {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 5px 12px;
-    border-bottom: 1px solid var(--ok);
-    background: color-mix(in srgb, var(--ok) 8%, transparent);
-    color: var(--ok);
+    gap: 10px;
+    padding: 7px 14px;
     font-size: 12px;
     flex-shrink: 0;
   }
 
+  .err-banner {
+    border-bottom: 1px solid color-mix(in srgb, var(--err) 35%, transparent);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    color: var(--err);
+  }
+
+  .ok-banner {
+    border-bottom: 1px solid color-mix(in srgb, var(--ok) 35%, transparent);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    color: var(--ok);
+  }
+
   .warn-banner {
-    padding: 4px 12px;
-    border-bottom: 1px solid var(--warn);
-    background: color-mix(in srgb, var(--warn) 10%, transparent);
+    padding: 6px 14px;
+    border-bottom: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
     color: var(--warn);
-    font-size: 11px;
+    font-size: 11.5px;
     flex-shrink: 0;
   }
 
+  /* Two-column modern diff body: slim file rail + spacious patch viewer */
   .diff-body {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     display: flex;
-    flex-direction: column;
+    flex-direction: row;
     overflow: hidden;
   }
 
   .files-panel {
-    border-bottom: 1px solid var(--border);
-    background: color-mix(in srgb, var(--bg-elevated) 55%, transparent);
-    max-height: 150px;
+    width: 256px;
+    min-width: 200px;
+    max-width: 34%;
+    border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     overflow-y: auto;
-    padding: 6px 10px;
+    overscroll-behavior: contain;
+    padding: 10px 8px;
     flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
   }
 
   .files-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 11px;
+    gap: 6px;
+    padding: 0 4px 6px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    flex-wrap: wrap;
+  }
+
+  .files-head-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .files-title {
+    font-size: 11.5px;
+    font-weight: 600;
     color: var(--fg-muted);
-    margin-bottom: 4px;
-    gap: 8px;
+  }
+
+  .files-count {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    color: var(--fg-dim);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    padding: 0 6px;
+    border-radius: var(--radius-pill, 999px);
+  }
+
+  .files-head-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .clear-filter-btn {
+    padding: 1px 6px;
+    font-size: 10.5px;
+    font-weight: 500;
+    border-radius: var(--radius-xs, 4px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-elevated);
+    color: var(--accent);
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .clear-filter-btn:hover {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .file-list {
@@ -853,12 +1316,18 @@
     width: 100%;
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 2px 6px;
+    gap: 7px;
+    padding: 5px 7px;
     border: 1px solid transparent;
+    border-radius: var(--radius-sm, 6px);
     background: transparent;
     text-align: left;
-    font-size: 11px;
+    font-size: 12px;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .file-row:hover {
@@ -866,22 +1335,33 @@
   }
 
   .file-row.active {
-    border-color: var(--accent);
-    background: var(--bg-hover);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    border-color: color-mix(in srgb, var(--accent) 30%, transparent);
   }
 
   .file-status {
-    width: 14px;
+    width: 18px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-xs, 4px);
+    font-family: var(--font-mono);
+    font-size: 10px;
     font-weight: 600;
     flex-shrink: 0;
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    color: var(--fg-muted);
   }
 
   .file-status.status-A {
     color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
   }
 
   .file-status.status-D {
     color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
   .file-status.status-M,
@@ -889,69 +1369,102 @@
   .file-status.status-C,
   .file-status.status-T {
     color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .file-path {
     flex: 1;
     min-width: 0;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--fg);
   }
 
   .file-stats {
-    display: flex;
-    gap: 5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
     flex-shrink: 0;
+  }
+
+  .stat-pill {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs, 4px);
+    line-height: 1.3;
   }
 
   .stat-add {
     color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
   }
 
   .stat-del {
     color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+  }
+
+  .stat-bin {
+    color: var(--fg-dim);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
   }
 
   .patch-scroll {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     overflow: auto;
-    padding: 8px 10px;
+    overscroll-behavior: contain;
+    padding: 12px 14px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 14px;
   }
 
   .diff-file {
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-md, 8px);
     background: var(--bg);
+    overflow: hidden;
   }
 
   .diff-file-head {
+    position: sticky;
+    top: 0;
+    z-index: 2;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 4px 8px;
+    gap: 10px;
+    padding: 7px 12px;
     background: var(--bg-elevated);
-    border-bottom: 1px solid var(--border);
-    font-size: 11px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    font-size: 12px;
+    min-width: 0;
   }
 
   .diff-file-path {
+    font-family: var(--font-mono);
+    font-size: 12px;
     color: var(--fg);
     font-weight: 600;
-    word-break: break-all;
+    min-width: 0;
   }
 
   .diff-file-counts {
-    display: flex;
-    gap: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     flex-shrink: 0;
   }
 
   .diff-binary,
   .diff-meta-block {
-    padding: 6px 8px;
-    font-size: 11px;
+    padding: 10px 12px;
+    font-size: 12px;
     color: var(--fg-muted);
   }
 
@@ -959,42 +1472,104 @@
     overflow-x: auto;
     font-family: var(--font-mono);
     font-size: 12px;
-    line-height: 1.45;
+    line-height: 1.55;
+    background: var(--bg-code);
   }
 
   .diff-line {
     display: grid;
-    grid-template-columns: 42px 42px minmax(0, 1fr);
+    grid-template-columns: 44px 44px minmax(0, 1fr);
     min-width: max-content;
   }
 
+  .diff-lines.split .diff-line.kind-hunk,
+  .diff-lines.split .diff-line.split-meta {
+    grid-template-columns: 44px minmax(0, 1fr);
+    min-width: 100%;
+  }
+
+  .diff-split-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    min-width: 100%;
+  }
+
+  .split-cell {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr);
+    min-width: 0;
+  }
+
+  .split-cell.split-right {
+    border-left: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .split-cell.kind-empty {
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+  }
+
   .ln {
-    padding: 0 6px;
+    padding: 0 8px;
     text-align: right;
     color: var(--fg-dim);
     user-select: none;
-    border-right: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+    border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     font-size: 11px;
+    font-variant-numeric: tabular-nums;
   }
 
   .code {
-    padding: 0 8px;
+    padding: 0 10px;
     white-space: pre;
+    overflow-x: visible;
   }
 
-  .diff-line.kind-add {
-    background: color-mix(in srgb, var(--syn-add) 14%, transparent);
+  .split-cell .code {
+    overflow-x: hidden;
+    text-overflow: clip;
+  }
+
+  /* Soft, readable GitHub/Linear-grade diff line washes */
+  .diff-line.kind-add,
+  .split-cell.kind-add {
+    background: color-mix(in srgb, var(--syn-add) 10%, transparent);
+    color: var(--fg);
+  }
+
+  .diff-line.kind-add .ln,
+  .split-cell.kind-add .ln {
+    background: color-mix(in srgb, var(--syn-add) 16%, transparent);
     color: var(--syn-add);
   }
 
-  .diff-line.kind-del {
-    background: color-mix(in srgb, var(--syn-del) 14%, transparent);
+  .diff-line.kind-del,
+  .split-cell.kind-del {
+    background: color-mix(in srgb, var(--syn-del) 10%, transparent);
+    color: var(--fg);
+  }
+
+  .diff-line.kind-del .ln,
+  .split-cell.kind-del .ln {
+    background: color-mix(in srgb, var(--syn-del) 16%, transparent);
     color: var(--syn-del);
   }
 
   .diff-line.kind-hunk {
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-    color: var(--accent);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    color: var(--fg-muted);
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .hunk-ln {
+    background: transparent;
+  }
+
+  .hunk-code {
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    padding-top: 3px;
+    padding-bottom: 3px;
   }
 
   .diff-line.kind-meta {
@@ -1004,49 +1579,106 @@
   .wt-section {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    border-top: 1px dashed var(--warn);
-    padding-top: 8px;
+    gap: 10px;
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    padding-top: 14px;
   }
 
   .wt-head {
-    font-size: 11px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .wt-pill {
+    font-size: 11.5px;
+    font-weight: 600;
     color: var(--warn);
-    letter-spacing: 0.05em;
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    padding: 2px 9px;
+    border-radius: var(--radius-pill, 999px);
+  }
+
+  .wt-count {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: var(--fg-dim);
   }
 
   .wt-files {
     list-style: none;
     margin: 0;
-    padding: 4px 8px;
-    border: 1px solid var(--border);
+    padding: 6px 10px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-elevated);
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 3px;
+  }
+
+  .wt-files li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
   }
 
   .wt-status {
     color: var(--warn);
-    margin-right: 6px;
     font-weight: 600;
+    flex-shrink: 0;
+    width: 18px;
+    text-align: center;
   }
 
   .state-msg {
-    padding: 16px 12px;
+    padding: 28px 16px;
     color: var(--fg-dim);
-    font-size: 12px;
+    font-size: 12.5px;
+    text-align: center;
   }
 
   .muted-small {
     color: var(--fg-dim);
-    font-size: 11px;
+    font-size: 11.5px;
+    padding: 6px 4px;
+    line-height: 1.45;
   }
 
   .truncate {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  @media (max-width: 760px) {
+    .diff-body {
+      flex-direction: column;
+    }
+
+    .files-panel {
+      width: 100%;
+      max-width: none;
+      max-height: 168px;
+      border-right: none;
+      border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .btn-icon.spinning {
+      animation: none;
+    }
+
+    .toggle-seg,
+    .act,
+    .item-link,
+    .file-row {
+      transition: none;
+    }
   }
 </style>

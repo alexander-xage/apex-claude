@@ -514,23 +514,36 @@
   );
 </script>
 
-<div class="swarm-pane" aria-label="Antigravity Swarm Board">
-  <header class="swarm-header">
+<div class="swarm-pane" data-slot="swarm-pane" aria-label="Antigravity Swarm Board">
+  <header class="swarm-header" data-slot="swarm-header">
     <div class="header-row">
       <div class="header-left">
-        <img src={antigravityIcon} alt="" class="brand-icon" width="14" height="14" draggable="false" />
-        <span class="swarm-tag">[SWARM]</span>
+        <span class="brand-badge" aria-hidden="true">
+          <img
+            src={antigravityIcon}
+            alt=""
+            class="brand-icon"
+            width="14"
+            height="14"
+            draggable="false"
+          />
+        </span>
         <span class="header-title truncate">
           {activeSwarm ? (activeSwarm.title || 'Antigravity Swarm') : 'Antigravity Swarm'}
         </span>
         {#if activeSwarm?.live}
-          <span class="live-pill">LIVE</span>
+          <span class="live-pill">
+            <span class="live-dot" aria-hidden="true"></span>
+            Live
+          </span>
         {/if}
         {#if activeSwarm}
-          <span class="counter">{activeSwarm.postCount} posts</span>
-          <span class="counter-sep">·</span>
-          <span class="counter">
-            {activeSwarm.workingCount} working · {activeSwarm.waitingCount} waiting
+          <span class="counter-group">
+            <span class="counter">{activeSwarm.postCount} posts</span>
+            <span class="counter-sep" aria-hidden="true">·</span>
+            <span class="counter">{activeSwarm.workingCount} working</span>
+            <span class="counter-sep" aria-hidden="true">·</span>
+            <span class="counter">{activeSwarm.waitingCount} waiting</span>
           </span>
         {/if}
       </div>
@@ -555,12 +568,28 @@
           </button>
           <button
             type="button"
-            class="hdr-btn"
+            class="hdr-btn icon-btn"
             disabled={refreshing}
             title="Refresh swarm snapshot"
+            aria-label="Refresh swarm snapshot"
             onclick={() => void handleRefresh()}
           >
-            {refreshing ? '…' : 'Refresh'}
+            <svg
+              class="btn-icon"
+              class:spinning={refreshing}
+              viewBox="0 0 16 16"
+              width="13"
+              height="13"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.65" />
+              <path d="M13.5 2.75v2.75h-2.75" />
+            </svg>
           </button>
         {/if}
       </div>
@@ -614,7 +643,7 @@
     {/if}
 
     {#if paneError}
-      <div class="err-line" role="alert">[err] {paneError}</div>
+      <div class="err-line" role="alert">{paneError}</div>
     {/if}
   </header>
 
@@ -623,7 +652,7 @@
       <div class="empty-card">
         <div class="empty-title">No swarm detected</div>
         <p class="empty-copy">
-          No swarm detected on this thread yet. Run <code>/swarm &lt;task&gt;</code> in an
+          No swarm detected on this thread yet. Run <code translate="no">/swarm &lt;task&gt;</code> in an
           Antigravity thread to start one.
         </p>
       </div>
@@ -631,7 +660,7 @@
   {:else if activeView === 'overview'}
     <div class="tab-scroll overview-view" role="tabpanel" aria-label="Swarm Overview">
       <section class="goal-card">
-        <div class="goal-card-label">GOAL</div>
+        <span class="goal-card-label">Goal</span>
         <h2 class="goal-card-title">
           {activeSwarm.plan?.goal?.title || activeSwarm.title || 'Antigravity Swarm'}
         </h2>
@@ -650,7 +679,7 @@
           {#each overviewGroups as group (group.id)}
             <article class="group-card">
               <div class="group-head">
-                <span class="group-title">{group.title}</span>
+                <span class="group-title truncate">{group.title}</span>
                 <span class="section-count">{group.members.length}</span>
               </div>
               {#if group.goal}
@@ -661,25 +690,29 @@
                   {@const st = effectiveMemberState(m)}
                   {@const mod = memberModel(m)}
                   {@const tsk = memberTask(m)}
-                  <div class="group-member-row">
-                    <span class="member-dot state-{st}" aria-hidden="true"></span>
-                    <button
-                      type="button"
-                      class="member-link"
-                      onclick={() => filterBoardFor(m.name)}
-                    >
-                      @{m.name}
-                    </button>
-                    {#if mod}
-                      <span class="meta truncate">{mod}</span>
-                    {/if}
-                    {#if m.lastPostSeq}
-                      <span class="seq-badge">#{m.lastPostSeq}</span>
+                  <div class="group-member-item">
+                    <div class="group-member-row">
+                      <span class="member-dot state-{st}" aria-hidden="true"></span>
+                      <button
+                        type="button"
+                        class="member-link"
+                        translate="no"
+                        onclick={() => filterBoardFor(m.name)}
+                      >
+                        @{m.name}
+                      </button>
+                      <span class="state-pill compact state-{st}">{st}</span>
+                      {#if mod}
+                        <span class="meta model-meta truncate" title={mod} translate="no">{mod}</span>
+                      {/if}
+                      {#if m.lastPostSeq}
+                        <span class="seq-badge push-right" translate="no">#{m.lastPostSeq}</span>
+                      {/if}
+                    </div>
+                    {#if tsk}
+                      <div class="group-member-task truncate" title={tsk}>{tsk}</div>
                     {/if}
                   </div>
-                  {#if tsk}
-                    <div class="group-member-task truncate" title={tsk}>{tsk}</div>
-                  {/if}
                 {/each}
               </div>
             </article>
@@ -693,20 +726,29 @@
             <span class="section-title">Screenshot Timeline</span>
             <span class="section-count">{activeSwarm.screenshots.length}</span>
           </div>
-          <div class="shots-grid">
+          <div class="shots-strip">
             {#each activeSwarm.screenshots as shot (`${shot.seq}:${shot.path}`)}
               <figure class="shot-card">
-                {#if shot.dataUrl}
-                  <img src={shot.dataUrl} alt={shot.caption || shot.path} class="shot-img" />
-                {:else}
-                  <div class="shot-placeholder">{shot.path}</div>
-                {/if}
+                <div class="shot-media">
+                  {#if shot.dataUrl}
+                    <img
+                      src={shot.dataUrl}
+                      alt={shot.caption || shot.path}
+                      class="shot-img"
+                      width="280"
+                      height="175"
+                      loading="lazy"
+                    />
+                  {:else}
+                    <div class="shot-placeholder" translate="no">{shot.path}</div>
+                  {/if}
+                </div>
                 <figcaption class="shot-cap">
                   <div class="shot-meta">
-                    <span class="seq-badge">#{shot.seq}</span>
-                    <span class="member-name">@{shot.agent}</span>
+                    <span class="seq-badge" translate="no">#{shot.seq}</span>
+                    <span class="member-name truncate" translate="no">@{shot.agent}</span>
                     {#if shot.time}
-                      <span class="meta">{formatShortTime(shot.time)}</span>
+                      <span class="meta time-meta push-right">{formatShortTime(shot.time)}</span>
                     {/if}
                   </div>
                   {#if shot.caption}
@@ -722,13 +764,22 @@
   {:else if activeView === 'board'}
     <div class="board-view" role="tabpanel" aria-label="Swarm Message Board">
       <div class="board-controls">
-        <input
-          type="text"
-          class="ctrl-input"
-          bind:value={boardQuery}
-          placeholder="Filter posts, @agent, #seq, kind…"
-          aria-label="Search swarm posts"
-        />
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="m10.5 10.5 3 3" />
+          </svg>
+          <input
+            type="text"
+            name="swarm-board-search"
+            autocomplete="off"
+            spellcheck="false"
+            class="ctrl-input"
+            bind:value={boardQuery}
+            placeholder="Filter posts, @agent, #seq, kind…"
+            aria-label="Search swarm posts"
+          />
+        </div>
         {#if boardChannels.length > 0}
           <ApexSelect
             bind:value={boardChannel}
@@ -739,11 +790,12 @@
         {/if}
         <button
           type="button"
-          class="ctrl-btn"
+          class="ctrl-btn pill-toggle"
           class:selected={boardFollow}
           aria-pressed={boardFollow}
           onclick={() => (boardFollow = !boardFollow)}
         >
+          <span class="follow-dot" class:on={boardFollow} aria-hidden="true"></span>
           Follow
         </button>
       </div>
@@ -765,7 +817,7 @@
             onclick={() => (boardMember = boardMember === m.name ? '' : m.name)}
           >
             <span class="member-dot small state-{effectiveMemberState(m)}" aria-hidden="true"></span>
-            @{m.name}
+            <span translate="no">@{m.name}</span>
           </button>
         {/each}
       </div>
@@ -781,31 +833,32 @@
                 type="button"
                 class="post-row"
                 class:selected={isSel}
+                data-state={isSel ? 'selected' : 'idle'}
                 onclick={() => {
                   selectedPostSeq = post.seq;
                   boardFollow = false;
                 }}
               >
                 <div class="post-row-top">
-                  <span class="seq-badge">#{post.seq}</span>
-                  <span class="member-name">@{post.agent}</span>
+                  <span class="seq-badge" translate="no">#{post.seq}</span>
+                  <span class="member-name truncate" translate="no">@{post.agent}</span>
                   {#if post.kind === 'brief'}
                     <span class="kind-pill">brief</span>
                   {:else if post.kind}
                     <span class="kind-pill muted">{post.kind}</span>
                   {/if}
                   {#if post.channel}
-                    <span class="meta">#{post.channel}</span>
+                    <span class="meta" translate="no">#{post.channel}</span>
                   {/if}
                   {#if post.time}
-                    <span class="meta push-right">{formatShortTime(post.time)}</span>
+                    <span class="meta time-meta push-right">{formatShortTime(post.time)}</span>
                   {/if}
                 </div>
                 <div class="post-row-preview truncate">{firstLinePreview(post.text)}</div>
                 {#if post.mentions && post.mentions.length > 0}
                   <div class="mention-row">
                     {#each post.mentions as mention (mention)}
-                      <span class="mention-tag">@{mention.replace(/^@+/, '')}</span>
+                      <span class="mention-tag" translate="no">@{mention.replace(/^@+/, '')}</span>
                     {/each}
                   </div>
                 {/if}
@@ -818,18 +871,18 @@
           {#if selectedPost}
             <div class="detail-head">
               <div class="detail-head-left">
-                <span class="seq-badge">#{selectedPost.seq}</span>
-                <span class="member-name">@{selectedPost.agent}</span>
+                <span class="seq-badge" translate="no">#{selectedPost.seq}</span>
+                <span class="member-name" translate="no">@{selectedPost.agent}</span>
                 {#if selectedPost.kind}
                   <span class="kind-pill" class:muted={selectedPost.kind !== 'brief'}>
                     {selectedPost.kind}
                   </span>
                 {/if}
                 {#if selectedPost.channel}
-                  <span class="meta">#{selectedPost.channel}</span>
+                  <span class="meta" translate="no">#{selectedPost.channel}</span>
                 {/if}
                 {#if selectedPost.time}
-                  <span class="meta">{formatShortTime(selectedPost.time)}</span>
+                  <span class="meta time-meta">{formatShortTime(selectedPost.time)}</span>
                 {/if}
               </div>
               <button
@@ -842,9 +895,9 @@
             </div>
             {#if selectedPost.mentions && selectedPost.mentions.length > 0}
               <div class="detail-mentions">
-                <span class="meta">mentions:</span>
+                <span class="meta">Mentions</span>
                 {#each selectedPost.mentions as mention (mention)}
-                  <span class="mention-tag">@{mention.replace(/^@+/, '')}</span>
+                  <span class="mention-tag" translate="no">@{mention.replace(/^@+/, '')}</span>
                 {/each}
               </div>
             {/if}
@@ -866,7 +919,9 @@
         <input
           bind:this={steerInputEl}
           type="text"
-          class="ctrl-input steer-input"
+          name="swarm-steer-message"
+          autocomplete="off"
+          class="steer-input"
           bind:value={steerText}
           disabled={steering}
           placeholder={steerTarget === 'coordinator'
@@ -879,19 +934,28 @@
         </button>
       </form>
       {#if steerError}
-        <div class="err-line steer-err" role="alert">[err] {steerError}</div>
+        <div class="err-line steer-err" role="alert">{steerError}</div>
       {/if}
     </div>
   {:else if activeView === 'members'}
     <div class="members-view" role="tabpanel" aria-label="Swarm Members">
       <div class="board-controls">
-        <input
-          type="text"
-          class="ctrl-input"
-          bind:value={memberQuery}
-          placeholder="Search members, model, role, task…"
-          aria-label="Search swarm members"
-        />
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" />
+            <path d="m10.5 10.5 3 3" />
+          </svg>
+          <input
+            type="text"
+            name="swarm-member-search"
+            autocomplete="off"
+            spellcheck="false"
+            class="ctrl-input"
+            bind:value={memberQuery}
+            placeholder="Search members, model, role, task…"
+            aria-label="Search swarm members"
+          />
+        </div>
       </div>
 
       <div class="members-split">
@@ -903,15 +967,15 @@
             <article class="member-card" class:selected={inspectedMemberName === m.name}>
               <div class="member-card-top">
                 <span class="member-dot state-{st}" aria-hidden="true"></span>
-                <span class="member-name">@{m.name}</span>
-                <span class="state-pill state-{st}">{st}</span>
+                <span class="member-name" translate="no">@{m.name}</span>
+                <span class="state-pill state-{st}" data-state={st}>{st}</span>
                 {#if mod}
-                  <span class="meta truncate">{mod}</span>
+                  <span class="meta model-meta truncate" title={mod} translate="no">{mod}</span>
                 {/if}
                 {#if m.workspaceMode}
                   <span class="ws-pill">{m.workspaceMode}</span>
                 {/if}
-                <span class="meta push-right">
+                <span class="meta seq-meta push-right" translate="no">
                   {#if m.lastReadSeq !== undefined}read #{m.lastReadSeq}{/if}
                   {#if m.lastPostSeq !== undefined}{' · '}last #{m.lastPostSeq}{/if}
                 </span>
@@ -978,8 +1042,23 @@
                 aria-expanded={showKilledMembers}
                 onclick={() => (showKilledMembers = !showKilledMembers)}
               >
-                <span class="section-title">
-                  {showKilledMembers ? '▾' : '▸'} Retired
+                <span class="section-toggle-left">
+                  <svg
+                    class="toggle-chevron"
+                    class:expanded={showKilledMembers}
+                    viewBox="0 0 16 16"
+                    width="11"
+                    height="11"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="m6 4 4 4-4 4" />
+                  </svg>
+                  <span class="section-title">Retired</span>
                 </span>
                 <span class="section-count">{killedMembers.length}</span>
               </button>
@@ -999,7 +1078,7 @@
             <div class="detail-head">
               <div class="detail-head-left">
                 <span class="section-title">Transcript</span>
-                <span class="member-name">@{inspectedMemberName}</span>
+                <span class="member-name" translate="no">@{inspectedMemberName}</span>
               </div>
               <button
                 type="button"
@@ -1017,29 +1096,29 @@
               {#if memberLogLoading}
                 <div class="empty-inline">Loading transcript…</div>
               {:else if memberLogError}
-                <div class="err-line">[err] {memberLogError}</div>
+                <div class="err-line" role="alert">{memberLogError}</div>
               {:else if memberLogEntries.length === 0}
                 <div class="empty-inline">No transcript steps recorded yet.</div>
               {:else}
                 {#each memberLogEntries as entry (entry.stepIndex)}
                   <article class="log-step">
                     <div class="log-step-head">
-                      <span class="seq-badge">#{entry.stepIndex}</span>
+                      <span class="seq-badge" translate="no">#{entry.stepIndex}</span>
                       <span class="log-type">{entry.type}</span>
                       {#if entry.status}
                         <span class="kind-pill muted">{entry.status}</span>
                       {/if}
                       {#if entry.model}
-                        <span class="meta truncate">{entry.model}</span>
+                        <span class="meta model-meta truncate" translate="no">{entry.model}</span>
                       {/if}
                       {#if entry.createdAt}
-                        <span class="meta push-right">{formatShortTime(entry.createdAt)}</span>
+                        <span class="meta time-meta push-right">{formatShortTime(entry.createdAt)}</span>
                       {/if}
                     </div>
                     {#if entry.toolNames && entry.toolNames.length > 0}
                       <div class="mention-row">
                         {#each entry.toolNames as tool (tool)}
-                          <span class="tool-tag">{tool}</span>
+                          <span class="tool-tag" translate="no">{tool}</span>
                         {/each}
                       </div>
                     {/if}
@@ -1059,18 +1138,19 @@
       <div class="replay-bar">
         <button
           type="button"
-          class="ctrl-btn"
+          class="ctrl-btn pill-toggle"
           class:selected={graphLive}
           onclick={() => {
             graphLive = true;
             replaySeq = fullMaxSeq;
           }}
         >
+          <span class="follow-dot" class:on={graphLive} aria-hidden="true"></span>
           Live
         </button>
         <button
           type="button"
-          class="ctrl-btn"
+          class="ctrl-btn step-btn"
           disabled={fullMaxSeq === 0 || replaySeq <= 1}
           aria-label="Step back"
           onclick={() => {
@@ -1078,7 +1158,9 @@
             replaySeq = Math.max(1, replaySeq - 1);
           }}
         >
-          &lt;
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10 3.5 5.5 8 10 12.5" />
+          </svg>
         </button>
         <input
           type="range"
@@ -1095,7 +1177,7 @@
         />
         <button
           type="button"
-          class="ctrl-btn"
+          class="ctrl-btn step-btn"
           disabled={fullMaxSeq === 0 || replaySeq >= fullMaxSeq}
           aria-label="Step forward"
           onclick={() => {
@@ -1104,9 +1186,11 @@
             if (next >= fullMaxSeq) graphLive = true;
           }}
         >
-          &gt;
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 3.5 10.5 8 6 12.5" />
+          </svg>
         </button>
-        <span class="replay-readout">
+        <span class="replay-readout" translate="no">
           {graphLive ? `Live (#${fullMaxSeq})` : `#${replaySeq} / #${fullMaxSeq}`}
         </span>
       </div>
@@ -1145,18 +1229,18 @@
                     d={geom.d}
                     fill="none"
                     stroke="var(--accent)"
-                    stroke-opacity="0.65"
-                    stroke-width={Math.min(5, 1.2 + edge.count * 0.8)}
+                    stroke-opacity="0.55"
+                    stroke-width={Math.min(4, 1.2 + edge.count * 0.7)}
                     marker-end="url(#swarm-arrow)"
                   />
                   <rect
-                    x={geom.labelX - 10}
-                    y={geom.labelY - 8}
-                    width="20"
-                    height="16"
-                    rx="3"
+                    x={geom.labelX - 11}
+                    y={geom.labelY - 8.5}
+                    width="22"
+                    height="17"
+                    rx="8.5"
                     fill="var(--bg-elevated)"
-                    stroke="var(--border-strong)"
+                    stroke="var(--border)"
                     stroke-width="1"
                   />
                   <text
@@ -1165,6 +1249,7 @@
                     text-anchor="middle"
                     fill="var(--fg)"
                     font-size="10"
+                    font-family="var(--font-mono)"
                   >
                     {edge.count}
                   </text>
@@ -1176,32 +1261,33 @@
               {@const isCoord = node.name === 'coordinator' || node.role === 'coordinator'}
               <g class="graph-node" transform={`translate(${node.x.toFixed(1)}, ${node.y.toFixed(1)})`}>
                 <circle
-                  r={isCoord ? 24 : 19}
+                  r={isCoord ? 25 : 20}
                   fill="var(--bg-elevated)"
                   stroke={stateDotColor(node.state)}
-                  stroke-width={isCoord ? 2.5 : 2}
+                  stroke-width={isCoord ? 2.25 : 1.75}
                 />
                 <circle
-                  cx={isCoord ? 16 : 13}
-                  cy={isCoord ? -16 : -13}
+                  cx={isCoord ? 17 : 14}
+                  cy={isCoord ? -17 : -14}
                   r="4"
                   fill={stateDotColor(node.state)}
                 />
                 <text
-                  y="3"
+                  y="3.5"
                   text-anchor="middle"
                   fill="var(--fg)"
                   font-size="10"
                   font-weight="600"
+                  font-family="var(--font-mono)"
                 >
                   {node.postCount}p
                 </text>
                 <text
-                  y={isCoord ? 38 : 33}
+                  y={isCoord ? 40 : 35}
                   text-anchor="middle"
                   fill="var(--fg)"
-                  font-size="11"
-                  font-weight={isCoord ? '700' : '500'}
+                  font-size="11.5"
+                  font-weight={isCoord ? '600' : '500'}
                 >
                   @{node.name}
                 </text>
@@ -1223,32 +1309,36 @@
     flex-direction: column;
     background: var(--bg);
     color: var(--fg);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
+    font-size: 13px;
   }
 
   .swarm-header {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 8px 12px 0;
+    gap: 4px;
+    padding: 9px 14px 0;
     background: var(--bg-elevated);
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-shrink: 0;
+    min-width: 0;
   }
 
   .header-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 10px;
     flex-wrap: wrap;
     padding-bottom: 6px;
+    min-width: 0;
   }
 
   .header-left,
   .header-actions {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     min-width: 0;
   }
 
@@ -1262,38 +1352,71 @@
     flex-wrap: wrap;
   }
 
+  .brand-badge {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
   .brand-icon {
     display: block;
     object-fit: contain;
     flex-shrink: 0;
   }
 
-  .swarm-tag {
-    color: var(--accent);
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    flex-shrink: 0;
-  }
-
   .header-title {
-    font-size: 13px;
+    font-size: 13.5px;
     font-weight: 600;
     color: var(--fg);
+    min-width: 0;
   }
 
   .live-pill {
-    font-size: 9px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    padding: 1px 5px;
-    border: 1px solid var(--ok);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 999px);
     color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 12%, transparent);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    flex-shrink: 0;
+  }
+
+  .live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--ok);
+    animation: swarm-pulse 1.8s var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)) infinite;
+  }
+
+  @keyframes swarm-pulse {
+    0%,
+    100% {
+      opacity: 1;
+    }
+    50% {
+      opacity: 0.4;
+    }
+  }
+
+  .counter-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     flex-shrink: 0;
   }
 
   .counter {
+    font-family: var(--font-mono);
     font-size: 11px;
     color: var(--fg-muted);
     font-variant-numeric: tabular-nums;
@@ -1302,135 +1425,288 @@
 
   .counter-sep {
     color: var(--fg-dim);
+    opacity: 0.65;
     flex-shrink: 0;
   }
 
   .hdr-btn {
-    padding: 2px 8px;
-    font-size: 11px;
-    background: var(--bg);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 4px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     color: var(--fg-muted);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     cursor: pointer;
     flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .hdr-btn.icon-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    background: transparent;
+    border-color: transparent;
   }
 
   .hdr-btn:hover:not(:disabled) {
-    color: var(--accent);
-    border-color: var(--accent);
+    color: var(--fg);
+    background: var(--bg-hover);
+    border-color: var(--border);
   }
 
   .hdr-btn:disabled {
-    opacity: 0.5;
+    opacity: 0.45;
     cursor: default;
+  }
+
+  .btn-icon {
+    flex-shrink: 0;
+  }
+
+  .btn-icon.spinning {
+    animation: swarm-spin 0.9s linear infinite;
+  }
+
+  @keyframes swarm-spin {
+    from {
+      transform: rotate(0deg);
+    }
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   .view-tabs {
     display: flex;
     align-items: center;
-    gap: 2px;
+    gap: 4px;
   }
 
   .view-tab {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    padding: 5px 12px;
-    font-size: 11px;
+    gap: 6px;
+    padding: 6px 10px;
+    font-size: 12px;
     font-weight: 500;
     background: transparent;
     color: var(--fg-muted);
-    border: 1px solid transparent;
+    border: none;
     border-bottom: 2px solid transparent;
+    border-radius: var(--radius-xs, 4px) var(--radius-xs, 4px) 0 0;
     cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .view-tab:hover {
     color: var(--fg);
+    background: var(--bg-hover);
   }
 
   .view-tab.active {
-    color: var(--accent);
+    color: var(--fg);
     border-bottom-color: var(--accent);
     font-weight: 600;
   }
 
   .tab-count {
-    font-size: 10px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
     color: var(--fg-dim);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    padding: 0 6px;
+    border-radius: var(--radius-pill, 999px);
     font-variant-numeric: tabular-nums;
   }
 
+  .view-tab.active .tab-count {
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
   .ctrl-btn {
-    padding: 2px 8px;
-    font-size: 11px;
-    background: var(--bg-elevated);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 500;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     color: var(--fg-muted);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     cursor: pointer;
     flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .ctrl-btn.pill-toggle {
+    border-radius: var(--radius-pill, 999px);
+    padding: 4px 11px;
+  }
+
+  .ctrl-btn.step-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
   }
 
   .ctrl-btn:hover:not(:disabled) {
     color: var(--fg);
-    border-color: var(--border-strong);
+    background: var(--bg-hover);
+    border-color: var(--border);
   }
 
   .ctrl-btn.selected {
     color: var(--accent);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .ctrl-btn:disabled {
-    opacity: 0.45;
+    opacity: 0.4;
     cursor: default;
+  }
+
+  .follow-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--fg-dim);
+  }
+
+  .follow-dot.on {
+    background: var(--accent);
+  }
+
+  .search-wrap {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 3px 9px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg);
+    transition:
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .search-wrap:focus-within {
+    border-color: var(--accent);
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
+  }
+
+  .search-icon {
+    color: var(--fg-dim);
+    flex-shrink: 0;
   }
 
   .ctrl-input {
     flex: 1;
     min-width: 0;
-    padding: 4px 8px;
+    padding: 2px 0;
     font: inherit;
     font-size: 12px;
     color: var(--fg);
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
-    outline: none;
+    background: transparent;
+    border: none;
   }
 
-  .ctrl-input:focus {
+  .ctrl-input:focus-visible {
+    outline: 2px solid transparent;
+    background: transparent;
+  }
+
+  .steer-input {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 10px;
+    font: inherit;
+    font-size: 12.5px;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-md, 8px);
+    transition:
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .steer-input:focus-visible {
+    outline: 2px solid transparent;
     border-color: var(--accent);
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
   }
 
   .launch-btn {
-    padding: 4px 12px;
+    padding: 6px 14px;
     font-size: 12px;
     font-weight: 600;
-    color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-    border: 1px solid var(--accent);
+    border-radius: var(--radius-sm, 6px);
+    color: var(--accent-fg, #fff);
+    background: var(--accent);
+    border: 1px solid transparent;
     cursor: pointer;
     flex-shrink: 0;
+    touch-action: manipulation;
+    transition: opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .launch-btn:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--accent) 20%, transparent);
+    opacity: 0.9;
   }
 
   .launch-btn:disabled {
-    opacity: 0.45;
+    opacity: 0.4;
     cursor: default;
   }
 
+  .hdr-btn:focus-visible,
+  .view-tab:focus-visible,
+  .ctrl-btn:focus-visible,
+  .launch-btn:focus-visible,
+  .chip:focus-visible,
+  .post-row:focus-visible,
+  .member-link:focus-visible,
+  .section-toggle:focus-visible,
+  .replay-slider:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+
   .err-line {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--err);
-    padding-bottom: 4px;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    margin-bottom: 6px;
   }
 
   .steer-err {
-    padding: 0 12px 6px;
+    margin: 0 12px 8px;
   }
 
   .empty-root {
@@ -1438,84 +1714,104 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 24px;
+    padding: 28px;
   }
 
   .empty-card {
-    max-width: 520px;
-    border: 1px dashed var(--border-strong);
+    max-width: 460px;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-lg, 12px);
     background: var(--bg-elevated);
-    padding: 18px 20px;
+    padding: 24px 26px;
     text-align: center;
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
   }
 
   .empty-title {
-    font-size: 14px;
+    font-size: 14.5px;
     font-weight: 600;
-    margin-bottom: 6px;
+    margin-bottom: 8px;
+    text-wrap: balance;
   }
 
   .empty-copy {
     margin: 0;
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--fg-muted);
-    line-height: 1.5;
+    line-height: 1.55;
+    text-wrap: pretty;
   }
 
   .empty-copy code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
     color: var(--accent);
-    font-family: inherit;
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    padding: 1px 6px;
+    border-radius: var(--radius-xs, 4px);
   }
 
   .empty-inline {
-    padding: 14px;
-    font-size: 12px;
-    color: var(--fg-muted);
+    padding: 20px 16px;
+    font-size: 12.5px;
+    color: var(--fg-dim);
+    text-align: center;
   }
 
+  /* Overview Tab */
   .tab-scroll {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 12px 14px;
+    padding: 16px 18px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 20px;
   }
 
   .goal-card {
-    border: 1px solid var(--border-strong);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-lg, 12px);
     background: var(--bg-elevated);
-    padding: 12px 14px;
+    padding: 16px 18px;
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
   }
 
   .goal-card-label {
-    font-size: 10px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
+    display: inline-block;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
     color: var(--accent);
-    margin-bottom: 4px;
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 999px);
+    margin-bottom: 8px;
   }
 
   .goal-card-title {
-    margin: 0 0 4px;
-    font-size: 15px;
+    margin: 0 0 6px;
+    font-size: 16px;
     font-weight: 600;
     color: var(--fg);
+    text-wrap: balance;
   }
 
   .goal-card-line {
     margin: 0;
-    font-size: 12px;
+    font-size: 13px;
     color: var(--fg-muted);
-    line-height: 1.45;
+    line-height: 1.55;
+    text-wrap: pretty;
   }
 
   .overview-section {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
+    min-width: 0;
   }
 
   .section-head,
@@ -1524,8 +1820,8 @@
     align-items: center;
     justify-content: space-between;
     border: none;
-    border-bottom: 1px solid var(--border);
-    padding: 0 0 4px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    padding: 0 0 6px;
     background: transparent;
     width: 100%;
     text-align: left;
@@ -1533,35 +1829,55 @@
 
   .section-toggle {
     cursor: pointer;
+    touch-action: manipulation;
+  }
+
+  .section-toggle-left {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .toggle-chevron {
+    color: var(--fg-dim);
+    transition: transform var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .toggle-chevron.expanded {
+    transform: rotate(90deg);
   }
 
   .section-title {
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
+    font-size: 12px;
+    font-weight: 600;
     color: var(--fg-muted);
   }
 
   .section-count {
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
     color: var(--fg-dim);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    padding: 1px 7px;
+    border-radius: var(--radius-pill, 999px);
     font-variant-numeric: tabular-nums;
   }
 
   .groups-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-    gap: 10px;
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+    gap: 12px;
   }
 
   .group-card {
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-lg, 12px);
     background: var(--bg-elevated);
-    padding: 10px;
+    padding: 14px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 10px;
+    min-width: 0;
   }
 
   .group-head {
@@ -1569,24 +1885,37 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    min-width: 0;
   }
 
   .group-title {
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--fg);
+    min-width: 0;
   }
 
   .group-goal {
     margin: 0;
-    font-size: 11px;
+    font-size: 12px;
     color: var(--fg-muted);
+    line-height: 1.45;
   }
 
   .group-members {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 6px;
+  }
+
+  .group-member-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    min-width: 0;
   }
 
   .group-member-row {
@@ -1597,10 +1926,10 @@
   }
 
   .group-member-task {
-    font-size: 11px;
+    font-size: 11.5px;
     color: var(--fg-muted);
     padding-left: 13px;
-    margin-bottom: 3px;
+    line-height: 1.4;
   }
 
   .member-link {
@@ -1608,40 +1937,63 @@
     border: none;
     padding: 0;
     color: var(--accent);
+    font-family: var(--font-mono);
     font-size: 12px;
     font-weight: 600;
     cursor: pointer;
     flex-shrink: 0;
+    touch-action: manipulation;
   }
 
   .member-link:hover {
     text-decoration: underline;
   }
 
-  .shots-grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-    gap: 10px;
+  /* Refined Screenshot Timeline Strip */
+  .shots-strip {
+    display: flex;
+    gap: 12px;
+    overflow-x: auto;
+    overscroll-behavior: contain;
+    padding-bottom: 4px;
   }
 
   .shot-card {
     margin: 0;
-    border: 1px solid var(--border);
+    flex: 0 0 264px;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-lg, 12px);
     background: var(--bg-elevated);
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .shot-card:hover {
+    border-color: var(--border);
+  }
+
+  .shot-media {
+    border-radius: var(--radius-md, 8px);
     overflow: hidden;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-code);
   }
 
   .shot-img {
     display: block;
     width: 100%;
-    height: 150px;
+    height: 154px;
     object-fit: cover;
     background: var(--bg-code);
   }
 
   .shot-placeholder {
-    height: 120px;
+    height: 124px;
     padding: 10px;
+    font-family: var(--font-mono);
     font-size: 11px;
     color: var(--fg-dim);
     background: var(--bg-code);
@@ -1649,30 +2001,33 @@
   }
 
   .shot-cap {
-    padding: 7px 9px;
+    padding: 0 2px 2px;
     display: flex;
     flex-direction: column;
     gap: 4px;
+    min-width: 0;
   }
 
   .shot-meta {
     display: flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
   }
 
   .shot-text {
-    font-size: 11px;
+    font-size: 12px;
     color: var(--fg-muted);
-    line-height: 1.35;
+    line-height: 1.4;
   }
 
-  /* Board view */
+  /* Board View */
   .board-view,
   .members-view,
   .graph-view {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     display: flex;
     flex-direction: column;
   }
@@ -1680,9 +2035,9 @@
   .board-controls {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border);
+    gap: 8px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-elevated);
     flex-shrink: 0;
   }
@@ -1690,58 +2045,83 @@
   .member-chips {
     display: flex;
     align-items: center;
-    gap: 4px;
-    padding: 6px 12px;
-    border-bottom: 1px solid var(--border);
+    gap: 5px;
+    padding: 7px 14px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     overflow-x: auto;
+    overscroll-behavior: contain;
     flex-shrink: 0;
   }
 
   .chip {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    padding: 2px 8px;
-    font-size: 11px;
+    gap: 5px;
+    padding: 3px 10px;
+    font-size: 11.5px;
+    font-weight: 500;
+    border-radius: var(--radius-pill, 999px);
     background: var(--bg-elevated);
     color: var(--fg-muted);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     cursor: pointer;
     flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .chip:hover {
+    color: var(--fg);
+    background: var(--bg-hover);
   }
 
   .chip.selected {
     color: var(--accent);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .board-split {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     display: grid;
-    grid-template-columns: minmax(240px, 42%) 1fr;
+    grid-template-columns: minmax(250px, 40%) minmax(0, 1fr);
     overflow: hidden;
   }
 
   .posts-list {
     overflow-y: auto;
-    border-right: 1px solid var(--border);
+    overscroll-behavior: contain;
+    border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     display: flex;
     flex-direction: column;
+    padding: 6px;
+    gap: 4px;
+    min-width: 0;
   }
 
   .post-row {
     display: flex;
     flex-direction: column;
-    gap: 3px;
-    padding: 7px 10px;
-    border: none;
-    border-bottom: 1px solid var(--border);
+    gap: 4px;
+    padding: 9px 11px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid transparent;
     background: transparent;
     color: var(--fg);
     text-align: left;
     cursor: pointer;
+    min-width: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .post-row:hover {
@@ -1749,8 +2129,9 @@
   }
 
   .post-row.selected {
-    background: color-mix(in srgb, var(--accent) 10%, var(--bg-elevated));
-    box-shadow: inset 2px 0 0 var(--accent);
+    background: var(--bg-surface, var(--bg-elevated));
+    border-color: color-mix(in srgb, var(--accent) 32%, var(--border-subtle, var(--border)));
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
   }
 
   .post-row-top {
@@ -1761,8 +2142,9 @@
   }
 
   .post-row-preview {
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--fg-muted);
+    line-height: 1.4;
   }
 
   .mention-row {
@@ -1770,43 +2152,49 @@
     align-items: center;
     gap: 4px;
     flex-wrap: wrap;
+    margin-top: 2px;
   }
 
   .mention-tag,
   .tool-tag {
-    font-size: 10px;
-    padding: 0 4px;
-    border: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill, 999px);
     color: var(--accent);
-    background: var(--bg);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .tool-tag {
     color: var(--fg-muted);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
   }
 
   .post-detail {
     display: flex;
     flex-direction: column;
     min-height: 0;
+    min-width: 0;
     overflow: hidden;
+    background: var(--bg);
   }
 
   .detail-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border);
+    gap: 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-elevated);
     flex-shrink: 0;
+    min-width: 0;
   }
 
   .detail-head-left {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     min-width: 0;
     flex-wrap: wrap;
   }
@@ -1814,10 +2202,11 @@
   .detail-mentions {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     flex-wrap: wrap;
-    padding: 5px 12px;
-    border-bottom: 1px solid var(--border);
+    padding: 7px 14px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     flex-shrink: 0;
   }
 
@@ -1825,11 +2214,12 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     margin: 0;
-    padding: 12px;
-    font-family: inherit;
-    font-size: 12px;
-    line-height: 1.5;
+    padding: 16px 18px;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
+    font-size: 13px;
+    line-height: 1.62;
     white-space: pre-wrap;
     word-break: break-word;
     color: var(--fg);
@@ -1838,21 +2228,18 @@
   .steer-bar {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 8px 12px;
-    border-top: 1px solid var(--border);
+    gap: 8px;
+    padding: 9px 14px;
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-elevated);
     flex-shrink: 0;
   }
 
-  .steer-input {
-    background: var(--bg);
-  }
-
-  /* Members view */
+  /* Members View */
   .members-split {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     display: flex;
     overflow: hidden;
   }
@@ -1861,43 +2248,47 @@
     flex: 1;
     min-width: 0;
     overflow-y: auto;
-    padding: 12px;
+    overscroll-behavior: contain;
+    padding: 14px 16px;
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 18px;
   }
 
   .member-group {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
 
   .member-card {
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-lg, 12px);
     background: var(--bg-elevated);
-    padding: 8px 10px;
+    padding: 12px 14px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 8px;
+    transition: border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .member-card.selected {
-    border-color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
   }
 
   .member-card-top {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     min-width: 0;
     flex-wrap: wrap;
   }
 
   .member-task {
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--fg-muted);
-    line-height: 1.4;
+    line-height: 1.5;
   }
 
   .member-actions {
@@ -1910,29 +2301,32 @@
   .log-drawer {
     width: min(44%, 460px);
     min-width: 280px;
-    border-left: 1px solid var(--border);
+    border-left: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     display: flex;
     flex-direction: column;
     background: var(--bg);
+    min-height: 0;
   }
 
   .log-entries {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 8px 10px;
+    overscroll-behavior: contain;
+    padding: 10px 12px;
     display: flex;
     flex-direction: column;
     gap: 8px;
   }
 
   .log-step {
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-md, 8px);
     background: var(--bg-elevated);
-    padding: 7px 9px;
+    padding: 9px 11px;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 6px;
   }
 
   .log-step-head {
@@ -1943,30 +2337,34 @@
   }
 
   .log-type {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     color: var(--fg);
   }
 
   .log-content {
     margin: 0;
-    font-family: inherit;
-    font-size: 11px;
-    line-height: 1.4;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.5;
     white-space: pre-wrap;
     word-break: break-word;
     color: var(--fg-muted);
+    background: var(--bg-code);
+    padding: 8px 10px;
+    border-radius: var(--radius-sm, 6px);
     max-height: 220px;
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
-  /* Graph view */
+  /* Graph View */
   .replay-bar {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border);
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-elevated);
     flex-shrink: 0;
   }
@@ -1978,10 +2376,11 @@
   }
 
   .replay-readout {
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
     color: var(--fg-muted);
     font-variant-numeric: tabular-nums;
-    min-width: 82px;
+    min-width: 88px;
     text-align: right;
     flex-shrink: 0;
   }
@@ -1989,11 +2388,18 @@
   .graph-canvas-wrap {
     flex: 1;
     min-height: 0;
+    min-width: 0;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 12px;
+    padding: 16px;
     overflow: auto;
+    overscroll-behavior: contain;
+    background-image: radial-gradient(
+      color-mix(in srgb, var(--fg-dim) 22%, transparent) 1px,
+      transparent 1px
+    );
+    background-size: 20px 20px;
   }
 
   .swarm-graph-svg {
@@ -2003,66 +2409,75 @@
     max-height: 520px;
   }
 
-  /* Shared micro-elements */
+  /* Shared Micro-Elements */
   .seq-badge {
-    font-size: 10px;
-    font-weight: 700;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
     color: var(--accent);
     font-variant-numeric: tabular-nums;
     flex-shrink: 0;
   }
 
   .member-name {
+    font-family: var(--font-mono);
     font-size: 12px;
     font-weight: 600;
     color: var(--fg);
+    min-width: 0;
     flex-shrink: 0;
   }
 
   .kind-pill,
   .ws-pill,
   .state-pill {
-    font-size: 10px;
-    padding: 0 5px;
-    border: 1px solid var(--border);
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 8px;
+    border-radius: var(--radius-pill, 999px);
     flex-shrink: 0;
+  }
+
+  .state-pill.compact {
+    font-size: 10px;
+    padding: 0 6px;
   }
 
   .kind-pill {
     color: var(--accent);
-    border-color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .kind-pill.muted,
   .ws-pill {
     color: var(--fg-muted);
-    border-color: var(--border);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
   }
 
   .state-pill.state-working {
     color: var(--ok);
-    border-color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
   }
 
   .state-pill.state-waiting {
     color: var(--fg-muted);
-    border-color: var(--border-strong);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
   }
 
   .state-pill.state-stopped {
     color: var(--warn);
-    border-color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
   .state-pill.state-killed {
     color: var(--fg-dim);
-    border-color: var(--border);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
   }
 
   .member-dot {
     width: 7px;
     height: 7px;
-    border-radius: 50%;
+    border-radius: var(--radius-pill, 999px);
     flex-shrink: 0;
     background: var(--fg-dim);
   }
@@ -2094,6 +2509,20 @@
     flex-shrink: 0;
   }
 
+  .model-meta {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
+  .time-meta,
+  .seq-meta {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+  }
+
   .push-right {
     margin-left: auto;
   }
@@ -2111,7 +2540,7 @@
     }
     .posts-list {
       border-right: none;
-      border-bottom: 1px solid var(--border);
+      border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     }
     .members-split {
       flex-direction: column;
@@ -2120,7 +2549,28 @@
       width: 100%;
       max-height: 45%;
       border-left: none;
-      border-top: 1px solid var(--border);
+      border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .live-dot,
+    .btn-icon.spinning {
+      animation: none;
+    }
+
+    .hdr-btn,
+    .view-tab,
+    .ctrl-btn,
+    .search-wrap,
+    .steer-input,
+    .launch-btn,
+    .toggle-chevron,
+    .shot-card,
+    .chip,
+    .post-row,
+    .member-card {
+      transition: none;
     }
   }
 </style>
