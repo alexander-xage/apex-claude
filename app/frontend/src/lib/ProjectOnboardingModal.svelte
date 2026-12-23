@@ -1318,15 +1318,15 @@
     <span class="field-label">Target Environment</span>
     <div class="env-discovery-meta">
       {#if envDiscovery}
-        <span class="pill" title="Host OS">{envDiscovery.hostOs || 'host'}</span>
+        <span class="pill" title="Host OS" translate="no">{envDiscovery.hostOs || 'host'}</span>
         {#if envDiscovery.wslAvailable}
-          <span class="pill pill-ok">wsl</span>
+          <span class="pill pill-ok" translate="no">wsl</span>
         {/if}
         {#if envDiscovery.tartAvailable}
-          <span class="pill pill-ok">tart</span>
+          <span class="pill pill-ok" translate="no">tart</span>
         {/if}
         {#if envDiscovery.sshAvailable}
-          <span class="pill pill-ok">ssh</span>
+          <span class="pill pill-ok" translate="no">ssh</span>
         {/if}
       {/if}
       <button
@@ -1354,6 +1354,7 @@
         type="button"
         role="radio"
         aria-checked={envTarget === opt.value}
+        data-state={envTarget === opt.value ? 'active' : 'inactive'}
         class="seg-btn"
         class:selected={envTarget === opt.value}
         title={opt.detail}
@@ -1383,9 +1384,11 @@
           <input
             id={`${idPrefix}-wsl-distro`}
             type="text"
-            class="text-input"
+            class="text-input mono"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envDistro}
-            placeholder="Ubuntu-24.04"
+            placeholder="Ubuntu-24.04…"
             disabled={busy}
           />
         </div>
@@ -1397,9 +1400,11 @@
           <input
             id={`${idPrefix}-wsl-user`}
             type="text"
-            class="text-input"
+            class="text-input mono"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envUser}
-            placeholder="default WSL user"
+            placeholder="Default WSL user…"
             disabled={busy}
           />
         </div>
@@ -1408,9 +1413,11 @@
           <input
             id={`${idPrefix}-wsl-workdir`}
             type="text"
-            class="text-input"
+            class="text-input mono"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envWorkDir}
-            placeholder="/home/dev/project"
+            placeholder="/home/dev/project…"
             disabled={busy}
           />
         </div>
@@ -1439,13 +1446,15 @@
         <input
           id={`${idPrefix}-wsl-allowlist`}
           type="text"
-          class="text-input"
+          class="text-input mono"
+          spellcheck="false"
+          autocomplete="off"
           bind:value={envAllowlistText}
-          placeholder="GOFLAGS, RUST_LOG, NODE_ENV"
+          placeholder="GOFLAGS, RUST_LOG, NODE_ENV…"
           disabled={busy}
         />
         {#if envAllowlistWarnings.length > 0}
-          <div class="mount-warn">{envAllowlistWarnings[0]}</div>
+          <div class="mount-warn" role="alert">{envAllowlistWarnings[0]}</div>
         {/if}
       </div>
     </div>
@@ -1468,9 +1477,11 @@
           <input
             id={`${idPrefix}-tart-vm`}
             type="text"
-            class="text-input"
+            class="text-input mono"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envVmName}
-            placeholder="ubuntu-dev"
+            placeholder="ubuntu-dev…"
             disabled={busy}
           />
         </div>
@@ -1482,9 +1493,11 @@
           <input
             id={`${idPrefix}-tart-user`}
             type="text"
-            class="text-input"
+            class="text-input mono"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envUser}
-            placeholder="admin"
+            placeholder="admin…"
             disabled={busy}
           />
         </div>
@@ -1493,7 +1506,10 @@
           <input
             id={`${idPrefix}-tart-port`}
             type="text"
-            class="text-input"
+            inputmode="numeric"
+            class="text-input mono tabular"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envPort}
             placeholder="22"
             disabled={busy}
@@ -1504,9 +1520,11 @@
           <input
             id={`${idPrefix}-tart-workdir`}
             type="text"
-            class="text-input"
+            class="text-input mono"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envWorkDir}
-            placeholder="/Volumes/My Shared Files/workspace"
+            placeholder="/Volumes/My Shared Files/workspace…"
             disabled={busy}
           />
         </div>
@@ -1548,13 +1566,15 @@
           <input
             id={`${idPrefix}-tart-fp`}
             type="text"
-            class="text-input"
+            class="text-input mono"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envHostFingerprint}
-            placeholder="SHA256:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            placeholder="SHA256:…"
             disabled={busy}
           />
           {#if envHostFingerprint.trim() && !isValidHostFingerprint(envHostFingerprint)}
-            <div class="mount-warn">Expected format: SHA256:&lt;base64&gt; (32–64 chars).</div>
+            <div class="mount-warn" role="alert">Expected format: SHA256:&lt;base64&gt; (32–64 chars).</div>
           {/if}
         </div>
       {/if}
@@ -1604,7 +1624,7 @@
         </div>
 
         {#if envMounts.length === 0}
-          <div class="muted-inline">
+          <div class="mounts-empty">
             No host directories shared with the VM (strictest isolation). Add explicit mounts as needed.
           </div>
         {:else}
@@ -1616,9 +1636,11 @@
                 <div class="mount-row">
                   <input
                     type="text"
-                    class="text-input grow"
+                    class="text-input mono grow"
+                    spellcheck="false"
+                    autocomplete="off"
                     value={row.hostPath}
-                    placeholder="Host path (e.g. . or /path/to/repo)"
+                    placeholder="Host path (e.g. . or /path/to/repo)…"
                     aria-label={`Mount ${idx + 1} host path`}
                     disabled={busy}
                     oninput={(e) =>
@@ -1628,6 +1650,7 @@
                     type="button"
                     class="mini-btn"
                     disabled={busy}
+                    aria-label={`Browse host folder for mount ${idx + 1}`}
                     title="Browse host folder"
                     onclick={() =>
                       void pickFolderInto('Select Host Mount Folder', (picked) => {
@@ -1636,12 +1659,14 @@
                   >
                     …
                   </button>
-                  <span class="mount-arrow">→</span>
+                  <span class="mount-arrow" aria-hidden="true">→</span>
                   <input
                     type="text"
-                    class="text-input grow"
+                    class="text-input mono grow"
+                    spellcheck="false"
+                    autocomplete="off"
                     value={row.guestPath}
-                    placeholder="/workspace/project"
+                    placeholder="/workspace/project…"
                     aria-label={`Mount ${idx + 1} guest path`}
                     disabled={busy}
                     oninput={(e) =>
@@ -1668,10 +1693,10 @@
                   </button>
                 </div>
                 {#if hostWarn}
-                  <div class="mount-warn">[blocked] {hostWarn}</div>
+                  <div class="mount-warn" role="alert">Blocked: {hostWarn}</div>
                 {/if}
                 {#if guestWarn}
-                  <div class="mount-warn">[guest path] {guestWarn}</div>
+                  <div class="mount-warn" role="alert">Guest path: {guestWarn}</div>
                 {/if}
               </div>
             {/each}
@@ -1686,13 +1711,15 @@
         <input
           id={`${idPrefix}-tart-allowlist`}
           type="text"
-          class="text-input"
+          class="text-input mono"
+          spellcheck="false"
+          autocomplete="off"
           bind:value={envAllowlistText}
-          placeholder="GOFLAGS, RUST_LOG, NODE_ENV"
+          placeholder="GOFLAGS, RUST_LOG, NODE_ENV…"
           disabled={busy}
         />
         {#if envAllowlistWarnings.length > 0}
-          <div class="mount-warn">{envAllowlistWarnings[0]}</div>
+          <div class="mount-warn" role="alert">{envAllowlistWarnings[0]}</div>
         {/if}
       </div>
     </div>
@@ -1704,9 +1731,11 @@
           <input
             id={`${idPrefix}-env-host`}
             type="text"
-            class="text-input"
+            class="text-input mono"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envHost}
-            placeholder="10.0.0.12 or dev.internal"
+            placeholder="10.0.0.12 or dev.internal…"
             disabled={busy}
           />
         </div>
@@ -1715,9 +1744,11 @@
           <input
             id={`${idPrefix}-env-user`}
             type="text"
-            class="text-input"
+            class="text-input mono"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envUser}
-            placeholder="dev"
+            placeholder="dev…"
             disabled={busy}
           />
         </div>
@@ -1726,7 +1757,10 @@
           <input
             id={`${idPrefix}-env-port`}
             type="text"
-            class="text-input"
+            inputmode="numeric"
+            class="text-input mono tabular"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envPort}
             placeholder="22"
             disabled={busy}
@@ -1737,9 +1771,11 @@
           <input
             id={`${idPrefix}-env-workdir`}
             type="text"
-            class="text-input"
+            class="text-input mono"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envWorkDir}
-            placeholder="/workspace/project"
+            placeholder="/workspace/project…"
             disabled={busy}
           />
         </div>
@@ -1781,13 +1817,15 @@
           <input
             id={`${idPrefix}-vm-fp`}
             type="text"
-            class="text-input"
+            class="text-input mono"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envHostFingerprint}
-            placeholder="SHA256:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            placeholder="SHA256:…"
             disabled={busy}
           />
           {#if envHostFingerprint.trim() && !isValidHostFingerprint(envHostFingerprint)}
-            <div class="mount-warn">Expected format: SHA256:&lt;base64&gt; (32–64 chars).</div>
+            <div class="mount-warn" role="alert">Expected format: SHA256:&lt;base64&gt; (32–64 chars).</div>
           {/if}
         </div>
       {/if}
@@ -1829,7 +1867,7 @@
         </div>
 
         {#if envMounts.length === 0}
-          <div class="muted-inline">
+          <div class="mounts-empty">
             Optional host↔guest path mappings for synced folders.
           </div>
         {:else}
@@ -1841,20 +1879,24 @@
                 <div class="mount-row">
                   <input
                     type="text"
-                    class="text-input grow"
+                    class="text-input mono grow"
+                    spellcheck="false"
+                    autocomplete="off"
                     value={row.hostPath}
-                    placeholder="Host path"
+                    placeholder="Host path…"
                     aria-label={`Mount ${idx + 1} host path`}
                     disabled={busy}
                     oninput={(e) =>
                       updateMountRow(idx, { hostPath: (e.currentTarget as HTMLInputElement).value })}
                   />
-                  <span class="mount-arrow">→</span>
+                  <span class="mount-arrow" aria-hidden="true">→</span>
                   <input
                     type="text"
-                    class="text-input grow"
+                    class="text-input mono grow"
+                    spellcheck="false"
+                    autocomplete="off"
                     value={row.guestPath}
-                    placeholder="/workspace/project"
+                    placeholder="/workspace/project…"
                     aria-label={`Mount ${idx + 1} guest path`}
                     disabled={busy}
                     oninput={(e) =>
@@ -1865,6 +1907,7 @@
                     class="mini-btn mode-toggle"
                     class:rw={!row.readOnly}
                     disabled={busy}
+                    title={row.readOnly ? 'Read-only (click for read-write)' : 'Read-write (click for read-only)'}
                     onclick={() => updateMountRow(idx, { readOnly: !row.readOnly })}
                   >
                     {row.readOnly ? 'ro' : 'rw'}
@@ -1880,10 +1923,10 @@
                   </button>
                 </div>
                 {#if hostWarn}
-                  <div class="mount-warn">[blocked] {hostWarn}</div>
+                  <div class="mount-warn" role="alert">Blocked: {hostWarn}</div>
                 {/if}
                 {#if guestWarn}
-                  <div class="mount-warn">[guest path] {guestWarn}</div>
+                  <div class="mount-warn" role="alert">Guest path: {guestWarn}</div>
                 {/if}
               </div>
             {/each}
@@ -1898,13 +1941,15 @@
         <input
           id={`${idPrefix}-vm-allowlist`}
           type="text"
-          class="text-input"
+          class="text-input mono"
+          spellcheck="false"
+          autocomplete="off"
           bind:value={envAllowlistText}
-          placeholder="GOFLAGS, RUST_LOG, NODE_ENV"
+          placeholder="GOFLAGS, RUST_LOG, NODE_ENV…"
           disabled={busy}
         />
         {#if envAllowlistWarnings.length > 0}
-          <div class="mount-warn">{envAllowlistWarnings[0]}</div>
+          <div class="mount-warn" role="alert">{envAllowlistWarnings[0]}</div>
         {/if}
       </div>
     </div>
@@ -1913,13 +1958,13 @@
   <!-- Sandboxing & Remote Helper Policy (ALL targets including local) -->
   <div class="subcard sbx-card">
     <div class="section-head-row">
-      <span class="section-title">SANDBOXING &amp; REMOTE HELPER</span>
+      <span class="subcard-title">Sandboxing &amp; Remote Helper</span>
       {#if isActiveSandboxMode(envSandboxMode)}
         <span class="pill" class:pill-ok={envSandboxMode === 'workspace'} class:pill-warn={envSandboxMode === 'strict'}>
           {formatSandboxBadge(envSandboxMode)}
         </span>
       {:else}
-        <span class="pill">sandbox off</span>
+        <span class="pill">Sandbox off</span>
       {/if}
     </div>
 
@@ -1931,6 +1976,7 @@
             type="button"
             role="radio"
             aria-checked={envSandboxMode === opt.value}
+            data-state={envSandboxMode === opt.value ? 'active' : 'inactive'}
             class="seg-btn"
             class:selected={envSandboxMode === opt.value}
             title={opt.detail}
@@ -1953,6 +1999,7 @@
               type="button"
               role="radio"
               aria-checked={envSandboxNetwork === opt.value}
+              data-state={envSandboxNetwork === opt.value ? 'active' : 'inactive'}
               class="seg-btn"
               class:selected={envSandboxNetwork === opt.value}
               title={opt.detail}
@@ -1977,9 +2024,9 @@
         <div class="banner warn-banner sbx-fallback-note" role="note">
           <span>
             {#if envSandboxAllowFallback}
-              [warn] Process-only fallback enabled: if <code>bwrap</code>/<code>sandbox-exec</code> is missing, sessions will degrade to env-scrubbed process isolation instead of failing closed.
+              Process-only fallback enabled: if <code>bwrap</code> or <code>sandbox-exec</code> is missing, sessions degrade to env-scrubbed process isolation instead of failing closed.
             {:else}
-              [fail-closed] Default fail-closed: sessions refuse to start if the OS sandbox backend (<code>bwrap</code>/<code>sandbox-exec</code>) is unavailable unless fallback is enabled.
+              Default fail-closed: sessions refuse to start if the OS sandbox backend (<code>bwrap</code> or <code>sandbox-exec</code>) is unavailable unless fallback is enabled.
             {/if}
           </span>
         </div>
@@ -1992,13 +2039,15 @@
         <input
           id={`${idPrefix}-sbx-writable`}
           type="text"
-          class="text-input"
+          class="text-input mono"
+          spellcheck="false"
+          autocomplete="off"
           bind:value={envSandboxWritablePathsText}
-          placeholder="/tmp/build-cache, ~/go/pkg/mod"
+          placeholder="/tmp/build-cache, ~/go/pkg/mod…"
           disabled={busy}
         />
         {#if sandboxWritableWarnings.length > 0}
-          <div class="mount-warn">[blocked] {sandboxWritableWarnings[0]}</div>
+          <div class="mount-warn" role="alert">Blocked: {sandboxWritableWarnings[0]}</div>
         {/if}
       </div>
 
@@ -2010,13 +2059,15 @@
           <input
             id={`${idPrefix}-sbx-readonly`}
             type="text"
-            class="text-input"
+            class="text-input mono"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envSandboxReadOnlyPathsText}
-            placeholder="/opt/toolchains, /usr/local/share"
+            placeholder="/opt/toolchains, /usr/local/share…"
             disabled={busy}
           />
           {#if sandboxReadOnlyWarnings.length > 0}
-            <div class="mount-warn">[blocked] {sandboxReadOnlyWarnings[0]}</div>
+            <div class="mount-warn" role="alert">Blocked: {sandboxReadOnlyWarnings[0]}</div>
           {/if}
         </div>
         <div class="field-group">
@@ -2026,13 +2077,15 @@
           <input
             id={`${idPrefix}-sbx-deny`}
             type="text"
-            class="text-input"
+            class="text-input mono"
+            spellcheck="false"
+            autocomplete="off"
             bind:value={envSandboxDenyPathsText}
-            placeholder="~/.vault-tokens, /mnt/secrets"
+            placeholder="~/.vault-tokens, /mnt/secrets…"
             disabled={busy}
           />
           {#if sandboxDenyWarnings.length > 0}
-            <div class="mount-warn">[invalid] {sandboxDenyWarnings[0]}</div>
+            <div class="mount-warn" role="alert">Invalid: {sandboxDenyWarnings[0]}</div>
           {/if}
         </div>
       </div>
@@ -2049,6 +2102,7 @@
               type="button"
               role="radio"
               aria-checked={envHelperMode === opt.value}
+              data-state={envHelperMode === opt.value ? 'active' : 'inactive'}
               class="seg-btn"
               class:selected={envHelperMode === opt.value}
               title={opt.detail}
@@ -2061,8 +2115,8 @@
         </div>
         <span class="field-hint">{activeHelperModeOption.detail}</span>
         {#if sandboxHelperConflict}
-          <div class="mount-warn">
-            [conflict] Non-local OS sandboxing requires the remote helper. Switch Helper Mode to Auto/Required or turn Sandbox Mode off.
+          <div class="mount-warn" role="alert">
+            Conflict: Non-local OS sandboxing requires the remote helper. Switch Helper Mode to Auto/Required or turn Sandbox Mode off.
           </div>
         {/if}
       </div>
@@ -2074,16 +2128,18 @@
         <input
           id={`${idPrefix}-helper-path`}
           type="text"
-          class="text-input"
+          class="text-input mono"
+          spellcheck="false"
+          autocomplete="off"
           bind:value={envHelperPath}
-          placeholder="/usr/local/bin/apex-remote"
+          placeholder="/usr/local/bin/apex-remote…"
           disabled={busy}
         />
         <span class="field-hint">
           Leave blank to use default <code>$HOME/.local/share/apex-remote/bin/apex-remote</code>.
         </span>
         {#if helperPathWarning}
-          <div class="mount-warn">[invalid] {helperPathWarning}</div>
+          <div class="mount-warn" role="alert">Invalid: {helperPathWarning}</div>
         {/if}
       </div>
 
@@ -2096,13 +2152,15 @@
             <input
               id={`${idPrefix}-daemon-addr`}
               type="text"
-              class="text-input"
+              class="text-input mono"
+              spellcheck="false"
+              autocomplete="off"
               bind:value={envRemoteDaemonAddr}
-              placeholder="dev.internal:8443"
+              placeholder="dev.internal:8443…"
               disabled={busy}
             />
             {#if remoteDaemonAddrInvalid}
-              <div class="mount-warn">Expected host:port (e.g. dev.internal:8443 or [::1]:8443).</div>
+              <div class="mount-warn" role="alert">Expected host:port (e.g. dev.internal:8443 or [::1]:8443).</div>
             {/if}
           </div>
           <div class="field-group">
@@ -2112,9 +2170,11 @@
             <input
               id={`${idPrefix}-daemon-ca`}
               type="text"
-              class="text-input"
+              class="text-input mono"
+              spellcheck="false"
+              autocomplete="off"
               bind:value={envRemoteTlsCaCert}
-              placeholder="/path/to/ca.pem"
+              placeholder="/path/to/ca.pem…"
               disabled={busy}
             />
           </div>
@@ -2127,25 +2187,59 @@
 {#if open}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={handleBackdropClick}>
+  <div class="backdrop" data-slot="modal-backdrop" onclick={handleBackdropClick}>
     <div
       class="modal"
+      data-slot="modal-sheet"
       role="dialog"
       aria-modal="true"
-      aria-label={mode === 'onboard' ? 'Guided Project Onboarding' : 'Project Configuration & Storage'}
+      aria-labelledby="project-modal-title"
     >
-      <header class="modal-head">
-        <div class="head-left">
-          <span class="modal-title">
-            {mode === 'onboard' ? 'PROJECT ONBOARDING' : `PROJECT · ${workspace?.name ?? 'CONFIG'}`}
-          </span>
+      <header class="modal-head" data-slot="modal-header">
+        <div class="head-top-row">
+          <div class="head-title-wrap">
+            <span class="head-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none">
+                <path
+                  d="M2.25 4.25A1.5 1.5 0 0 1 3.75 2.75h2.9l1.35 1.5h4.25a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5h-8.5a1.5 1.5 0 0 1-1.5-1.5v-7.5z"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linejoin="round"
+                />
+              </svg>
+            </span>
+            <h2 id="project-modal-title" class="modal-title">
+              {mode === 'onboard' ? 'Project Onboarding' : `Project · ${workspace?.name ?? 'Configuration'}`}
+            </h2>
+          </div>
 
+          <button
+            type="button"
+            class="icon-close-btn"
+            disabled={busy}
+            onclick={onClose}
+            aria-label="Close project modal"
+            title="Close (Esc)"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path
+                d="M4 4l8 8M12 4l-8 8"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
+        </div>
+
+        <div class="head-nav-row">
           {#if mode === 'onboard'}
             <div class="stepper" role="tablist" aria-label="Onboarding steps">
               <button
                 type="button"
                 role="tab"
                 aria-selected={step === 1}
+                data-state={step === 1 ? 'active' : step > 1 ? 'done' : 'pending'}
                 class="step-pill"
                 class:selected={step === 1}
                 class:done={step > 1}
@@ -2154,12 +2248,15 @@
                   step = 1;
                 }}
               >
-                1. Source
+                <span class="step-num" aria-hidden="true">{step > 1 ? '✓' : '1'}</span>
+                <span>Source</span>
               </button>
+              <span class="step-connector" aria-hidden="true"></span>
               <button
                 type="button"
                 role="tab"
                 aria-selected={step === 2}
+                data-state={step === 2 ? 'active' : step > 2 ? 'done' : 'pending'}
                 class="step-pill"
                 class:selected={step === 2}
                 class:done={step > 2}
@@ -2171,12 +2268,15 @@
                   }
                 }}
               >
-                2. Directories
+                <span class="step-num" aria-hidden="true">{step > 2 ? '✓' : '2'}</span>
+                <span>Directories</span>
               </button>
+              <span class="step-connector" aria-hidden="true"></span>
               <button
                 type="button"
                 role="tab"
                 aria-selected={step === 3}
+                data-state={step === 3 ? 'active' : 'pending'}
                 class="step-pill"
                 class:selected={step === 3}
                 onclick={() => {
@@ -2205,7 +2305,8 @@
                   step = 3;
                 }}
               >
-                3. Defaults &amp; Env
+                <span class="step-num" aria-hidden="true">3</span>
+                <span>Defaults &amp; Env</span>
               </button>
             </div>
           {:else}
@@ -2214,6 +2315,7 @@
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 'config'}
+                data-state={activeTab === 'config' ? 'active' : 'inactive'}
                 class="tab-btn"
                 class:selected={activeTab === 'config'}
                 onclick={() => {
@@ -2228,6 +2330,7 @@
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 'environment'}
+                data-state={activeTab === 'environment' ? 'active' : 'inactive'}
                 class="tab-btn"
                 class:selected={activeTab === 'environment'}
                 onclick={switchToManageEnvironmentTab}
@@ -2238,6 +2341,7 @@
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 'offload'}
+                data-state={activeTab === 'offload' ? 'active' : 'inactive'}
                 class="tab-btn"
                 class:selected={activeTab === 'offload'}
                 onclick={() => {
@@ -2252,6 +2356,7 @@
                 type="button"
                 role="tab"
                 aria-selected={activeTab === 'relocate'}
+                data-state={activeTab === 'relocate' ? 'active' : 'inactive'}
                 class="tab-btn"
                 class:selected={activeTab === 'relocate'}
                 onclick={() => {
@@ -2265,30 +2370,34 @@
             </div>
           {/if}
         </div>
-
-        <button
-          type="button"
-          class="close-btn"
-          disabled={busy}
-          onclick={onClose}
-          aria-label="Close project modal"
-        >
-          Esc ×
-        </button>
       </header>
 
-      <div class="modal-body">
+      <div class="modal-body" data-slot="modal-body">
         {#if error}
           <div class="banner err-banner" role="alert">
-            <span>[err] {error}</span>
-            <button type="button" class="dismiss-btn" onclick={() => (error = null)}>×</button>
+            <span>{error}</span>
+            <button
+              type="button"
+              class="dismiss-btn"
+              aria-label="Dismiss error"
+              onclick={() => (error = null)}
+            >
+              ×
+            </button>
           </div>
         {/if}
 
         {#if notice}
-          <div class="banner ok-banner" role="status">
+          <div class="banner ok-banner" role="status" aria-live="polite">
             <span>✓ {notice}</span>
-            <button type="button" class="dismiss-btn" onclick={() => (notice = null)}>×</button>
+            <button
+              type="button"
+              class="dismiss-btn"
+              aria-label="Dismiss notice"
+              onclick={() => (notice = null)}
+            >
+              ×
+            </button>
           </div>
         {/if}
 
@@ -2296,16 +2405,19 @@
         {#if mode === 'onboard'}
           {#if step === 1}
             <section class="section">
-              <div class="section-title">1. PROJECT SOURCE</div>
-              <p class="hint">
-                Choose an existing repository/folder, clone from Git, or scaffold a fresh project directory.
-              </p>
+              <div class="section-header">
+                <h3 class="section-title">Project Source</h3>
+                <p class="hint">
+                  Choose an existing repository or folder, clone from Git, or scaffold a fresh project directory.
+                </p>
+              </div>
 
               <div class="seg-group" role="radiogroup" aria-label="Project source mode">
                 <button
                   type="button"
                   role="radio"
                   aria-checked={source === 'existing'}
+                  data-state={source === 'existing' ? 'active' : 'inactive'}
                   class="seg-btn"
                   class:selected={source === 'existing'}
                   onclick={() => {
@@ -2319,6 +2431,7 @@
                   type="button"
                   role="radio"
                   aria-checked={source === 'clone'}
+                  data-state={source === 'clone' ? 'active' : 'inactive'}
                   class="seg-btn"
                   class:selected={source === 'clone'}
                   onclick={() => {
@@ -2332,6 +2445,7 @@
                   type="button"
                   role="radio"
                   aria-checked={source === 'new'}
+                  data-state={source === 'new' ? 'active' : 'inactive'}
                   class="seg-btn"
                   class:selected={source === 'new'}
                   onclick={() => {
@@ -2350,9 +2464,11 @@
                     <input
                       id="onboard-existing-path"
                       type="text"
-                      class="text-input grow"
+                      class="text-input mono grow"
+                      spellcheck="false"
+                      autocomplete="off"
                       bind:value={existingPath}
-                      placeholder="/path/to/your/project"
+                      placeholder="/path/to/your/project…"
                       disabled={busy}
                       onblur={() => {
                         if (existingPath.trim()) void inspectPath(existingPath);
@@ -2383,7 +2499,7 @@
 
                 {#if inspectError}
                   <div class="banner warn-banner" role="alert">
-                    <span>[inspect] {inspectError}</span>
+                    <span>{inspectError}</span>
                   </div>
                 {/if}
 
@@ -2393,30 +2509,30 @@
                       <span class="inspect-name">{inspection.name || inspection.root}</span>
                       <div class="pill-row">
                         <span class="pill" class:pill-ok={inspection.isGit}>
-                          {inspection.isGit ? `git · ${inspection.branch || 'HEAD'}` : 'plain dir'}
+                          {inspection.isGit ? `git · ${inspection.branch || 'HEAD'}` : 'Plain dir'}
                         </span>
                         <span class="pill" class:pill-accent={inspection.hasApex}>
-                          {inspection.hasApex ? `apex (${inspection.layout || 'apex'})` : 'no apex yet'}
+                          {inspection.hasApex ? `apex (${inspection.layout || 'apex'})` : 'No apex yet'}
                         </span>
                         {#if inspection.offloaded}
-                          <span class="pill pill-warn">offloaded</span>
+                          <span class="pill pill-warn">Offloaded</span>
                         {/if}
                         {#if inspection.alreadyRegisteredId}
-                          <span class="pill">already in workspaces</span>
+                          <span class="pill">Already in workspaces</span>
                         {/if}
                       </div>
                     </div>
 
                     <div class="inspect-grid">
                       <span class="k">Root</span>
-                      <span class="v mono truncate" title={inspection.root}>{inspection.root}</span>
+                      <span class="v mono truncate" title={inspection.root} translate="no">{inspection.root}</span>
                       <span class="k">State Dir</span>
-                      <span class="v mono truncate" title={inspection.resolvedStateDir}>
+                      <span class="v mono truncate" title={inspection.resolvedStateDir} translate="no">
                         {inspection.resolvedStateDir || '—'}
                       </span>
                       {#if inspection.configPath}
                         <span class="k">Config</span>
-                        <span class="v mono truncate" title={inspection.configPath}>
+                        <span class="v mono truncate" title={inspection.configPath} translate="no">
                           {inspection.configPath}
                         </span>
                       {/if}
@@ -2428,7 +2544,7 @@
 
                     {#if inspection.configError}
                       <div class="banner err-banner" role="alert">
-                        <span>[corrupt config] {inspection.configError}</span>
+                        <span>Corrupt config: {inspection.configError}</span>
                       </div>
                     {/if}
                   </div>
@@ -2440,8 +2556,9 @@
                     id="onboard-existing-name"
                     type="text"
                     class="text-input"
+                    autocomplete="off"
                     bind:value={projectName}
-                    placeholder={inspection?.name || 'Auto-detected from folder'}
+                    placeholder={inspection?.name || 'Auto-detected from folder…'}
                     disabled={busy}
                   />
                 </div>
@@ -2450,10 +2567,12 @@
                   <label class="field-label" for="onboard-clone-url">Git Repository URL</label>
                   <input
                     id="onboard-clone-url"
-                    type="text"
-                    class="text-input"
+                    type="url"
+                    class="text-input mono"
+                    spellcheck="false"
+                    autocomplete="off"
                     bind:value={cloneUrl}
-                    placeholder="https://github.com/org/repo.git or git@github.com:org/repo.git"
+                    placeholder="https://github.com/org/repo.git or git@github.com:org/repo.git…"
                     disabled={busy}
                   />
                 </div>
@@ -2464,9 +2583,11 @@
                     <input
                       id="onboard-clone-parent"
                       type="text"
-                      class="text-input grow"
+                      class="text-input mono grow"
+                      spellcheck="false"
+                      autocomplete="off"
                       bind:value={parentDir}
-                      placeholder={prefs.defaultProjectsDir || 'Default projects directory'}
+                      placeholder={prefs.defaultProjectsDir || 'Default projects directory…'}
                       disabled={busy}
                     />
                     <button
@@ -2488,9 +2609,11 @@
                   <input
                     id="onboard-clone-name"
                     type="text"
-                    class="text-input"
+                    class="text-input mono"
+                    spellcheck="false"
+                    autocomplete="off"
                     bind:value={projectName}
-                    placeholder={deriveProjectNameFromPathOrUrl(cloneUrl) || 'Derived from URL'}
+                    placeholder={deriveProjectNameFromPathOrUrl(cloneUrl) || 'Derived from URL…'}
                     disabled={busy}
                   />
                 </div>
@@ -2501,9 +2624,11 @@
                     <input
                       id="onboard-new-parent"
                       type="text"
-                      class="text-input grow"
+                      class="text-input mono grow"
+                      spellcheck="false"
+                      autocomplete="off"
                       bind:value={parentDir}
-                      placeholder={prefs.defaultProjectsDir || '/path/to/projects'}
+                      placeholder={prefs.defaultProjectsDir || '/path/to/projects…'}
                       disabled={busy}
                     />
                     <button
@@ -2525,9 +2650,11 @@
                   <input
                     id="onboard-new-name"
                     type="text"
-                    class="text-input"
+                    class="text-input mono"
+                    spellcheck="false"
+                    autocomplete="off"
                     bind:value={projectName}
-                    placeholder="my-project"
+                    placeholder="my-project…"
                     disabled={busy}
                   />
                 </div>
@@ -2540,16 +2667,19 @@
             </section>
           {:else if step === 2}
             <section class="section">
-              <div class="section-title">2. APEX DIRECTORIES &amp; OFFLOADING</div>
-              <p class="hint">
-                Keep Apex state inside <code>.apex/</code> or offload state &amp; worker worktrees to an external folder or drive.
-              </p>
+              <div class="section-header">
+                <h3 class="section-title">Apex Directories &amp; Offloading</h3>
+                <p class="hint">
+                  Keep Apex state inside <code>.apex/</code> or offload state &amp; worker worktrees to an external folder or drive.
+                </p>
+              </div>
 
               <div class="seg-group" role="radiogroup" aria-label="Apex state location">
                 <button
                   type="button"
                   role="radio"
                   aria-checked={stateMode === 'local'}
+                  data-state={stateMode === 'local' ? 'active' : 'inactive'}
                   class="seg-btn"
                   class:selected={stateMode === 'local'}
                   onclick={() => {
@@ -2562,6 +2692,7 @@
                   type="button"
                   role="radio"
                   aria-checked={stateMode === 'offloaded'}
+                  data-state={stateMode === 'offloaded' ? 'active' : 'inactive'}
                   class="seg-btn"
                   class:selected={stateMode === 'offloaded'}
                   onclick={() => {
@@ -2580,6 +2711,7 @@
                     type="button"
                     role="radio"
                     aria-checked={stateMode === 'keep'}
+                    data-state={stateMode === 'keep' ? 'active' : 'inactive'}
                     class="seg-btn"
                     class:selected={stateMode === 'keep'}
                     onclick={() => {
@@ -2599,9 +2731,11 @@
                       <input
                         id="onboard-offload-state"
                         type="text"
-                        class="text-input grow"
+                        class="text-input mono grow"
+                        spellcheck="false"
+                        autocomplete="off"
                         bind:value={offloadStateDir}
-                        placeholder={suggestedOffloadDir || '/Volumes/SSD/apex-state/project'}
+                        placeholder={suggestedOffloadDir || '/Volumes/SSD/apex-state/project…'}
                         disabled={busy}
                       />
                       <button
@@ -2637,9 +2771,11 @@
                       <input
                         id="onboard-offload-workers"
                         type="text"
-                        class="text-input grow"
+                        class="text-input mono grow"
+                        spellcheck="false"
+                        autocomplete="off"
                         bind:value={offloadWorkersDir}
-                        placeholder="Defaults to <stateDir>/workers"
+                        placeholder="Defaults to <stateDir>/workers…"
                         disabled={busy}
                       />
                       <button
@@ -2690,28 +2826,38 @@
                 <input
                   id="onboard-skills-dir"
                   type="text"
-                  class="text-input"
+                  class="text-input mono"
+                  spellcheck="false"
+                  autocomplete="off"
                   bind:value={skillsDir}
-                  placeholder=".agents/skills"
+                  placeholder=".agents/skills…"
                   disabled={busy}
                 />
               </div>
             </section>
           {:else}
             <section class="section">
-              <div class="section-title">3. WORKFLOW, DEFAULTS &amp; TARGET ENVIRONMENT</div>
+              <div class="section-header">
+                <h3 class="section-title">Workflow, Defaults &amp; Target Environment</h3>
+              </div>
 
               <div class="field-group">
                 <span class="field-label">Apex Workflow Mode</span>
-                <div class="choice-grid">
+                <div class="choice-grid" role="radiogroup" aria-label="Apex workflow mode">
                   {#each PROJECT_WORKFLOW_OPTIONS as opt (opt.value)}
                     <button
                       type="button"
+                      role="radio"
+                      aria-checked={workflow === opt.value}
+                      data-state={workflow === opt.value ? 'active' : 'inactive'}
                       class="choice-card"
                       class:selected={workflow === opt.value}
                       onclick={() => (workflow = opt.value)}
                     >
-                      <span class="choice-title">{opt.label}</span>
+                      <span class="choice-top">
+                        <span class="choice-title">{opt.label}</span>
+                        <span class="choice-radio" class:active={workflow === opt.value} aria-hidden="true"></span>
+                      </span>
                       <span class="choice-sub">{opt.detail}</span>
                     </button>
                   {/each}
@@ -2761,8 +2907,9 @@
                     id="onboard-desc"
                     type="text"
                     class="text-input"
+                    autocomplete="off"
                     bind:value={description}
-                    placeholder="Short project summary"
+                    placeholder="Short project summary…"
                     disabled={busy}
                   />
                 </div>
@@ -2772,8 +2919,9 @@
                     id="onboard-tags"
                     type="text"
                     class="text-input"
+                    autocomplete="off"
                     bind:value={tagsText}
-                    placeholder="go, svelte, backend"
+                    placeholder="go, svelte, backend…"
                     disabled={busy}
                   />
                 </div>
@@ -2790,7 +2938,10 @@
                   aria-expanded={showJsonPreview}
                   onclick={() => (showJsonPreview = !showJsonPreview)}
                 >
-                  <span>{showJsonPreview ? '▾' : '▸'} Live JSON Preview ({rootConfigFile ? 'apex.config.json' : '.apex/config.json'})</span>
+                  <span class="preview-toggle-label">
+                    <span class="preview-chevron" class:open={showJsonPreview} aria-hidden="true">▸</span>
+                    <span>Live JSON Preview ({rootConfigFile ? 'apex.config.json' : '.apex/config.json'})</span>
+                  </span>
                   <span class="mono muted-inline">{formatEnvSummary(currentEnvConfig)}</span>
                 </button>
                 {#if showJsonPreview}
@@ -2823,32 +2974,35 @@
           {/if}
 
           {#if configLoading && !configSnapshot && activeTab !== 'relocate'}
-            <div class="muted">Loading project configuration…</div>
+            <div class="empty-state" aria-live="polite">Loading project configuration…</div>
           {:else if activeTab === 'config'}
             <form class="section" onsubmit={submitSaveConfig}>
               <div class="section-head-row">
-                <span class="section-title">STATIC PROJECT CONFIG</span>
+                <h3 class="section-title">Static Project Config</h3>
                 <div class="pill-row">
                   {#if configSnapshot?.exists}
-                    <span class="pill pill-ok">configured</span>
+                    <span class="pill pill-ok">Configured</span>
                   {:else}
-                    <span class="pill">not created yet</span>
+                    <span class="pill">Not created yet</span>
                   {/if}
                   {#if configSnapshot?.offloaded}
-                    <span class="pill pill-warn">offloaded</span>
+                    <span class="pill pill-warn">Offloaded</span>
                   {/if}
                 </div>
               </div>
 
               {#if configSnapshot?.error}
                 <div class="banner err-banner" role="alert">
-                  <span>[config error] {configSnapshot.error}</span>
+                  <span>Config error: {configSnapshot.error}</span>
                 </div>
               {/if}
 
               {#if configSnapshot?.configPath}
-                <div class="meta-line mono truncate" title={configSnapshot.configPath}>
-                  File: {configSnapshot.configPath}
+                <div class="path-well">
+                  <span class="path-well-key">File</span>
+                  <code class="path-well-val truncate" title={configSnapshot.configPath} translate="no">
+                    {configSnapshot.configPath}
+                  </code>
                 </div>
               {/if}
 
@@ -2859,6 +3013,7 @@
                     id="cfg-name"
                     type="text"
                     class="text-input"
+                    autocomplete="off"
                     bind:value={projectName}
                     disabled={busy}
                   />
@@ -2869,8 +3024,9 @@
                     id="cfg-tags"
                     type="text"
                     class="text-input"
+                    autocomplete="off"
                     bind:value={tagsText}
-                    placeholder="go, cli, web"
+                    placeholder="go, cli, web…"
                     disabled={busy}
                   />
                 </div>
@@ -2882,8 +3038,9 @@
                   id="cfg-desc"
                   type="text"
                   class="text-input"
+                  autocomplete="off"
                   bind:value={description}
-                  placeholder="Optional project description"
+                  placeholder="Optional project description…"
                   disabled={busy}
                 />
               </div>
@@ -2896,6 +3053,7 @@
                       type="button"
                       role="radio"
                       aria-checked={workflow === opt.value}
+                      data-state={workflow === opt.value ? 'active' : 'inactive'}
                       class="seg-btn"
                       class:selected={workflow === opt.value}
                       onclick={() => (workflow = opt.value)}
@@ -2972,9 +3130,11 @@
                 <input
                   id="cfg-skills-dir"
                   type="text"
-                  class="text-input"
+                  class="text-input mono"
+                  spellcheck="false"
+                  autocomplete="off"
                   bind:value={skillsDir}
-                  placeholder=".agents/skills"
+                  placeholder=".agents/skills…"
                   disabled={busy}
                 />
               </div>
@@ -2991,7 +3151,10 @@
                   aria-expanded={showJsonPreview}
                   onclick={() => (showJsonPreview = !showJsonPreview)}
                 >
-                  <span>{showJsonPreview ? '▾' : '▸'} Preview JSON</span>
+                  <span class="preview-toggle-label">
+                    <span class="preview-chevron" class:open={showJsonPreview} aria-hidden="true">▸</span>
+                    <span>Preview JSON</span>
+                  </span>
                   <span class="mono muted-inline">{rootConfigFile ? 'apex.config.json' : '.apex/config.json'}</span>
                 </button>
                 {#if showJsonPreview}
@@ -3019,7 +3182,7 @@
                       {envStatus?.summary || formatEnvSummary(currentEnvConfig)}
                     </span>
                     <span class="pill pill-tone-{envStateTone(envStatus?.state)}">
-                      {envStatusLoading && !envStatus ? 'checking…' : envStateLabel(envStatus?.state)}
+                      {envStatusLoading && !envStatus ? 'Checking…' : envStateLabel(envStatus?.state)}
                     </span>
                   </div>
                   <div class="pill-row">
@@ -3029,7 +3192,7 @@
                         class:pill-ok={envStatus.credentialBound}
                         class:pill-warn={!envStatus.credentialBound}
                       >
-                        {envStatus.credentialBound ? 'vault key bound' : 'credential missing'}
+                        {envStatus.credentialBound ? 'Vault key bound' : 'Credential missing'}
                       </span>
                     {/if}
                     {#if envStatus?.hostKeyPolicy}
@@ -3063,11 +3226,11 @@
                 <div class="inspect-grid">
                   {#if envStatus?.guestIp}
                     <span class="k">Guest IP</span>
-                    <span class="v mono">{envStatus.guestIp}{envStatus.port ? `:${envStatus.port}` : ''}</span>
+                    <span class="v mono tabular">{envStatus.guestIp}{envStatus.port ? `:${envStatus.port}` : ''}</span>
                   {/if}
                   {#if envStatus?.guestWorkDir}
                     <span class="k">Guest WorkDir</span>
-                    <span class="v mono truncate" title={envStatus.guestWorkDir}>
+                    <span class="v mono truncate" title={envStatus.guestWorkDir} translate="no">
                       {envStatus.guestWorkDir}
                     </span>
                   {/if}
@@ -3082,7 +3245,7 @@
                           {sandboxCaps.fsReadOnlyEnforced ? 'FS read-only enforced' : 'FS read-only n/a'}
                         </span>
                         <span class="pill" class:pill-ok={sandboxCaps.networkIsolation} class:pill-warn={!sandboxCaps.networkIsolation}>
-                          {sandboxCaps.networkIsolation ? 'net isolation' : 'no net isolation'}
+                          {sandboxCaps.networkIsolation ? 'Net isolation' : 'No net isolation'}
                         </span>
                       </span>
                       {#if sandboxCaps.detail}
@@ -3091,14 +3254,14 @@
                     </span>
                   {:else if sandboxCapsLoading}
                     <span class="k">Sandbox Caps</span>
-                    <span class="v muted-inline">checking capabilities…</span>
+                    <span class="v muted-inline">Checking capabilities…</span>
                   {/if}
                   {#if helperBundle}
                     <span class="k">Bundled Helpers</span>
                     <span class="v">
                       <span class="pill-row">
                         <span
-                          class="pill"
+                          class="pill tabular"
                           class:pill-ok={helperBundle.available && verifiedBundledHelpersCount > 0}
                           class:pill-warn={!helperBundle.available || verifiedBundledHelpersCount === 0}
                           title={helperBundle.dir || helperBundle.error || 'Helper bundle status'}
@@ -3106,11 +3269,11 @@
                           {helperBundle.binaries.length} bundled · {verifiedBundledHelpersCount} verified SHA-256
                         </span>
                         {#if helperBundle.version}
-                          <span class="pill mono">v{helperBundle.version}</span>
+                          <span class="pill mono tabular">v{helperBundle.version}</span>
                         {/if}
                         {#each helperBundle.binaries as bin (bin.filename)}
                           <span
-                            class="pill mono"
+                            class="pill mono tabular"
                             class:pill-ok={bin.verified}
                             class:pill-err={!bin.verified}
                             title={`${bin.filename} (${formatBytes(bin.sizeBytes)})\nSHA-256: ${bin.sha256}`}
@@ -3125,16 +3288,16 @@
                     </span>
                   {:else if helperBundleLoading}
                     <span class="k">Bundled Helpers</span>
-                    <span class="v muted-inline">verifying checksums…</span>
+                    <span class="v muted-inline">Verifying checksums…</span>
                   {/if}
                   {#if envStatus?.helperInstalled !== undefined || envStatus?.helperPath}
                     <span class="k">Guest Helper</span>
                     <span class="v mono">
                       <span class="pill" class:pill-ok={envStatus?.helperInstalled} class:pill-warn={!envStatus?.helperInstalled}>
-                        {envStatus?.helperInstalled ? 'installed' : 'not installed'}
+                        {envStatus?.helperInstalled ? 'Installed' : 'Not installed'}
                       </span>
                       {#if envStatus?.helperVersion}
-                        <span> v{envStatus.helperVersion}</span>
+                        <span class="tabular"> v{envStatus.helperVersion}</span>
                       {/if}
                       {#if envStatus?.helperPath}
                         <span class="muted-inline"> · {envStatus.helperPath}</span>
@@ -3224,29 +3387,29 @@
               {#if helperBootstrapResult}
                 <div class="inspect-card">
                   <div class="inspect-head">
-                    <span class="section-title">HELPER BOOTSTRAP RESULT</span>
+                    <span class="subcard-title">Helper Bootstrap Result</span>
                     <div class="pill-row">
                       <span class="pill" class:pill-accent={helperBootstrapResult.uploaded} class:pill-ok={!helperBootstrapResult.uploaded}>
                         {helperBootstrapResult.uploaded ? 'Uploaded' : 'Already up to date'}
                       </span>
                       <span class="pill" class:pill-ok={helperBootstrapResult.verified} class:pill-err={!helperBootstrapResult.verified}>
-                        {helperBootstrapResult.verified ? '✓ SHA-256 verified' : 'unverified'}
+                        {helperBootstrapResult.verified ? '✓ SHA-256 verified' : 'Unverified'}
                       </span>
                     </div>
                   </div>
                   <div class="inspect-grid">
                     <span class="k">Helper Path</span>
-                    <span class="v mono truncate" title={helperBootstrapResult.helperPath}>
+                    <span class="v mono truncate" title={helperBootstrapResult.helperPath} translate="no">
                       {helperBootstrapResult.helperPath || '—'}
                     </span>
                     <span class="k">Platform</span>
                     <span class="v mono">{helperBootstrapResult.os}/{helperBootstrapResult.arch}</span>
                     <span class="k">Version</span>
-                    <span class="v mono">
+                    <span class="v mono tabular">
                       {helperBootstrapResult.version || '—'}{#if helperBootstrapResult.protocolVersion}{' '}(proto v{helperBootstrapResult.protocolVersion}){/if}
                     </span>
                     <span class="k">SHA-256</span>
-                    <span class="v mono" title={helperBootstrapResult.sha256}>
+                    <span class="v mono tabular" title={helperBootstrapResult.sha256}>
                       {truncateSha256(helperBootstrapResult.sha256, 16) || '—'}
                     </span>
                     {#if helperBootstrapResult.sandboxCaps}
@@ -3261,10 +3424,10 @@
                             {helperBootstrapResult.sandboxCaps.backend}
                           </span>
                           <span class="pill" class:pill-ok={helperBootstrapResult.sandboxCaps.fsReadOnlyEnforced}>
-                            {helperBootstrapResult.sandboxCaps.fsReadOnlyEnforced ? 'FS-RO' : 'no FS-RO'}
+                            {helperBootstrapResult.sandboxCaps.fsReadOnlyEnforced ? 'FS-RO' : 'No FS-RO'}
                           </span>
                           <span class="pill" class:pill-ok={helperBootstrapResult.sandboxCaps.networkIsolation}>
-                            {helperBootstrapResult.sandboxCaps.networkIsolation ? 'net-iso' : 'no net-iso'}
+                            {helperBootstrapResult.sandboxCaps.networkIsolation ? 'Net-iso' : 'No net-iso'}
                           </span>
                         </span>
                       </span>
@@ -3280,21 +3443,21 @@
               {#if envProbeResult}
                 <div class="inspect-card">
                   <div class="inspect-head">
-                    <span class="section-title">PROBE RESULT</span>
+                    <span class="subcard-title">Probe Result</span>
                     <div class="pill-row">
                       <span
                         class="pill"
                         class:pill-ok={envProbeResult.reachable}
                         class:pill-err={!envProbeResult.reachable}
                       >
-                        {envProbeResult.reachable ? 'reachable' : 'unreachable'}
+                        {envProbeResult.reachable ? 'Reachable' : 'Unreachable'}
                       </span>
                       <span
                         class="pill"
                         class:pill-ok={envProbeResult.guestWorkDirOk}
                         class:pill-warn={!envProbeResult.guestWorkDirOk}
                       >
-                        {envProbeResult.guestWorkDirOk ? 'workDir ok' : 'workDir missing'}
+                        {envProbeResult.guestWorkDirOk ? 'WorkDir ok' : 'WorkDir missing'}
                       </span>
                     </div>
                   </div>
@@ -3312,21 +3475,21 @@
                       {#if envProbeResult.availableAgents.length > 0}
                         <span class="pill-row">
                           {#each envProbeResult.availableAgents as ag (ag)}
-                            <span class="pill pill-accent">{ag}</span>
+                            <span class="pill pill-accent" translate="no">{ag}</span>
                           {/each}
                         </span>
                       {:else}
-                        <span class="muted-inline">none detected on PATH</span>
+                        <span class="muted-inline">None detected on PATH</span>
                       {/if}
                     </span>
                     {#if envProbeResult.helperInstalled !== undefined || envProbeResult.helperVersion || envProbeResult.helperPath}
                       <span class="k">Remote Helper</span>
                       <span class="v mono">
                         <span class="pill" class:pill-ok={envProbeResult.helperInstalled} class:pill-warn={!envProbeResult.helperInstalled}>
-                          {envProbeResult.helperInstalled ? 'installed' : 'not installed'}
+                          {envProbeResult.helperInstalled ? 'Installed' : 'Not installed'}
                         </span>
                         {#if envProbeResult.helperVersion}
-                          <span> v{envProbeResult.helperVersion}</span>
+                          <span class="tabular"> v{envProbeResult.helperVersion}</span>
                         {/if}
                         {#if envProbeResult.helperPath}
                           <span class="muted-inline"> · {envProbeResult.helperPath}</span>
@@ -3345,10 +3508,10 @@
                             {envProbeResult.sandboxCaps.backend} ({envProbeResult.sandboxCaps.os}/{envProbeResult.sandboxCaps.arch})
                           </span>
                           <span class="pill" class:pill-ok={envProbeResult.sandboxCaps.fsReadOnlyEnforced}>
-                            {envProbeResult.sandboxCaps.fsReadOnlyEnforced ? 'FS-RO' : 'no FS-RO'}
+                            {envProbeResult.sandboxCaps.fsReadOnlyEnforced ? 'FS-RO' : 'No FS-RO'}
                           </span>
                           <span class="pill" class:pill-ok={envProbeResult.sandboxCaps.networkIsolation}>
-                            {envProbeResult.sandboxCaps.networkIsolation ? 'net-iso' : 'no net-iso'}
+                            {envProbeResult.sandboxCaps.networkIsolation ? 'Net-iso' : 'No net-iso'}
                           </span>
                         </span>
                         {#if envProbeResult.sandboxCaps.detail}
@@ -3363,8 +3526,8 @@
                     </div>
                   {/if}
                   {#if envProbeResult.error}
-                    <div class="banner err-banner">
-                      <span>[probe err] {envProbeResult.error}</span>
+                    <div class="banner err-banner" role="alert">
+                      <span>Probe error: {envProbeResult.error}</span>
                     </div>
                   {/if}
                 </div>
@@ -3388,10 +3551,10 @@
           {:else if activeTab === 'offload'}
             <form class="section" onsubmit={submitOffloadState}>
               <div class="section-head-row">
-                <span class="section-title">OFFLOAD / MOVE APEX STATE</span>
+                <h3 class="section-title">Offload / Move Apex State</h3>
                 {#if configSnapshot}
                   <span class="pill" class:pill-warn={configSnapshot.offloaded} class:pill-ok={!configSnapshot.offloaded}>
-                    {configSnapshot.offloaded ? 'OFFLOADED' : 'LOCAL (.apex)'}
+                    {configSnapshot.offloaded ? 'Offloaded' : 'Local (.apex)'}
                   </span>
                 {/if}
               </div>
@@ -3400,17 +3563,17 @@
                 <div class="inspect-card">
                   <div class="inspect-grid">
                     <span class="k">Repo Root</span>
-                    <span class="v mono truncate" title={configSnapshot.root}>{configSnapshot.root}</span>
+                    <span class="v mono truncate" title={configSnapshot.root} translate="no">{configSnapshot.root}</span>
                     <span class="k">State Dir</span>
-                    <span class="v mono truncate" title={configSnapshot.resolvedStateDir}>
+                    <span class="v mono truncate" title={configSnapshot.resolvedStateDir} translate="no">
                       {configSnapshot.resolvedStateDir}
                     </span>
                     <span class="k">Workers Dir</span>
-                    <span class="v mono truncate" title={configSnapshot.resolvedWorkersDir}>
+                    <span class="v mono truncate" title={configSnapshot.resolvedWorkersDir} translate="no">
                       {configSnapshot.resolvedWorkersDir}
                     </span>
                     <span class="k">Skills Dir</span>
-                    <span class="v mono truncate" title={configSnapshot.resolvedSkillsDir}>
+                    <span class="v mono truncate" title={configSnapshot.resolvedSkillsDir} translate="no">
                       {configSnapshot.resolvedSkillsDir}
                     </span>
                   </div>
@@ -3423,9 +3586,11 @@
                   <input
                     id="offload-state-input"
                     type="text"
-                    class="text-input grow"
+                    class="text-input mono grow"
+                    spellcheck="false"
+                    autocomplete="off"
                     bind:value={offloadTargetStateDir}
-                    placeholder="/Volumes/SSD/apex-state/my-repo"
+                    placeholder="/Volumes/SSD/apex-state/my-repo…"
                     disabled={busy}
                   />
                   <button
@@ -3484,9 +3649,11 @@
                   <input
                     id="offload-workers-input"
                     type="text"
-                    class="text-input grow"
+                    class="text-input mono grow"
+                    spellcheck="false"
+                    autocomplete="off"
                     bind:value={offloadTargetWorkersDir}
-                    placeholder="Defaults to <targetStateDir>/workers"
+                    placeholder="Defaults to <targetStateDir>/workers…"
                     disabled={busy}
                   />
                   <button
@@ -3508,6 +3675,7 @@
                   type="button"
                   role="radio"
                   aria-checked={!offloadCopyOnly}
+                  data-state={!offloadCopyOnly ? 'active' : 'inactive'}
                   class="seg-btn"
                   class:selected={!offloadCopyOnly}
                   onclick={() => (offloadCopyOnly = false)}
@@ -3518,6 +3686,7 @@
                   type="button"
                   role="radio"
                   aria-checked={offloadCopyOnly}
+                  data-state={offloadCopyOnly ? 'active' : 'inactive'}
                   class="seg-btn"
                   class:selected={offloadCopyOnly}
                   onclick={() => (offloadCopyOnly = true)}
@@ -3535,13 +3704,13 @@
                 <div class="inspect-card">
                   <div class="inspect-grid">
                     <span class="k">Moved From</span>
-                    <span class="v mono truncate">{offloadResult.oldStateDir}</span>
+                    <span class="v mono truncate" translate="no">{offloadResult.oldStateDir}</span>
                     <span class="k">Moved To</span>
-                    <span class="v mono truncate">{offloadResult.newStateDir}</span>
+                    <span class="v mono truncate" translate="no">{offloadResult.newStateDir}</span>
                     <span class="k">Config</span>
-                    <span class="v mono truncate">{offloadResult.configPath}</span>
+                    <span class="v mono truncate" translate="no">{offloadResult.configPath}</span>
                     <span class="k">Files Copied</span>
-                    <span class="v mono">
+                    <span class="v mono tabular">
                       {offloadResult.copiedFiles} ({offloadResult.copyOnly ? 'copy only' : 'moved'})
                     </span>
                   </div>
@@ -3560,7 +3729,9 @@
             </form>
           {:else}
             <form class="section" onsubmit={submitRelocate}>
-              <div class="section-title">RELOCATE PROJECT WORKSPACE</div>
+              <div class="section-header">
+                <h3 class="section-title">Relocate Project Workspace</h3>
+              </div>
 
               {#if workspace}
                 <div class="inspect-card">
@@ -3568,7 +3739,7 @@
                     <span class="k">Workspace</span>
                     <span class="v">{workspace.name}</span>
                     <span class="k">Current Root</span>
-                    <span class="v mono truncate" title={workspace.roots[0] ?? ''}>
+                    <span class="v mono truncate" title={workspace.roots[0] ?? ''} translate="no">
                       {workspace.roots[0] ?? '—'}
                     </span>
                   </div>
@@ -3577,7 +3748,7 @@
 
               <div class="banner warn-banner" role="note">
                 <span>
-                  [note] Active threads (starting, idle, running, or waiting for permission) in this workspace must be stopped before relocating. Stopped and archived thread directories update automatically.
+                  Active threads (starting, idle, running, or waiting for permission) in this workspace must be stopped before relocating. Stopped and archived thread directories update automatically.
                 </span>
               </div>
 
@@ -3586,6 +3757,7 @@
                   type="button"
                   role="radio"
                   aria-checked={relocateMode === 'move'}
+                  data-state={relocateMode === 'move' ? 'active' : 'inactive'}
                   class="seg-btn"
                   class:selected={relocateMode === 'move'}
                   onclick={() => {
@@ -3599,6 +3771,7 @@
                   type="button"
                   role="radio"
                   aria-checked={relocateMode === 'copy'}
+                  data-state={relocateMode === 'copy' ? 'active' : 'inactive'}
                   class="seg-btn"
                   class:selected={relocateMode === 'copy'}
                   onclick={() => {
@@ -3612,6 +3785,7 @@
                   type="button"
                   role="radio"
                   aria-checked={relocateMode === 'relink'}
+                  data-state={relocateMode === 'relink' ? 'active' : 'inactive'}
                   class="seg-btn"
                   class:selected={relocateMode === 'relink'}
                   onclick={() => {
@@ -3631,9 +3805,11 @@
                   <input
                     id="relocate-target-input"
                     type="text"
-                    class="text-input grow"
+                    class="text-input mono grow"
+                    spellcheck="false"
+                    autocomplete="off"
                     bind:value={relocateTargetDir}
-                    placeholder={relocateTargetIsParent ? '/Volumes/Code/Projects' : '/Volumes/Code/Projects/my-repo'}
+                    placeholder={relocateTargetIsParent ? '/Volumes/Code/Projects…' : '/Volumes/Code/Projects/my-repo…'}
                     disabled={busy}
                   />
                   <button
@@ -3667,11 +3843,11 @@
                 <div class="inspect-card">
                   <div class="inspect-grid">
                     <span class="k">Old Root</span>
-                    <span class="v mono truncate">{relocateResult.oldRoot}</span>
+                    <span class="v mono truncate" translate="no">{relocateResult.oldRoot}</span>
                     <span class="k">New Root</span>
-                    <span class="v mono truncate">{relocateResult.newRoot}</span>
+                    <span class="v mono truncate" translate="no">{relocateResult.newRoot}</span>
                     <span class="k">Threads Updated</span>
-                    <span class="v mono">{relocateResult.updatedThreads} stopped/archived</span>
+                    <span class="v mono tabular">{relocateResult.updatedThreads} stopped/archived</span>
                   </div>
                 </div>
               {/if}
@@ -3691,14 +3867,14 @@
       </div>
 
       {#if mode === 'onboard'}
-        <footer class="modal-foot">
+        <footer class="modal-foot" data-slot="modal-footer">
           <div class="foot-left">
             {#if step > 1}
               <button type="button" class="btn" disabled={busy} onclick={handlePrevStep}>
                 ← Back
               </button>
             {:else}
-              <button type="button" class="btn" disabled={busy} onclick={onClose}>
+              <button type="button" class="btn-ghost" disabled={busy} onclick={onClose}>
                 Cancel
               </button>
             {/if}
@@ -3740,120 +3916,250 @@
     inset: 0;
     z-index: 120;
     background: var(--backdrop);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 20px;
+    overscroll-behavior: contain;
+    animation: onboard-fade-in var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .modal {
-    width: min(760px, 100%);
-    max-height: min(86vh, 780px);
+    width: min(820px, calc(100vw - 40px));
+    max-height: min(88vh, 820px);
     display: flex;
     flex-direction: column;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
+    background: var(--bg-surface, var(--bg-elevated));
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl, 14px);
     color: var(--fg);
-    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
+    box-shadow:
+      var(--shadow-lg, 0 20px 56px rgba(0, 0, 0, 0.48)),
+      inset 0 1px 0 color-mix(in srgb, var(--fg) 6%, transparent);
     overflow: hidden;
+    overscroll-behavior: contain;
+    animation: onboard-pop-in 170ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .modal-head {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    flex-direction: column;
     gap: 12px;
-    padding: 10px 14px;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg);
+    padding: 14px 20px 13px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     flex-shrink: 0;
   }
 
-  .head-left {
+  .head-top-row {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 12px;
-    flex-wrap: wrap;
+  }
+
+  .head-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
     min-width: 0;
   }
 
-  .modal-title {
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
+  .head-icon {
+    width: 26px;
+    height: 26px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
     color: var(--accent);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .modal-title {
+    margin: 0;
+    font-size: 14.5px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--fg);
+    text-wrap: balance;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .stepper,
-  .tab-nav {
+  .head-nav-row {
     display: flex;
     align-items: center;
-    gap: 4px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .icon-close-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .icon-close-btn:hover:not(:disabled) {
+    color: var(--fg);
+    background: var(--bg-hover);
+  }
+
+  /* Step Indicator Pills */
+  .stepper {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     flex-wrap: wrap;
   }
 
-  .step-pill,
-  .tab-btn {
-    padding: 3px 9px;
-    font-size: 11px;
-    background: transparent;
-    border: 1px solid var(--border);
-    color: var(--fg-muted);
-    cursor: pointer;
+  .step-connector {
+    width: 18px;
+    height: 1px;
+    background: var(--border);
+    flex-shrink: 0;
   }
 
-  .step-pill:hover,
+  .step-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 11px 5px 7px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: var(--radius-pill, 999px);
+    background: transparent;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    color: var(--fg-muted);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .step-pill:hover {
+    color: var(--fg);
+    background: var(--bg-hover);
+  }
+
+  .step-num {
+    width: 18px;
+    height: 18px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    color: var(--fg-muted);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .step-pill.done {
+    color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    border-color: color-mix(in srgb, var(--ok) 28%, transparent);
+  }
+
+  .step-pill.done .step-num {
+    background: var(--ok);
+    color: var(--accent-fg, #ffffff);
+  }
+
+  .step-pill.selected {
+    color: var(--fg);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  }
+
+  .step-pill.selected .step-num {
+    background: var(--accent);
+    color: var(--accent-fg, #ffffff);
+  }
+
+  /* Manage Mode Tabs */
+  .tab-nav {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    flex-wrap: wrap;
+  }
+
+  .tab-btn {
+    padding: 5px 11px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    border: 1px solid transparent;
+    color: var(--fg-muted);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
   .tab-btn:hover {
     color: var(--fg);
     background: var(--bg-hover);
   }
 
-  .step-pill.done {
-    color: var(--ok);
-    border-color: color-mix(in srgb, var(--ok) 45%, transparent);
-  }
-
-  .step-pill.selected,
   .tab-btn.selected {
-    color: var(--accent);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-  }
-
-  .close-btn {
-    padding: 3px 8px;
-    font-size: 11px;
-    background: transparent;
-    border: 1px solid var(--border);
-    color: var(--fg-muted);
-    flex-shrink: 0;
-  }
-
-  .close-btn:hover:not(:disabled) {
     color: var(--fg);
-    border-color: var(--border-strong);
-    background: var(--bg-hover);
+    background: var(--bg-surface, var(--bg-elevated));
+    border-color: var(--border);
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
   }
 
+  /* Modal Body & Footer */
   .modal-body {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
-    padding: 14px 16px;
+    overscroll-behavior: contain;
+    padding: 20px 24px 24px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 16px;
   }
 
   .modal-foot {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    padding: 10px 16px;
-    border-top: 1px solid var(--border);
-    background: var(--bg);
+    gap: 12px;
+    padding: 13px 20px;
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     flex-shrink: 0;
   }
 
@@ -3868,105 +4174,191 @@
 
   .inline-actions {
     justify-content: flex-end;
-    padding-top: 4px;
+    padding-top: 6px;
   }
 
   .section {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 14px;
+  }
+
+  .section-header {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
   }
 
   .section-head-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 10px;
     flex-wrap: wrap;
   }
 
   .section-title {
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    color: var(--fg-muted);
+    margin: 0;
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--fg);
+    text-wrap: balance;
+  }
+
+  .subcard-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--fg);
   }
 
   .hint {
     margin: 0;
-    font-size: 12px;
+    font-size: 12.5px;
     color: var(--fg-muted);
-    line-height: 1.45;
+    line-height: 1.5;
   }
 
-  .meta-line {
+  .hint code,
+  .field-hint code,
+  .field-label code,
+  .check-row code,
+  .banner code {
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs, 4px);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    color: var(--fg);
+  }
+
+  .path-well {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    min-width: 0;
+  }
+
+  .path-well-key {
     font-size: 11px;
+    font-weight: 500;
     color: var(--fg-dim);
+    flex-shrink: 0;
+  }
+
+  .path-well-val {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .repo-picker-row {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 12px;
+    padding: 10px 14px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
+  /* Recessed Segmented Controls */
   .seg-group {
-    display: flex;
+    display: inline-flex;
+    align-items: center;
     flex-wrap: wrap;
-    gap: 6px;
+    gap: 3px;
+    padding: 3px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    align-self: flex-start;
   }
 
   .seg-btn {
-    padding: 5px 10px;
+    padding: 5px 11px;
     font-size: 12px;
-    background: var(--bg);
-    border: 1px solid var(--border);
+    font-weight: 500;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    border: 1px solid transparent;
     color: var(--fg-muted);
     cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .seg-btn:hover {
+  .seg-btn:hover:not(:disabled) {
     color: var(--fg);
     background: var(--bg-hover);
   }
 
   .seg-btn.selected {
-    color: var(--accent);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--fg);
+    background: var(--bg-surface, var(--bg-elevated));
+    border-color: var(--border);
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
   }
 
+  /* Spacious Option Cards */
   .choice-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-    gap: 6px;
+    grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
+    gap: 10px;
   }
 
   .choice-card {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    gap: 3px;
-    padding: 8px 10px;
-    background: var(--bg);
-    border: 1px solid var(--border);
+    align-items: stretch;
+    gap: 6px;
+    padding: 12px 14px;
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     color: var(--fg);
     text-align: left;
     cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      transform var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .choice-card:hover {
     background: var(--bg-hover);
     border-color: var(--border-strong);
+    transform: translateY(-1px);
   }
 
   .choice-card.selected {
     border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+
+  .choice-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
   }
 
   .choice-title {
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 600;
     color: var(--fg);
   }
@@ -3975,102 +4367,160 @@
     color: var(--accent);
   }
 
-  .choice-sub {
-    font-size: 10.5px;
-    color: var(--fg-dim);
-    line-height: 1.3;
+  .choice-radio {
+    width: 14px;
+    height: 14px;
+    border-radius: var(--radius-pill, 999px);
+    border: 1.5px solid var(--border-strong);
+    flex-shrink: 0;
   }
 
+  .choice-radio.active {
+    border-color: var(--accent);
+    background: radial-gradient(circle, var(--accent) 42%, transparent 48%);
+  }
+
+  .choice-sub {
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    line-height: 1.4;
+  }
+
+  /* Subcards & Forms */
   .subcard {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    padding: 10px 12px;
-    background: var(--bg);
-    border: 1px solid var(--border);
+    gap: 14px;
+    padding: 14px 16px;
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
   .grid-2 {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    gap: 12px;
   }
 
   .grid-3 {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
+    gap: 12px;
   }
 
   .field-group {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 5px;
     min-width: 0;
   }
 
   .field-label {
-    font-size: 11px;
+    font-size: 12px;
+    font-weight: 500;
     color: var(--fg-muted);
-    letter-spacing: 0.03em;
+  }
+
+  .field-hint {
+    font-size: 11.5px;
+    color: var(--fg-dim);
+    line-height: 1.4;
   }
 
   .input-row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
   }
 
   .text-input {
     width: 100%;
     min-width: 0;
-    padding: 5px 8px;
-    font-family: var(--font-mono);
-    font-size: 12px;
+    padding: 7px 10px;
+    font-size: 12.5px;
+    border-radius: var(--radius-sm, 6px);
     background: var(--bg);
     color: var(--fg);
     border: 1px solid var(--border);
+    transition:
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .text-input:focus {
-    outline: none;
-    border-color: var(--accent);
+  .text-input.mono {
+    font-size: 12px;
   }
 
   .grow {
     flex: 1 1 auto;
   }
 
-  .btn {
-    padding: 5px 11px;
-    font-size: 12px;
-    background: var(--bg);
-    color: var(--fg);
-    border: 1px solid var(--border-strong);
+  /* Buttons */
+  .btn,
+  .btn-ghost,
+  .mini-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    font-weight: 500;
     white-space: nowrap;
     cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .btn {
+    padding: 7px 13px;
+    font-size: 12.5px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-elevated);
+    color: var(--fg);
+    border: 1px solid var(--border);
   }
 
   .btn:hover:not(:disabled) {
     background: var(--bg-hover);
-    border-color: var(--accent);
-    color: var(--accent);
+    border-color: var(--border-strong);
   }
 
-  .btn:disabled {
-    opacity: 0.5;
+  .btn:disabled,
+  .btn-ghost:disabled,
+  .mini-btn:disabled {
+    opacity: 0.48;
     cursor: not-allowed;
   }
 
   .btn-accent {
-    color: var(--accent);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-    font-weight: 600;
+    background: var(--accent);
+    color: var(--accent-fg, #ffffff);
+    border-color: transparent;
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
   }
 
   .btn-accent:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    background: color-mix(in srgb, var(--accent) 88%, var(--accent-fg, #ffffff));
+    border-color: transparent;
+    color: var(--accent-fg, #ffffff);
+  }
+
+  .btn-ghost {
+    padding: 7px 12px;
+    font-size: 12.5px;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    color: var(--fg-muted);
+    border: 1px solid transparent;
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
   }
 
   .quick-fill-row {
@@ -4078,108 +4528,176 @@
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
-    margin-top: 2px;
+    margin-top: 4px;
   }
 
   .mini-btn {
-    padding: 2px 7px;
-    font-size: 11px;
-    background: var(--bg);
+    padding: 4px 9px;
+    font-size: 11.5px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-elevated);
     color: var(--fg-muted);
     border: 1px solid var(--border);
-    cursor: pointer;
   }
 
   .mini-btn:hover:not(:disabled) {
-    color: var(--accent);
+    color: var(--fg);
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .danger-mini {
+    color: var(--err);
+    border-color: color-mix(in srgb, var(--err) 30%, transparent);
+  }
+
+  .danger-mini:hover:not(:disabled) {
+    color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    border-color: color-mix(in srgb, var(--err) 55%, transparent);
+  }
+
+  /* Focus-visible rings */
+  .icon-close-btn:focus-visible,
+  .step-pill:focus-visible,
+  .tab-btn:focus-visible,
+  .seg-btn:focus-visible,
+  .choice-card:focus-visible,
+  .text-input:focus-visible,
+  .btn:focus-visible,
+  .btn-ghost:focus-visible,
+  .mini-btn:focus-visible,
+  .preview-toggle:focus-visible,
+  .dismiss-btn:focus-visible {
+    outline: 2px solid transparent;
     border-color: var(--accent);
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
   }
 
   .check-row {
     display: inline-flex;
     align-items: center;
-    gap: 8px;
-    font-size: 12px;
+    gap: 9px;
+    min-height: 24px;
+    font-size: 12.5px;
     color: var(--fg);
     cursor: pointer;
+    line-height: 1.4;
   }
 
   .check-row input[type='checkbox'] {
     accent-color: var(--accent);
     margin: 0;
+    flex-shrink: 0;
+    cursor: pointer;
   }
 
+  /* Inspect / Status / Diagnostic Cards */
   .inspect-card {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px 12px;
-    background: var(--bg);
-    border: 1px solid var(--border-strong);
+    gap: 12px;
+    padding: 14px 16px;
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
   .inspect-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 10px;
     flex-wrap: wrap;
   }
 
   .inspect-name {
     font-weight: 600;
     color: var(--fg);
-    font-size: 12.5px;
+    font-size: 13px;
   }
 
+  .inspect-grid {
+    display: grid;
+    grid-template-columns: 112px minmax(0, 1fr);
+    font-size: 12px;
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .inspect-grid .k,
+  .inspect-grid .v {
+    padding: 7px 0;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    min-width: 0;
+  }
+
+  .inspect-grid .k {
+    color: var(--fg-dim);
+    font-weight: 500;
+    padding-right: 12px;
+  }
+
+  .inspect-grid .v {
+    color: var(--fg);
+  }
+
+  .inspect-grid .k:nth-last-child(2),
+  .inspect-grid .v:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+  }
+
+  /* Soft Semantic Pills */
   .pill-row {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     flex-wrap: wrap;
   }
 
   .pill {
-    font-size: 10px;
-    padding: 1px 6px;
-    border: 1px solid var(--border);
+    display: inline-flex;
+    align-items: center;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.3;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    border: 1px solid transparent;
     color: var(--fg-muted);
   }
 
-  .pill-ok {
+  .pill-ok,
+  .pill-tone-ok {
     color: var(--ok);
-    border-color: color-mix(in srgb, var(--ok) 50%, transparent);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    border-color: color-mix(in srgb, var(--ok) 25%, transparent);
   }
 
   .pill-accent {
     color: var(--accent);
-    border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border-color: color-mix(in srgb, var(--accent) 25%, transparent);
   }
 
-  .pill-warn {
+  .pill-warn,
+  .pill-tone-warn {
     color: var(--warn);
-    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    border-color: color-mix(in srgb, var(--warn) 25%, transparent);
   }
 
   .pill-err,
   .pill-tone-err {
     color: var(--err);
-    border-color: color-mix(in srgb, var(--err) 55%, transparent);
-  }
-
-  .pill-tone-ok {
-    color: var(--ok);
-    border-color: color-mix(in srgb, var(--ok) 50%, transparent);
-  }
-
-  .pill-tone-warn {
-    color: var(--warn);
-    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    border-color: color-mix(in srgb, var(--err) 25%, transparent);
   }
 
   .pill-tone-muted {
     color: var(--fg-muted);
-    border-color: var(--border);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
   }
 
   .env-header-row {
@@ -4193,43 +4711,48 @@
   .env-discovery-meta {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     flex-wrap: wrap;
   }
 
   .env-live-title {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 8px;
     min-width: 0;
+    flex-wrap: wrap;
   }
 
   .env-status-dot {
     width: 8px;
     height: 8px;
-    border-radius: 50%;
+    border-radius: var(--radius-pill, 999px);
     flex-shrink: 0;
     background: var(--fg-dim);
   }
 
   .env-status-dot.tone-ok {
     background: var(--ok);
+    box-shadow: 0 0 0 3px var(--ok-soft, color-mix(in srgb, var(--ok) 16%, transparent));
   }
 
   .env-status-dot.tone-warn {
     background: var(--warn);
+    box-shadow: 0 0 0 3px var(--warn-soft, color-mix(in srgb, var(--warn) 16%, transparent));
   }
 
   .env-status-dot.tone-err {
     background: var(--err);
+    box-shadow: 0 0 0 3px var(--err-soft, color-mix(in srgb, var(--err) 16%, transparent));
   }
 
   .lifecycle-actions {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     flex-wrap: wrap;
-    padding-top: 2px;
+    padding-top: 4px;
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
   .force-stop-btns {
@@ -4242,54 +4765,51 @@
   .env-toggles {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
 
   .sbx-card {
-    margin-top: 4px;
+    margin-top: 2px;
   }
 
   .sbx-divider {
     height: 1px;
-    background: var(--border);
+    background: var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     margin: 2px 0;
   }
 
   .sbx-fallback-note {
-    font-size: 11px;
-    padding: 5px 8px;
-  }
-
-  .field-hint {
-    font-size: 10.5px;
-    color: var(--fg-dim);
+    font-size: 11.5px;
+    padding: 8px 11px;
   }
 
   .env-link-card {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
-    padding: 8px 10px;
-    background: var(--bg);
-    border: 1px solid var(--border);
+    gap: 12px;
+    padding: 12px 14px;
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-wrap: wrap;
   }
 
   .env-link-info {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    font-size: 12px;
+    gap: 4px;
+    font-size: 12.5px;
   }
 
+  /* Mounts Table with Hairline Rows */
   .mounts-box {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 8px 10px;
-    border: 1px solid var(--border);
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-elevated);
+    overflow: hidden;
   }
 
   .mounts-head {
@@ -4298,6 +4818,9 @@
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
+    padding: 9px 12px;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
   .mounts-actions {
@@ -4307,73 +4830,68 @@
     flex-wrap: wrap;
   }
 
+  .mounts-empty {
+    padding: 12px;
+    font-size: 12px;
+    color: var(--fg-dim);
+  }
+
   .mount-rows {
     display: flex;
     flex-direction: column;
-    gap: 6px;
   }
 
   .mount-row-wrap {
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .mount-row-wrap:last-child {
+    border-bottom: none;
   }
 
   .mount-row {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
   }
 
   .mount-arrow {
     color: var(--fg-dim);
-    font-size: 11px;
+    font-size: 12px;
     flex-shrink: 0;
   }
 
   .mode-toggle {
-    min-width: 30px;
-    text-align: center;
+    min-width: 34px;
     font-family: var(--font-mono);
   }
 
   .mode-toggle.rw {
     color: var(--warn);
-    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
-  }
-
-  .danger-mini:hover:not(:disabled) {
-    color: var(--err);
-    border-color: var(--err);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    border-color: color-mix(in srgb, var(--warn) 35%, transparent);
   }
 
   .mount-warn {
-    font-size: 11px;
+    font-size: 11.5px;
     color: var(--err);
+    line-height: 1.4;
   }
 
   .err-inline {
     color: var(--err);
   }
 
-  .inspect-grid {
-    display: grid;
-    grid-template-columns: 92px minmax(0, 1fr);
-    gap: 4px 10px;
-    font-size: 11.5px;
-  }
-
-  .inspect-grid .k {
-    color: var(--fg-dim);
-  }
-
-  .inspect-grid .v {
-    color: var(--fg);
-  }
-
+  /* JSON Preview Disclosure */
   .preview-block {
-    border: 1px solid var(--border);
-    background: var(--bg);
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-elevated);
+    overflow: hidden;
   }
 
   .preview-toggle {
@@ -4381,14 +4899,18 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 6px 10px;
+    gap: 10px;
+    padding: 9px 12px;
     border: none;
     background: transparent;
     color: var(--fg-muted);
-    font-size: 11.5px;
+    font-size: 12px;
+    font-weight: 500;
     text-align: left;
     cursor: pointer;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .preview-toggle:hover {
@@ -4396,46 +4918,64 @@
     background: var(--bg-hover);
   }
 
+  .preview-toggle-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .preview-chevron {
+    display: inline-block;
+    transition: transform var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .preview-chevron.open {
+    transform: rotate(90deg);
+  }
+
   .json-pre {
     margin: 0;
-    padding: 10px 12px;
-    border-top: 1px solid var(--border);
+    padding: 12px 14px;
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-code);
     color: var(--fg);
     font-family: var(--font-mono);
     font-size: 11.5px;
-    max-height: 200px;
+    max-height: 220px;
     overflow: auto;
-    line-height: 1.45;
+    overscroll-behavior: contain;
+    line-height: 1.5;
   }
 
+  /* Banners & Utilities */
   .banner {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 8px;
-    padding: 7px 10px;
+    gap: 10px;
+    padding: 9px 12px;
+    border-radius: var(--radius-md, 8px);
     font-size: 12px;
-    line-height: 1.4;
+    line-height: 1.45;
     word-break: break-word;
   }
 
   .err-banner {
-    border: 1px solid var(--err);
+    border: 1px solid color-mix(in srgb, var(--err) 30%, transparent);
     color: var(--err);
-    background: color-mix(in srgb, var(--err) 9%, transparent);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
   .warn-banner {
-    border: 1px solid var(--warn);
+    border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
     color: var(--warn);
-    background: color-mix(in srgb, var(--warn) 9%, transparent);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
   .ok-banner {
-    border: 1px solid var(--ok);
+    border: 1px solid color-mix(in srgb, var(--ok) 30%, transparent);
     color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 9%, transparent);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
   }
 
   .dismiss-btn {
@@ -4443,21 +4983,38 @@
     background: transparent;
     color: inherit;
     padding: 0 4px;
+    border-radius: var(--radius-xs, 4px);
+    font-size: 14px;
+    line-height: 1;
     cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .dismiss-btn:hover {
+    background: color-mix(in srgb, currentColor 14%, transparent);
+  }
+
+  .empty-state {
+    padding: 20px 16px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px dashed var(--border);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    color: var(--fg-muted);
+    font-size: 12.5px;
+    text-align: center;
   }
 
   .mono {
     font-family: var(--font-mono);
   }
 
-  .muted {
-    color: var(--fg-dim);
-    font-size: 12px;
+  .tabular {
+    font-variant-numeric: tabular-nums;
   }
 
   .muted-inline {
     color: var(--fg-dim);
-    font-size: 10.5px;
+    font-size: 11.5px;
   }
 
   .truncate {
@@ -4470,6 +5027,51 @@
     .grid-2,
     .grid-3 {
       grid-template-columns: 1fr;
+    }
+
+    .inspect-grid {
+      grid-template-columns: 96px minmax(0, 1fr);
+    }
+  }
+
+  @keyframes onboard-fade-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  @keyframes onboard-pop-in {
+    from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .backdrop,
+    .modal {
+      animation: none;
+    }
+
+    .icon-close-btn,
+    .step-pill,
+    .tab-btn,
+    .seg-btn,
+    .choice-card,
+    .text-input,
+    .btn,
+    .btn-ghost,
+    .mini-btn,
+    .preview-toggle,
+    .preview-chevron {
+      transition: none;
     }
   }
 </style>

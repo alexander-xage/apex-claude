@@ -1394,6 +1394,32 @@
       acpPrefs: Object.keys(nextMap).length > 0 ? nextMap : undefined,
     });
   }
+
+  const SETTINGS_TAB_META: Record<SettingsTab, { title: string; subtitle: string }> = {
+    general: { title: 'General', subtitle: 'Display scale, default harness, and project paths' },
+    tui: { title: 'Appearance & TUI', subtitle: 'Color themes, typography, and per-ACP defaults' },
+    sidebars: { title: 'Sidebars', subtitle: 'Rail visibility and section placement' },
+    models: {
+      title: 'Models & Providers',
+      subtitle: 'Managed harnesses, accounts, and discovered models',
+    },
+    voice: {
+      title: 'Voice Mode',
+      subtitle: 'Local open-source push-to-talk via whisper.cpp',
+    },
+    vault: {
+      title: 'Credential Vault',
+      subtitle: 'Encrypted secrets, SSH keys, and domain autofill',
+    },
+    mcp: {
+      title: 'MCP Servers',
+      subtitle: 'Built-in and global Model Context Protocol servers',
+    },
+    shortcuts: {
+      title: 'Shortcuts & Commands',
+      subtitle: 'Keyboard navigation and chat slash commands',
+    },
+  };
 </script>
 
 <svelte:window onkeydown={handleWindowKeydown} />
@@ -1401,1805 +1427,2238 @@
 {#if open}
   <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class={embedded ? 'settings-pane-wrap' : 'backdrop'} onclick={embedded ? undefined : handleBackdropClick}>
+  <div
+    class={embedded ? 'settings-pane-wrap' : 'backdrop'}
+    data-slot={embedded ? 'settings-pane' : 'modal-backdrop'}
+    onclick={embedded ? undefined : handleBackdropClick}
+  >
     <div
       class={embedded ? 'modal embedded' : 'modal'}
+      data-slot="modal-sheet"
       bind:this={modalEl}
       role={embedded ? 'region' : 'dialog'}
       aria-modal={embedded ? undefined : 'true'}
       aria-label="ApexCode Settings"
     >
-      <header class="modal-head">
-        <div class="head-left">
-          <span class="modal-title">SETTINGS</span>
+      <div class="settings-shell">
+        <aside class="settings-sidebar" data-slot="settings-nav">
+          <div class="sidebar-brand">
+            <span class="modal-title">Settings</span>
+            <kbd class="kbd-hint" aria-hidden="true">⌘,</kbd>
+          </div>
+
           <div class="tab-nav" role="tablist" aria-label="Settings sections">
             <button
               type="button"
               role="tab"
               data-tab="general"
+              data-state={activeTab === 'general' ? 'active' : 'inactive'}
               aria-selected={activeTab === 'general'}
               class:selected={activeTab === 'general'}
               onclick={() => (activeTab = 'general')}
             >
-              General
+              <svg class="nav-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linecap="round"
+                />
+                <circle cx="5.5" cy="4.5" r="1.4" fill="currentColor" />
+                <circle cx="10.5" cy="8" r="1.4" fill="currentColor" />
+                <circle cx="6.5" cy="11.5" r="1.4" fill="currentColor" />
+              </svg>
+              <span>General</span>
             </button>
+
             <button
               type="button"
               role="tab"
               data-tab="tui"
+              data-state={activeTab === 'tui' ? 'active' : 'inactive'}
               aria-selected={activeTab === 'tui'}
               class:selected={activeTab === 'tui'}
               onclick={() => (activeTab = 'tui')}
             >
-              TUI
+              <svg class="nav-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect
+                  x="2"
+                  y="2.5"
+                  width="12"
+                  height="11"
+                  rx="2"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                />
+                <path
+                  d="M5 6.25l2 1.75-2 1.75M8.5 9.75H11"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span>TUI</span>
             </button>
+
             <button
               type="button"
               role="tab"
               data-tab="sidebars"
+              data-state={activeTab === 'sidebars' ? 'active' : 'inactive'}
               aria-selected={activeTab === 'sidebars'}
               class:selected={activeTab === 'sidebars'}
               onclick={() => (activeTab = 'sidebars')}
             >
-              Sidebars
+              <svg class="nav-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect
+                  x="2"
+                  y="2.5"
+                  width="12"
+                  height="11"
+                  rx="2"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                />
+                <path d="M5.75 2.5v11M10.25 2.5v11" stroke="currentColor" stroke-width="1.4" />
+              </svg>
+              <span>Sidebars</span>
             </button>
+
             <button
               type="button"
               role="tab"
               data-tab="models"
+              data-state={activeTab === 'models' ? 'active' : 'inactive'}
               aria-selected={activeTab === 'models'}
               class:selected={activeTab === 'models'}
               onclick={() => (activeTab = 'models')}
             >
-              Models
+              <svg class="nav-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path
+                  d="M8 2L13.2 5v6L8 14l-5.2-3V5L8 2z"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M8 8l5.2-3M8 8v6M8 8L2.8 5"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span>Models</span>
             </button>
+
             <button
               type="button"
               role="tab"
               data-tab="voice"
+              data-state={activeTab === 'voice' ? 'active' : 'inactive'}
               aria-selected={activeTab === 'voice'}
               class:selected={activeTab === 'voice'}
               onclick={() => (activeTab = 'voice')}
             >
-              Voice
+              <svg class="nav-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect
+                  x="5.75"
+                  y="2"
+                  width="4.5"
+                  height="7.5"
+                  rx="2.25"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                />
+                <path
+                  d="M3.5 7.75a4.5 4.5 0 0 0 9 0M8 12.25V14.25"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span>Voice</span>
             </button>
+
             <button
               type="button"
               role="tab"
               data-tab="vault"
+              data-state={activeTab === 'vault' ? 'active' : 'inactive'}
               aria-selected={activeTab === 'vault'}
               class:selected={activeTab === 'vault'}
               onclick={() => (activeTab = 'vault')}
             >
-              Vault
+              <svg class="nav-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect
+                  x="3"
+                  y="7"
+                  width="10"
+                  height="6.75"
+                  rx="1.75"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                />
+                <path
+                  d="M5.25 7V5.25a2.75 2.75 0 0 1 5.5 0V7"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span>Vault</span>
             </button>
+
             <button
               type="button"
               role="tab"
               data-tab="mcp"
+              data-state={activeTab === 'mcp' ? 'active' : 'inactive'}
               aria-selected={activeTab === 'mcp'}
               class:selected={activeTab === 'mcp'}
               onclick={() => (activeTab = 'mcp')}
             >
-              MCP
+              <svg class="nav-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <circle cx="4" cy="4.25" r="1.75" stroke="currentColor" stroke-width="1.4" />
+                <circle cx="12" cy="4.25" r="1.75" stroke="currentColor" stroke-width="1.4" />
+                <circle cx="8" cy="11.75" r="1.75" stroke="currentColor" stroke-width="1.4" />
+                <path
+                  d="M5.4 5.4l1.8 4.6M10.6 5.4l-1.8 4.6M5.75 4.25h4.5"
+                  stroke="currentColor"
+                  stroke-width="1.3"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span>MCP</span>
             </button>
+
             <button
               type="button"
               role="tab"
               data-tab="shortcuts"
+              data-state={activeTab === 'shortcuts' ? 'active' : 'inactive'}
               aria-selected={activeTab === 'shortcuts'}
               class:selected={activeTab === 'shortcuts'}
               onclick={() => (activeTab = 'shortcuts')}
             >
-              Shortcuts & /
+              <svg class="nav-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <rect
+                  x="1.75"
+                  y="3.5"
+                  width="12.5"
+                  height="9"
+                  rx="1.75"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                />
+                <path
+                  d="M4.5 6.5h1M7.5 6.5h1M10.5 6.5h1M5.25 9.5h5.5"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linecap="round"
+                />
+              </svg>
+              <span>Shortcuts &amp; /</span>
             </button>
           </div>
-        </div>
-        <button type="button" class="close-btn" onclick={onClose} aria-label="Close settings">
-          Esc ×
-        </button>
-      </header>
+        </aside>
 
-      <div class="settings-cmd-wrap">
-        <form class="settings-cmd-bar" onsubmit={runSettingsCommand}>
-          <span class="cmd-glyph" aria-hidden="true">/</span>
-          <input
-            bind:this={cmdInputEl}
-            type="text"
-            class="cmd-input"
-            bind:value={cmdText}
-            placeholder="Command… (/tab voice, /tab models, /tab vault, /theme, /scale 110, /font 14, /harness claude)"
-            aria-label="Settings command"
-            role="combobox"
-            aria-autocomplete="list"
-            aria-controls="settings-cmd-listbox"
-            aria-expanded={cmdMenuItems.length > 0}
-            onfocus={() => {
-              cmdFocused = true;
-              cmdMenuDismissed = false;
-              cmdActiveIdx = 0;
-            }}
-            onblur={() => {
-              cmdFocused = false;
-            }}
-            oninput={() => {
-              cmdMenuDismissed = false;
-              cmdActiveIdx = 0;
-              cmdFeedback = null;
-            }}
-            onkeydown={handleCmdKeydown}
-          />
-          {#if cmdFeedback}
-            <span class="cmd-feedback">✓ {cmdFeedback}</span>
-          {/if}
-        </form>
+        <div class="settings-main">
+          <header class="modal-head" data-slot="modal-header">
+            <div class="head-meta">
+              <h2 class="pane-heading">{SETTINGS_TAB_META[activeTab].title}</h2>
+              <span class="pane-subtitle">{SETTINGS_TAB_META[activeTab].subtitle}</span>
+            </div>
 
-        {#if cmdMenuItems.length > 0}
-          <div id="settings-cmd-listbox" class="cmd-menu" role="listbox" aria-label="Settings commands">
-            {#each cmdMenuItems as item, idx (item.id)}
+            <div class="head-actions">
+              <div class="settings-cmd-wrap">
+                <form class="settings-cmd-bar" onsubmit={runSettingsCommand}>
+                  <svg class="cmd-search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                    <circle cx="7.25" cy="7.25" r="4.75" stroke="currentColor" stroke-width="1.5" />
+                    <path d="M10.8 10.8L13.75 13.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  <input
+                    bind:this={cmdInputEl}
+                    type="text"
+                    class="cmd-input"
+                    bind:value={cmdText}
+                    placeholder="Run command… (/theme, /scale, /tab)"
+                    aria-label="Settings command"
+                    spellcheck="false"
+                    autocomplete="off"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-controls="settings-cmd-listbox"
+                    aria-expanded={cmdMenuItems.length > 0}
+                    onfocus={() => {
+                      cmdFocused = true;
+                      cmdMenuDismissed = false;
+                      cmdActiveIdx = 0;
+                    }}
+                    onblur={() => {
+                      cmdFocused = false;
+                    }}
+                    oninput={() => {
+                      cmdMenuDismissed = false;
+                      cmdActiveIdx = 0;
+                      cmdFeedback = null;
+                    }}
+                    onkeydown={handleCmdKeydown}
+                  />
+                  {#if !cmdFocused && !cmdText}
+                    <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+                  {/if}
+                </form>
+
+                {#if cmdMenuItems.length > 0}
+                  <div id="settings-cmd-listbox" class="cmd-menu" role="listbox" aria-label="Settings commands">
+                    {#each cmdMenuItems as item, idx (item.id)}
+                      <button
+                        type="button"
+                        role="option"
+                        aria-selected={idx === cmdActiveIdx}
+                        class="cmd-item"
+                        class:active={idx === cmdActiveIdx}
+                        tabindex="-1"
+                        onmousedown={(e) => e.preventDefault()}
+                        onmouseenter={() => (cmdActiveIdx = idx)}
+                        onclick={() => applyCmdSuggestion(item)}
+                      >
+                        <span class="cmd-label">{item.label}</span>
+                        <span class="cmd-detail">{item.detail}</span>
+                      </button>
+                    {/each}
+                  </div>
+                {/if}
+              </div>
+
               <button
                 type="button"
-                role="option"
-                aria-selected={idx === cmdActiveIdx}
-                class="cmd-item"
-                class:active={idx === cmdActiveIdx}
-                tabindex="-1"
-                onmousedown={(e) => e.preventDefault()}
-                onmouseenter={() => (cmdActiveIdx = idx)}
-                onclick={() => applyCmdSuggestion(item)}
+                class="icon-close-btn"
+                onclick={onClose}
+                aria-label="Close settings"
+                title="Close (Esc)"
               >
-                <span class="cmd-label">{item.label}</span>
-                <span class="cmd-detail">{item.detail}</span>
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path
+                    d="M4 4l8 8M12 4l-8 8"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                  />
+                </svg>
               </button>
-            {/each}
-          </div>
-        {/if}
-      </div>
-
-      <div class="modal-body" class:modal-body-flush={activeTab === 'vault'}>
-        {#if activeTab === 'general'}
-          <section class="section">
-            <div class="section-title">DISPLAY & SCALE</div>
-
-            <div class="pref-row">
-              <span class="pref-label">UI Scale ({formatUIScalePercent(prefs.uiScale)})</span>
-              <div class="control-row">
-                <button
-                  type="button"
-                  disabled={prefs.uiScale <= MIN_UI_SCALE}
-                  onclick={() => setUIScale(stepUIScale(prefs.uiScale, -1))}
-                >
-                  −
-                </button>
-                {#each UI_SCALE_PRESETS as preset (preset)}
-                  <button
-                    type="button"
-                    class:selected={Math.abs(prefs.uiScale - preset) < 0.01}
-                    onclick={() => setUIScale(preset)}
-                  >
-                    {formatUIScalePercent(preset)}
-                  </button>
-                {/each}
-                <button
-                  type="button"
-                  disabled={prefs.uiScale >= MAX_UI_SCALE}
-                  onclick={() => setUIScale(stepUIScale(prefs.uiScale, 1))}
-                >
-                  +
-                </button>
-                <button
-                  type="button"
-                  disabled={Math.abs(prefs.uiScale - DEFAULT_UI_SCALE) < 0.01}
-                  onclick={() => setUIScale(DEFAULT_UI_SCALE)}
-                >
-                  Reset
-                </button>
-              </div>
             </div>
-          </section>
+          </header>
 
-          <section class="section">
-            <div class="section-title">DEFAULTS</div>
-
-            <div class="pref-row">
-              <span class="pref-label">Default Harness</span>
-              <div class="btn-group">
-                {#each agents as agent (agent.id)}
-                  <button
-                    type="button"
-                    class:selected={(prefs.defaultHarness || agents[0]?.id || 'agy') === agent.id}
-                    onclick={() => onUpdatePrefs({ ...prefs, defaultHarness: agent.id })}
-                  >
-                    {agent.name}
-                  </button>
-                {/each}
-              </div>
+          {#if cmdFeedback}
+            <div class="cmd-feedback-bar" role="status" aria-live="polite">
+              <span class="cmd-feedback-text">✓ {cmdFeedback}</span>
+              <button
+                type="button"
+                class="dismiss-feedback"
+                aria-label="Dismiss status message"
+                onclick={() => (cmdFeedback = null)}
+              >
+                ×
+              </button>
             </div>
-          </section>
+          {/if}
 
-          <section class="section">
-            <div class="section-title">PROJECT &amp; OFFLOAD DIRECTORIES</div>
-            <p class="hint">
-              Default paths used when cloning/creating projects or offloading <code>.apex/</code> state outside repositories.
-            </p>
+          <div
+            class="modal-body"
+            class:modal-body-flush={activeTab === 'vault'}
+            data-slot="modal-body"
+          >
+            {#if activeTab === 'general'}
+              <div class="body-inner">
+                <section class="section">
+                  <div class="section-header">
+                    <h3 class="section-title">Display &amp; Scale</h3>
+                  </div>
 
-            {#if dirPickError}
-              <div class="probe-err" role="alert">[dir] {dirPickError}</div>
-            {/if}
-
-            <div class="dir-pref-card">
-              <div class="dir-pref-row">
-                <label class="pref-label" for="pref-default-projects-dir">
-                  Default Projects Directory
-                </label>
-                <div class="dir-input-row">
-                  <input
-                    id="pref-default-projects-dir"
-                    type="text"
-                    class="dir-input"
-                    bind:value={defaultProjectsDirDraft}
-                    placeholder="~/Documents/GitHub (or custom projects root)"
-                    onblur={() =>
-                      saveDirectoryPref('defaultProjectsDir', defaultProjectsDirDraft)}
-                    onkeydown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        saveDirectoryPref('defaultProjectsDir', defaultProjectsDirDraft);
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onclick={() =>
-                      void browseDirectoryPref(
-                        'defaultProjectsDir',
-                        'Select Default Projects Directory',
-                      )}
-                  >
-                    Browse…
-                  </button>
-                  {#if prefs.defaultProjectsDir}
-                    <button
-                      type="button"
-                      class="small-reset-btn"
-                      onclick={() => {
-                        defaultProjectsDirDraft = '';
-                        saveDirectoryPref('defaultProjectsDir', '');
-                      }}
-                    >
-                      Clear
-                    </button>
-                  {/if}
-                </div>
-              </div>
-
-              <div class="dir-pref-row">
-                <label class="pref-label" for="pref-default-offload-root">
-                  Default Offload Root
-                </label>
-                <div class="dir-input-row">
-                  <input
-                    id="pref-default-offload-root"
-                    type="text"
-                    class="dir-input"
-                    bind:value={defaultOffloadRootDraft}
-                    placeholder="/Volumes/SSD/apex-state (optional external root)"
-                    onblur={() =>
-                      saveDirectoryPref('defaultOffloadRoot', defaultOffloadRootDraft)}
-                    onkeydown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        saveDirectoryPref('defaultOffloadRoot', defaultOffloadRootDraft);
-                      }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onclick={() =>
-                      void browseDirectoryPref(
-                        'defaultOffloadRoot',
-                        'Select Default Offload Root Directory',
-                      )}
-                  >
-                    Browse…
-                  </button>
-                  {#if prefs.defaultOffloadRoot}
-                    <button
-                      type="button"
-                      class="small-reset-btn"
-                      onclick={() => {
-                        defaultOffloadRootDraft = '';
-                        saveDirectoryPref('defaultOffloadRoot', '');
-                      }}
-                    >
-                      Clear
-                    </button>
-                  {/if}
-                </div>
-              </div>
-            </div>
-          </section>
-        {:else if activeTab === 'tui'}
-          <div class="subtab-bar" role="tablist" aria-label="TUI setting categories">
-            <button
-              type="button"
-              role="tab"
-              class="subtab-btn"
-              aria-selected={activeTuiSubTab === 'basic'}
-              class:selected={activeTuiSubTab === 'basic'}
-              onclick={() => (activeTuiSubTab = 'basic')}
-            >
-              Basic Settings
-            </button>
-            <button
-              type="button"
-              role="tab"
-              class="subtab-btn"
-              aria-selected={activeTuiSubTab === 'per-acp'}
-              class:selected={activeTuiSubTab === 'per-acp'}
-              onclick={() => (activeTuiSubTab = 'per-acp')}
-            >
-              Per-ACP Settings
-            </button>
-          </div>
-
-          {#if activeTuiSubTab === 'basic'}
-            <section class="section">
-              <div class="section-title">BASIC TUI SETTINGS</div>
-
-              <div class="pref-row pref-row-stack">
-                <span class="pref-label">Theme</span>
-                <div class="theme-grid">
-                  {#each UI_THEMES as t (t)}
-                    {@const meta = UI_THEME_META[t]}
-                    <button
-                      type="button"
-                      class="theme-chip"
-                      class:selected={prefs.theme === t}
-                      onclick={() => setTheme(t)}
-                    >
-                      <span class="theme-swatches" aria-hidden="true">
-                        <span class="theme-dot" style="background: {meta.swatches[0]}"></span>
-                        <span class="theme-dot" style="background: {meta.swatches[1]}"></span>
-                        <span class="theme-dot" style="background: {meta.swatches[2]}"></span>
-                      </span>
-                      <span>{UI_THEME_LABELS[t]}</span>
-                    </button>
-                  {/each}
-                </div>
-              </div>
-
-              <div class="pref-row">
-                <span class="pref-label">Font Size ({prefs.fontSize}px)</span>
-                <div class="control-row">
-                  <button
-                    type="button"
-                    disabled={prefs.fontSize <= MIN_FONT_SIZE}
-                    onclick={() => setFontSize(prefs.fontSize - 1)}
-                  >
-                    A−
-                  </button>
-                  <input
-                    type="range"
-                    min={MIN_FONT_SIZE}
-                    max={MAX_FONT_SIZE}
-                    step="1"
-                    value={prefs.fontSize}
-                    oninput={(e) => setFontSize(Number((e.currentTarget as HTMLInputElement).value))}
-                  />
-                  <button
-                    type="button"
-                    disabled={prefs.fontSize >= MAX_FONT_SIZE}
-                    onclick={() => setFontSize(prefs.fontSize + 1)}
-                  >
-                    A+
-                  </button>
-                  <button
-                    type="button"
-                    disabled={prefs.fontSize === DEFAULT_FONT_SIZE}
-                    onclick={() => setFontSize(DEFAULT_FONT_SIZE)}
-                  >
-                    Reset
-                  </button>
-                </div>
-              </div>
-
-              <div class="pref-row">
-                <span class="pref-label">[SYS] Logs</span>
-                <button
-                  type="button"
-                  class:selected={Boolean(prefs.showSystemLogs)}
-                  onclick={() => onUpdatePrefs({ ...prefs, showSystemLogs: !prefs.showSystemLogs })}
-                >
-                  {prefs.showSystemLogs ? 'All' : 'Errors only'}
-                </button>
-              </div>
-            </section>
-          {:else}
-            <section class="section">
-              <div class="section-title">PER-ACP SETTINGS</div>
-              <p class="hint">
-                Configure default model, reasoning effort, and TUI display behavior independently for each ACP harness.
-              </p>
-
-              <div class="acp-card-list">
-                {#each agents as agent (agent.id)}
-                  {@const cfg = getAcpPref(agent.id)}
-                  {@const modelOpts = mergedModelOptionsForHarness(agent.id)}
-                  {@const activeModel = cfg.defaultModel || defaultModelForHarness(agent.id, prefs.acpPrefs, modelRepo)}
-                  {@const effortOpts = effortsForModel(agent.id, activeModel, modelRepo)}
-                  {@const hasOverrides = Boolean(prefs.acpPrefs?.[agent.id])}
-                  <div class="acp-card">
-                    <div class="acp-card-head">
-                      <div class="acp-card-title">
-                        <span class="acp-badge">{agent.badge}</span>
-                        <span>{agent.name}</span>
+                  <div class="settings-card">
+                    <div class="pref-row">
+                      <div class="pref-meta">
+                        <span class="pref-label">UI Scale</span>
+                        <span class="pref-desc">Zoom interface layout and typography uniformly</span>
                       </div>
-                      {#if hasOverrides}
+                      <div class="control-row">
+                        <span class="mono-readout">{formatUIScalePercent(prefs.uiScale)}</span>
                         <button
                           type="button"
-                          class="small-reset-btn"
-                          onclick={() => resetAcpPref(agent.id)}
+                          class="step-btn"
+                          aria-label="Decrease UI scale"
+                          disabled={prefs.uiScale <= MIN_UI_SCALE}
+                          onclick={() => setUIScale(stepUIScale(prefs.uiScale, -1))}
+                        >
+                          −
+                        </button>
+                        <div class="seg-track" role="group" aria-label="UI scale presets">
+                          {#each UI_SCALE_PRESETS as preset (preset)}
+                            <button
+                              type="button"
+                              class="seg-item mono-num"
+                              class:selected={Math.abs(prefs.uiScale - preset) < 0.01}
+                              onclick={() => setUIScale(preset)}
+                            >
+                              {formatUIScalePercent(preset)}
+                            </button>
+                          {/each}
+                        </div>
+                        <button
+                          type="button"
+                          class="step-btn"
+                          aria-label="Increase UI scale"
+                          disabled={prefs.uiScale >= MAX_UI_SCALE}
+                          onclick={() => setUIScale(stepUIScale(prefs.uiScale, 1))}
+                        >
+                          +
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-ghost"
+                          disabled={Math.abs(prefs.uiScale - DEFAULT_UI_SCALE) < 0.01}
+                          onclick={() => setUIScale(DEFAULT_UI_SCALE)}
                         >
                           Reset
                         </button>
-                      {/if}
+                      </div>
                     </div>
+                  </div>
+                </section>
 
+                <section class="section">
+                  <div class="section-header">
+                    <h3 class="section-title">Defaults</h3>
+                  </div>
+
+                  <div class="settings-card">
                     <div class="pref-row">
-                      <span class="pref-label">Default Model</span>
-                      <ApexSelect
-                        ariaLabel={`${agent.name} default model`}
-                        compact={true}
-                        disabled={modelOpts.length === 0}
-                        placeholder="No models discovered yet"
-                        value={activeModel}
-                        options={modelOpts.map((m) => ({ value: m.value, label: m.label }))}
-                        onChange={(val) => updateAcpPref(agent.id, { defaultModel: val })}
-                      />
+                      <div class="pref-meta">
+                        <span class="pref-label">Default Harness</span>
+                        <span class="pref-desc">Coding agent pre-selected when starting new threads</span>
+                      </div>
+                      <div class="seg-track" role="group" aria-label="Default harness">
+                        {#each agents as agent (agent.id)}
+                          <button
+                            type="button"
+                            class="seg-item"
+                            class:selected={(prefs.defaultHarness || agents[0]?.id || 'agy') === agent.id}
+                            onclick={() => onUpdatePrefs({ ...prefs, defaultHarness: agent.id })}
+                          >
+                            {agent.name}
+                          </button>
+                        {/each}
+                      </div>
                     </div>
+                  </div>
+                </section>
 
-                    <div class="pref-row">
-                      <span class="pref-label">Default Effort</span>
-                      <ApexSelect
-                        ariaLabel={`${agent.name} default effort`}
-                        compact={true}
-                        value={cfg.defaultEffort || defaultEffortForHarness(agent.id, prefs.acpPrefs, activeModel, modelRepo)}
-                        options={effortOpts.map((ef) => ({ value: ef.value, label: ef.label }))}
-                        onChange={(val) => updateAcpPref(agent.id, { defaultEffort: val })}
-                      />
-                    </div>
+                <section class="section">
+                  <div class="section-header">
+                    <h3 class="section-title">Project &amp; Offload Directories</h3>
+                    <p class="hint">
+                      Default paths used when cloning or creating projects, or offloading <code>.apex/</code> state outside repositories.
+                    </p>
+                  </div>
 
-                    <div class="pref-row">
-                      <span class="pref-label">Thought Blocks</span>
-                      <button
-                        type="button"
-                        class:selected={cfg.showThoughts !== false}
-                        onclick={() =>
-                          updateAcpPref(agent.id, {
-                            showThoughts: cfg.showThoughts === false ? true : false,
-                          })}
-                      >
-                        {cfg.showThoughts === false ? 'Hidden' : 'Shown'}
-                      </button>
-                    </div>
+                  {#if dirPickError}
+                    <div class="banner err-banner" role="alert">{dirPickError}</div>
+                  {/if}
 
-                    <div class="pref-row">
-                      <span class="pref-label">Auto-Expand Tool Calls</span>
-                      <button
-                        type="button"
-                        class:selected={Boolean(cfg.autoExpandTools)}
-                        onclick={() =>
-                          updateAcpPref(agent.id, {
-                            autoExpandTools: !cfg.autoExpandTools,
-                          })}
-                      >
-                        {cfg.autoExpandTools ? 'On' : 'Off'}
-                      </button>
-                    </div>
-
-                    {#if agent.id === 'claude'}
-                      <div class="pref-row">
-                        <span class="pref-label">Ultracode (Default)</span>
+                  <div class="settings-card">
+                    <div class="pref-row pref-row-stack">
+                      <div class="pref-meta">
+                        <label class="pref-label" for="pref-default-projects-dir">
+                          Default Projects Directory
+                        </label>
+                        <span class="pref-desc">Parent folder pre-filled for Git clones and new projects</span>
+                      </div>
+                      <div class="dir-input-row">
+                        <input
+                          id="pref-default-projects-dir"
+                          type="text"
+                          class="dir-input"
+                          spellcheck="false"
+                          autocomplete="off"
+                          bind:value={defaultProjectsDirDraft}
+                          placeholder="~/Documents/GitHub…"
+                          onblur={() =>
+                            saveDirectoryPref('defaultProjectsDir', defaultProjectsDirDraft)}
+                          onkeydown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              saveDirectoryPref('defaultProjectsDir', defaultProjectsDirDraft);
+                            }
+                          }}
+                        />
                         <button
                           type="button"
-                          class:selected={Boolean(cfg.ultracode)}
+                          class="btn-secondary"
                           onclick={() =>
-                            updateAcpPref(agent.id, {
-                              ultracode: !cfg.ultracode,
-                            })}
+                            void browseDirectoryPref(
+                              'defaultProjectsDir',
+                              'Select Default Projects Directory',
+                            )}
                         >
-                          {cfg.ultracode ? 'On' : 'Off'}
+                          Browse…
                         </button>
-                      </div>
-                    {/if}
-                  </div>
-                {/each}
-              </div>
-            </section>
-          {/if}
-        {:else if activeTab === 'sidebars'}
-          <section class="section">
-            <div class="section-title">Sidebars</div>
-            <div class="pref-row">
-              <span class="pref-label">Left</span>
-              <button
-                type="button"
-                class:selected={!prefs.leftSidebarCollapsed}
-                onclick={() =>
-                  onUpdatePrefs({ ...prefs, leftSidebarCollapsed: !prefs.leftSidebarCollapsed })}
-              >
-                {prefs.leftSidebarCollapsed ? 'Hidden' : 'Visible'}
-              </button>
-            </div>
-            <div class="pref-row">
-              <span class="pref-label">Right</span>
-              <button
-                type="button"
-                class:selected={!prefs.rightSidebarCollapsed}
-                onclick={() =>
-                  onUpdatePrefs({ ...prefs, rightSidebarCollapsed: !prefs.rightSidebarCollapsed })}
-              >
-                {prefs.rightSidebarCollapsed ? 'Hidden' : 'Visible'}
-              </button>
-            </div>
-          </section>
-
-          <section class="section">
-            <div class="section-title">Placement</div>
-            {#each SIDEBAR_SECTIONS as sec (sec)}
-              <div class="pref-row">
-                <span class="pref-label">{SIDEBAR_SECTION_LABELS[sec]}</span>
-                <div class="btn-group">
-                  <button
-                    type="button"
-                    class:selected={placement[sec] === 'left'}
-                    onclick={() => moveSection(sec, 'left')}
-                  >
-                    ← Left
-                  </button>
-                  <button
-                    type="button"
-                    class:selected={placement[sec] === 'right'}
-                    onclick={() => moveSection(sec, 'right')}
-                  >
-                    Right →
-                  </button>
-                </div>
-              </div>
-            {/each}
-          </section>
-        {:else if activeTab === 'models'}
-          <section class="section">
-            <div class="section-head-row">
-              <span class="section-title">MODELS & PROVIDERS</span>
-              <div class="btn-group">
-                <button
-                  type="button"
-                  disabled={probingHarnessId !== null}
-                  onclick={() => void handleDiscoverModels('')}
-                >
-                  {probingHarnessId === '__all__' ? 'Discovering…' : 'Discover All Models'}
-                </button>
-                <button type="button" disabled={loading} onclick={() => void refreshHarnesses()}>
-                  {loading ? 'Checking…' : '↻ Refresh'}
-                </button>
-              </div>
-            </div>
-            {#if modelRepo?.path}
-              <p class="hint">
-                Model Repository: <code>{modelRepo.path}</code> (auto-discovered on startup and every 15m; effort variants are folded automatically; no curated/seeded models).
-              </p>
-            {/if}
-
-            {#if error}
-              <div class="err">[err] {error}</div>
-            {/if}
-            {#if signInNotice}
-              <div class="notice">{signInNotice}</div>
-            {/if}
-
-            {#if harnesses.length === 0}
-              <div class="muted">{loading ? 'Loading…' : 'None'}</div>
-            {:else}
-              <ul class="health-list">
-                {#each harnesses as h (h.id)}
-                  {@const busy = busyHarnessId === h.id}
-                  <li class="health-row">
-                    <div class="health-top">
-                      <span class="h-badge">{h.badge}</span>
-                      <span class="h-name">{h.name}</span>
-                      <span class="h-status" class:status-ready={h.installed} class:status-missing={!h.installed}>
-                        {h.installed ? (h.version ? `Installed · ${h.version}` : 'Installed') : 'Not installed'}
-                      </span>
-                      <div class="btn-group">
-                        {#if h.installed}
-                          <button type="button" disabled={busy} onclick={() => beginInstall(h)}>
-                            {busy ? 'Installing…' : 'Reinstall'}
-                          </button>
-                          <button type="button" disabled={busy} onclick={() => void handleUninstall(h.id)}>
-                            Uninstall
-                          </button>
-                        {:else}
+                        {#if prefs.defaultProjectsDir}
                           <button
                             type="button"
-                            class="selected"
-                            disabled={busy}
-                            onclick={() => beginInstall(h)}
+                            class="btn-ghost"
+                            onclick={() => {
+                              defaultProjectsDirDraft = '';
+                              saveDirectoryPref('defaultProjectsDir', '');
+                            }}
                           >
-                            {busy ? 'Installing…' : 'Install'}
+                            Clear
                           </button>
                         {/if}
                       </div>
                     </div>
 
-                    {#if confirmInstallId === h.id}
-                      <div class="perm-box">
-                        <div class="perm-cmd">{h.installSummary}</div>
-                        {#if h.installKind === 'binary'}
-                          <input
-                            type="text"
-                            bind:value={customBinaryPath}
-                            placeholder="Optional: custom local path (leave blank for automatic install)"
-                            aria-label="Optional custom binary path"
-                          />
-                        {/if}
-                        <div class="btn-group">
+                    <div class="pref-row pref-row-stack">
+                      <div class="pref-meta">
+                        <label class="pref-label" for="pref-default-offload-root">
+                          Default Offload Root
+                        </label>
+                        <span class="pref-desc">Optional external volume or folder for offloaded <code>.apex/</code> state</span>
+                      </div>
+                      <div class="dir-input-row">
+                        <input
+                          id="pref-default-offload-root"
+                          type="text"
+                          class="dir-input"
+                          spellcheck="false"
+                          autocomplete="off"
+                          bind:value={defaultOffloadRootDraft}
+                          placeholder="/Volumes/SSD/apex-state…"
+                          onblur={() =>
+                            saveDirectoryPref('defaultOffloadRoot', defaultOffloadRootDraft)}
+                          onkeydown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              saveDirectoryPref('defaultOffloadRoot', defaultOffloadRootDraft);
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          class="btn-secondary"
+                          onclick={() =>
+                            void browseDirectoryPref(
+                              'defaultOffloadRoot',
+                              'Select Default Offload Root Directory',
+                            )}
+                        >
+                          Browse…
+                        </button>
+                        {#if prefs.defaultOffloadRoot}
                           <button
                             type="button"
-                            class="selected"
-                            disabled={busy}
-                            onclick={() => void approveInstall(h)}
+                            class="btn-ghost"
+                            onclick={() => {
+                              defaultOffloadRootDraft = '';
+                              saveDirectoryPref('defaultOffloadRoot', '');
+                            }}
                           >
-                            {busy ? 'Installing…' : 'Approve & Install'}
+                            Clear
                           </button>
-                          <button type="button" disabled={busy} onclick={() => (confirmInstallId = null)}>
-                            Cancel
+                        {/if}
+                      </div>
+                    </div>
+                  </div>
+                </section>
+              </div>
+            {:else if activeTab === 'tui'}
+              <div class="body-inner">
+                <div class="subtab-bar" role="tablist" aria-label="TUI setting categories">
+                  <button
+                    type="button"
+                    role="tab"
+                    class="subtab-btn"
+                    aria-selected={activeTuiSubTab === 'basic'}
+                    class:selected={activeTuiSubTab === 'basic'}
+                    onclick={() => (activeTuiSubTab = 'basic')}
+                  >
+                    Basic Settings
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    class="subtab-btn"
+                    aria-selected={activeTuiSubTab === 'per-acp'}
+                    class:selected={activeTuiSubTab === 'per-acp'}
+                    onclick={() => (activeTuiSubTab = 'per-acp')}
+                  >
+                    Per-ACP Settings
+                  </button>
+                </div>
+
+                {#if activeTuiSubTab === 'basic'}
+                  <section class="section">
+                    <div class="section-header">
+                      <h3 class="section-title">Color Theme</h3>
+                      <p class="hint">Applies across all panes, code blocks, diffs, and dialogs.</p>
+                    </div>
+
+                    <div class="theme-grid" role="radiogroup" aria-label="Color theme">
+                      {#each UI_THEMES as t (t)}
+                        {@const meta = UI_THEME_META[t]}
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={prefs.theme === t}
+                          data-state={prefs.theme === t ? 'active' : 'inactive'}
+                          class="theme-card"
+                          class:selected={prefs.theme === t}
+                          onclick={() => setTheme(t)}
+                        >
+                          <span
+                            class="theme-preview"
+                            style="background: {meta.swatches[0]}"
+                            aria-hidden="true"
+                          >
+                            <span class="preview-bar" style="background: {meta.swatches[1]}"></span>
+                            <span class="preview-accent" style="background: {meta.swatches[2]}"></span>
+                          </span>
+                          <span class="theme-card-info">
+                            <span class="theme-card-name">{UI_THEME_LABELS[t]}</span>
+                            <span class="theme-card-scheme">{meta.scheme}</span>
+                          </span>
+                          {#if prefs.theme === t}
+                            <span class="theme-check" aria-hidden="true">✓</span>
+                          {/if}
+                        </button>
+                      {/each}
+                    </div>
+                  </section>
+
+                  <section class="section">
+                    <div class="section-header">
+                      <h3 class="section-title">Typography &amp; Output</h3>
+                    </div>
+
+                    <div class="settings-card">
+                      <div class="pref-row">
+                        <div class="pref-meta">
+                          <span class="pref-label">Code Font Size</span>
+                          <span class="pref-desc">Monospace font size for code blocks, paths, and diffs</span>
+                        </div>
+                        <div class="control-row">
+                          <button
+                            type="button"
+                            class="step-btn"
+                            aria-label="Decrease font size"
+                            disabled={prefs.fontSize <= MIN_FONT_SIZE}
+                            onclick={() => setFontSize(prefs.fontSize - 1)}
+                          >
+                            A−
+                          </button>
+                          <input
+                            type="range"
+                            class="range-slider"
+                            aria-label="Monospace font size in pixels"
+                            min={MIN_FONT_SIZE}
+                            max={MAX_FONT_SIZE}
+                            step="1"
+                            value={prefs.fontSize}
+                            oninput={(e) => setFontSize(Number((e.currentTarget as HTMLInputElement).value))}
+                          />
+                          <button
+                            type="button"
+                            class="step-btn"
+                            aria-label="Increase font size"
+                            disabled={prefs.fontSize >= MAX_FONT_SIZE}
+                            onclick={() => setFontSize(prefs.fontSize + 1)}
+                          >
+                            A+
+                          </button>
+                          <span class="mono-readout">{prefs.fontSize}px</span>
+                          <button
+                            type="button"
+                            class="btn-ghost"
+                            disabled={prefs.fontSize === DEFAULT_FONT_SIZE}
+                            onclick={() => setFontSize(DEFAULT_FONT_SIZE)}
+                          >
+                            Reset
                           </button>
                         </div>
                       </div>
-                    {/if}
 
-                    {#if h.installed}
-                      <div class="accounts-block">
-                        <div class="accounts-head">
-                          <span class="section-title">Accounts</span>
+                      <div class="pref-row">
+                        <div class="pref-meta">
+                          <span class="pref-label">System Logs (<code>[SYS]</code>)</span>
+                          <span class="pref-desc">Show all diagnostic events or only errors in thread streams</span>
+                        </div>
+                        <button
+                          type="button"
+                          class="pill-toggle"
+                          class:selected={Boolean(prefs.showSystemLogs)}
+                          onclick={() => onUpdatePrefs({ ...prefs, showSystemLogs: !prefs.showSystemLogs })}
+                        >
+                          <span class="toggle-dot" aria-hidden="true"></span>
+                          <span>{prefs.showSystemLogs ? 'All' : 'Errors only'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </section>
+                {:else}
+                  <section class="section">
+                    <div class="section-header">
+                      <h3 class="section-title">Per-ACP Defaults</h3>
+                      <p class="hint">
+                        Configure default model, reasoning effort, and stream display behavior independently for each ACP harness.
+                      </p>
+                    </div>
+
+                    <div class="acp-card-list">
+                      {#each agents as agent (agent.id)}
+                        {@const cfg = getAcpPref(agent.id)}
+                        {@const modelOpts = mergedModelOptionsForHarness(agent.id)}
+                        {@const activeModel = cfg.defaultModel || defaultModelForHarness(agent.id, prefs.acpPrefs, modelRepo)}
+                        {@const effortOpts = effortsForModel(agent.id, activeModel, modelRepo)}
+                        {@const hasOverrides = Boolean(prefs.acpPrefs?.[agent.id])}
+                        <div class="acp-card">
+                          <div class="acp-card-head">
+                            <div class="acp-card-title">
+                              <span class="acp-badge" translate="no">{agent.badge}</span>
+                              <span>{agent.name}</span>
+                            </div>
+                            {#if hasOverrides}
+                              <button
+                                type="button"
+                                class="btn-ghost"
+                                onclick={() => resetAcpPref(agent.id)}
+                              >
+                                Reset
+                              </button>
+                            {/if}
+                          </div>
+
+                          <div class="card-rows">
+                            <div class="pref-row">
+                              <span class="pref-label">Default Model</span>
+                              <ApexSelect
+                                ariaLabel={`${agent.name} default model`}
+                                compact={true}
+                                disabled={modelOpts.length === 0}
+                                placeholder="No models discovered yet"
+                                value={activeModel}
+                                options={modelOpts.map((m) => ({ value: m.value, label: m.label }))}
+                                onChange={(val) => updateAcpPref(agent.id, { defaultModel: val })}
+                              />
+                            </div>
+
+                            <div class="pref-row">
+                              <span class="pref-label">Default Effort</span>
+                              <ApexSelect
+                                ariaLabel={`${agent.name} default effort`}
+                                compact={true}
+                                value={cfg.defaultEffort || defaultEffortForHarness(agent.id, prefs.acpPrefs, activeModel, modelRepo)}
+                                options={effortOpts.map((ef) => ({ value: ef.value, label: ef.label }))}
+                                onChange={(val) => updateAcpPref(agent.id, { defaultEffort: val })}
+                              />
+                            </div>
+
+                            <div class="pref-row">
+                              <span class="pref-label">Thought Blocks</span>
+                              <button
+                                type="button"
+                                class="pill-toggle"
+                                class:selected={cfg.showThoughts !== false}
+                                onclick={() =>
+                                  updateAcpPref(agent.id, {
+                                    showThoughts: cfg.showThoughts === false ? true : false,
+                                  })}
+                              >
+                                <span class="toggle-dot" aria-hidden="true"></span>
+                                <span>{cfg.showThoughts === false ? 'Hidden' : 'Shown'}</span>
+                              </button>
+                            </div>
+
+                            <div class="pref-row">
+                              <span class="pref-label">Auto-Expand Tool Calls</span>
+                              <button
+                                type="button"
+                                class="pill-toggle"
+                                class:selected={Boolean(cfg.autoExpandTools)}
+                                onclick={() =>
+                                  updateAcpPref(agent.id, {
+                                    autoExpandTools: !cfg.autoExpandTools,
+                                  })}
+                              >
+                                <span class="toggle-dot" aria-hidden="true"></span>
+                                <span>{cfg.autoExpandTools ? 'On' : 'Off'}</span>
+                              </button>
+                            </div>
+
+                            {#if agent.id === 'claude'}
+                              <div class="pref-row">
+                                <span class="pref-label">Ultracode (Default)</span>
+                                <button
+                                  type="button"
+                                  class="pill-toggle"
+                                  class:selected={Boolean(cfg.ultracode)}
+                                  onclick={() =>
+                                    updateAcpPref(agent.id, {
+                                      ultracode: !cfg.ultracode,
+                                    })}
+                                >
+                                  <span class="toggle-dot" aria-hidden="true"></span>
+                                  <span>{cfg.ultracode ? 'On' : 'Off'}</span>
+                                </button>
+                              </div>
+                            {/if}
+                          </div>
+                        </div>
+                      {/each}
+                    </div>
+                  </section>
+                {/if}
+              </div>
+            {:else if activeTab === 'sidebars'}
+              <div class="body-inner">
+                <section class="section">
+                  <div class="section-header">
+                    <h3 class="section-title">Sidebar Visibility</h3>
+                  </div>
+
+                  <div class="settings-card">
+                    <div class="pref-row">
+                      <div class="pref-meta">
+                        <span class="pref-label">Left Sidebar</span>
+                        <span class="pref-desc">Pin or collapse the primary left rail (⌘B / ⌘[)</span>
+                      </div>
+                      <button
+                        type="button"
+                        class="pill-toggle"
+                        class:selected={!prefs.leftSidebarCollapsed}
+                        onclick={() =>
+                          onUpdatePrefs({ ...prefs, leftSidebarCollapsed: !prefs.leftSidebarCollapsed })}
+                      >
+                        <span class="toggle-dot" aria-hidden="true"></span>
+                        <span>{prefs.leftSidebarCollapsed ? 'Hidden' : 'Visible'}</span>
+                      </button>
+                    </div>
+
+                    <div class="pref-row">
+                      <div class="pref-meta">
+                        <span class="pref-label">Right Sidebar</span>
+                        <span class="pref-desc">Pin or collapse the secondary right rail (⌘⇧B / ⌘])</span>
+                      </div>
+                      <button
+                        type="button"
+                        class="pill-toggle"
+                        class:selected={!prefs.rightSidebarCollapsed}
+                        onclick={() =>
+                          onUpdatePrefs({ ...prefs, rightSidebarCollapsed: !prefs.rightSidebarCollapsed })}
+                      >
+                        <span class="toggle-dot" aria-hidden="true"></span>
+                        <span>{prefs.rightSidebarCollapsed ? 'Hidden' : 'Visible'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="section">
+                  <div class="section-header">
+                    <h3 class="section-title">Section Placement</h3>
+                    <p class="hint">Dock each workbench section on either the left or right rail.</p>
+                  </div>
+
+                  <div class="settings-card">
+                    {#each SIDEBAR_SECTIONS as sec (sec)}
+                      <div class="pref-row">
+                        <span class="pref-label">{SIDEBAR_SECTION_LABELS[sec]}</span>
+                        <div class="seg-track" role="group" aria-label={`${SIDEBAR_SECTION_LABELS[sec]} side`}>
                           <button
                             type="button"
-                            onclick={() => {
-                              addingAccountFor = addingAccountFor === h.id ? null : h.id;
-                              newAccountLabel = '';
-                            }}
+                            class="seg-item"
+                            class:selected={placement[sec] === 'left'}
+                            onclick={() => moveSection(sec, 'left')}
                           >
-                            + Account
+                            ← Left
+                          </button>
+                          <button
+                            type="button"
+                            class="seg-item"
+                            class:selected={placement[sec] === 'right'}
+                            onclick={() => moveSection(sec, 'right')}
+                          >
+                            Right →
                           </button>
                         </div>
+                      </div>
+                    {/each}
+                  </div>
+                </section>
+              </div>
+            {:else if activeTab === 'models'}
+              <div class="body-inner">
+                <section class="section">
+                  <div class="section-head-row">
+                    <div class="section-header">
+                      <h3 class="section-title">Managed Harnesses &amp; Catalog</h3>
+                      <p class="hint">Auto-discovered on startup and every 15m with effort variants folded automatically.</p>
+                    </div>
+                    <div class="btn-group">
+                      <button
+                        type="button"
+                        class="btn-primary"
+                        disabled={probingHarnessId !== null}
+                        onclick={() => void handleDiscoverModels('')}
+                      >
+                        {probingHarnessId === '__all__' ? 'Discovering…' : 'Discover All Models'}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-secondary"
+                        disabled={loading}
+                        onclick={() => void refreshHarnesses()}
+                      >
+                        {loading ? 'Checking…' : '↻ Refresh'}
+                      </button>
+                    </div>
+                  </div>
 
-                        {#if addingAccountFor === h.id}
-                          <form
-                            class="inline-form"
-                            onsubmit={(e) => {
-                              e.preventDefault();
-                              void handleAddAccount(h.id);
-                            }}
-                          >
-                            <input
-                              type="text"
-                              bind:value={newAccountLabel}
-                              placeholder="Account name (e.g. Work)"
-                              required
-                            />
-                            <button type="submit" class="selected">Add</button>
-                            <button type="button" onclick={() => (addingAccountFor = null)}>Cancel</button>
-                          </form>
-                        {/if}
+                  {#if modelRepo?.path}
+                    <div class="code-well-row">
+                      <span class="code-well-label">Repository</span>
+                      <code class="code-well-path truncate" title={modelRepo.path} translate="no">{modelRepo.path}</code>
+                    </div>
+                  {/if}
 
-                        {#if h.accounts.length === 0}
-                          <div class="muted">No accounts</div>
-                        {:else}
-                          <ul class="account-list">
-                            {#each h.accounts as acc (acc.id)}
-                              {@const keyId = `${h.id}:${acc.id}`}
-                              <li class="account-row">
-                                <div class="account-top">
-                                  <button
-                                    type="button"
-                                    class="acc-select"
-                                    class:selected={acc.active}
-                                    onclick={() => void handleSetActiveAccount(h.id, acc.id)}
-                                  >
-                                    {acc.active ? '●' : '○'} {acc.label}
-                                  </button>
-                                  <span
-                                    class="h-status"
-                                    class:status-ready={acc.authStatus === 'ready'}
-                                    class:status-auth-needed={acc.authStatus !== 'ready'}
-                                  >
-                                    {acc.authStatus === 'ready'
-                                      ? acc.authDetail
-                                        ? `Ready · ${acc.authDetail}`
-                                        : 'Ready'
-                                      : 'Sign in needed'}
-                                  </span>
-                                  <div class="btn-group">
-                                    <button
-                                      type="button"
-                                      onclick={() => void handleLaunchSignIn(h.id, acc.id)}
-                                    >
-                                      Sign In
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onclick={() => {
-                                        editingKeyFor = editingKeyFor === keyId ? null : keyId;
-                                        apiKeyDraft = '';
-                                      }}
-                                    >
-                                      {acc.hasApiKey ? 'Key ✓' : 'API Key'}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onclick={() => void handleRemoveAccount(h.id, acc.id)}
-                                    >
-                                      ×
-                                    </button>
-                                  </div>
-                                </div>
+                  {#if error}
+                    <div class="banner err-banner" role="alert">{error}</div>
+                  {/if}
+                  {#if signInNotice}
+                    <div class="banner accent-banner" role="status" aria-live="polite">{signInNotice}</div>
+                  {/if}
 
-                                {#if editingKeyFor === keyId}
-                                  <form
-                                    class="inline-form"
-                                    onsubmit={(e) => {
-                                      e.preventDefault();
-                                      void handleSaveAPIKey(h.id, acc.id);
-                                    }}
-                                  >
-                                    <input
-                                      type="password"
-                                      bind:value={apiKeyDraft}
-                                      placeholder={`${h.authEnvKey} (blank to clear)`}
-                                    />
-                                    <button type="submit" class="selected">Save</button>
-                                    <button type="button" onclick={() => (editingKeyFor = null)}>Cancel</button>
-                                  </form>
-                                {/if}
+                  {#if harnesses.length === 0}
+                    <div class="empty-state">{loading ? 'Loading harnesses…' : 'No harnesses found.'}</div>
+                  {:else}
+                    <ul class="health-list">
+                      {#each harnesses as h (h.id)}
+                        {@const busy = busyHarnessId === h.id}
+                        <li class="health-row">
+                          <div class="health-top">
+                            <span class="h-badge" translate="no">{h.badge}</span>
+                            <span class="h-name">{h.name}</span>
+                            <span
+                              class="status-pill"
+                              class:pill-ok={h.installed}
+                              class:pill-err={!h.installed}
+                            >
+                              {h.installed ? (h.version ? `Installed · ${h.version}` : 'Installed') : 'Not installed'}
+                            </span>
+                            <div class="btn-group">
+                              {#if h.installed}
+                                <button type="button" class="btn-secondary" disabled={busy} onclick={() => beginInstall(h)}>
+                                  {busy ? 'Installing…' : 'Reinstall'}
+                                </button>
+                                <button type="button" class="btn-danger" disabled={busy} onclick={() => void handleUninstall(h.id)}>
+                                  Uninstall
+                                </button>
+                              {:else}
+                                <button
+                                  type="button"
+                                  class="btn-primary"
+                                  disabled={busy}
+                                  onclick={() => beginInstall(h)}
+                                >
+                                  {busy ? 'Installing…' : 'Install'}
+                                </button>
+                              {/if}
+                            </div>
+                          </div>
 
-                                {#if h.installed}
-                                  {@const cat = catalogForAccount(h.id, acc.id)}
-                                  {@const probeKey = `${h.id}:${acc.id}`}
-                                  {@const accModels = cat?.models ?? []}
-                                  <div class="models-block account-models-block">
-                                    <div class="accounts-head">
-                                      <span class="section-title">
-                                        Models · {acc.label} ({accModels.length})
-                                        {#if cat?.driftDetected}
-                                          <span class="drift-badge" title={cat.driftSummary || 'ACP model catalog changed'}>
-                                            drift: {cat.driftSummary || 'updated'}
-                                          </span>
-                                        {/if}
-                                      </span>
-                                      <div class="btn-group">
+                          {#if confirmInstallId === h.id}
+                            <div class="perm-box">
+                              <code class="perm-cmd">{h.installSummary}</code>
+                              {#if h.installKind === 'binary'}
+                                <input
+                                  type="text"
+                                  class="dir-input"
+                                  spellcheck="false"
+                                  autocomplete="off"
+                                  bind:value={customBinaryPath}
+                                  placeholder="Optional: custom local path (leave blank for automatic install)…"
+                                  aria-label="Optional custom binary path"
+                                />
+                              {/if}
+                              <div class="btn-group">
+                                <button
+                                  type="button"
+                                  class="btn-primary"
+                                  disabled={busy}
+                                  onclick={() => void approveInstall(h)}
+                                >
+                                  {busy ? 'Installing…' : 'Approve & Install'}
+                                </button>
+                                <button type="button" class="btn-ghost" disabled={busy} onclick={() => (confirmInstallId = null)}>
+                                  Cancel
+                                </button>
+                              </div>
+                            </div>
+                          {/if}
+
+                          {#if h.installed}
+                            <div class="accounts-block">
+                              <div class="accounts-head">
+                                <span class="sub-section-title">Accounts</span>
+                                <button
+                                  type="button"
+                                  class="btn-secondary btn-sm"
+                                  onclick={() => {
+                                    addingAccountFor = addingAccountFor === h.id ? null : h.id;
+                                    newAccountLabel = '';
+                                  }}
+                                >
+                                  + Account
+                                </button>
+                              </div>
+
+                              {#if addingAccountFor === h.id}
+                                <form
+                                  class="inline-form"
+                                  onsubmit={(e) => {
+                                    e.preventDefault();
+                                    void handleAddAccount(h.id);
+                                  }}
+                                >
+                                  <input
+                                    type="text"
+                                    class="text-field"
+                                    autocomplete="off"
+                                    aria-label="Account name"
+                                    bind:value={newAccountLabel}
+                                    placeholder="Account name (e.g. Work)…"
+                                    required
+                                  />
+                                  <button type="submit" class="btn-primary btn-sm">Add</button>
+                                  <button type="button" class="btn-ghost btn-sm" onclick={() => (addingAccountFor = null)}>Cancel</button>
+                                </form>
+                              {/if}
+
+                              {#if h.accounts.length === 0}
+                                <div class="muted">No accounts configured</div>
+                              {:else}
+                                <ul class="account-list">
+                                  {#each h.accounts as acc (acc.id)}
+                                    {@const keyId = `${h.id}:${acc.id}`}
+                                    <li class="account-row" data-state={acc.active ? 'active' : 'inactive'}>
+                                      <div class="account-top">
                                         <button
                                           type="button"
-                                          disabled={probingHarnessId !== null}
-                                          onclick={() => void handleDiscoverModels(h.id, acc.id)}
+                                          class="acc-select"
+                                          class:selected={acc.active}
+                                          onclick={() => void handleSetActiveAccount(h.id, acc.id)}
                                         >
-                                          {probingHarnessId === probeKey ? 'Probing…' : 'Discover'}
+                                          <span class="acc-dot" class:active={acc.active} aria-hidden="true"></span>
+                                          <span>{acc.label}</span>
                                         </button>
-                                        <button
-                                          type="button"
-                                          onclick={() => {
-                                            addingModelFor = addingModelFor === probeKey ? null : probeKey;
-                                            newModelId = '';
-                                            newModelName = '';
+                                        <span
+                                          class="status-pill"
+                                          class:pill-ok={acc.authStatus === 'ready'}
+                                          class:pill-warn={acc.authStatus !== 'ready'}
+                                        >
+                                          {acc.authStatus === 'ready'
+                                            ? acc.authDetail
+                                              ? `Ready · ${acc.authDetail}`
+                                              : 'Ready'
+                                            : 'Sign in needed'}
+                                        </span>
+                                        <div class="btn-group">
+                                          <button
+                                            type="button"
+                                            class="btn-secondary btn-sm"
+                                            onclick={() => void handleLaunchSignIn(h.id, acc.id)}
+                                          >
+                                            Sign In
+                                          </button>
+                                          <button
+                                            type="button"
+                                            class="btn-secondary btn-sm"
+                                            class:pill-accent-btn={acc.hasApiKey}
+                                            onclick={() => {
+                                              editingKeyFor = editingKeyFor === keyId ? null : keyId;
+                                              apiKeyDraft = '';
+                                            }}
+                                          >
+                                            {acc.hasApiKey ? 'Key ✓' : 'API Key'}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            class="btn-danger btn-icon-sm"
+                                            aria-label={`Remove account ${acc.label}`}
+                                            title={`Remove ${acc.label}`}
+                                            onclick={() => void handleRemoveAccount(h.id, acc.id)}
+                                          >
+                                            ×
+                                          </button>
+                                        </div>
+                                      </div>
+
+                                      {#if editingKeyFor === keyId}
+                                        <form
+                                          class="inline-form"
+                                          onsubmit={(e) => {
+                                            e.preventDefault();
+                                            void handleSaveAPIKey(h.id, acc.id);
                                           }}
                                         >
-                                          + Model
-                                        </button>
-                                      </div>
-                                    </div>
+                                          <input
+                                            type="password"
+                                            class="dir-input"
+                                            autocomplete="off"
+                                            spellcheck="false"
+                                            aria-label={`${h.authEnvKey} API key`}
+                                            bind:value={apiKeyDraft}
+                                            placeholder={`${h.authEnvKey} (leave blank to clear)…`}
+                                          />
+                                          <button type="submit" class="btn-primary btn-sm">Save</button>
+                                          <button type="button" class="btn-ghost btn-sm" onclick={() => (editingKeyFor = null)}>Cancel</button>
+                                        </form>
+                                      {/if}
 
-                                    {#if cat?.probeError}
-                                      <div class="muted probe-err">[probe] {cat.probeError}</div>
-                                    {/if}
-
-                                    {#if addingModelFor === probeKey}
-                                      <form
-                                        class="inline-form"
-                                        onsubmit={(e) => {
-                                          e.preventDefault();
-                                          void handleAddCustomModel(h.id, acc.id);
-                                        }}
-                                      >
-                                        <input
-                                          type="text"
-                                          bind:value={newModelId}
-                                          placeholder="Model ID (e.g. claude-opus-5-5)"
-                                          required
-                                        />
-                                        <input
-                                          type="text"
-                                          bind:value={newModelName}
-                                          placeholder="Display label (optional)"
-                                        />
-                                        <button type="submit" class="selected">Add</button>
-                                        <button type="button" onclick={() => (addingModelFor = null)}>Cancel</button>
-                                      </form>
-                                    {/if}
-
-                                    {#if accModels.length === 0}
-                                      <div class="muted">No models discovered yet for {acc.label}</div>
-                                    {:else}
-                                      <ul class="model-list">
-                                        {#each accModels as rm (rm.id)}
-                                          <li
-                                            class="model-row"
-                                            class:is-current={cat?.currentModelId === rm.id}
-                                            class:is-disabled={rm.enabled === false}
-                                            title={`${rm.id} (${rm.source})${rm.efforts?.length ? ` · efforts: ${rm.efforts.join(', ')}` : ''}${rm.seenAt ? ` · seen ${rm.seenAt}` : ''}`}
-                                          >
-                                            <label class="model-toggle">
-                                              <input
-                                                type="checkbox"
-                                                checked={rm.enabled !== false}
-                                                onchange={(e) =>
-                                                  void handleToggleModelEnabled(
-                                                    h.id,
-                                                    acc.id,
-                                                    rm.id,
-                                                    (e.currentTarget as HTMLInputElement).checked,
-                                                  )}
-                                              />
-                                              <span class="model-row-name">{rm.name || rm.id}</span>
-                                              {#if rm.name && rm.name !== rm.id}
-                                                <span class="model-row-id">{rm.id}</span>
+                                      {#if h.installed}
+                                        {@const cat = catalogForAccount(h.id, acc.id)}
+                                        {@const probeKey = `${h.id}:${acc.id}`}
+                                        {@const accModels = cat?.models ?? []}
+                                        <div class="models-block">
+                                          <div class="accounts-head">
+                                            <span class="sub-section-title">
+                                              Models · {acc.label} <span class="mono-count">({accModels.length})</span>
+                                              {#if cat?.driftDetected}
+                                                <span class="drift-badge" title={cat.driftSummary || 'ACP model catalog changed'}>
+                                                  drift: {cat.driftSummary || 'updated'}
+                                                </span>
                                               {/if}
-                                            </label>
-                                            <div class="model-row-meta">
-                                              {#if rm.efforts && rm.efforts.length > 0}
-                                                <span class="model-efforts">{rm.efforts.join(' · ')}</span>
-                                              {/if}
-                                              <span class="model-source source-{rm.source}">{rm.source}</span>
-                                              {#if rm.source === 'custom'}
-                                                <button
-                                                  type="button"
-                                                  class="chip-remove"
-                                                  aria-label={`Remove ${rm.id}`}
-                                                  onclick={() => void handleRemoveCustomModel(h.id, acc.id, rm.id)}
-                                                >
-                                                  ×
-                                                </button>
-                                              {/if}
+                                            </span>
+                                            <div class="btn-group">
+                                              <button
+                                                type="button"
+                                                class="btn-secondary btn-sm"
+                                                disabled={probingHarnessId !== null}
+                                                onclick={() => void handleDiscoverModels(h.id, acc.id)}
+                                              >
+                                                {probingHarnessId === probeKey ? 'Probing…' : 'Discover'}
+                                              </button>
+                                              <button
+                                                type="button"
+                                                class="btn-secondary btn-sm"
+                                                onclick={() => {
+                                                  addingModelFor = addingModelFor === probeKey ? null : probeKey;
+                                                  newModelId = '';
+                                                  newModelName = '';
+                                                }}
+                                              >
+                                                + Model
+                                              </button>
                                             </div>
-                                          </li>
-                                        {/each}
-                                      </ul>
-                                    {/if}
-                                  </div>
-                                {/if}
-                              </li>
-                            {/each}
-                          </ul>
-                        {/if}
+                                          </div>
+
+                                          {#if cat?.probeError}
+                                            <div class="banner warn-banner" role="alert">{cat.probeError}</div>
+                                          {/if}
+
+                                          {#if addingModelFor === probeKey}
+                                            <form
+                                              class="inline-form"
+                                              onsubmit={(e) => {
+                                                e.preventDefault();
+                                                void handleAddCustomModel(h.id, acc.id);
+                                              }}
+                                            >
+                                              <input
+                                                type="text"
+                                                class="dir-input"
+                                                spellcheck="false"
+                                                autocomplete="off"
+                                                aria-label="Custom model ID"
+                                                bind:value={newModelId}
+                                                placeholder="Model ID (e.g. claude-opus-5-5)…"
+                                                required
+                                              />
+                                              <input
+                                                type="text"
+                                                class="text-field"
+                                                autocomplete="off"
+                                                aria-label="Display label"
+                                                bind:value={newModelName}
+                                                placeholder="Display label (optional)…"
+                                              />
+                                              <button type="submit" class="btn-primary btn-sm">Add</button>
+                                              <button type="button" class="btn-ghost btn-sm" onclick={() => (addingModelFor = null)}>Cancel</button>
+                                            </form>
+                                          {/if}
+
+                                          {#if accModels.length === 0}
+                                            <div class="muted">No models discovered yet for {acc.label}</div>
+                                          {:else}
+                                            <ul class="model-list">
+                                              {#each accModels as rm (rm.id)}
+                                                <li
+                                                  class="model-row"
+                                                  class:is-current={cat?.currentModelId === rm.id}
+                                                  class:is-disabled={rm.enabled === false}
+                                                  title={`${rm.id} (${rm.source})${rm.efforts?.length ? ` · efforts: ${rm.efforts.join(', ')}` : ''}${rm.seenAt ? ` · seen ${rm.seenAt}` : ''}`}
+                                                >
+                                                  <label class="model-toggle">
+                                                    <input
+                                                      type="checkbox"
+                                                      checked={rm.enabled !== false}
+                                                      onchange={(e) =>
+                                                        void handleToggleModelEnabled(
+                                                          h.id,
+                                                          acc.id,
+                                                          rm.id,
+                                                          (e.currentTarget as HTMLInputElement).checked,
+                                                        )}
+                                                    />
+                                                    <span class="model-row-name">{rm.name || rm.id}</span>
+                                                    {#if rm.name && rm.name !== rm.id}
+                                                      <span class="model-row-id" translate="no">{rm.id}</span>
+                                                    {/if}
+                                                  </label>
+                                                  <div class="model-row-meta">
+                                                    {#if rm.efforts && rm.efforts.length > 0}
+                                                      <span class="model-efforts">{rm.efforts.join(' · ')}</span>
+                                                    {/if}
+                                                    <span class="model-source source-{rm.source}">{rm.source}</span>
+                                                    {#if rm.source === 'custom'}
+                                                      <button
+                                                        type="button"
+                                                        class="chip-remove"
+                                                        aria-label={`Remove ${rm.id}`}
+                                                        onclick={() => void handleRemoveCustomModel(h.id, acc.id, rm.id)}
+                                                      >
+                                                        ×
+                                                      </button>
+                                                    {/if}
+                                                  </div>
+                                                </li>
+                                              {/each}
+                                            </ul>
+                                          {/if}
+                                        </div>
+                                      {/if}
+                                    </li>
+                                  {/each}
+                                </ul>
+                              {/if}
+                            </div>
+                          {/if}
+                        </li>
+                      {/each}
+                    </ul>
+                  {/if}
+                </section>
+              </div>
+            {:else if activeTab === 'voice'}
+              <div class="body-inner">
+                <section class="section">
+                  <div class="section-head-row">
+                    <div class="section-header">
+                      <h3 class="section-title">Local Open-Source Voice Mode</h3>
+                    </div>
+                    <span
+                      class="status-pill"
+                      class:pill-ok={voiceStatus.engineInstalled && voiceStatus.activeModelReady}
+                      class:pill-err={Boolean(voiceStatus.lastError)}
+                      class:pill-accent={voiceStatus.downloading}
+                      class:pill-warn={!voiceStatus.downloading && !(voiceStatus.engineInstalled && voiceStatus.activeModelReady) && !voiceStatus.lastError}
+                    >
+                      {voiceStatus.serverRunning
+                        ? 'Warm Server'
+                        : voiceStatus.engineInstalled && voiceStatus.activeModelReady
+                          ? 'Ready'
+                          : voiceStatus.downloading
+                            ? `Downloading ${voiceStatus.downloadProgress}%`
+                            : 'Setup Required'}
+                    </span>
+                  </div>
+                  <p class="hint">
+                    100% local open-source transcription powered by MIT-licensed <code>whisper.cpp</code> and OpenAI Whisper GGML weights. Zero cloud APIs or OS ASR services are used. Hold <strong>Spacebar</strong> (when composer is empty or unfocused), hold the <strong>Mic</strong> button, or press <strong>Ctrl+Shift+Space</strong> mid-sentence.
+                  </p>
+
+                  {#if voiceError || voiceStatus.lastError}
+                    <div class="banner err-banner" role="alert">{voiceError || voiceStatus.lastError}</div>
+                  {/if}
+
+                  {#if voiceStatus.downloading}
+                    <div class="voice-progress-card" role="status" aria-live="polite">
+                      <div class="voice-progress-head">
+                        <span>Downloading {voiceStatus.downloadTarget || 'asset'}…</span>
+                        <span class="mono-num">{voiceStatus.downloadProgress}%</span>
                       </div>
-                    {/if}
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </section>
-        {:else if activeTab === 'voice'}
-          <section class="section">
-            <div class="section-head">
-              <div class="section-title">LOCAL OPEN-SOURCE VOICE MODE</div>
-              <span
-                class="mcp-status-pill"
-                class:status-on={voiceStatus.engineInstalled && voiceStatus.activeModelReady}
-                class:status-err={Boolean(voiceStatus.lastError)}
-              >
-                {voiceStatus.serverRunning
-                  ? 'Warm Server'
-                  : voiceStatus.engineInstalled && voiceStatus.activeModelReady
-                    ? 'Ready'
-                    : voiceStatus.downloading
-                      ? `Downloading ${voiceStatus.downloadProgress}%`
-                      : 'Setup Required'}
-              </span>
-            </div>
-            <p class="section-hint">
-              100% local open-source transcription powered by MIT-licensed <code>whisper.cpp</code> and OpenAI Whisper GGML weights. Zero cloud APIs, zero Web Speech API, and zero OS ASR services are used. Hold <strong>Spacebar</strong> (when composer is empty or unfocused), hold the <strong>Mic</strong> button, or press <strong>Ctrl+Shift+Space</strong> mid-sentence.
-            </p>
-
-            {#if voiceError || voiceStatus.lastError}
-              <div class="err" role="alert">[voice] {voiceError || voiceStatus.lastError}</div>
-            {/if}
-
-            {#if voiceStatus.downloading}
-              <div class="voice-progress-card" role="status" aria-live="polite">
-                <div class="voice-progress-head">
-                  <span>Downloading {voiceStatus.downloadTarget || 'asset'}…</span>
-                  <span>{voiceStatus.downloadProgress}%</span>
-                </div>
-                <div class="voice-progress-track">
-                  <div
-                    class="voice-progress-fill"
-                    style="width: {voiceStatus.downloadProgress}%"
-                  ></div>
-                </div>
-              </div>
-            {/if}
-
-            <div class="pref-row">
-              <div class="builtin-row-label">
-                <span class="pref-label">Push-to-Talk Voice Mode</span>
-                <span class="builtin-row-sub">Hold Spacebar (~{voiceStatus.config.holdDelayMs}ms) to dictate into the active prompt</span>
-              </div>
-              <button
-                type="button"
-                class:selected={voiceStatus.config.enabled}
-                disabled={voiceBusy}
-                onclick={() => void applyVoiceConfig({ enabled: !voiceStatus.config.enabled })}
-              >
-                {voiceStatus.config.enabled ? 'Enabled' : 'Disabled'}
-              </button>
-            </div>
-
-            <div class="pref-row">
-              <div class="builtin-row-label">
-                <span class="pref-label">Live Streaming Preview</span>
-                <span class="builtin-row-sub">Show rolling local transcript while holding Spacebar; refine on release</span>
-              </div>
-              <button
-                type="button"
-                class:selected={voiceStatus.config.livePreview}
-                disabled={voiceBusy}
-                onclick={() =>
-                  void applyVoiceConfig({ livePreview: !voiceStatus.config.livePreview })}
-              >
-                {voiceStatus.config.livePreview ? 'On' : 'Off'}
-              </button>
-            </div>
-
-            <div class="pref-row">
-              <div class="builtin-row-label">
-                <span class="pref-label">After Transcription</span>
-                <span class="builtin-row-sub">Insert into composer for review/editing, or auto-send immediately on release</span>
-              </div>
-              <button
-                type="button"
-                class:selected={voiceStatus.config.autoSend}
-                disabled={voiceBusy}
-                onclick={() => void applyVoiceConfig({ autoSend: !voiceStatus.config.autoSend })}
-              >
-                {voiceStatus.config.autoSend ? 'Auto-send' : 'Insert into composer'}
-              </button>
-            </div>
-
-            <div class="pref-row">
-              <div class="builtin-row-label">
-                <span class="pref-label">Spacebar Hold Delay (ms)</span>
-                <span class="builtin-row-sub">Minimum hold duration (100–2000ms) before recording engages</span>
-              </div>
-              <div class="builtin-row-controls">
-                <input
-                  type="number"
-                  class="port-input"
-                  min="100"
-                  max="2000"
-                  step="50"
-                  bind:value={voiceHoldDelayDraft}
-                  disabled={voiceBusy}
-                  aria-label="Spacebar hold delay in milliseconds"
-                  onkeydown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      void applyVoiceConfig({});
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  disabled={
-                    voiceBusy ||
-                    Number.parseInt(voiceHoldDelayDraft, 10) === voiceStatus.config.holdDelayMs
-                  }
-                  onclick={() => void applyVoiceConfig({})}
-                >
-                  Apply
-                </button>
-              </div>
-            </div>
-
-            <div class="pref-row">
-              <div class="builtin-row-label">
-                <span class="pref-label">Transcription Language</span>
-                <span class="builtin-row-sub">Use <code>en</code> for English models or <code>auto</code> for multilingual models</span>
-              </div>
-              <div class="builtin-row-controls">
-                <ApexSelect
-                  value={voiceStatus.config.language || 'en'}
-                  options={VOICE_LANGUAGE_OPTIONS}
-                  ariaLabel="Transcription language"
-                  compact={true}
-                  disabled={voiceBusy}
-                  onChange={(val) => void applyVoiceConfig({ language: val })}
-                />
-              </div>
-            </div>
-          </section>
-
-          <section class="section">
-            <div class="section-head">
-              <div class="section-title">TRANSCRIPTION ENGINE (WHISPER.CPP)</div>
-              <div class="builtin-row-controls">
-                <button
-                  type="button"
-                  class="action-btn"
-                  disabled={voiceBusy || voiceStatus.downloading}
-                  onclick={() => void handleInstallVoiceEngine()}
-                >
-                  {voiceStatus.engineInstalled ? 'Reinstall whisper.cpp' : 'Install whisper.cpp'}
-                </button>
-                <button
-                  type="button"
-                  disabled={
-                    voiceBusy ||
-                    voiceStatus.downloading ||
-                    !voiceStatus.engineInstalled ||
-                    !voiceStatus.activeModelReady
-                  }
-                  onclick={() => void handleWarmUpVoice()}
-                >
-                  {voiceStatus.serverRunning ? 'Server Warm ✓' : 'Warm Up Server'}
-                </button>
-              </div>
-            </div>
-            <p class="builtin-row-sub">
-              {#if voiceStatus.engineInstalled}
-                Engine: <code>{voiceStatus.engineKind || 'whisper-server'}</code>
-                {#if voiceStatus.engineBinary}
-                  · <code>{voiceStatus.engineBinary}</code>
-                {/if}
-              {:else if voiceStatus.platformHint}
-                {voiceStatus.platformHint}
-              {:else}
-                Click <strong>Install whisper.cpp</strong> to download the managed local binary, or point to a custom local binary / loopback server below.
-              {/if}
-            </p>
-
-            <div class="pref-row">
-              <div class="builtin-row-label">
-                <span class="pref-label">Custom Binary Path</span>
-                <span class="builtin-row-sub">Optional path to local <code>whisper-server</code> or <code>whisper-cli</code></span>
-              </div>
-              <div class="builtin-row-controls">
-                <input
-                  type="text"
-                  class="browser-bin-input"
-                  bind:value={voiceCustomBinDraft}
-                  placeholder="Managed install if empty"
-                  aria-label="Custom whisper.cpp binary path"
-                  disabled={voiceBusy}
-                  onkeydown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      void applyVoiceConfig({});
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  disabled={
-                    voiceBusy ||
-                    voiceCustomBinDraft.trim() === (voiceStatus.config.customBinaryPath ?? '')
-                  }
-                  onclick={() => void applyVoiceConfig({})}
-                >
-                  Save
-                </button>
-              </div>
-            </div>
-
-            <div class="pref-row">
-              <div class="builtin-row-label">
-                <span class="pref-label">Localhost Server URL</span>
-                <span class="builtin-row-sub">Optional loopback-only server (e.g. <code>http://127.0.0.1:8178/inference</code>)</span>
-              </div>
-              <div class="builtin-row-controls">
-                <input
-                  type="text"
-                  class="browser-bin-input"
-                  bind:value={voiceCustomUrlDraft}
-                  placeholder="Loopback only (127.0.0.1 / localhost)"
-                  aria-label="Custom local whisper server URL"
-                  disabled={voiceBusy}
-                  onkeydown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      void applyVoiceConfig({});
-                    }
-                  }}
-                />
-                <button
-                  type="button"
-                  disabled={
-                    voiceBusy ||
-                    voiceCustomUrlDraft.trim() === (voiceStatus.config.customServerUrl ?? '')
-                  }
-                  onclick={() => void applyVoiceConfig({})}
-                >
-                  Save
-                </button>
-              </div>
-            </div>
-          </section>
-
-          <section class="section">
-            <div class="section-title">OPEN-SOURCE WHISPER GGML MODELS</div>
-            <div class="voice-model-list">
-              {#each voiceStatus.models as model (model.id)}
-                {@const isActive = voiceStatus.activeModelId === model.id}
-                <div class="voice-model-card" class:active={isActive}>
-                  <div class="voice-model-main">
-                    <div class="mcp-card-head">
-                      <span class="mcp-name">{model.name}</span>
-                      <span class="mcp-badge">{model.sizeLabel}</span>
-                      {#if model.multilingual}
-                        <span class="mcp-badge">multilingual</span>
-                      {/if}
-                      {#if model.installed}
-                        <span class="mcp-status-pill status-on">Installed</span>
-                      {/if}
-                      {#if isActive}
-                        <span class="mcp-badge">Active</span>
-                      {/if}
-                    </div>
-                    <p class="builtin-row-sub">{model.description}</p>
-                  </div>
-                  <div class="builtin-row-controls">
-                    {#if !model.installed}
-                      <button
-                        type="button"
-                        class="action-btn"
-                        disabled={voiceBusy || voiceStatus.downloading}
-                        onclick={() => void handleDownloadVoiceModel(model.id)}
-                      >
-                        Download
-                      </button>
-                    {/if}
-                    <button
-                      type="button"
-                      class:selected={isActive}
-                      disabled={voiceBusy || isActive}
-                      onclick={() => void applyVoiceConfig({ modelId: model.id })}
-                    >
-                      {isActive ? 'Selected' : 'Use Model'}
-                    </button>
-                  </div>
-                </div>
-              {/each}
-            </div>
-          </section>
-        {:else if activeTab === 'vault'}
-          <VaultPane
-            bind:this={vaultPaneRef}
-            {client}
-            {workspaces}
-            {activeWorkspaceId}
-            embedded={true}
-            onOpenSettings={() => (activeTab = 'mcp')}
-          />
-        {:else if activeTab === 'mcp'}
-          <section class="section">
-            <div class="section-head">
-              <div class="section-title">BUILT-IN MCP SERVERS</div>
-              <button type="button" class="action-btn" onclick={() => (activeTab = 'vault')}>
-                Manage Vault
-              </button>
-            </div>
-            <p class="section-hint">
-              Toggle ApexCode's built-in loopback MCP servers independently for internal ACP sessions and external MCP clients (<code>agy</code> CLI, Claude Desktop, etc.).
-            </p>
-
-            {#if vaultMCPError}
-              <div class="err">[err] {vaultMCPError}</div>
-            {/if}
-
-            <div class="builtin-mcp-list">
-              <!-- apexcode-vault -->
-              <div class="builtin-mcp-card">
-                <div class="builtin-mcp-head">
-                  <div class="mcp-card-head">
-                    <span class="mcp-name">apexcode-vault</span>
-                    <span class="mcp-badge">Credential Vault</span>
-                  </div>
-                  <button type="button" onclick={() => (activeTab = 'vault')}>
-                    Manage Credentials →
-                  </button>
-                </div>
-
-                <div class="pref-row">
-                  <div class="builtin-row-label">
-                    <span class="pref-label">Internal MCP</span>
-                    <span class="builtin-row-sub">Inject into ApexCode ACP sessions (per-thread bearer token)</span>
-                  </div>
-                  <div class="builtin-row-controls">
-                    <span
-                      class="mcp-status-pill"
-                      class:status-on={vaultMCP.internalEnabled}
-                    >
-                      {vaultMCP.internalEnabled ? 'Running' : 'Off'}
-                    </span>
-                    <button
-                      type="button"
-                      class:selected={vaultMCP.internalEnabled}
-                      disabled={vaultMCPBusy}
-                      onclick={() => void applyVaultMCPConfig({ internalEnabled: !vaultMCP.internalEnabled })}
-                    >
-                      {vaultMCP.internalEnabled ? 'Enabled' : 'Disabled'}
-                    </button>
-                  </div>
-                </div>
-
-                <div class="pref-row">
-                  <div class="builtin-row-label">
-                    <span class="pref-label">External MCP</span>
-                    <span class="builtin-row-sub">Expose on localhost for external MCP clients (agy CLI / Claude Desktop)</span>
-                  </div>
-                  <div class="builtin-row-controls">
-                    <span
-                      class="mcp-status-pill"
-                      class:status-on={vaultMCP.externalRunning}
-                      class:status-err={vaultMCP.externalEnabled && Boolean(vaultMCP.externalError)}
-                    >
-                      {vaultMCP.externalRunning
-                        ? 'Listening'
-                        : vaultMCP.externalEnabled && vaultMCP.externalError
-                          ? 'Error'
-                          : 'Off'}
-                    </span>
-                    <label class="port-field">
-                      <span>Port</span>
-                      <input
-                        type="number"
-                        class="port-input"
-                        min="1024"
-                        max="65535"
-                        bind:value={vaultPortDraft}
-                        disabled={vaultMCPBusy}
-                        aria-label="External Vault MCP port"
-                        onkeydown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            void applyVaultMCPConfig({});
-                          }
-                        }}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      disabled={vaultMCPBusy || Number.parseInt(vaultPortDraft, 10) === vaultMCP.externalPort}
-                      onclick={() => void applyVaultMCPConfig({})}
-                    >
-                      Apply Port
-                    </button>
-                    <button
-                      type="button"
-                      class:selected={vaultMCP.externalEnabled}
-                      disabled={vaultMCPBusy}
-                      onclick={() => void applyVaultMCPConfig({ externalEnabled: !vaultMCP.externalEnabled })}
-                    >
-                      {vaultMCP.externalEnabled ? 'Enabled' : 'Disabled'}
-                    </button>
-                  </div>
-                </div>
-
-                {#if vaultMCP.externalError}
-                  <div class="err">[err] {vaultMCP.externalError}</div>
-                {/if}
-
-                {#if vaultMCP.externalEnabled || vaultMCP.externalRunning || vaultMCP.externalToken}
-                  {@const extUrl = resolveExternalMCPUrl(vaultMCP)}
-                  <div class="ext-config-box">
-                    <div class="ext-config-row">
-                      <span class="ext-label">URL</span>
-                      <code class="ext-val">{extUrl}</code>
-                      <button
-                        type="button"
-                        onclick={() => void copyVaultValue('url', extUrl, 'Copied external MCP URL')}
-                      >
-                        {vaultCopiedKey === 'url' ? 'Copied ✓' : 'Copy URL'}
-                      </button>
-                    </div>
-                    <div class="ext-config-row">
-                      <span class="ext-label">Bearer Token</span>
-                      <code class="ext-val">
-                        {vaultShowToken && vaultMCP.externalToken
-                          ? vaultMCP.externalToken
-                          : maskBearerToken(vaultMCP.externalToken)}
-                      </code>
-                      <div class="btn-group">
-                        <button
-                          type="button"
-                          disabled={!vaultMCP.externalToken}
-                          onclick={() => (vaultShowToken = !vaultShowToken)}
-                        >
-                          {vaultShowToken ? 'Hide' : 'Show'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={vaultMCPBusy}
-                          onclick={() => void handleCopyExternalToken()}
-                        >
-                          {vaultCopiedKey === 'token' ? 'Copied ✓' : 'Copy Token'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={vaultMCPBusy}
-                          onclick={() => void handleCopyExternalSnippet()}
-                        >
-                          {vaultCopiedKey === 'snippet' ? 'Copied ✓' : 'Copy JSON Snippet'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={vaultMCPBusy}
-                          onclick={() => void handleRotateExternalToken()}
-                        >
-                          Rotate Token
-                        </button>
+                      <div class="voice-progress-track">
+                        <div
+                          class="voice-progress-fill"
+                          style="width: {voiceStatus.downloadProgress}%"
+                        ></div>
                       </div>
                     </div>
-                  </div>
-                {/if}
-              </div>
+                  {/if}
 
-              <!-- apexcode-browser (Chromium Agentic Browser MCP) -->
-              <div class="builtin-mcp-card">
-                <div class="builtin-mcp-head">
-                  <div class="mcp-card-head">
-                    <span class="mcp-name">apexcode-browser</span>
-                    <span class="mcp-badge">Agentic Browser</span>
-                    <span
-                      class="mcp-status-pill"
-                      class:status-on={browserActiveEngineLabel !== 'Not detected'}
-                      title={browserMCP.chromiumBinary || browserMCP.geckoBinary || 'Engine binary discovery'}
-                    >
-                      {browserActiveEngineLabel}
-                    </span>
-                    {#if browserMCP.openTabs > 0}
-                      <span class="mcp-badge muted">
-                        {browserMCP.openTabs} {browserMCP.openTabs === 1 ? 'tab' : 'tabs'}
-                      </span>
-                    {/if}
-                  </div>
-                </div>
-                <p class="builtin-row-sub">
-                  In-pane embedded Chromium (CEF) agentic browser with domain-verified blind Vault autofill, secret taint scrubbing, and human handoff (with External Chromium CDP &amp; Gecko fallbacks).
-                </p>
-
-                {#if browserMCPError}
-                  <div class="err">[err] {browserMCPError}</div>
-                {/if}
-
-                <div class="pref-row">
-                  <div class="builtin-row-label">
-                    <span class="pref-label">Browser Engine</span>
-                    <span class="builtin-row-sub">
-                      {#if browserMCP.embeddedCef || browserMCP.chromiumBinary || browserMCP.geckoBinary}
-                        Detected: {[
-                          browserMCP.embeddedCef ? 'Embedded Chromium (CEF)' : '',
-                          browserMCP.chromiumBinary ? `Chromium (${browserMCP.chromiumBinary})` : '',
-                          browserMCP.geckoBinary ? `Gecko (${browserMCP.geckoBinary})` : '',
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      {:else}
-                        Select Auto (Embedded CEF), Embedded Chromium (CEF), External Chromium (CDP), or Gecko (BiDi)
-                      {/if}
-                    </span>
-                  </div>
-                  <div class="builtin-row-controls">
-                    <ApexSelect
-                      value={browserEngineDraft}
-                      options={[
-                        { value: 'auto', label: 'Auto (Embedded CEF)' },
-                        { value: 'cef', label: 'Embedded Chromium (CEF)' },
-                        { value: 'chromium', label: 'External Chromium (CDP)' },
-                        { value: 'gecko', label: 'Gecko (BiDi)' },
-                      ]}
-                      ariaLabel="Browser Engine"
-                      compact={true}
-                      disabled={browserMCPBusy}
-                      onChange={(v) => {
-                        browserEngineDraft = v;
-                        void applyBrowserMCPConfig({ engine: v });
-                      }}
-                    />
-                  </div>
-                </div>
-
-                <div class="pref-row">
-                  <div class="builtin-row-label">
-                    <span class="pref-label">Custom Binary Path</span>
-                    <span class="builtin-row-sub">Optional override path to Chrome/Chromium or Firefox binary</span>
-                  </div>
-                  <div class="builtin-row-controls">
-                    <input
-                      type="text"
-                      class="browser-bin-input"
-                      bind:value={browserCustomBinDraft}
-                      placeholder="Auto-detected if empty"
-                      aria-label="Custom browser binary path"
-                      disabled={browserMCPBusy}
-                      onkeydown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void applyBrowserMCPConfig({});
-                        }
-                      }}
-                    />
-                    <button
-                      type="button"
-                      disabled={
-                        browserMCPBusy ||
-                        (browserCustomBinDraft.trim() === (browserMCP.customBinaryPath ?? '') &&
-                          browserEngineDraft === (browserMCP.engine || 'auto'))
-                      }
-                      onclick={() => void applyBrowserMCPConfig({})}
-                    >
-                      Save
-                    </button>
-                  </div>
-                </div>
-
-                <div class="pref-row">
-                  <div class="builtin-row-label">
-                    <span class="pref-label">Internal MCP</span>
-                    <span class="builtin-row-sub">Inject into ApexCode ACP sessions (per-thread bearer token)</span>
-                  </div>
-                  <div class="builtin-row-controls">
-                    <span
-                      class="mcp-status-pill"
-                      class:status-on={browserMCP.internalEnabled}
-                    >
-                      {browserMCP.internalEnabled ? 'Running' : 'Off'}
-                    </span>
-                    <button
-                      type="button"
-                      class:selected={browserMCP.internalEnabled}
-                      disabled={browserMCPBusy}
-                      onclick={() =>
-                        void applyBrowserMCPConfig({
-                          internalEnabled: !browserMCP.internalEnabled,
-                        })}
-                    >
-                      {browserMCP.internalEnabled ? 'Enabled' : 'Disabled'}
-                    </button>
-                  </div>
-                </div>
-
-                <div class="pref-row">
-                  <div class="builtin-row-label">
-                    <span class="pref-label">External MCP</span>
-                    <span class="builtin-row-sub">Expose on localhost for external MCP clients (agy CLI / Claude Desktop)</span>
-                  </div>
-                  <div class="builtin-row-controls">
-                    <span
-                      class="mcp-status-pill"
-                      class:status-on={browserMCP.externalRunning}
-                      class:status-err={browserMCP.externalEnabled && Boolean(browserMCP.externalError)}
-                    >
-                      {browserMCP.externalRunning
-                        ? 'Listening'
-                        : browserMCP.externalEnabled && browserMCP.externalError
-                          ? 'Error'
-                          : 'Off'}
-                    </span>
-                    <label class="port-field">
-                      <span>Port</span>
-                      <input
-                        type="number"
-                        class="port-input"
-                        min="1024"
-                        max="65535"
-                        bind:value={browserPortDraft}
-                        disabled={browserMCPBusy}
-                        aria-label="External Browser MCP port"
-                        onkeydown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            void applyBrowserMCPConfig({});
-                          }
-                        }}
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      disabled={
-                        browserMCPBusy ||
-                        Number.parseInt(browserPortDraft, 10) === browserMCP.externalPort
-                      }
-                      onclick={() => void applyBrowserMCPConfig({})}
-                    >
-                      Apply Port
-                    </button>
-                    <button
-                      type="button"
-                      class:selected={browserMCP.externalEnabled}
-                      disabled={browserMCPBusy}
-                      onclick={() =>
-                        void applyBrowserMCPConfig({
-                          externalEnabled: !browserMCP.externalEnabled,
-                        })}
-                    >
-                      {browserMCP.externalEnabled ? 'Enabled' : 'Disabled'}
-                    </button>
-                  </div>
-                </div>
-
-                {#if browserMCP.externalError}
-                  <div class="err">[err] {browserMCP.externalError}</div>
-                {/if}
-
-                {#if browserMCP.externalEnabled || browserMCP.externalRunning || browserMCP.externalToken}
-                  {@const extBrowserUrl = resolveBrowserExternalUrl(browserMCP)}
-                  <div class="ext-config-box">
-                    <div class="ext-config-row">
-                      <span class="ext-label">URL</span>
-                      <code class="ext-val">{extBrowserUrl}</code>
+                  <div class="settings-card">
+                    <div class="pref-row">
+                      <div class="pref-meta">
+                        <span class="pref-label">Push-to-Talk Voice Mode</span>
+                        <span class="pref-desc">Hold Spacebar (~{voiceStatus.config.holdDelayMs}ms) to dictate into the active prompt</span>
+                      </div>
                       <button
                         type="button"
+                        class="pill-toggle"
+                        class:selected={voiceStatus.config.enabled}
+                        disabled={voiceBusy}
+                        onclick={() => void applyVoiceConfig({ enabled: !voiceStatus.config.enabled })}
+                      >
+                        <span class="toggle-dot" aria-hidden="true"></span>
+                        <span>{voiceStatus.config.enabled ? 'Enabled' : 'Disabled'}</span>
+                      </button>
+                    </div>
+
+                    <div class="pref-row">
+                      <div class="pref-meta">
+                        <span class="pref-label">Live Streaming Preview</span>
+                        <span class="pref-desc">Show rolling local transcript while holding Spacebar; refine on release</span>
+                      </div>
+                      <button
+                        type="button"
+                        class="pill-toggle"
+                        class:selected={voiceStatus.config.livePreview}
+                        disabled={voiceBusy}
                         onclick={() =>
-                          void copyBrowserValue('url', extBrowserUrl, 'Copied external Browser MCP URL')}
+                          void applyVoiceConfig({ livePreview: !voiceStatus.config.livePreview })}
                       >
-                        {browserCopiedKey === 'url' ? 'Copied ✓' : 'Copy URL'}
+                        <span class="toggle-dot" aria-hidden="true"></span>
+                        <span>{voiceStatus.config.livePreview ? 'On' : 'Off'}</span>
                       </button>
                     </div>
-                    <div class="ext-config-row">
-                      <span class="ext-label">Bearer Token</span>
-                      <code class="ext-val">
-                        {browserShowToken && browserMCP.externalToken
-                          ? browserMCP.externalToken
-                          : maskBearerToken(browserMCP.externalToken)}
-                      </code>
-                      <div class="btn-group">
+
+                    <div class="pref-row">
+                      <div class="pref-meta">
+                        <span class="pref-label">After Transcription</span>
+                        <span class="pref-desc">Insert into composer for review/editing, or auto-send immediately on release</span>
+                      </div>
+                      <button
+                        type="button"
+                        class="pill-toggle"
+                        class:selected={voiceStatus.config.autoSend}
+                        disabled={voiceBusy}
+                        onclick={() => void applyVoiceConfig({ autoSend: !voiceStatus.config.autoSend })}
+                      >
+                        <span class="toggle-dot" aria-hidden="true"></span>
+                        <span>{voiceStatus.config.autoSend ? 'Auto-send' : 'Insert into composer'}</span>
+                      </button>
+                    </div>
+
+                    <div class="pref-row">
+                      <div class="pref-meta">
+                        <span class="pref-label">Spacebar Hold Delay (ms)</span>
+                        <span class="pref-desc">Minimum hold duration (100–2000ms) before recording engages</span>
+                      </div>
+                      <div class="builtin-row-controls">
+                        <input
+                          type="number"
+                          class="port-input"
+                          min="100"
+                          max="2000"
+                          step="50"
+                          bind:value={voiceHoldDelayDraft}
+                          disabled={voiceBusy}
+                          aria-label="Spacebar hold delay in milliseconds"
+                          onkeydown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void applyVoiceConfig({});
+                            }
+                          }}
+                        />
                         <button
                           type="button"
-                          disabled={!browserMCP.externalToken}
-                          onclick={() => (browserShowToken = !browserShowToken)}
+                          class="btn-secondary btn-sm"
+                          disabled={
+                            voiceBusy ||
+                            Number.parseInt(voiceHoldDelayDraft, 10) === voiceStatus.config.holdDelayMs
+                          }
+                          onclick={() => void applyVoiceConfig({})}
                         >
-                          {browserShowToken ? 'Hide' : 'Show'}
+                          Apply
                         </button>
+                      </div>
+                    </div>
+
+                    <div class="pref-row">
+                      <div class="pref-meta">
+                        <span class="pref-label">Transcription Language</span>
+                        <span class="pref-desc">Use <code>en</code> for English models or <code>auto</code> for multilingual models</span>
+                      </div>
+                      <div class="builtin-row-controls">
+                        <ApexSelect
+                          value={voiceStatus.config.language || 'en'}
+                          options={VOICE_LANGUAGE_OPTIONS}
+                          ariaLabel="Transcription language"
+                          compact={true}
+                          disabled={voiceBusy}
+                          onChange={(val) => void applyVoiceConfig({ language: val })}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="section">
+                  <div class="section-head-row">
+                    <div class="section-header">
+                      <h3 class="section-title">Transcription Engine (whisper.cpp)</h3>
+                    </div>
+                    <div class="builtin-row-controls">
+                      <button
+                        type="button"
+                        class="btn-primary btn-sm"
+                        disabled={voiceBusy || voiceStatus.downloading}
+                        onclick={() => void handleInstallVoiceEngine()}
+                      >
+                        {voiceStatus.engineInstalled ? 'Reinstall whisper.cpp' : 'Install whisper.cpp'}
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-secondary btn-sm"
+                        disabled={
+                          voiceBusy ||
+                          voiceStatus.downloading ||
+                          !voiceStatus.engineInstalled ||
+                          !voiceStatus.activeModelReady
+                        }
+                        onclick={() => void handleWarmUpVoice()}
+                      >
+                        {voiceStatus.serverRunning ? 'Server Warm ✓' : 'Warm Up Server'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <p class="hint">
+                    {#if voiceStatus.engineInstalled}
+                      Engine: <code>{voiceStatus.engineKind || 'whisper-server'}</code>
+                      {#if voiceStatus.engineBinary}
+                        · <code>{voiceStatus.engineBinary}</code>
+                      {/if}
+                    {:else if voiceStatus.platformHint}
+                      {voiceStatus.platformHint}
+                    {:else}
+                      Click <strong>Install whisper.cpp</strong> to download the managed local binary, or point to a custom local binary or loopback server below.
+                    {/if}
+                  </p>
+
+                  <div class="settings-card">
+                    <div class="pref-row">
+                      <div class="pref-meta">
+                        <span class="pref-label">Custom Binary Path</span>
+                        <span class="pref-desc">Optional path to local <code>whisper-server</code> or <code>whisper-cli</code></span>
+                      </div>
+                      <div class="builtin-row-controls">
+                        <input
+                          type="text"
+                          class="browser-bin-input"
+                          spellcheck="false"
+                          autocomplete="off"
+                          bind:value={voiceCustomBinDraft}
+                          placeholder="Managed install if empty…"
+                          aria-label="Custom whisper.cpp binary path"
+                          disabled={voiceBusy}
+                          onkeydown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void applyVoiceConfig({});
+                            }
+                          }}
+                        />
                         <button
                           type="button"
-                          disabled={browserMCPBusy}
-                          onclick={() => void handleCopyBrowserToken()}
+                          class="btn-secondary btn-sm"
+                          disabled={
+                            voiceBusy ||
+                            voiceCustomBinDraft.trim() === (voiceStatus.config.customBinaryPath ?? '')
+                          }
+                          onclick={() => void applyVoiceConfig({})}
                         >
-                          {browserCopiedKey === 'token' ? 'Copied ✓' : 'Copy Token'}
+                          Save
                         </button>
+                      </div>
+                    </div>
+
+                    <div class="pref-row">
+                      <div class="pref-meta">
+                        <span class="pref-label">Localhost Server URL</span>
+                        <span class="pref-desc">Optional loopback-only server (e.g. <code>http://127.0.0.1:8178/inference</code>)</span>
+                      </div>
+                      <div class="builtin-row-controls">
+                        <input
+                          type="url"
+                          class="browser-bin-input"
+                          spellcheck="false"
+                          autocomplete="off"
+                          bind:value={voiceCustomUrlDraft}
+                          placeholder="http://127.0.0.1:8178/inference…"
+                          aria-label="Custom local whisper server URL"
+                          disabled={voiceBusy}
+                          onkeydown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void applyVoiceConfig({});
+                            }
+                          }}
+                        />
                         <button
                           type="button"
-                          disabled={browserMCPBusy}
-                          onclick={() => void handleCopyBrowserSnippet()}
+                          class="btn-secondary btn-sm"
+                          disabled={
+                            voiceBusy ||
+                            voiceCustomUrlDraft.trim() === (voiceStatus.config.customServerUrl ?? '')
+                          }
+                          onclick={() => void applyVoiceConfig({})}
                         >
-                          {browserCopiedKey === 'snippet' ? 'Copied ✓' : 'Copy JSON Snippet'}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={browserMCPBusy}
-                          onclick={() => void handleRotateBrowserToken()}
-                        >
-                          Rotate Token
+                          Save
                         </button>
                       </div>
                     </div>
                   </div>
-                {/if}
+                </section>
+
+                <section class="section">
+                  <div class="section-header">
+                    <h3 class="section-title">Open-Source Whisper GGML Models</h3>
+                  </div>
+
+                  <div class="voice-model-list">
+                    {#each voiceStatus.models as model (model.id)}
+                      {@const isActive = voiceStatus.activeModelId === model.id}
+                      <div class="voice-model-card" class:active={isActive}>
+                        <div class="voice-model-main">
+                          <div class="mcp-card-head">
+                            <span class="mcp-name">{model.name}</span>
+                            <span class="meta-chip mono-num">{model.sizeLabel}</span>
+                            {#if model.multilingual}
+                              <span class="meta-chip">Multilingual</span>
+                            {/if}
+                            {#if model.installed}
+                              <span class="status-pill pill-ok">Installed</span>
+                            {/if}
+                            {#if isActive}
+                              <span class="status-pill pill-accent">Active</span>
+                            {/if}
+                          </div>
+                          <p class="pref-desc">{model.description}</p>
+                        </div>
+                        <div class="builtin-row-controls">
+                          {#if !model.installed}
+                            <button
+                              type="button"
+                              class="btn-primary btn-sm"
+                              disabled={voiceBusy || voiceStatus.downloading}
+                              onclick={() => void handleDownloadVoiceModel(model.id)}
+                            >
+                              Download
+                            </button>
+                          {/if}
+                          <button
+                            type="button"
+                            class={isActive ? 'btn-secondary btn-sm is-selected-pill' : 'btn-secondary btn-sm'}
+                            disabled={voiceBusy || isActive}
+                            onclick={() => void applyVoiceConfig({ modelId: model.id })}
+                          >
+                            {isActive ? 'Selected' : 'Use Model'}
+                          </button>
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                </section>
               </div>
-            </div>
-          </section>
-
-          <section class="section">
-            <div class="section-head">
-              <div class="section-title">GLOBAL MCP SERVERS</div>
-              <button type="button" class="action-btn" onclick={openNewMCPForm}>
-                + Add MCP Server
-              </button>
-            </div>
-            <p class="section-hint">
-              Define an MCP server once here and ApexCode injects it into every new or resumed ACP session across all harnesses (Antigravity, Claude, Codex). Built-in <code>apexcode</code> cross-ACP broker is always attached.
-            </p>
-
-            {#if mcpError}
-              <div class="error-banner">{mcpError}</div>
-            {/if}
-
-            {#if mcpFormOpen}
-              <form class="mcp-form" onsubmit={handleSaveMCPServer}>
-                <div class="mcp-form-row">
-                  <label class="mcp-field">
-                    <span>Name</span>
-                    <input
-                      type="text"
-                      bind:value={mcpName}
-                      placeholder="e.g. github, postgres, context7"
-                      required
-                    />
-                  </label>
-                  <div class="mcp-field mcp-transport-field">
-                    <span>Transport</span>
-                    <ApexSelect
-                      value={mcpTransport}
-                      options={[
-                        { value: 'stdio', label: 'stdio (command)' },
-                        { value: 'http', label: 'http (Streamable HTTP)' },
-                        { value: 'sse', label: 'sse (Server-Sent Events)' },
-                      ]}
-                      ariaLabel="MCP transport"
-                      onChange={(v) => {
-                        if (v === 'stdio' || v === 'http' || v === 'sse') mcpTransport = v;
-                      }}
-                    />
+            {:else if activeTab === 'vault'}
+              <VaultPane
+                bind:this={vaultPaneRef}
+                {client}
+                {workspaces}
+                {activeWorkspaceId}
+                embedded={true}
+                onOpenSettings={() => (activeTab = 'mcp')}
+              />
+            {:else if activeTab === 'mcp'}
+              <div class="body-inner">
+                <section class="section">
+                  <div class="section-head-row">
+                    <div class="section-header">
+                      <h3 class="section-title">Built-in MCP Servers</h3>
+                      <p class="hint">
+                        Toggle ApexCode's built-in loopback MCP servers independently for internal ACP sessions and external MCP clients (<code>agy</code> CLI, Claude Desktop).
+                      </p>
+                    </div>
+                    <button type="button" class="btn-secondary btn-sm" onclick={() => (activeTab = 'vault')}>
+                      Manage Vault
+                    </button>
                   </div>
-                </div>
 
-                {#if mcpTransport === 'stdio'}
-                  <div class="mcp-form-row">
-                    <label class="mcp-field">
-                      <span>Command</span>
-                      <input
-                        type="text"
-                        bind:value={mcpCommand}
-                        placeholder="e.g. npx, uvx, /usr/local/bin/mcp-server"
-                        required
-                      />
-                    </label>
-                    <label class="mcp-field">
-                      <span>Args (space-separated)</span>
-                      <input
-                        type="text"
-                        bind:value={mcpArgsText}
-                        placeholder="e.g. -y @modelcontextprotocol/server-github"
-                      />
-                    </label>
+                  {#if vaultMCPError}
+                    <div class="banner err-banner" role="alert">{vaultMCPError}</div>
+                  {/if}
+
+                  <div class="builtin-mcp-list">
+                    <!-- apexcode-vault -->
+                    <div class="builtin-mcp-card">
+                      <div class="builtin-mcp-head">
+                        <div class="mcp-card-head">
+                          <span class="mcp-name" translate="no">apexcode-vault</span>
+                          <span class="meta-chip">Credential Vault</span>
+                        </div>
+                        <button type="button" class="btn-ghost btn-sm" onclick={() => (activeTab = 'vault')}>
+                          Manage Credentials →
+                        </button>
+                      </div>
+
+                      <div class="card-rows">
+                        <div class="pref-row">
+                          <div class="pref-meta">
+                            <span class="pref-label">Internal MCP</span>
+                            <span class="pref-desc">Inject into ApexCode ACP sessions with a per-thread bearer token</span>
+                          </div>
+                          <div class="builtin-row-controls">
+                            <span
+                              class="status-pill"
+                              class:pill-ok={vaultMCP.internalEnabled}
+                            >
+                              {vaultMCP.internalEnabled ? 'Running' : 'Off'}
+                            </span>
+                            <button
+                              type="button"
+                              class="pill-toggle"
+                              class:selected={vaultMCP.internalEnabled}
+                              disabled={vaultMCPBusy}
+                              onclick={() => void applyVaultMCPConfig({ internalEnabled: !vaultMCP.internalEnabled })}
+                            >
+                              <span class="toggle-dot" aria-hidden="true"></span>
+                              <span>{vaultMCP.internalEnabled ? 'Enabled' : 'Disabled'}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div class="pref-row">
+                          <div class="pref-meta">
+                            <span class="pref-label">External MCP</span>
+                            <span class="pref-desc">Expose on localhost for external MCP clients (agy CLI / Claude Desktop)</span>
+                          </div>
+                          <div class="builtin-row-controls">
+                            <span
+                              class="status-pill"
+                              class:pill-ok={vaultMCP.externalRunning}
+                              class:pill-err={vaultMCP.externalEnabled && Boolean(vaultMCP.externalError)}
+                            >
+                              {vaultMCP.externalRunning
+                                ? 'Listening'
+                                : vaultMCP.externalEnabled && vaultMCP.externalError
+                                  ? 'Error'
+                                  : 'Off'}
+                            </span>
+                            <label class="port-field">
+                              <span>Port</span>
+                              <input
+                                type="number"
+                                class="port-input"
+                                min="1024"
+                                max="65535"
+                                bind:value={vaultPortDraft}
+                                disabled={vaultMCPBusy}
+                                aria-label="External Vault MCP port"
+                                onkeydown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void applyVaultMCPConfig({});
+                                  }
+                                }}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              class="btn-secondary btn-sm"
+                              disabled={vaultMCPBusy || Number.parseInt(vaultPortDraft, 10) === vaultMCP.externalPort}
+                              onclick={() => void applyVaultMCPConfig({})}
+                            >
+                              Apply Port
+                            </button>
+                            <button
+                              type="button"
+                              class="pill-toggle"
+                              class:selected={vaultMCP.externalEnabled}
+                              disabled={vaultMCPBusy}
+                              onclick={() => void applyVaultMCPConfig({ externalEnabled: !vaultMCP.externalEnabled })}
+                            >
+                              <span class="toggle-dot" aria-hidden="true"></span>
+                              <span>{vaultMCP.externalEnabled ? 'Enabled' : 'Disabled'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {#if vaultMCP.externalError}
+                        <div class="banner err-banner" role="alert">{vaultMCP.externalError}</div>
+                      {/if}
+
+                      {#if vaultMCP.externalEnabled || vaultMCP.externalRunning || vaultMCP.externalToken}
+                        {@const extUrl = resolveExternalMCPUrl(vaultMCP)}
+                        <div class="ext-config-box">
+                          <div class="ext-config-row">
+                            <span class="ext-label">URL</span>
+                            <code class="ext-val" translate="no">{extUrl}</code>
+                            <button
+                              type="button"
+                              class="btn-secondary btn-sm"
+                              onclick={() => void copyVaultValue('url', extUrl, 'Copied external MCP URL')}
+                            >
+                              {vaultCopiedKey === 'url' ? 'Copied ✓' : 'Copy URL'}
+                            </button>
+                          </div>
+                          <div class="ext-config-row">
+                            <span class="ext-label">Bearer Token</span>
+                            <code class="ext-val" translate="no">
+                              {vaultShowToken && vaultMCP.externalToken
+                                ? vaultMCP.externalToken
+                                : maskBearerToken(vaultMCP.externalToken)}
+                            </code>
+                            <div class="btn-group">
+                              <button
+                                type="button"
+                                class="btn-secondary btn-sm"
+                                disabled={!vaultMCP.externalToken}
+                                onclick={() => (vaultShowToken = !vaultShowToken)}
+                              >
+                                {vaultShowToken ? 'Hide' : 'Show'}
+                              </button>
+                              <button
+                                type="button"
+                                class="btn-secondary btn-sm"
+                                disabled={vaultMCPBusy}
+                                onclick={() => void handleCopyExternalToken()}
+                              >
+                                {vaultCopiedKey === 'token' ? 'Copied ✓' : 'Copy Token'}
+                              </button>
+                              <button
+                                type="button"
+                                class="btn-secondary btn-sm"
+                                disabled={vaultMCPBusy}
+                                onclick={() => void handleCopyExternalSnippet()}
+                              >
+                                {vaultCopiedKey === 'snippet' ? 'Copied ✓' : 'Copy JSON Snippet'}
+                              </button>
+                              <button
+                                type="button"
+                                class="btn-secondary btn-sm"
+                                disabled={vaultMCPBusy}
+                                onclick={() => void handleRotateExternalToken()}
+                              >
+                                Rotate Token
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      {/if}
+                    </div>
+
+                    <!-- apexcode-browser (Chromium Agentic Browser MCP) -->
+                    <div class="builtin-mcp-card">
+                      <div class="builtin-mcp-head">
+                        <div class="mcp-card-head">
+                          <span class="mcp-name" translate="no">apexcode-browser</span>
+                          <span class="meta-chip">Agentic Browser</span>
+                          <span
+                            class="status-pill"
+                            class:pill-ok={browserActiveEngineLabel !== 'Not detected'}
+                            title={browserMCP.chromiumBinary || browserMCP.geckoBinary || 'Engine binary discovery'}
+                          >
+                            {browserActiveEngineLabel}
+                          </span>
+                          {#if browserMCP.openTabs > 0}
+                            <span class="meta-chip mono-num">
+                              {browserMCP.openTabs} {browserMCP.openTabs === 1 ? 'tab' : 'tabs'}
+                            </span>
+                          {/if}
+                        </div>
+                      </div>
+                      <p class="card-summary">
+                        In-pane embedded Chromium (CEF) agentic browser with domain-verified blind Vault autofill, secret taint scrubbing, and human handoff (with External Chromium CDP &amp; Gecko fallbacks).
+                      </p>
+
+                      {#if browserMCPError}
+                        <div class="banner err-banner" role="alert">{browserMCPError}</div>
+                      {/if}
+
+                      <div class="card-rows">
+                        <div class="pref-row">
+                          <div class="pref-meta">
+                            <span class="pref-label">Browser Engine</span>
+                            <span class="pref-desc">
+                              {#if browserMCP.embeddedCef || browserMCP.chromiumBinary || browserMCP.geckoBinary}
+                                Detected: {[
+                                  browserMCP.embeddedCef ? 'Embedded Chromium (CEF)' : '',
+                                  browserMCP.chromiumBinary ? `Chromium (${browserMCP.chromiumBinary})` : '',
+                                  browserMCP.geckoBinary ? `Gecko (${browserMCP.geckoBinary})` : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              {:else}
+                                Select Auto (Embedded CEF), Embedded Chromium (CEF), External Chromium (CDP), or Gecko (BiDi)
+                              {/if}
+                            </span>
+                          </div>
+                          <div class="builtin-row-controls">
+                            <ApexSelect
+                              value={browserEngineDraft}
+                              options={[
+                                { value: 'auto', label: 'Auto (Embedded CEF)' },
+                                { value: 'cef', label: 'Embedded Chromium (CEF)' },
+                                { value: 'chromium', label: 'External Chromium (CDP)' },
+                                { value: 'gecko', label: 'Gecko (BiDi)' },
+                              ]}
+                              ariaLabel="Browser Engine"
+                              compact={true}
+                              disabled={browserMCPBusy}
+                              onChange={(v) => {
+                                browserEngineDraft = v;
+                                void applyBrowserMCPConfig({ engine: v });
+                              }}
+                            />
+                          </div>
+                        </div>
+
+                        <div class="pref-row">
+                          <div class="pref-meta">
+                            <span class="pref-label">Custom Binary Path</span>
+                            <span class="pref-desc">Optional override path to Chrome/Chromium or Firefox binary</span>
+                          </div>
+                          <div class="builtin-row-controls">
+                            <input
+                              type="text"
+                              class="browser-bin-input"
+                              spellcheck="false"
+                              autocomplete="off"
+                              bind:value={browserCustomBinDraft}
+                              placeholder="Auto-detected if empty…"
+                              aria-label="Custom browser binary path"
+                              disabled={browserMCPBusy}
+                              onkeydown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void applyBrowserMCPConfig({});
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              class="btn-secondary btn-sm"
+                              disabled={
+                                browserMCPBusy ||
+                                (browserCustomBinDraft.trim() === (browserMCP.customBinaryPath ?? '') &&
+                                  browserEngineDraft === (browserMCP.engine || 'auto'))
+                              }
+                              onclick={() => void applyBrowserMCPConfig({})}
+                            >
+                              Save
+                            </button>
+                          </div>
+                        </div>
+
+                        <div class="pref-row">
+                          <div class="pref-meta">
+                            <span class="pref-label">Internal MCP</span>
+                            <span class="pref-desc">Inject into ApexCode ACP sessions with a per-thread bearer token</span>
+                          </div>
+                          <div class="builtin-row-controls">
+                            <span
+                              class="status-pill"
+                              class:pill-ok={browserMCP.internalEnabled}
+                            >
+                              {browserMCP.internalEnabled ? 'Running' : 'Off'}
+                            </span>
+                            <button
+                              type="button"
+                              class="pill-toggle"
+                              class:selected={browserMCP.internalEnabled}
+                              disabled={browserMCPBusy}
+                              onclick={() =>
+                                void applyBrowserMCPConfig({
+                                  internalEnabled: !browserMCP.internalEnabled,
+                                })}
+                            >
+                              <span class="toggle-dot" aria-hidden="true"></span>
+                              <span>{browserMCP.internalEnabled ? 'Enabled' : 'Disabled'}</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div class="pref-row">
+                          <div class="pref-meta">
+                            <span class="pref-label">External MCP</span>
+                            <span class="pref-desc">Expose on localhost for external MCP clients (agy CLI / Claude Desktop)</span>
+                          </div>
+                          <div class="builtin-row-controls">
+                            <span
+                              class="status-pill"
+                              class:pill-ok={browserMCP.externalRunning}
+                              class:pill-err={browserMCP.externalEnabled && Boolean(browserMCP.externalError)}
+                            >
+                              {browserMCP.externalRunning
+                                ? 'Listening'
+                                : browserMCP.externalEnabled && browserMCP.externalError
+                                  ? 'Error'
+                                  : 'Off'}
+                            </span>
+                            <label class="port-field">
+                              <span>Port</span>
+                              <input
+                                type="number"
+                                class="port-input"
+                                min="1024"
+                                max="65535"
+                                bind:value={browserPortDraft}
+                                disabled={browserMCPBusy}
+                                aria-label="External Browser MCP port"
+                                onkeydown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void applyBrowserMCPConfig({});
+                                  }
+                                }}
+                              />
+                            </label>
+                            <button
+                              type="button"
+                              class="btn-secondary btn-sm"
+                              disabled={
+                                browserMCPBusy ||
+                                Number.parseInt(browserPortDraft, 10) === browserMCP.externalPort
+                              }
+                              onclick={() => void applyBrowserMCPConfig({})}
+                            >
+                              Apply Port
+                            </button>
+                            <button
+                              type="button"
+                              class="pill-toggle"
+                              class:selected={browserMCP.externalEnabled}
+                              disabled={browserMCPBusy}
+                              onclick={() =>
+                                void applyBrowserMCPConfig({
+                                  externalEnabled: !browserMCP.externalEnabled,
+                                })}
+                            >
+                              <span class="toggle-dot" aria-hidden="true"></span>
+                              <span>{browserMCP.externalEnabled ? 'Enabled' : 'Disabled'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      {#if browserMCP.externalError}
+                        <div class="banner err-banner" role="alert">{browserMCP.externalError}</div>
+                      {/if}
+
+                      {#if browserMCP.externalEnabled || browserMCP.externalRunning || browserMCP.externalToken}
+                        {@const extBrowserUrl = resolveBrowserExternalUrl(browserMCP)}
+                        <div class="ext-config-box">
+                          <div class="ext-config-row">
+                            <span class="ext-label">URL</span>
+                            <code class="ext-val" translate="no">{extBrowserUrl}</code>
+                            <button
+                              type="button"
+                              class="btn-secondary btn-sm"
+                              onclick={() =>
+                                void copyBrowserValue('url', extBrowserUrl, 'Copied external Browser MCP URL')}
+                            >
+                              {browserCopiedKey === 'url' ? 'Copied ✓' : 'Copy URL'}
+                            </button>
+                          </div>
+                          <div class="ext-config-row">
+                            <span class="ext-label">Bearer Token</span>
+                            <code class="ext-val" translate="no">
+                              {browserShowToken && browserMCP.externalToken
+                                ? browserMCP.externalToken
+                                : maskBearerToken(browserMCP.externalToken)}
+                            </code>
+                            <div class="btn-group">
+                              <button
+                                type="button"
+                                class="btn-secondary btn-sm"
+                                disabled={!browserMCP.externalToken}
+                                onclick={() => (browserShowToken = !browserShowToken)}
+                              >
+                                {browserShowToken ? 'Hide' : 'Show'}
+                              </button>
+                              <button
+                                type="button"
+                                class="btn-secondary btn-sm"
+                                disabled={browserMCPBusy}
+                                onclick={() => void handleCopyBrowserToken()}
+                              >
+                                {browserCopiedKey === 'token' ? 'Copied ✓' : 'Copy Token'}
+                              </button>
+                              <button
+                                type="button"
+                                class="btn-secondary btn-sm"
+                                disabled={browserMCPBusy}
+                                onclick={() => void handleCopyBrowserSnippet()}
+                              >
+                                {browserCopiedKey === 'snippet' ? 'Copied ✓' : 'Copy JSON Snippet'}
+                              </button>
+                              <button
+                                type="button"
+                                class="btn-secondary btn-sm"
+                                disabled={browserMCPBusy}
+                                onclick={() => void handleRotateBrowserToken()}
+                              >
+                                Rotate Token
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      {/if}
+                    </div>
                   </div>
-                  <label class="mcp-field">
-                    <span>Environment variables (one KEY=VALUE per line)</span>
-                    <textarea
-                      rows="2"
-                      bind:value={mcpEnvText}
-                      placeholder="GITHUB_TOKEN=ghp_..."
-                    ></textarea>
-                  </label>
-                {:else}
-                  <label class="mcp-field">
-                    <span>URL</span>
-                    <input
-                      type="url"
-                      bind:value={mcpURL}
-                      placeholder="https://example.com/mcp"
-                      required
-                    />
-                  </label>
-                  <label class="mcp-field">
-                    <span>HTTP Headers (one Name: Value per line)</span>
-                    <textarea
-                      rows="2"
-                      bind:value={mcpHeadersText}
-                      placeholder="Authorization: Bearer ..."
-                    ></textarea>
-                  </label>
-                {/if}
+                </section>
 
-                <div class="mcp-form-actions">
-                  <button type="submit" class="action-btn" disabled={mcpBusy}>
-                    {mcpEditId ? 'Update Server' : 'Save Server'}
-                  </button>
-                  <button
-                    type="button"
-                    onclick={() => {
-                      mcpFormOpen = false;
-                      mcpError = null;
-                    }}
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            {/if}
+                <section class="section">
+                  <div class="section-head-row">
+                    <div class="section-header">
+                      <h3 class="section-title">Global MCP Servers</h3>
+                      <p class="hint">
+                        Define an MCP server once and inject it into every new or resumed ACP session across all harnesses. Built-in <code>apexcode</code> broker is always attached.
+                      </p>
+                    </div>
+                    <button type="button" class="btn-primary btn-sm" onclick={openNewMCPForm}>
+                      + Add MCP Server
+                    </button>
+                  </div>
 
-            {#if mcpServers.length === 0}
-              <p class="empty-hint">
-                No global MCP servers configured yet. Click <strong>+ Add MCP Server</strong> to define one for all ACP sessions.
-              </p>
+                  {#if mcpError}
+                    <div class="banner err-banner" role="alert">{mcpError}</div>
+                  {/if}
+
+                  {#if mcpFormOpen}
+                    <form class="mcp-form" onsubmit={handleSaveMCPServer}>
+                      <div class="mcp-form-row">
+                        <label class="mcp-field">
+                          <span>Name</span>
+                          <input
+                            type="text"
+                            autocomplete="off"
+                            spellcheck="false"
+                            bind:value={mcpName}
+                            placeholder="e.g. github, postgres, context7…"
+                            required
+                          />
+                        </label>
+                        <div class="mcp-field">
+                          <span>Transport</span>
+                          <ApexSelect
+                            value={mcpTransport}
+                            options={[
+                              { value: 'stdio', label: 'stdio (command)' },
+                              { value: 'http', label: 'http (Streamable HTTP)' },
+                              { value: 'sse', label: 'sse (Server-Sent Events)' },
+                            ]}
+                            ariaLabel="MCP transport"
+                            onChange={(v) => {
+                              if (v === 'stdio' || v === 'http' || v === 'sse') mcpTransport = v;
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      {#if mcpTransport === 'stdio'}
+                        <div class="mcp-form-row">
+                          <label class="mcp-field">
+                            <span>Command</span>
+                            <input
+                              type="text"
+                              autocomplete="off"
+                              spellcheck="false"
+                              bind:value={mcpCommand}
+                              placeholder="e.g. npx, uvx, /usr/local/bin/mcp-server…"
+                              required
+                            />
+                          </label>
+                          <label class="mcp-field">
+                            <span>Args (space-separated)</span>
+                            <input
+                              type="text"
+                              autocomplete="off"
+                              spellcheck="false"
+                              bind:value={mcpArgsText}
+                              placeholder="e.g. -y @modelcontextprotocol/server-github…"
+                            />
+                          </label>
+                        </div>
+                        <label class="mcp-field">
+                          <span>Environment variables (one KEY=VALUE per line)</span>
+                          <textarea
+                            rows="2"
+                            autocomplete="off"
+                            spellcheck="false"
+                            bind:value={mcpEnvText}
+                            placeholder="GITHUB_TOKEN=ghp_…"
+                          ></textarea>
+                        </label>
+                      {:else}
+                        <label class="mcp-field">
+                          <span>URL</span>
+                          <input
+                            type="url"
+                            autocomplete="off"
+                            spellcheck="false"
+                            bind:value={mcpURL}
+                            placeholder="https://example.com/mcp…"
+                            required
+                          />
+                        </label>
+                        <label class="mcp-field">
+                          <span>HTTP Headers (one Name: Value per line)</span>
+                          <textarea
+                            rows="2"
+                            autocomplete="off"
+                            spellcheck="false"
+                            bind:value={mcpHeadersText}
+                            placeholder="Authorization: Bearer …"
+                          ></textarea>
+                        </label>
+                      {/if}
+
+                      <div class="mcp-form-actions">
+                        <button
+                          type="button"
+                          class="btn-ghost"
+                          onclick={() => {
+                            mcpFormOpen = false;
+                            mcpError = null;
+                          }}
+                        >
+                          Cancel
+                        </button>
+                        <button type="submit" class="btn-primary" disabled={mcpBusy}>
+                          {mcpEditId ? 'Update Server' : 'Save Server'}
+                        </button>
+                      </div>
+                    </form>
+                  {/if}
+
+                  {#if mcpServers.length === 0}
+                    <div class="empty-state">
+                      No global MCP servers configured yet. Click <strong>+ Add MCP Server</strong> to define one for all ACP sessions.
+                    </div>
+                  {:else}
+                    <ul class="mcp-list">
+                      {#each mcpServers as srv (srv.id)}
+                        <li class="mcp-card" class:disabled={!srv.enabled}>
+                          <div class="mcp-card-main">
+                            <div class="mcp-card-head">
+                              <span class="mcp-name">{srv.name}</span>
+                              <span class="meta-chip mono-code" translate="no">{srv.transport}</span>
+                              {#if !srv.enabled}
+                                <span class="status-pill">Disabled</span>
+                              {/if}
+                            </div>
+                            <div class="mcp-endpoint">
+                              {#if srv.transport === 'stdio'}
+                                <code translate="no">{srv.command}{srv.args?.length ? ' ' + srv.args.join(' ') : ''}</code>
+                              {:else}
+                                <code translate="no">{srv.url}</code>
+                              {/if}
+                            </div>
+                          </div>
+                          <div class="mcp-card-actions">
+                            <button
+                              type="button"
+                              class="pill-toggle"
+                              class:selected={srv.enabled}
+                              disabled={mcpBusy}
+                              onclick={() => void handleToggleMCPServer(srv)}
+                            >
+                              <span class="toggle-dot" aria-hidden="true"></span>
+                              <span>{srv.enabled ? 'Enabled' : 'Disabled'}</span>
+                            </button>
+                            <button type="button" class="btn-secondary btn-sm" disabled={mcpBusy} onclick={() => openEditMCPForm(srv)}>
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              class="btn-danger btn-sm"
+                              disabled={mcpBusy}
+                              onclick={() => void handleDeleteMCPServer(srv)}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </li>
+                      {/each}
+                    </ul>
+                  {/if}
+                </section>
+              </div>
             {:else}
-              <ul class="mcp-list">
-                {#each mcpServers as srv (srv.id)}
-                  <li class="mcp-card" class:disabled={!srv.enabled}>
-                    <div class="mcp-card-main">
-                      <div class="mcp-card-head">
-                        <span class="mcp-name">{srv.name}</span>
-                        <span class="mcp-badge">{srv.transport}</span>
-                        {#if !srv.enabled}
-                          <span class="mcp-badge muted">disabled</span>
-                        {/if}
-                      </div>
-                      <div class="mcp-endpoint">
-                        {#if srv.transport === 'stdio'}
-                          <code>{srv.command}{srv.args?.length ? ' ' + srv.args.join(' ') : ''}</code>
-                        {:else}
-                          <code>{srv.url}</code>
-                        {/if}
-                      </div>
-                    </div>
-                    <div class="mcp-card-actions">
-                      <button
-                        type="button"
-                        class:selected={srv.enabled}
-                        disabled={mcpBusy}
-                        onclick={() => void handleToggleMCPServer(srv)}
-                      >
-                        {srv.enabled ? 'Enabled' : 'Disabled'}
-                      </button>
-                      <button type="button" disabled={mcpBusy} onclick={() => openEditMCPForm(srv)}>
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        class="danger-btn"
-                        disabled={mcpBusy}
-                        onclick={() => void handleDeleteMCPServer(srv)}
-                      >
-                        Remove
-                      </button>
-                    </div>
-                  </li>
-                {/each}
-              </ul>
-            {/if}
-          </section>
-        {:else}
-          <section class="section">
-            <div class="section-title">KEYBOARD SHORTCUTS</div>
-            <div class="shortcut-grid">
-              <span>⌘/Ctrl + T</span><span>New tab (launcher)</span>
-              <span>⌘/Ctrl + Shift + T</span><span>New external window</span>
-              <span>⌘/Ctrl + W</span><span>Close pane or tab</span>
-              <span>⌘/Ctrl + D / ⇧D</span><span>Split pane right / down inside current tab</span>
-              <span>Shift + Tab</span><span>Cycle split panes in order (1 → 2 → 3)</span>
-              <span>Ctrl + Tab / ⇧Tab</span><span>Next / previous tab</span>
-              <span>⌘/Ctrl + [ / ]</span><span>Pin/unpin left / right sidebar</span>
-              <span>⌘/Ctrl + B / ⇧B</span><span>Pin/unpin left / right sidebar</span>
-              <span>Ctrl + ~ / `</span><span>Open Quick Jump Console (windows, tabs, settings, threads)</span>
-              <span>⌘/Ctrl + K</span><span>Open Quick Jump Console</span>
-              <span>⌘/Ctrl + ,</span><span>Open Settings</span>
-              <span>Hold Spacebar</span><span>Push-to-talk local Voice Mode (empty composer or unfocused)</span>
-              <span>Ctrl + Shift + Space</span><span>Push-to-talk local Voice Mode mid-sentence</span>
-              <span>Arrow keys / Tab</span><span>Spatial TUI element focus navigation across the shell</span>
-              <span>Alt + ← / →</span><span>Files browser Back / Forward history</span>
-              <span>⌘/Ctrl + Shift + O</span><span>Pop out / re-dock thread window</span>
-              <span>⌘/Ctrl + = / − / 0</span><span>UI scale in / out / reset</span>
-            </div>
-          </section>
+              <div class="body-inner">
+                <section class="section">
+                  <div class="section-header">
+                    <h3 class="section-title">Keyboard Shortcuts</h3>
+                  </div>
 
-          <section class="section">
-            <div class="section-title">CHAT SLASH COMMANDS</div>
-            <div class="shortcut-grid">
-              <span>/</span><span>Open ACP command & custom skills menu</span>
-              <span>/rename &lt;title&gt;</span><span>Rename thread & window title</span>
-              <span>/archive</span><span>Archive and settle chat session</span>
-              <span>/detach · /redock</span><span>Pop out or re-dock thread window</span>
-              <span>/resume · /restart</span><span>Resume or start fresh ACP session</span>
-              <span>/stop · /cancel</span><span>Stop session or cancel active turn</span>
-              <span>/clear</span><span>Clear local chat scrollback</span>
-              <span>/browser [url]</span><span>Open Chromium Agentic Browser tab</span>
-              <span>/vault</span><span>Open Credential Vault (Settings → Vault)</span>
-              <span>/env</span><span>Open Project Environment &amp; Sandbox controls</span>
-              <span>/onboard</span><span>Open Guided Project Onboarding wizard</span>
-              <span>/settings</span><span>Open Settings</span>
-            </div>
-          </section>
-        {/if}
+                  <div class="settings-card shortcut-card">
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + T</kbd><span>New tab (launcher)</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + Shift + T</kbd><span>New external window</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + W</kbd><span>Close pane or tab</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + D / ⇧D</kbd><span>Split pane right / down inside current tab</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">Shift + Tab</kbd><span>Cycle split panes in order (1 → 2 → 3)</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">Ctrl + Tab / ⇧Tab</kbd><span>Next / previous tab</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + [ / ]</kbd><span>Pin/unpin left / right sidebar</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + B / ⇧B</kbd><span>Pin/unpin left / right sidebar</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">Ctrl + ~ / `</kbd><span>Open Quick Jump Console (windows, tabs, settings, threads)</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + K</kbd><span>Open Quick Jump Console</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + ,</kbd><span>Open Settings</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">Hold Spacebar</kbd><span>Push-to-talk local Voice Mode (empty composer or unfocused)</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">Ctrl + Shift + Space</kbd><span>Push-to-talk local Voice Mode mid-sentence</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">Arrow keys / Tab</kbd><span>Spatial TUI element focus navigation across the shell</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">Alt + ← / →</kbd><span>Files browser Back / Forward history</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + Shift + O</kbd><span>Pop out / re-dock thread window</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + = / − / 0</kbd><span>UI scale in / out / reset</span></div>
+                  </div>
+                </section>
+
+                <section class="section">
+                  <div class="section-header">
+                    <h3 class="section-title">Chat Slash Commands</h3>
+                  </div>
+
+                  <div class="settings-card shortcut-card">
+                    <div class="shortcut-row"><code class="slash-key">/</code><span>Open ACP command &amp; custom skills menu</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/rename &lt;title&gt;</code><span>Rename thread &amp; window title</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/archive</code><span>Archive and settle chat session</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/detach · /redock</code><span>Pop out or re-dock thread window</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/resume · /restart</code><span>Resume or start fresh ACP session</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/stop · /cancel</code><span>Stop session or cancel active turn</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/clear</code><span>Clear local chat scrollback</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/browser [url]</code><span>Open Chromium Agentic Browser tab</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/vault</code><span>Open Credential Vault (Settings → Vault)</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/env</code><span>Open Project Environment &amp; Sandbox controls</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/onboard</code><span>Open Guided Project Onboarding wizard</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/settings</code><span>Open Settings</span></div>
+                  </div>
+                </section>
+              </div>
+            {/if}
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -3216,119 +3675,154 @@
     overflow: hidden;
   }
 
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    background: var(--backdrop);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 900;
+    padding: 24px;
+    overscroll-behavior: contain;
+    animation: settings-fade-in var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .modal {
+    width: min(940px, calc(100vw - 48px));
+    height: min(680px, calc(100vh - 56px));
+    max-width: 100%;
+    max-height: 92vh;
+    background: var(--bg-surface, var(--bg-elevated));
+    border: 1px solid var(--border);
+    border-radius: var(--radius-xl, 14px);
+    box-shadow:
+      var(--shadow-lg, 0 20px 56px rgba(0, 0, 0, 0.48)),
+      inset 0 1px 0 color-mix(in srgb, var(--fg) 6%, transparent);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
+    color: var(--fg);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    overscroll-behavior: contain;
+    container-type: inline-size;
+    container-name: settings-modal;
+    animation: settings-pop-in 170ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
   .modal.embedded {
     width: 100%;
     max-width: none;
     height: 100%;
     max-height: none;
     border: none;
+    border-radius: 0;
     box-shadow: none;
     background: var(--bg);
+    animation: none;
   }
 
-  .settings-cmd-wrap {
-    position: relative;
-    flex-shrink: 0;
-  }
-
-  .settings-cmd-bar {
+  .settings-shell {
+    flex: 1 1 auto;
+    min-height: 0;
     display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 14px;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg);
-    flex-shrink: 0;
+    overflow: hidden;
   }
 
-  .cmd-menu {
-    position: absolute;
-    top: 100%;
-    left: 0;
-    right: 0;
-    z-index: 40;
+  /* Left Navigation Rail */
+  .settings-sidebar {
+    width: 208px;
+    flex-shrink: 0;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     display: flex;
     flex-direction: column;
-    gap: 1px;
-    border-bottom: 1px solid var(--border-strong);
-    background: var(--bg-elevated);
-    padding: 4px 6px;
-    max-height: 220px;
+    padding: 16px 12px;
+    gap: 14px;
     overflow-y: auto;
-    box-shadow: 0 8px 20px rgba(0, 0, 0, 0.35);
+    overscroll-behavior: contain;
   }
 
-  .cmd-item {
+  .sidebar-brand {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    width: 100%;
-    padding: 4px 8px;
-    border: 1px solid transparent;
-    background: transparent;
+    padding: 2px 8px;
+  }
+
+  .modal-title {
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
     color: var(--fg);
-    text-align: left;
-    font-size: 0.86em;
   }
 
-  .cmd-item.active,
-  .cmd-item:hover {
-    background: var(--bg-hover);
-    border-color: var(--border);
-  }
-
-  .cmd-label {
-    color: var(--accent);
-    font-weight: 600;
+  .kbd-hint {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    line-height: 1;
+    padding: 3px 5px;
+    border-radius: var(--radius-xs, 4px);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    color: var(--fg-dim);
     flex-shrink: 0;
   }
 
-  .cmd-detail {
-    color: var(--fg-muted);
-    font-size: 0.9em;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .tab-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
 
-  .cmd-glyph {
-    color: var(--accent);
-    font-weight: 600;
-  }
-
-  .cmd-input {
-    flex: 1;
-    min-width: 0;
-    border: none;
-    background: transparent;
-    padding: 2px 0;
-    font-size: 0.88em;
-    outline: none;
-  }
-
-  .cmd-feedback {
-    color: var(--ok);
-    font-size: 0.84em;
-    flex-shrink: 0;
-  }
-
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    background: var(--backdrop);
+  .tab-nav button {
     display: flex;
     align-items: center;
-    justify-content: center;
-    z-index: 900;
-    padding: 20px;
+    gap: 9px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 13px;
+    font-weight: 500;
+    text-align: left;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .modal {
-    width: min(720px, 100%);
-    max-height: min(620px, 90vh);
-    background: var(--bg-elevated);
-    border: 1px solid var(--border-strong);
+  .tab-nav button:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+
+  .tab-nav button.selected {
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    color: var(--fg);
+    border-color: var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .tab-nav button.selected .nav-icon {
+    color: var(--accent);
+  }
+
+  .nav-icon {
+    flex-shrink: 0;
+    color: var(--fg-dim);
+    transition: color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  /* Right Main Pane */
+  .settings-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     overflow: hidden;
@@ -3338,249 +3832,1021 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
-    padding: 8px 12px;
-    border-bottom: 1px solid var(--border);
+    gap: 14px;
+    padding: 13px 20px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-surface, var(--bg-elevated));
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+
+  .modal.embedded .modal-head {
     background: var(--bg);
   }
 
-  .head-left {
+  .head-meta {
     display: flex;
-    align-items: center;
-    gap: 14px;
+    flex-direction: column;
+    gap: 2px;
     min-width: 0;
   }
 
-  .modal-title {
+  .pane-heading {
+    margin: 0;
+    font-size: 14.5px;
     font-weight: 600;
-    letter-spacing: 0.08em;
+    letter-spacing: -0.015em;
+    color: var(--fg);
+    text-wrap: balance;
+  }
+
+  .pane-subtitle {
     font-size: 12px;
+    color: var(--fg-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .head-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex-shrink: 0;
+  }
+
+  .settings-cmd-wrap {
+    position: relative;
+    width: 268px;
+    max-width: 100%;
+  }
+
+  .settings-cmd-bar {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 10px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    transition:
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .settings-cmd-bar:hover {
+    border-color: var(--border);
+  }
+
+  .settings-cmd-bar:focus-within {
+    border-color: var(--accent);
+    background: var(--bg);
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
+  }
+
+  .cmd-search-icon {
+    color: var(--fg-dim);
+    flex-shrink: 0;
+  }
+
+  .cmd-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    padding: 1px 0;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
+    font-size: 12.5px;
+    color: var(--fg);
+    outline: 2px solid transparent;
+  }
+
+  .cmd-input:focus {
+    background: transparent;
+    border: none;
+    outline: 2px solid transparent;
+  }
+
+  .cmd-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    min-width: 340px;
+    max-width: min(440px, calc(100vw - 48px));
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-surface, var(--bg-elevated));
+    padding: 6px;
+    max-height: 240px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    box-shadow: var(--shadow-lg, 0 20px 56px rgba(0, 0, 0, 0.48));
+  }
+
+  .cmd-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 7px 10px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    color: var(--fg);
+    text-align: left;
+    font-size: 12px;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .cmd-item.active,
+  .cmd-item:hover {
+    background: var(--bg-hover);
+  }
+
+  .cmd-label {
+    font-family: var(--font-mono);
+    color: var(--accent);
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+
+  .cmd-detail {
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cmd-feedback-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 20px;
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    border-bottom: 1px solid color-mix(in srgb, var(--ok) 25%, transparent);
+    color: var(--ok);
+    font-size: 12px;
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+
+  .cmd-feedback-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .dismiss-feedback {
+    border: none;
+    background: transparent;
+    color: inherit;
+    padding: 0 4px;
+    font-size: 14px;
+    line-height: 1;
+    border-radius: var(--radius-xs, 4px);
+  }
+
+  .dismiss-feedback:hover {
+    background: color-mix(in srgb, var(--ok) 16%, transparent);
+  }
+
+  .icon-close-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .icon-close-btn:hover {
+    background: var(--bg-hover);
     color: var(--fg);
   }
 
-  .tab-nav {
-    display: flex;
-    gap: 4px;
-  }
-
-  .tab-nav button {
-    font-size: 11px;
-    padding: 3px 8px;
-    border-color: transparent;
-    background: transparent;
-    color: var(--fg-muted);
-  }
-
-  .tab-nav button.selected {
-    color: var(--accent);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-  }
-
-  .close-btn {
-    font-size: 11px;
-    color: var(--fg-muted);
-  }
-
+  /* Scrollable Body */
   .modal-body {
-    flex: 1;
+    flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
+    padding: 20px 24px 28px;
   }
 
   .modal-body.modal-body-flush {
     padding: 0;
-    gap: 0;
     overflow: hidden;
+    display: flex;
+    flex-direction: column;
   }
 
+  .body-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    max-width: 780px;
+    width: 100%;
+    margin: 0 auto;
+  }
+
+  /* Sections & Grouped Cards */
   .section {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    border: 1px solid var(--border);
-    padding: 10px 12px;
-    background: var(--bg);
   }
 
   .section-head-row {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .section-header {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
   }
 
   .section-title {
-    font-size: 11px;
-    letter-spacing: 0.08em;
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--fg);
+    text-wrap: balance;
+  }
+
+  .sub-section-title {
+    font-size: 12px;
+    font-weight: 600;
     color: var(--fg-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .hint {
+    margin: 0;
+    font-size: 12px;
+    color: var(--fg-muted);
+    line-height: 1.5;
+  }
+
+  .hint code,
+  .pref-desc code,
+  .pref-label code {
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs, 4px);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    color: var(--fg);
+  }
+
+  .settings-card {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-lg, 12px);
+    overflow: hidden;
+  }
+
+  .card-rows {
+    display: flex;
+    flex-direction: column;
   }
 
   .pref-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 16px;
     flex-wrap: wrap;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
-  .pref-label {
-    font-size: 12px;
-    color: var(--fg);
-  }
-
-  .btn-group,
-  .control-row {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
+  .pref-row:last-child {
+    border-bottom: none;
   }
 
   .pref-row-stack {
     flex-direction: column;
-    align-items: flex-start;
+    align-items: stretch;
     gap: 8px;
   }
 
-  .theme-grid {
+  .pref-meta {
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    width: 100%;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 200px;
   }
 
-  .theme-chip {
+  .pref-label {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--fg);
+  }
+
+  .pref-desc {
+    margin: 0;
+    font-size: 12px;
+    color: var(--fg-muted);
+    line-height: 1.45;
+  }
+
+  .card-summary {
+    margin: 0;
+    padding: 0 16px 10px;
+    font-size: 12px;
+    color: var(--fg-muted);
+    line-height: 1.5;
+  }
+
+  /* Unified Buttons */
+  .btn-primary,
+  .btn-secondary,
+  .btn-ghost,
+  .btn-danger {
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    padding: 4px 9px;
+    justify-content: center;
+    gap: 6px;
+    padding: 6px 12px;
+    font-size: 12.5px;
+    font-weight: 500;
+    border-radius: var(--radius-sm, 6px);
+    white-space: nowrap;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .btn-sm {
+    padding: 4px 10px;
     font-size: 12px;
   }
 
-  .theme-swatches {
+  .btn-icon-sm {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    font-size: 14px;
+  }
+
+  .btn-primary {
+    background: var(--accent);
+    color: var(--accent-fg, #ffffff);
+    border: 1px solid transparent;
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 88%, var(--accent-fg, #ffffff));
+  }
+
+  .btn-secondary {
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    color: var(--fg);
+    border: 1px solid var(--border);
+  }
+
+  .btn-secondary:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .btn-secondary.is-selected-pill {
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+    opacity: 1;
+  }
+
+  .btn-secondary.pill-accent-btn {
+    border-color: color-mix(in srgb, var(--ok) 35%, transparent);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    color: var(--ok);
+  }
+
+  .btn-ghost {
+    background: transparent;
+    color: var(--fg-muted);
+    border: 1px solid transparent;
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+
+  .btn-danger {
+    background: transparent;
+    color: var(--err);
+    border: 1px solid color-mix(in srgb, var(--err) 28%, transparent);
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    border-color: color-mix(in srgb, var(--err) 55%, transparent);
+  }
+
+  /* Segmented Control & Pill Toggles */
+  .seg-track,
+  .subtab-bar {
     display: inline-flex;
     align-items: center;
     gap: 2px;
-    padding: 2px 3px;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    padding: 3px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    flex-wrap: wrap;
   }
 
-  .theme-dot {
+  .subtab-bar {
+    align-self: flex-start;
+  }
+
+  .seg-item,
+  .subtab-btn {
+    padding: 5px 10px;
+    font-size: 12px;
+    font-weight: 500;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    color: var(--fg-muted);
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .seg-item:hover,
+  .subtab-btn:hover {
+    color: var(--fg);
+    background: var(--bg-hover);
+  }
+
+  .seg-item.selected,
+  .subtab-btn.selected {
+    background: var(--bg-surface, var(--bg-elevated));
+    color: var(--fg);
+    border-color: var(--border);
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+  }
+
+  .pill-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 11px;
+    font-size: 12px;
+    font-weight: 500;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid var(--border);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    color: var(--fg-muted);
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .pill-toggle:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+
+  .pill-toggle.selected {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+    color: var(--accent);
+  }
+
+  .toggle-dot {
     width: 7px;
     height: 7px;
-    border-radius: 1px;
-    display: inline-block;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--fg-dim);
+    flex-shrink: 0;
   }
 
-  button.selected {
+  .pill-toggle.selected .toggle-dot {
+    background: var(--accent);
+  }
+
+  .step-btn {
+    min-width: 28px;
+    height: 28px;
+    padding: 0 7px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    color: var(--fg);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .step-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .range-slider {
+    width: 112px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .mono-readout {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    color: var(--fg);
+    padding: 4px 8px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    min-width: 48px;
+    text-align: center;
+  }
+
+  .mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .mono-count {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    color: var(--fg-dim);
+    font-weight: 400;
+  }
+
+  .mono-code {
+    font-family: var(--font-mono);
+  }
+
+  .btn-group,
+  .control-row,
+  .builtin-row-controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  /* Theme Swatch Cards */
+  .theme-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    width: 100%;
+  }
+
+  .theme-card {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    color: var(--fg);
+    text-align: left;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      transform var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .theme-card:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    transform: translateY(-1px);
+  }
+
+  .theme-card.selected {
     border-color: var(--accent);
-    color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
   }
 
+  .theme-preview {
+    width: 38px;
+    height: 26px;
+    border-radius: var(--radius-xs, 4px);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fg) 16%, transparent);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 5px;
+    flex-shrink: 0;
+  }
+
+  .preview-bar {
+    height: 3px;
+    width: 72%;
+    border-radius: 2px;
+    opacity: 0.9;
+  }
+
+  .preview-accent {
+    height: 5px;
+    width: 10px;
+    border-radius: 2px;
+    align-self: flex-end;
+  }
+
+  .theme-card-info {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .theme-card-name {
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .theme-card-scheme {
+    font-size: 10.5px;
+    color: var(--fg-dim);
+    text-transform: capitalize;
+  }
+
+  .theme-check {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+
+  /* Inputs */
+  .dir-input-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .dir-input,
+  .text-field,
+  .browser-bin-input,
+  .port-input {
+    padding: 6px 10px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    font-size: 12.5px;
+    transition:
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .dir-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .text-field {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .browser-bin-input {
+    width: 230px;
+    max-width: 100%;
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .port-field {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--fg-muted);
+  }
+
+  .port-input {
+    width: 82px;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+  }
+
+  /* Focus Visible Rings */
+  .tab-nav button:focus-visible,
+  .icon-close-btn:focus-visible,
+  .dismiss-feedback:focus-visible,
+  .btn-primary:focus-visible,
+  .btn-secondary:focus-visible,
+  .btn-ghost:focus-visible,
+  .btn-danger:focus-visible,
+  .seg-item:focus-visible,
+  .subtab-btn:focus-visible,
+  .pill-toggle:focus-visible,
+  .step-btn:focus-visible,
+  .theme-card:focus-visible,
+  .acc-select:focus-visible,
+  .chip-remove:focus-visible,
+  .range-slider:focus-visible,
+  .dir-input:focus-visible,
+  .text-field:focus-visible,
+  .browser-bin-input:focus-visible,
+  .port-input:focus-visible,
+  .mcp-field input:focus-visible,
+  .mcp-field textarea:focus-visible {
+    outline: 2px solid transparent;
+    border-color: var(--accent);
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
+  }
+
+  /* Status Pills & Chips */
+  .status-pill {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: var(--radius-pill, 999px);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.35;
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    color: var(--fg-muted);
+    border: 1px solid transparent;
+    flex-shrink: 0;
+  }
+
+  .status-pill.pill-ok {
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    color: var(--ok);
+    border-color: color-mix(in srgb, var(--ok) 25%, transparent);
+  }
+
+  .status-pill.pill-warn {
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 25%, transparent);
+  }
+
+  .status-pill.pill-err {
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    color: var(--err);
+    border-color: color-mix(in srgb, var(--err) 25%, transparent);
+  }
+
+  .status-pill.pill-accent {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 25%, transparent);
+  }
+
+  .meta-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs, 4px);
+    font-size: 11px;
+    font-weight: 500;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    color: var(--fg-muted);
+    flex-shrink: 0;
+  }
+
+  /* Banners & Empty States */
+  .banner {
+    padding: 9px 12px;
+    border-radius: var(--radius-md, 8px);
+    font-size: 12px;
+    line-height: 1.45;
+    word-break: break-word;
+  }
+
+  .err-banner {
+    color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    border: 1px solid color-mix(in srgb, var(--err) 28%, transparent);
+  }
+
+  .warn-banner {
+    color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+  }
+
+  .accent-banner {
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+
+  .empty-state {
+    padding: 18px 16px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px dashed var(--border);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    color: var(--fg-muted);
+    font-size: 12.5px;
+    text-align: center;
+    line-height: 1.5;
+  }
+
+  .code-well-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 12px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    min-width: 0;
+  }
+
+  .code-well-label {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--fg-dim);
+    flex-shrink: 0;
+  }
+
+  .code-well-path {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  /* Per-ACP Cards */
+  .acp-card-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .acp-card {
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-elevated);
+    overflow: hidden;
+  }
+
+  .acp-card-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 11px 16px;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .acp-card-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--fg);
+  }
+
+  .acp-badge,
+  .h-badge {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border-radius: var(--radius-xs, 4px);
+    padding: 2px 7px;
+    flex-shrink: 0;
+  }
+
+  /* Harnesses, Accounts & Models */
   .health-list {
     list-style: none;
     margin: 0;
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 12px;
   }
 
   .health-row {
-    border: 1px solid var(--border);
-    padding: 8px 10px;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-elevated);
+    padding: 14px 16px;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 10px;
   }
 
   .health-top {
     display: flex;
     align-items: center;
-    gap: 8px;
-  }
-
-  .h-badge {
-    font-size: 10px;
-    border: 1px solid var(--border);
-    padding: 0 4px;
-    color: var(--accent);
+    gap: 9px;
+    flex-wrap: wrap;
   }
 
   .h-name {
     font-weight: 600;
-    flex: 1;
-  }
-
-  .h-status {
-    font-size: 11px;
-  }
-
-  .status-ready {
-    color: var(--ok);
-  }
-  .status-auth-needed {
-    color: var(--warn);
-  }
-  .status-missing {
-    color: var(--err);
-  }
-
-  .muted {
-    font-size: 11px;
-    color: var(--fg-muted);
-    word-break: break-all;
-  }
-
-  .err {
-    color: var(--err);
-    font-size: 12px;
-  }
-
-  .notice {
-    color: var(--accent);
-    font-size: 11px;
-    border: 1px solid var(--border);
-    padding: 6px 8px;
-    word-break: break-all;
+    font-size: 13.5px;
+    color: var(--fg);
+    margin-right: auto;
   }
 
   .perm-box {
-    margin-top: 6px;
-    padding: 8px;
-    border: 1px solid var(--accent);
-    background: var(--bg-elevated);
+    padding: 12px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 10px;
   }
 
   .perm-cmd {
-    font-size: 11px;
-    color: var(--fg-muted);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    color: var(--fg);
+    padding: 8px 10px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     word-break: break-all;
   }
 
   .accounts-block {
-    margin-top: 8px;
-    padding-top: 8px;
-    border-top: 1px solid var(--border);
+    padding-top: 12px;
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
 
   .accounts-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   .account-list {
@@ -3589,16 +4855,17 @@
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: 8px;
   }
 
   .account-row {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    padding: 4px 6px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
+    gap: 8px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
   }
 
   .account-top {
@@ -3610,231 +4877,102 @@
   }
 
   .acc-select {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
     background: transparent;
-    border-color: transparent;
-    padding: 2px 6px;
-    font-size: 12px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm, 6px);
+    padding: 4px 8px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--fg-muted);
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .acc-select:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+
+  .acc-select.selected {
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    color: var(--fg);
+  }
+
+  .acc-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: var(--radius-pill, 999px);
+    border: 1.5px solid var(--fg-dim);
+    flex-shrink: 0;
+  }
+
+  .acc-dot.active {
+    border-color: var(--accent);
+    background: var(--accent);
   }
 
   .inline-form {
     display: flex;
     align-items: center;
-    gap: 6px;
-  }
-
-  .inline-form input {
-    flex: 1;
-    min-width: 0;
-    font-size: 12px;
-  }
-
-  .shortcut-grid {
-    display: grid;
-    grid-template-columns: auto 1fr;
-    gap: 6px 16px;
-    font-size: 12px;
-  }
-
-  .shortcut-grid span:nth-child(odd) {
-    color: var(--accent);
-    white-space: nowrap;
-  }
-
-  .shortcut-grid span:nth-child(even) {
-    color: var(--fg-muted);
-  }
-
-  .subtab-bar {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 3px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    align-self: flex-start;
-  }
-
-  .subtab-btn {
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--fg-muted);
-    font-size: 12px;
-    padding: 4px 10px;
-    cursor: pointer;
-    transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
-  }
-
-  .subtab-btn:hover {
-    color: var(--fg);
-  }
-
-  .subtab-btn.selected {
-    color: var(--accent);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-  }
-
-  .hint {
-    margin: 0 0 10px;
-    font-size: 12px;
-    color: var(--fg-dim);
-  }
-
-  .acp-card-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .acp-card {
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
     gap: 8px;
-    transition: border-color 150ms ease;
-  }
-
-  .acp-card:hover {
-    border-color: var(--border-strong, var(--accent));
-  }
-
-  .acp-card-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding-bottom: 6px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .acp-card-title {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-weight: 600;
-    font-size: 12.5px;
-    color: var(--fg);
-  }
-
-  .acp-badge {
-    font-size: 10px;
-    color: var(--accent);
-    border: 1px solid var(--border);
-    padding: 1px 5px;
-  }
-
-  .small-reset-btn {
-    font-size: 11px;
-    padding: 2px 7px;
-    color: var(--fg-dim);
-  }
-
-  .dir-pref-card {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 10px 12px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-  }
-
-  .dir-pref-row {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-  }
-
-  .dir-input-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .dir-input {
-    flex: 1 1 auto;
-    min-width: 0;
-    padding: 4px 8px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    color: var(--fg);
-    font-family: var(--font-mono);
-    font-size: 12px;
-  }
-
-  .dir-input:focus {
-    outline: none;
-    border-color: var(--accent);
-  }
-
-  .pref-select {
-    background: var(--bg);
-    color: var(--fg);
-    border: 1px solid var(--border);
-    padding: 4px 8px;
-    font-size: 12px;
-    min-width: 190px;
-    transition: border-color 140ms ease;
-  }
-
-  .pref-select:hover,
-  .pref-select:focus {
-    border-color: var(--accent);
+    flex-wrap: wrap;
   }
 
   .models-block {
-    margin-top: 8px;
     padding-top: 8px;
-    border-top: 1px solid var(--border);
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 8px;
   }
 
   .drift-badge {
-    margin-left: 6px;
-    font-size: 10px;
-    padding: 1px 5px;
-    border: 1px solid var(--warn);
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
     color: var(--warn);
-    text-transform: none;
-    letter-spacing: 0;
-  }
-
-  .probe-err {
-    color: var(--warn);
-    font-size: 11px;
   }
 
   .model-list {
     list-style: none;
     margin: 0;
     padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg);
+    overflow: hidden;
   }
 
   .model-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 4px 8px;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    gap: 10px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     color: var(--fg);
-    font-size: 12px;
-    transition: opacity 140ms ease, border-color 140ms ease;
+    font-size: 12.5px;
+    transition: opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .model-row:last-child {
+    border-bottom: none;
   }
 
   .model-row.is-current {
-    border-color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .model-row.is-disabled {
-    opacity: 0.52;
+    opacity: 0.5;
   }
 
   .model-toggle {
@@ -3862,7 +5000,8 @@
   }
 
   .model-row-id {
-    font-size: 10.5px;
+    font-family: var(--font-mono);
+    font-size: 11px;
     color: var(--fg-dim);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -3876,68 +5015,411 @@
     flex-shrink: 0;
   }
 
-  .model-source {
-    font-size: 9.5px;
-    text-transform: uppercase;
-    padding: 0 3px;
-    border-radius: 2px;
-    color: var(--fg-dim);
+  .model-efforts {
+    font-size: 11px;
+    color: var(--fg-muted);
   }
 
-  .model-efforts {
+  .model-source {
+    font-family: var(--font-mono);
     font-size: 10px;
+    padding: 1px 6px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
     color: var(--fg-muted);
-    opacity: 0.85;
   }
 
   .model-source.source-acp {
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
     color: var(--ok);
   }
 
   .model-source.source-custom {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
     color: var(--accent);
   }
 
   .chip-remove {
-    border: none;
+    border: 1px solid transparent;
+    border-radius: var(--radius-xs, 4px);
     background: transparent;
     color: var(--fg-dim);
-    padding: 0 2px;
-    font-size: 11px;
-    line-height: 1;
+    padding: 0 5px;
+    font-size: 13px;
+    line-height: 1.2;
     cursor: pointer;
+    transition:
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .chip-remove:hover {
     color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
-  .settings-pane-wrap {
-    flex: 1;
-    min-height: 0;
-    width: 100%;
-    height: 100%;
+  /* Voice Mode */
+  .voice-progress-card {
     display: flex;
     flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .voice-progress-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--fg);
+  }
+
+  .voice-progress-track {
+    height: 6px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg);
     overflow: hidden;
   }
 
-  .modal.embedded {
-    width: 100%;
-    max-width: none;
+  .voice-progress-fill {
     height: 100%;
-    max-height: none;
-    border: none;
-    box-shadow: none;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--accent);
+    transition: width var(--dur-fast, 120ms) linear;
+  }
+
+  .voice-model-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .voice-model-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 14px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-elevated);
+    transition: border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .voice-model-card.active {
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    background: color-mix(in srgb, var(--accent) 5%, var(--bg-elevated));
+  }
+
+  .voice-model-main {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+    flex: 1 1 240px;
+  }
+
+  /* MCP Cards & Forms */
+  .builtin-mcp-list,
+  .mcp-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+
+  .builtin-mcp-card {
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-elevated);
+    overflow: hidden;
+  }
+
+  .builtin-mcp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 12px 16px;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .mcp-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .mcp-name {
+    font-weight: 600;
+    font-size: 13px;
+    color: var(--fg);
+  }
+
+  .ext-config-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 0 14px 14px;
+    padding: 10px 12px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-code);
+  }
+
+  .ext-config-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .ext-label {
+    min-width: 88px;
+    color: var(--fg-dim);
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+
+  .ext-val {
+    flex: 1 1 160px;
+    min-width: 0;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg);
+  }
+
+  .mcp-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+  }
+
+  .mcp-form-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .mcp-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--fg-muted);
+    min-width: 0;
+  }
+
+  .mcp-field input,
+  .mcp-field textarea {
+    padding: 7px 10px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border);
     background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    resize: vertical;
+    transition:
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .backdrop {
-    animation: settings-fade-in 140ms ease-out;
+  .mcp-form-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+    padding-top: 4px;
   }
 
-  .modal {
-    animation: settings-pop-in 170ms cubic-bezier(0.22, 1, 0.36, 1);
+  .mcp-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 12px 14px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-elevated);
+  }
+
+  .mcp-card.disabled {
+    opacity: 0.62;
+  }
+
+  .mcp-card-main {
+    min-width: 0;
+    flex: 1 1 220px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .mcp-endpoint {
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    padding: 4px 8px;
+    border-radius: var(--radius-xs, 4px);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mcp-endpoint code {
+    font-family: var(--font-mono);
+  }
+
+  .mcp-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  /* Shortcuts Table */
+  .shortcut-card {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .shortcut-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 9px 16px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    font-size: 12.5px;
+    color: var(--fg-muted);
+  }
+
+  .shortcut-row:last-child {
+    border-bottom: none;
+  }
+
+  .shortcut-row span {
+    text-align: right;
+  }
+
+  .kbd-key,
+  .slash-key {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 3px 8px;
+    border-radius: var(--radius-xs, 4px);
+    background: var(--bg-code);
+    border: 1px solid var(--border);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .kbd-key {
+    color: var(--fg);
+  }
+
+  .slash-key {
+    color: var(--accent);
+  }
+
+  .muted {
+    font-size: 12px;
+    color: var(--fg-muted);
+  }
+
+  .truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* Responsive Collapse for Narrow Embedded Split Panes */
+  @container settings-modal (max-width: 660px) {
+    .settings-shell {
+      flex-direction: column;
+    }
+
+    .settings-sidebar {
+      width: 100%;
+      flex-direction: row;
+      align-items: center;
+      border-right: none;
+      border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+      padding: 8px 12px;
+      gap: 10px;
+      overflow-x: auto;
+      overflow-y: hidden;
+    }
+
+    .sidebar-brand {
+      display: none;
+    }
+
+    .tab-nav {
+      flex-direction: row;
+      gap: 4px;
+    }
+
+    .tab-nav button {
+      width: auto;
+      white-space: nowrap;
+      padding: 5px 9px;
+      font-size: 12px;
+    }
+
+    .modal-head {
+      padding: 10px 14px;
+    }
+
+    .settings-cmd-wrap {
+      width: 200px;
+    }
+
+    .modal-body {
+      padding: 16px;
+    }
+
+    .mcp-form-row {
+      grid-template-columns: 1fr;
+    }
+
+    .theme-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .shortcut-row {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+    }
+
+    .shortcut-row span {
+      text-align: left;
+    }
   }
 
   @keyframes settings-fade-in {
@@ -3960,322 +5442,38 @@
     }
   }
 
-  .section-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    margin-bottom: 6px;
-  }
-
-  .section-hint,
-  .empty-hint {
-    color: var(--fg-muted);
-    font-size: 0.86em;
-    line-height: 1.45;
-    margin: 0 0 12px;
-  }
-
-  .mcp-form {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px;
-    margin-bottom: 14px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg);
-  }
-
-  .mcp-form-row {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-  }
-
-  .mcp-field {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-size: 0.85em;
-    color: var(--fg-muted);
-  }
-
-  .mcp-field input,
-  .mcp-field textarea {
-    padding: 5px 8px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    color: var(--fg);
-    font-family: var(--font-mono);
-    font-size: 0.92em;
-  }
-
-  .mcp-form-actions {
-    display: flex;
-    gap: 8px;
-    justify-content: flex-end;
-  }
-
-  .mcp-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .mcp-card {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 10px 12px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-  }
-
-  .mcp-card.disabled {
-    opacity: 0.65;
-  }
-
-  .mcp-card-main {
-    min-width: 0;
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .mcp-card-head {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .mcp-name {
-    font-weight: 600;
-    color: var(--fg);
-  }
-
-  .mcp-badge {
-    font-size: 0.75em;
-    padding: 1px 6px;
-    border: 1px solid var(--border-strong);
-    color: var(--accent);
-    text-transform: uppercase;
-  }
-
-  .mcp-badge.muted {
-    color: var(--fg-dim);
-  }
-
-  .mcp-endpoint {
-    font-size: 0.84em;
-    color: var(--fg-muted);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .mcp-card-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
-  .builtin-mcp-list {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-  }
-
-  .builtin-mcp-card {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 12px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg);
-  }
-
-  .builtin-mcp-card.phase2-card {
-    border-color: var(--border);
-    opacity: 0.85;
-  }
-
-  .builtin-mcp-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-
-  .builtin-row-label {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-  }
-
-  .builtin-row-sub {
-    font-size: 0.82em;
-    color: var(--fg-muted);
-    margin: 0;
-  }
-
-  .builtin-row-controls {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-
-  .mcp-status-pill {
-    font-size: 0.78em;
-    padding: 1px 6px;
-    border: 1px solid var(--border);
-    color: var(--fg-dim);
-    text-transform: uppercase;
-  }
-
-  .mcp-status-pill.status-on {
-    border-color: var(--ok);
-    color: var(--ok);
-  }
-
-  .mcp-status-pill.status-err {
-    border-color: var(--err);
-    color: var(--err);
-  }
-
-  .port-field {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 0.84em;
-    color: var(--fg-muted);
-  }
-
-  .port-input {
-    width: 78px;
-    padding: 2px 6px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    color: var(--fg);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .browser-bin-input {
-    width: 220px;
-    max-width: 100%;
-    padding: 2px 6px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    color: var(--fg);
-    font-family: var(--font-mono);
-    font-size: 0.86em;
-  }
-
-  .ext-config-box {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 8px 10px;
-    border: 1px solid var(--border);
-    background: var(--bg-code);
-  }
-
-  .ext-config-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    font-size: 0.85em;
-  }
-
-  .ext-label {
-    min-width: 92px;
-    color: var(--fg-dim);
-    font-size: 0.9em;
-  }
-
-  .ext-val {
-    flex: 1 1 160px;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--fg);
-  }
-
-  .voice-progress-card {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    padding: 8px 10px;
-    border: 1px solid var(--accent);
-    background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated));
-    margin-bottom: 10px;
-  }
-
-  .voice-progress-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 0.85em;
-    color: var(--fg);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .voice-progress-track {
-    height: 6px;
-    background: var(--bg);
-    border: 1px solid var(--border);
-    overflow: hidden;
-  }
-
-  .voice-progress-fill {
-    height: 100%;
-    background: var(--accent);
-    transition: width 120ms linear;
-  }
-
-  .voice-model-list {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .voice-model-card {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding: 8px 10px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-  }
-
-  .voice-model-card.active {
-    border-color: var(--accent);
-  }
-
-  .voice-model-main {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-    flex: 1 1 220px;
-  }
-
   @media (prefers-reduced-motion: reduce) {
     .backdrop,
     .modal {
-      animation: none !important;
+      animation: none;
+    }
+
+    .tab-nav button,
+    .nav-icon,
+    .settings-cmd-bar,
+    .cmd-item,
+    .icon-close-btn,
+    .btn-primary,
+    .btn-secondary,
+    .btn-ghost,
+    .btn-danger,
+    .seg-item,
+    .subtab-btn,
+    .pill-toggle,
+    .step-btn,
+    .theme-card,
+    .dir-input,
+    .text-field,
+    .browser-bin-input,
+    .port-input,
+    .acc-select,
+    .model-row,
+    .chip-remove,
+    .voice-progress-fill,
+    .voice-model-card,
+    .mcp-field input,
+    .mcp-field textarea {
+      transition: none;
     }
   }
 </style>
