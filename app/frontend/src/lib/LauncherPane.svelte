@@ -100,7 +100,6 @@
   let swarmEnabled = $state(false);
   let launching = $state(false);
   let launchError = $state<string | null>(null);
-  let commandNotice = $state<string | null>(null);
 
   // Push-to-talk local Voice Mode state (100% local whisper.cpp)
   let pttSnapshot = $state<PTTStateSnapshot>({
@@ -383,16 +382,6 @@
   let effortSelectOptions = $derived<ApexSelectOption[]>(
     effortOptions.map((ef) => ({ value: ef.value, label: ef.label })),
   );
-  let workspaceSelectOptions = $derived<ApexSelectOption[]>(
-    workspaces.map((ws) => ({ value: ws.id, label: ws.name })),
-  );
-  let skillSelectOptions = $derived<ApexSelectOption[]>(
-    repoSkills.map((s) => ({
-      value: s.name,
-      label: selectedSkills.includes(s.name) ? `✓ /${s.name}` : `/${s.name}`,
-      detail: s.kind || undefined,
-    })),
-  );
 
   let lastAppliedHarness = $state('');
   let lastAppliedPrefSig = $state('');
@@ -468,20 +457,140 @@
       .filter((r): r is NonNullable<typeof r> => Boolean(r) && !r.info.archived),
   );
 
-  function showNotice(msg: string): void {
-    commandNotice = msg;
+  interface ThreadProjectGroup {
+    key: string;
+    workspaceId: string;
+    label: string;
+    scratch: boolean;
+    threads: typeof orderedThreads;
+  }
+
+  let collapsedThreadGroups = $state<Record<string, boolean>>({});
+
+  let groupedThreads = $derived.by<ThreadProjectGroup[]>(() => {
+    if (orderedThreads.length === 0) return [];
+    const byWorkspace = new Map<string, typeof orderedThreads>();
+    const scratchList: typeof orderedThreads = [];
+
+    for (const rec of orderedThreads) {
+      if (rec.info.scratch || !rec.info.workspaceId) {
+        scratchList.push(rec);
+      } else {
+        const arr = byWorkspace.get(rec.info.workspaceId);
+        if (arr) {
+          arr.push(rec);
+        } else {
+          byWorkspace.set(rec.info.workspaceId, [rec]);
+        }
+      }
+    }
+
+    const groups: ThreadProjectGroup[] = [];
+    const emitted = new Set<string>();
+
+    for (const ws of workspaces) {
+      const list = byWorkspace.get(ws.id);
+      if (list && list.length > 0) {
+        groups.push({
+          key: `ws:${ws.id}`,
+          workspaceId: ws.id,
+          label: ws.name,
+          scratch: false,
+          threads: list,
+        });
+        emitted.add(ws.id);
+      }
+    }
+
+    for (const [wsId, list] of byWorkspace.entries()) {
+      if (emitted.has(wsId) || list.length === 0) continue;
+      groups.push({
+        key: `ws:${wsId}`,
+        workspaceId: wsId,
+        label: workspaceNameById[wsId] || wsId,
+        scratch: false,
+        threads: list,
+      });
+    }
+
+    if (scratchList.length > 0) {
+      groups.push({
+        key: 'scratch',
+        workspaceId: '',
+        label: 'Scratch',
+        scratch: true,
+        threads: scratchList,
+      });
+    }
+
+    return groups;
+  });
+
+  function toggleThreadGroup(key: string): void {
+    collapsedThreadGroups = {
+      ...collapsedThreadGroups,
+      [key]: !collapsedThreadGroups[key],
+    };
+  }
+
+  function addAgentSkill(name: string): void {
+    const clean = name.trim();
+    if (!clean) return;
+    if (!selectedSkills.includes(clean)) {
+      selectedSkills = [...selectedSkills, clean];
+    }
     launchError = null;
   }
 
-  function toggleSkill(name: string): void {
-    if (!name) return;
-    if (selectedSkills.includes(name)) {
-      selectedSkills = selectedSkills.filter((s) => s !== name);
-      showNotice(`Skill − /${name}`);
-    } else {
-      selectedSkills = [...selectedSkills, name];
-      showNotice(`Skill + /${name}`);
+  function removeAgentSkill(name: string): void {
+    selectedSkills = selectedSkills.filter((s) => s !== name);
+    void tick().then(() => promptEl?.focus());
+  }
+
+  function consumeInlineSkillTrigger(): boolean {
+    if (repoSkills.length === 0 || !promptText.startsWith('/')) return false;
+    let changed = false;
+
+    while (promptText.startsWith('/')) {
+      const withSpace = /^\/([a-zA-Z0-9_-]+)\s+([\s\S]*)$/.exec(promptText);
+      if (withSpace) {
+        const token = withSpace[1].toLowerCase();
+        const match = repoSkills.find((s) => s.name.toLowerCase() === token);
+        if (match) {
+          addAgentSkill(match.name);
+          promptText = withSpace[2];
+          changed = true;
+          continue;
+        }
+        break;
+      }
+
+      const exact = /^\/([a-zA-Z0-9_-]+)$/.exec(promptText);
+      if (exact) {
+        const token = exact[1].toLowerCase();
+        const match = repoSkills.find((s) => s.name.toLowerCase() === token);
+        if (match) {
+          const hasLongerPrefix = repoSkills.some(
+            (s) =>
+              s.name.toLowerCase() !== match.name.toLowerCase() &&
+              s.name.toLowerCase().startsWith(token),
+          );
+          if (!hasLongerPrefix) {
+            addAgentSkill(match.name);
+            promptText = '';
+            changed = true;
+          }
+        }
+      }
+      break;
     }
+
+    if (changed) {
+      slashMenuDismissed = false;
+      slashActiveIdx = 0;
+      void tick().then(() => promptEl?.focus());
+    }
+    return changed;
   }
 
   // --- Interactive "/" in-tab slash command menu ---
@@ -491,6 +600,7 @@
     label: string;
     detail: string;
     completion: string;
+    isSkill?: boolean;
     execute: () => void;
   }
 
@@ -521,7 +631,7 @@
               userOverrodeHarness = true;
               selectedHarness = a.id;
               promptText = '';
-              showNotice(`Harness → ${a.name}`);
+              launchError = null;
             },
           }));
       }
@@ -543,7 +653,7 @@
               userOverrodeModel = true;
               selectedModel = m.value;
               promptText = '';
-              showNotice(`Model → ${m.label}`);
+              launchError = null;
             },
           }));
       }
@@ -564,7 +674,7 @@
               userOverrodeEffort = true;
               selectedEffort = ef.value;
               promptText = '';
-              showNotice(`Effort → ${ef.label}`);
+              launchError = null;
             },
           }));
       }
@@ -586,7 +696,7 @@
               }
               ultracodeEnabled = o.value === 'on';
               promptText = '';
-              showNotice(`Ultracode → ${ultracodeEnabled ? 'ON' : 'OFF'}`);
+              launchError = null;
             },
           }));
       }
@@ -603,7 +713,7 @@
               selectedHarness = 'agy';
               swarmEnabled = true;
               promptText = '';
-              showNotice('Swarm → ON');
+              launchError = null;
             },
           },
           {
@@ -612,7 +722,7 @@
             execute: () => {
               swarmEnabled = false;
               promptText = '';
-              showNotice('Swarm → OFF');
+              launchError = null;
             },
           },
         ];
@@ -624,28 +734,6 @@
             detail: o.detail,
             completion: `/swarm ${o.value}`,
             execute: o.execute,
-          }));
-      }
-      if (cmd === '/skill') {
-        return repoSkills
-          .filter(
-            (s) =>
-              !arg ||
-              s.name.toLowerCase().includes(arg) ||
-              (s.description ?? '').toLowerCase().includes(arg),
-          )
-          .slice(0, 12)
-          .map((s) => ({
-            id: `skill:${s.name}`,
-            label: `/skill ${s.name}`,
-            detail: selectedSkills.includes(s.name)
-              ? 'selected · remove'
-              : s.kind || 'pre-launch skill',
-            completion: `/skill ${s.name}`,
-            execute: () => {
-              toggleSkill(s.name);
-              promptText = '';
-            },
           }));
       }
       if (cmd === '/workspace' || cmd === '/ws') {
@@ -661,7 +749,7 @@
               selectedWorkspaceId = w.id;
               onSelectWorkspace(w.id);
               promptText = '';
-              showNotice(`Workspace → ${w.name}`);
+              launchError = null;
             },
           }));
       }
@@ -715,18 +803,6 @@
         },
       },
       {
-        id: 'cmd:skill',
-        label: '/skill <name>',
-        detail:
-          repoSkills.length > 0
-            ? `Pre-launch with Apex skill (${repoSkills.length} in repo)`
-            : 'Pre-launch with Apex skill',
-        completion: '/skill ',
-        execute: () => {
-          promptText = '/skill ';
-        },
-      },
-      {
         id: 'cmd:workspace',
         label: '/workspace <name>',
         detail: 'Switch target workspace',
@@ -743,7 +819,7 @@
         execute: () => {
           launchMode = 'scratch';
           promptText = '';
-          showNotice('Mode → Scratch');
+          launchError = null;
         },
       },
       {
@@ -809,22 +885,22 @@
       },
     ];
 
-    // Also allow typing `/<skillName>` directly for installed repo skills (e.g. `/orchestrator`, `/main`).
+    // Direct `/<skillName>` invocation for installed Apex agent skills (e.g. `/main`, `/orchestrator`).
     const skillDirect: SlashMenuItem[] = repoSkills.map((s) => ({
       id: `direct-skill:${s.name}`,
       label: `/${s.name}`,
-      detail: selectedSkills.includes(s.name)
-        ? 'pre-selected skill (Enter to remove)'
-        : `Apex skill${s.kind ? ` · ${s.kind}` : ''}`,
+      detail: s.description || `Agent caller${s.kind ? ` · ${s.kind}` : ''}`,
       completion: `/${s.name}`,
+      isSkill: true,
       execute: () => {
-        toggleSkill(s.name);
+        addAgentSkill(s.name);
         promptText = '';
+        slashMenuDismissed = false;
       },
     }));
 
     const q = cmd.slice(1);
-    return [...base, ...skillDirect].filter(
+    return [...skillDirect, ...base].filter(
       (item) =>
         !q ||
         item.label.toLowerCase().includes(q) ||
@@ -880,22 +956,26 @@
     if (cmd === '/scratch') {
       launchMode = 'scratch';
       promptText = '';
-      showNotice('Mode → Scratch');
+      launchError = null;
       return true;
     }
     if (cmd === '/ultracode') {
       if (selectedHarness !== 'claude') {
         selectedHarness = 'claude';
       }
-      ultracodeEnabled = argLower === 'off' || argLower === 'false' ? false : argLower === 'on' || argLower === 'true' ? true : !ultracodeEnabled;
+      ultracodeEnabled =
+        argLower === 'off' || argLower === 'false'
+          ? false
+          : argLower === 'on' || argLower === 'true'
+            ? true
+            : !ultracodeEnabled;
       promptText = '';
-      showNotice(`Ultracode → ${ultracodeEnabled ? 'ON' : 'OFF'}`);
+      launchError = null;
       return true;
     }
     if (cmd === '/swarm') {
       if (arg && isSwarmBoardCommand(arg)) {
         promptText = '';
-        showNotice('Swarm tab opens automatically when an Antigravity thread starts a swarm.');
         return true;
       }
       if (!arg) {
@@ -904,20 +984,20 @@
         }
         swarmEnabled = !swarmEnabled;
         promptText = '';
-        showNotice(`Swarm → ${swarmEnabled ? 'ON' : 'OFF'}`);
+        launchError = null;
         return true;
       }
       if (argLower === 'on' || argLower === 'true') {
         selectedHarness = 'agy';
         swarmEnabled = true;
         promptText = '';
-        showNotice('Swarm → ON');
+        launchError = null;
         return true;
       }
       if (argLower === 'off' || argLower === 'false') {
         swarmEnabled = false;
         promptText = '';
-        showNotice('Swarm → OFF');
+        launchError = null;
         return true;
       }
       selectedHarness = 'agy';
@@ -937,7 +1017,7 @@
         userOverrodeHarness = true;
         selectedHarness = match.id;
         promptText = '';
-        showNotice(`Harness → ${match.name}`);
+        launchError = null;
         return true;
       }
       launchError = `Unknown harness "${arg}". Available: ${agents.map((a) => a.id).join(', ')}`;
@@ -955,13 +1035,13 @@
         userOverrodeModel = true;
         selectedModel = match.value;
         promptText = '';
-        showNotice(`Model → ${match.label}`);
+        launchError = null;
         return true;
       }
       userOverrodeModel = true;
       selectedModel = arg;
       promptText = '';
-      showNotice(`Model → ${arg}`);
+      launchError = null;
       return true;
     }
     if (cmd === '/effort' && arg) {
@@ -975,23 +1055,10 @@
         userOverrodeEffort = true;
         selectedEffort = match.value;
         promptText = '';
-        showNotice(`Effort → ${match.label}`);
+        launchError = null;
         return true;
       }
       launchError = `Unknown effort "${arg}". Available: ${effortOptions.map((e) => e.label).join(', ')}`;
-      return true;
-    }
-    if (cmd === '/skill' && arg) {
-      const match = repoSkills.find(
-        (s) => s.name.toLowerCase() === argLower || s.name.toLowerCase().includes(argLower),
-      );
-      if (match) {
-        toggleSkill(match.name);
-        promptText = '';
-        return true;
-      }
-      toggleSkill(arg);
-      promptText = '';
       return true;
     }
     if ((cmd === '/workspace' || cmd === '/ws') && arg) {
@@ -1001,7 +1068,7 @@
         selectedWorkspaceId = match.id;
         onSelectWorkspace(match.id);
         promptText = '';
-        showNotice(`Workspace → ${match.name}`);
+        launchError = null;
         return true;
       }
       launchError = `Workspace "${arg}" not found.`;
@@ -1226,14 +1293,13 @@
 
   async function submitLaunch(): Promise<void> {
     const trimmed = promptText.trim();
-    if (tryExecuteDirectSlashCommand(trimmed)) {
+    if (selectedSkills.length === 0 && tryExecuteDirectSlashCommand(trimmed)) {
       return;
     }
     const isScratch = launchMode === 'scratch';
     if (launching || (!isScratch && !selectedWorkspaceId)) return;
     launching = true;
     launchError = null;
-    commandNotice = null;
     try {
       const { model, effort } = splitModelAndEffort(selectedModel, selectedEffort);
       const skillPrefix = selectedSkills.map((s) => `/${s}`).join(' ');
@@ -1262,6 +1328,21 @@
   }
 
   function handleKeydown(event: KeyboardEvent): void {
+    if (
+      event.key === 'Backspace' &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      selectedSkills.length > 0 &&
+      promptEl &&
+      (promptEl.selectionStart ?? 0) === 0 &&
+      (promptEl.selectionEnd ?? 0) === 0
+    ) {
+      event.preventDefault();
+      selectedSkills = selectedSkills.slice(0, -1);
+      return;
+    }
+
     if (slashMenuItems.length > 0) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
@@ -1276,7 +1357,14 @@
       if (event.key === 'Tab') {
         event.preventDefault();
         const item = slashMenuItems[slashActiveIdx];
-        if (item) promptText = item.completion;
+        if (item) {
+          if (item.isSkill) {
+            item.execute();
+            promptEl?.focus();
+          } else {
+            promptText = item.completion;
+          }
+        }
         return;
       }
       if (event.key === 'Escape') {
@@ -1382,52 +1470,339 @@
       {/if}
     </div>
 
-    <div class="launcher-hero">
-      <h1 class="launcher-heading">
-        {#if launchMode === 'scratch'}
-          New scratch session
-        {:else if selectedWorkspace}
-          {selectedWorkspace.name}
-        {:else}
-          Start a session
+    <!-- 3 sleek session-mode option cards -->
+    <div class="mode-cards" role="group" aria-label="Session mode">
+      <button
+        type="button"
+        class="mode-card"
+        class:selected={launchMode === 'workspace' && !wsMenuOpen}
+        aria-pressed={launchMode === 'workspace'}
+        onclick={() => {
+          launchMode = 'workspace';
+          if (wsMenuOpen) closeWsMenu(false);
+        }}
+      >
+        <span class="mode-card-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+          </svg>
+        </span>
+        <span class="mode-card-copy">
+          <span class="mode-card-title">Workspace</span>
+          <span class="mode-card-sub">Start in a project workspace</span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        class="mode-card"
+        class:selected={launchMode === 'scratch' && !wsMenuOpen}
+        aria-pressed={launchMode === 'scratch'}
+        onclick={() => {
+          launchMode = 'scratch';
+          if (wsMenuOpen) closeWsMenu(false);
+        }}
+      >
+        <span class="mode-card-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+          </svg>
+        </span>
+        <span class="mode-card-copy">
+          <span class="mode-card-title">Scratch Thread</span>
+          <span class="mode-card-sub">Ephemeral session, no repo bound</span>
+        </span>
+      </button>
+
+      <div class="ws-menu-anchor mode-card-anchor" bind:this={wsMenuRootEl}>
+        <button
+          type="button"
+          bind:this={wsMenuTriggerEl}
+          class="mode-card"
+          class:selected={wsMenuOpen}
+          disabled={!onAddWorkspace && !client && !onOpenOnboarding}
+          aria-haspopup="menu"
+          aria-expanded={wsMenuOpen}
+          onclick={() => (wsMenuOpen ? closeWsMenu(true) : openWsMenu())}
+          onkeydown={(e) => {
+            if (!wsMenuOpen && (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ')) {
+              e.preventDefault();
+              openWsMenu();
+            } else if (wsMenuOpen) {
+              handleWsMenuKeydown(e);
+            }
+          }}
+        >
+          <span class="mode-card-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+              <line x1="12" y1="11" x2="12" y2="17"></line>
+              <line x1="9" y1="14" x2="15" y2="14"></line>
+            </svg>
+          </span>
+          <span class="mode-card-copy">
+            <span class="mode-card-title">New Workspace</span>
+            <span class="mode-card-sub">Open folder, clone, or onboard</span>
+          </span>
+        </button>
+
+        {#if wsMenuOpen}
+          <div
+            class="ws-dropdown-menu"
+            role="menu"
+            tabindex="-1"
+            aria-label="Workspace actions"
+            onkeydown={handleWsMenuKeydown}
+          >
+            {#if wsCreatorError}
+              <div class="err" role="alert">{wsCreatorError}</div>
+            {/if}
+
+            {#if wsMenuView === 'menu'}
+              {#each wsMenuEntries as entry, idx (entry.id)}
+                <button
+                  type="button"
+                  role="menuitem"
+                  class="ws-menu-item"
+                  class:active={wsMenuActiveIdx === idx}
+                  disabled={wsCreatorBusy}
+                  onmouseenter={() => (wsMenuActiveIdx = idx)}
+                  onclick={() => entry.run()}
+                >
+                  <span>{entry.label}</span>
+                  <span class="ws-menu-hint">{entry.hint}</span>
+                </button>
+              {/each}
+            {:else if wsMenuView === 'path' && onAddWorkspace}
+              <form class="ws-menu-form" onsubmit={handleAddWorkspacePath}>
+                <div class="ws-menu-subhead">
+                  <button type="button" class="scope-btn" onclick={() => (wsMenuView = 'menu')}>
+                    ← Back
+                  </button>
+                  <span>Add Folder Path</span>
+                </div>
+                <input
+                  type="text"
+                  class="ws-input mono"
+                  bind:value={newWsRoots}
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="/path/to/my-repo…"
+                  aria-label="Workspace folder path"
+                  disabled={wsCreatorBusy}
+                  required
+                />
+                <input
+                  type="text"
+                  class="ws-input"
+                  bind:value={newWsName}
+                  autocomplete="off"
+                  placeholder="Optional display name…"
+                  aria-label="Workspace name"
+                  disabled={wsCreatorBusy}
+                />
+                <button type="submit" class="ws-submit-btn" disabled={wsCreatorBusy}>
+                  {wsCreatorBusy ? 'Adding…' : 'Add Workspace'}
+                </button>
+              </form>
+            {:else if wsMenuView === 'clone' && client}
+              <form class="ws-menu-form" onsubmit={handleCloneWorkspace}>
+                <div class="ws-menu-subhead">
+                  <button type="button" class="scope-btn" onclick={() => (wsMenuView = 'menu')}>
+                    ← Back
+                  </button>
+                  <span>Clone Git Repo</span>
+                </div>
+                <input
+                  type="text"
+                  class="ws-input mono"
+                  bind:value={cloneUrl}
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="https://… or git@…"
+                  aria-label="Git repository URL"
+                  disabled={wsCreatorBusy}
+                  required
+                />
+                <div class="ws-form-row">
+                  <input
+                    type="text"
+                    class="ws-input mono"
+                    bind:value={cloneParentDir}
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="Parent folder…"
+                    aria-label="Clone destination folder"
+                    disabled={wsCreatorBusy}
+                    required
+                  />
+                  <button
+                    type="button"
+                    class="scope-btn"
+                    aria-label="Browse destination folder"
+                    title="Browse destination folder"
+                    disabled={wsCreatorBusy}
+                    onclick={() => void handlePickCloneParent()}
+                  >
+                    …
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  class="ws-input"
+                  bind:value={cloneName}
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="Optional folder name…"
+                  aria-label="Cloned folder name"
+                  disabled={wsCreatorBusy}
+                />
+                <button type="submit" class="ws-submit-btn" disabled={wsCreatorBusy}>
+                  {wsCreatorBusy ? 'Cloning…' : 'Clone & Add'}
+                </button>
+              </form>
+            {/if}
+          </div>
         {/if}
-      </h1>
-      {#if launchMode === 'scratch'}
-        <p class="launcher-subtitle">Ephemeral session without a bound workspace</p>
-      {:else if selectedRepoRoot}
-        <p class="launcher-subtitle mono truncate" title={selectedRepoRoot} translate="no">
-          {selectedRepoRoot}
-        </p>
-      {:else}
-        <p class="launcher-subtitle">Select or add a workspace to begin</p>
-      {/if}
+      </div>
     </div>
 
-    <!-- Elevated hero prompt card -->
-    <div class="prompt-card" data-slot="launcher-prompt">
-      {#if selectedSkills.length > 0}
-        <div class="skill-chips" aria-label="Pre-launch skills">
-          <span class="chips-label">Pre-launch</span>
-          {#each selectedSkills as sk (sk)}
+    <!-- Single persistent Workspace Selection Box (0px shift across Workspace ↔ Scratch) -->
+    <section
+      class="ws-picker-box"
+      data-slot="launcher-workspace-picker"
+      data-state={launchMode === 'scratch' ? 'muted' : 'active'}
+      aria-label="Workspace selection"
+    >
+      <div class="ws-picker-head">
+        <div class="ws-picker-title-row">
+          <span class="ws-picker-label">Workspace</span>
+          <span class="section-count">{workspaces.length}</span>
+        </div>
+        {#if launchMode === 'scratch'}
+          <span class="ws-picker-status truncate">Scratch mode · click a workspace to switch</span>
+        {:else if selectedRepoRoot}
+          <span class="ws-picker-status mono truncate" title={selectedRepoRoot} translate="no">
+            {selectedRepoRoot}
+          </span>
+        {:else}
+          <span class="ws-picker-status truncate">Select a workspace to begin</span>
+        {/if}
+      </div>
+
+      {#if workspaces.length === 0}
+        <div class="ws-picker-empty">No workspaces yet — choose New Workspace above.</div>
+      {:else}
+        <div class="ws-picker-list" role="listbox" aria-label="Available workspaces">
+          {#each workspaces as ws (ws.id)}
+            {@const active = launchMode === 'workspace' && ws.id === selectedWorkspaceId}
+            {@const rootPath = ws.repos[0]?.path ?? ws.roots[0] ?? ''}
             <button
               type="button"
-              class="skill-chip"
-              title={`Remove /${sk}`}
-              onclick={() => toggleSkill(sk)}
+              role="option"
+              aria-selected={active}
+              class="ws-picker-item"
+              class:active
+              title={rootPath || ws.name}
+              onclick={() => {
+                launchMode = 'workspace';
+                selectedWorkspaceId = ws.id;
+                onSelectWorkspace(ws.id);
+              }}
+              oncontextmenu={(e) => {
+                openContextMenu(e, [
+                  {
+                    label: 'Select Workspace',
+                    action: () => {
+                      launchMode = 'workspace';
+                      selectedWorkspaceId = ws.id;
+                      onSelectWorkspace(ws.id);
+                    },
+                  },
+                  ...(ws.roots[0]
+                    ? [
+                        ...(onOpenFilesInPane
+                          ? [
+                              {
+                                label: 'Browse Files',
+                                action: () => onOpenFilesInPane(paneId, ws.roots[0]),
+                              },
+                            ]
+                          : []),
+                        {
+                          label: 'Copy Path',
+                          action: () => copyText(ws.roots[0]),
+                        },
+                      ]
+                    : []),
+                ]);
+              }}
             >
-              <span translate="no">/{sk}</span>
-              <span class="chip-x" aria-hidden="true">×</span>
+              <span class="ws-picker-dot" class:active aria-hidden="true"></span>
+              <span class="ws-picker-copy">
+                <span class="ws-picker-name truncate">{ws.name}</span>
+                {#if ws.repos.length > 1}
+                  <span class="ws-picker-meta">{ws.repos.length} repos</span>
+                {:else if rootPath}
+                  <span class="ws-picker-meta mono truncate" translate="no">{rootPath}</span>
+                {/if}
+              </span>
             </button>
           {/each}
         </div>
       {/if}
+    </section>
 
+    <!-- Elevated hero prompt card -->
+    <div class="prompt-card" data-slot="launcher-prompt">
       <div class="prompt-input-row">
+        {#each selectedSkills as sk (sk)}
+          <span
+            class="agent-caller-chip"
+            data-slot="agent-caller-chip"
+            title={`Agent caller (/${sk}) · Backspace to remove`}
+          >
+            <svg
+              class="agent-caller-icon"
+              width="11"
+              height="11"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M8 1.5L14.5 8L8 14.5L1.5 8L8 1.5Z"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linejoin="round"
+              />
+              <path
+                d="M6.75 5.5L9.75 8L6.75 10.5"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span class="agent-caller-name" translate="no">{sk}</span>
+            <button
+              type="button"
+              class="agent-caller-rm"
+              aria-label={`Remove agent caller ${sk}`}
+              title={`Remove /${sk}`}
+              onclick={() => removeAgentSkill(sk)}
+            >
+              ×
+            </button>
+          </span>
+        {/each}
         <textarea
           bind:this={promptEl}
           bind:value={promptText}
           rows="2"
-          placeholder="Ask anything, or type / for commands…"
+          placeholder={selectedSkills.length > 0
+            ? 'Describe the task…'
+            : 'Ask anything, or type / for commands…'}
           data-voice-composer="true"
           data-tui-autofocus
           aria-label="Prompt"
@@ -1435,7 +1810,7 @@
           oninput={() => {
             slashMenuDismissed = false;
             slashActiveIdx = 0;
-            commandNotice = null;
+            consumeInlineSkillTrigger();
           }}
           onkeydown={handleKeydown}
         ></textarea>
@@ -1496,29 +1871,6 @@
               </svg>
             </button>
           {/if}
-        </div>
-      {/if}
-
-      {#if slashMenuItems.length > 0}
-        <div class="slash-menu" role="listbox" aria-label="Launcher commands">
-          {#each slashMenuItems as item, idx (item.id)}
-            <button
-              type="button"
-              role="option"
-              aria-selected={idx === slashActiveIdx}
-              class="slash-item"
-              class:active={idx === slashActiveIdx}
-              tabindex="-1"
-              onmouseenter={() => (slashActiveIdx = idx)}
-              onclick={() => {
-                item.execute();
-                promptEl?.focus();
-              }}
-            >
-              <span class="slash-label" translate="no">{item.label}</span>
-              <span class="slash-detail truncate">{item.detail}</span>
-            </button>
-          {/each}
         </div>
       {/if}
 
@@ -1621,204 +1973,9 @@
               Swarm
             </button>
           {/if}
-
-          <!-- Pre-launch Apex Skill picker -->
-          {#if repoSkills.length > 0}
-            <ApexSelect
-              value=""
-              ariaLabel="Pre-launch Apex skill"
-              compact={true}
-              disabled={launching}
-              placeholder={selectedSkills.length > 0 ? `Skills (${selectedSkills.length})` : '+ Skill'}
-              options={skillSelectOptions}
-              onChange={(val) => toggleSkill(val)}
-            />
-          {/if}
-
-          <span class="controls-sep" aria-hidden="true"></span>
-
-          <!-- Scope & Workspace selector + owned "+ New" dropdown menu -->
-          <div class="scope-group">
-            <div class="scope-segment" role="group" aria-label="Session scope">
-              <button
-                type="button"
-                class="scope-seg-btn"
-                class:selected={launchMode === 'workspace'}
-                aria-pressed={launchMode === 'workspace'}
-                onclick={() => (launchMode = 'workspace')}
-              >
-                Workspace
-              </button>
-              <button
-                type="button"
-                class="scope-seg-btn"
-                class:selected={launchMode === 'scratch'}
-                aria-pressed={launchMode === 'scratch'}
-                onclick={() => (launchMode = 'scratch')}
-              >
-                Scratch
-              </button>
-            </div>
-            {#if launchMode === 'workspace' && workspaces.length > 0}
-              <ApexSelect
-                bind:value={selectedWorkspaceId}
-                ariaLabel="Workspace"
-                compact={true}
-                disabled={launching}
-                options={workspaceSelectOptions}
-                onChange={(id) => {
-                  if (id) onSelectWorkspace(id);
-                }}
-              />
-            {/if}
-            {#if onAddWorkspace || client || onOpenOnboarding}
-              <div class="ws-menu-anchor" bind:this={wsMenuRootEl}>
-                <button
-                  type="button"
-                  bind:this={wsMenuTriggerEl}
-                  class="scope-btn"
-                  class:selected={wsMenuOpen}
-                  aria-haspopup="menu"
-                  aria-expanded={wsMenuOpen}
-                  title="Add or clone workspace"
-                  onclick={() => (wsMenuOpen ? closeWsMenu(true) : openWsMenu())}
-                  onkeydown={(e) => {
-                    if (!wsMenuOpen && (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ')) {
-                      e.preventDefault();
-                      openWsMenu();
-                    } else if (wsMenuOpen) {
-                      handleWsMenuKeydown(e);
-                    }
-                  }}
-                >
-                  + New
-                </button>
-
-                {#if wsMenuOpen}
-                  <div
-                    class="ws-dropdown-menu"
-                    role="menu"
-                    tabindex="-1"
-                    aria-label="Workspace actions"
-                    onkeydown={handleWsMenuKeydown}
-                  >
-                    {#if wsCreatorError}
-                      <div class="err" role="alert">{wsCreatorError}</div>
-                    {/if}
-
-                    {#if wsMenuView === 'menu'}
-                      {#each wsMenuEntries as entry, idx (entry.id)}
-                        <button
-                          type="button"
-                          role="menuitem"
-                          class="ws-menu-item"
-                          class:active={wsMenuActiveIdx === idx}
-                          disabled={wsCreatorBusy}
-                          onmouseenter={() => (wsMenuActiveIdx = idx)}
-                          onclick={() => entry.run()}
-                        >
-                          <span>{entry.label}</span>
-                          <span class="ws-menu-hint">{entry.hint}</span>
-                        </button>
-                      {/each}
-                    {:else if wsMenuView === 'path' && onAddWorkspace}
-                      <form class="ws-menu-form" onsubmit={handleAddWorkspacePath}>
-                        <div class="ws-menu-subhead">
-                          <button type="button" class="scope-btn" onclick={() => (wsMenuView = 'menu')}>
-                            ← Back
-                          </button>
-                          <span>Add Folder Path</span>
-                        </div>
-                        <input
-                          type="text"
-                          class="ws-input mono"
-                          bind:value={newWsRoots}
-                          autocomplete="off"
-                          spellcheck="false"
-                          placeholder="/path/to/my-repo…"
-                          aria-label="Workspace folder path"
-                          disabled={wsCreatorBusy}
-                          required
-                        />
-                        <input
-                          type="text"
-                          class="ws-input"
-                          bind:value={newWsName}
-                          autocomplete="off"
-                          placeholder="Optional display name…"
-                          aria-label="Workspace name"
-                          disabled={wsCreatorBusy}
-                        />
-                        <button type="submit" class="ws-submit-btn" disabled={wsCreatorBusy}>
-                          {wsCreatorBusy ? 'Adding…' : 'Add Workspace'}
-                        </button>
-                      </form>
-                    {:else if wsMenuView === 'clone' && client}
-                      <form class="ws-menu-form" onsubmit={handleCloneWorkspace}>
-                        <div class="ws-menu-subhead">
-                          <button type="button" class="scope-btn" onclick={() => (wsMenuView = 'menu')}>
-                            ← Back
-                          </button>
-                          <span>Clone Git Repo</span>
-                        </div>
-                        <input
-                          type="text"
-                          class="ws-input mono"
-                          bind:value={cloneUrl}
-                          autocomplete="off"
-                          spellcheck="false"
-                          placeholder="https://… or git@…"
-                          aria-label="Git repository URL"
-                          disabled={wsCreatorBusy}
-                          required
-                        />
-                        <div class="ws-form-row">
-                          <input
-                            type="text"
-                            class="ws-input mono"
-                            bind:value={cloneParentDir}
-                            autocomplete="off"
-                            spellcheck="false"
-                            placeholder="Parent folder…"
-                            aria-label="Clone destination folder"
-                            disabled={wsCreatorBusy}
-                            required
-                          />
-                          <button
-                            type="button"
-                            class="scope-btn"
-                            aria-label="Browse destination folder"
-                            title="Browse destination folder"
-                            disabled={wsCreatorBusy}
-                            onclick={() => void handlePickCloneParent()}
-                          >
-                            …
-                          </button>
-                        </div>
-                        <input
-                          type="text"
-                          class="ws-input"
-                          bind:value={cloneName}
-                          autocomplete="off"
-                          spellcheck="false"
-                          placeholder="Optional folder name…"
-                          aria-label="Cloned folder name"
-                          disabled={wsCreatorBusy}
-                        />
-                        <button type="submit" class="ws-submit-btn" disabled={wsCreatorBusy}>
-                          {wsCreatorBusy ? 'Cloning…' : 'Clone & Add'}
-                        </button>
-                      </form>
-                    {/if}
-                  </div>
-                {/if}
-              </div>
-            {/if}
-          </div>
         </div>
 
         <div class="controls-right">
-
           {#if client && (voiceStatus === null || voiceStatus.config.enabled)}
             <button
               type="button"
@@ -1864,71 +2021,35 @@
         </div>
       </div>
 
-      {#if commandNotice}
-        <div class="cmd-notice" role="status" aria-live="polite">{commandNotice}</div>
-      {/if}
       {#if launchError}
         <div class="err" role="alert">{launchError}</div>
       {/if}
-    </div>
 
-    <!-- Calm quick-switch workspaces strip -->
-    {#if workspaces.length > 0}
-      <section class="quick-section" aria-label="Workspaces">
-        <div class="section-head">
-          <span class="section-title">Workspaces</span>
-          <span class="section-count">{workspaces.length}</span>
-        </div>
-        <div class="ws-chip-list">
-          {#each workspaces as ws (ws.id)}
-            {@const active = launchMode === 'workspace' && ws.id === selectedWorkspaceId}
+      {#if slashMenuItems.length > 0}
+        <div class="slash-menu" role="listbox" aria-label="Launcher commands">
+          {#each slashMenuItems as item, idx (item.id)}
             <button
               type="button"
-              class="ws-chip"
-              class:active
+              role="option"
+              aria-selected={idx === slashActiveIdx}
+              class="slash-item"
+              class:active={idx === slashActiveIdx}
+              tabindex="-1"
+              onmouseenter={() => (slashActiveIdx = idx)}
               onclick={() => {
-                launchMode = 'workspace';
-                selectedWorkspaceId = ws.id;
-                onSelectWorkspace(ws.id);
-              }}
-              oncontextmenu={(e) => {
-                openContextMenu(e, [
-                  {
-                    label: 'Select Workspace',
-                    action: () => {
-                      launchMode = 'workspace';
-                      selectedWorkspaceId = ws.id;
-                      onSelectWorkspace(ws.id);
-                    },
-                  },
-                  ...(ws.roots[0]
-                    ? [
-                        ...(onOpenFilesInPane
-                          ? [
-                              {
-                                label: 'Browse Files',
-                                action: () => onOpenFilesInPane(paneId, ws.roots[0]),
-                              },
-                            ]
-                          : []),
-                        {
-                          label: 'Copy Path',
-                          action: () => copyText(ws.roots[0]),
-                        },
-                      ]
-                    : []),
-                ]);
+                item.execute();
+                promptEl?.focus();
               }}
             >
-              <span class="ws-chip-dot" class:active aria-hidden="true"></span>
-              <span class="truncate">{ws.name}</span>
+              <span class="slash-label" translate="no">{item.label}</span>
+              <span class="slash-detail truncate">{item.detail}</span>
             </button>
           {/each}
         </div>
-      </section>
-    {/if}
+      {/if}
+    </div>
 
-    <!-- Refined recent threads quick-open list -->
+    <!-- Refined recent threads quick-open list grouped by project -->
     <section class="quick-section" aria-label="Recent threads">
       <div class="section-head">
         <span class="section-title">Recent threads</span>
@@ -1936,94 +2057,127 @@
           <span class="section-count">{orderedThreads.length}</span>
         {/if}
       </div>
-      {#if orderedThreads.length === 0}
+      {#if groupedThreads.length === 0}
         <div class="empty-list">No active threads yet. Type a prompt above to start one.</div>
       {:else}
-        <ul class="item-list">
-          {#each orderedThreads as rec (rec.info.threadId)}
-            {@const tid = rec.info.threadId}
-            {@const state = rec.session.runState}
-            <li class="thread-item">
+        <div class="thread-groups">
+          {#each groupedThreads as group (group.key)}
+            {@const isCollapsed = Boolean(collapsedThreadGroups[group.key])}
+            {@const isActiveProject = !group.scratch && launchMode === 'workspace' && group.workspaceId === selectedWorkspaceId}
+            <div class="thread-group" data-slot="thread-group" data-state={isCollapsed ? 'collapsed' : 'expanded'}>
               <button
                 type="button"
-                class="list-btn"
-                onclick={() => onOpenThreadInPane(paneId, tid)}
-                oncontextmenu={(e) => {
-                  openContextMenu(e, [
-                    {
-                      label: 'Open in Pane',
-                      action: () => onOpenThreadInPane(paneId, tid),
-                    },
-                    {
-                      label: 'Copy Thread ID',
-                      action: () => copyText(tid),
-                    },
-                    ...(onArchiveThread || onCloseThread ? [{ kind: 'separator' as const }] : []),
-                    ...(onArchiveThread
-                      ? [
-                          {
-                            label: 'Archive Thread',
-                            action: () => void onArchiveThread(tid),
-                          },
-                        ]
-                      : []),
-                    ...(onCloseThread
-                      ? [
-                          {
-                            label: 'Delete Thread',
-                            danger: true,
-                            action: () => void onCloseThread(tid),
-                          },
-                        ]
-                      : []),
-                  ]);
-                }}
+                class="thread-group-head"
+                aria-expanded={!isCollapsed}
+                onclick={() => toggleThreadGroup(group.key)}
               >
-                <span class="dot state-{state}" aria-hidden="true"></span>
-                <span class="truncate item-name">{rec.info.title}</span>
-                <span class="badge" translate="no">{harnessBadge(rec.info.harness, agents)}</span>
-                {#if rec.info.scratch}
-                  <span class="meta">scratch</span>
-                {:else if workspaceNameById[rec.info.workspaceId]}
-                  <span class="meta truncate">{workspaceNameById[rec.info.workspaceId]}</span>
+                <svg
+                  class="group-chevron"
+                  class:collapsed={isCollapsed}
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <polyline points="6 9 12 15 18 9"></polyline>
+                </svg>
+                {#if isActiveProject}
+                  <span class="group-active-dot" aria-hidden="true"></span>
                 {/if}
+                <span class="group-name truncate">{group.label}</span>
+                <span class="section-count">{group.threads.length}</span>
               </button>
-              {#if onArchiveThread || onCloseThread}
-                <div class="thread-item-actions">
-                  {#if onArchiveThread}
-                    <button
-                      type="button"
-                      class="row-action-btn"
-                      title="Archive thread (keep history)"
-                      aria-label={`Archive ${rec.info.title}`}
-                      onclick={() => void onArchiveThread(tid)}
-                    >
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <polyline points="21 8 21 21 3 21 3 8"></polyline>
-                        <rect x="1" y="3" width="22" height="5"></rect>
-                        <line x1="10" y1="12" x2="14" y2="12"></line>
-                      </svg>
-                    </button>
-                  {/if}
-                  {#if onCloseThread}
-                    <button
-                      type="button"
-                      class="row-action-btn danger"
-                      title="Delete thread permanently"
-                      aria-label={`Delete ${rec.info.title}`}
-                      onclick={() => void onCloseThread(tid)}
-                    >
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <line x1="18" y1="6" x2="6" y2="18"></line>
-                        <line x1="6" y1="6" x2="18" y2="18"></line>
-                      </svg>
-                    </button>
-                  {/if}
-                </div>
+
+              {#if !isCollapsed}
+                <ul class="item-list">
+                  {#each group.threads as rec (rec.info.threadId)}
+                    {@const tid = rec.info.threadId}
+                    {@const state = rec.session.runState}
+                    <li class="thread-item">
+                      <button
+                        type="button"
+                        class="list-btn"
+                        onclick={() => onOpenThreadInPane(paneId, tid)}
+                        oncontextmenu={(e) => {
+                          openContextMenu(e, [
+                            {
+                              label: 'Open in Pane',
+                              action: () => onOpenThreadInPane(paneId, tid),
+                            },
+                            {
+                              label: 'Copy Thread ID',
+                              action: () => copyText(tid),
+                            },
+                            ...(onArchiveThread || onCloseThread ? [{ kind: 'separator' as const }] : []),
+                            ...(onArchiveThread
+                              ? [
+                                  {
+                                    label: 'Archive Thread',
+                                    action: () => void onArchiveThread(tid),
+                                  },
+                                ]
+                              : []),
+                            ...(onCloseThread
+                              ? [
+                                  {
+                                    label: 'Delete Thread',
+                                    danger: true,
+                                    action: () => void onCloseThread(tid),
+                                  },
+                                ]
+                              : []),
+                          ]);
+                        }}
+                      >
+                        <span class="dot state-{state}" aria-hidden="true"></span>
+                        <span class="truncate item-name">{rec.info.title}</span>
+                        <span class="badge" translate="no">{harnessBadge(rec.info.harness, agents)}</span>
+                      </button>
+                      {#if onArchiveThread || onCloseThread}
+                        <div class="thread-item-actions">
+                          {#if onArchiveThread}
+                            <button
+                              type="button"
+                              class="row-action-btn"
+                              title="Archive thread (keep history)"
+                              aria-label={`Archive ${rec.info.title}`}
+                              onclick={() => void onArchiveThread(tid)}
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <polyline points="21 8 21 21 3 21 3 8"></polyline>
+                                <rect x="1" y="3" width="22" height="5"></rect>
+                                <line x1="10" y1="12" x2="14" y2="12"></line>
+                              </svg>
+                            </button>
+                          {/if}
+                          {#if onCloseThread}
+                            <button
+                              type="button"
+                              class="row-action-btn danger"
+                              title="Delete thread permanently"
+                              aria-label={`Delete ${rec.info.title}`}
+                              onclick={() => void onCloseThread(tid)}
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <line x1="18" y1="6" x2="6" y2="18"></line>
+                                <line x1="6" y1="6" x2="18" y2="18"></line>
+                              </svg>
+                            </button>
+                          {/if}
+                        </div>
+                      {/if}
+                    </li>
+                  {/each}
+                </ul>
               {/if}
-            </li>
+            </div>
           {/each}
-        </ul>
+        </div>
       {/if}
     </section>
   </div>
@@ -2037,7 +2191,7 @@
     overscroll-behavior: contain;
     display: flex;
     justify-content: center;
-    padding: clamp(28px, 7vh, 76px) 24px 40px;
+    padding: clamp(20px, 5vh, 52px) 24px 36px;
     background: var(--bg);
     color: var(--fg);
     font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
@@ -2048,7 +2202,7 @@
     max-width: 760px;
     display: flex;
     flex-direction: column;
-    gap: 22px;
+    gap: 16px;
   }
 
   /* ── Segmented tab-type switcher ────────────────────────────────────── */
@@ -2091,36 +2245,228 @@
     box-shadow: var(--shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.14));
   }
 
-  /* ── Calm editorial hero header ─────────────────────────────────────── */
-  .launcher-hero {
+  /* ── Session-mode option cards ──────────────────────────────────────── */
+  .mode-cards {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .mode-card-anchor {
     display: flex;
-    flex-direction: column;
-    align-items: center;
-    text-align: center;
-    gap: 4px;
+    width: 100%;
     min-width: 0;
   }
 
-  .launcher-heading {
-    margin: 0;
-    font-size: 20px;
-    font-weight: 500;
-    letter-spacing: -0.02em;
-    line-height: 1.25;
+  .mode-card {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+    padding: 12px 12px;
+    text-align: left;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-elevated);
     color: var(--fg);
-    text-wrap: balance;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      border-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, ease);
   }
 
-  .launcher-subtitle {
-    margin: 0;
-    max-width: 100%;
+  .mode-card:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border);
+  }
+
+  .mode-card.selected {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  }
+
+  .mode-card-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    color: var(--fg-muted);
+    flex-shrink: 0;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .mode-card.selected .mode-card-icon {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent);
+  }
+
+  .mode-card-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .mode-card-title {
+    font-size: 13px;
+    font-weight: 550;
+    line-height: 1.3;
+    color: var(--fg);
+  }
+
+  .mode-card-sub {
+    font-size: 11px;
+    line-height: 1.35;
+    color: var(--fg-muted);
+  }
+
+  /* ── Persistent Workspace Selection Box (0px shift across modes) ────── */
+  .ws-picker-box {
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    transition: border-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      opacity var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .ws-picker-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 18px;
+  }
+
+  .ws-picker-title-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .ws-picker-label {
+    font-size: 11.5px;
+    font-weight: 500;
+    line-height: 18px;
+    color: var(--fg-muted);
+  }
+
+  .ws-picker-status {
+    font-size: 11px;
+    line-height: 18px;
+    color: var(--fg-dim);
+    min-width: 0;
+  }
+
+  .ws-picker-status.mono {
+    font-family: var(--font-mono);
+  }
+
+  .ws-picker-empty {
     font-size: 12px;
+    line-height: 20px;
+    color: var(--fg-dim);
+    padding: 4px 2px;
+  }
+
+  .ws-picker-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 6px;
+    max-height: 120px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    transition: opacity var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .ws-picker-box[data-state='muted'] .ws-picker-list {
+    opacity: 0.48;
+  }
+
+  .ws-picker-box[data-state='muted']:hover .ws-picker-list,
+  .ws-picker-box[data-state='muted']:focus-within .ws-picker-list {
+    opacity: 0.92;
+  }
+
+  .ws-picker-item {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    min-width: 0;
+    padding: 7px 10px;
+    text-align: left;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-elevated);
+    color: var(--fg-muted);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      border-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .ws-picker-item:hover {
+    background: var(--bg-hover);
+    border-color: var(--border);
+    color: var(--fg);
+  }
+
+  .ws-picker-item.active {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    color: var(--fg);
+  }
+
+  .ws-picker-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--fg-dim);
+    opacity: 0.45;
+    flex-shrink: 0;
+  }
+
+  .ws-picker-dot.active {
+    background: var(--accent);
+    opacity: 1;
+  }
+
+  .ws-picker-copy {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .ws-picker-name {
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--fg);
+  }
+
+  .ws-picker-meta {
+    font-size: 10.5px;
+    line-height: 1.3;
     color: var(--fg-dim);
   }
 
-  .launcher-subtitle.mono {
+  .ws-picker-meta.mono {
     font-family: var(--font-mono);
-    font-size: 11.5px;
   }
 
   /* ── Elevated hero prompt card ──────────────────────────────────────── */
@@ -2146,23 +2492,85 @@
 
   .prompt-input-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-start;
-    gap: 8px;
+    gap: 6px;
+  }
+
+  /* Custom-shaped inline Agent-Caller boxed badge */
+  .agent-caller-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 5px 0 7px;
+    border-radius: 5px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    border-left: 2.5px solid var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: -0.01em;
+    flex-shrink: 0;
+    user-select: none;
+  }
+
+  .agent-caller-icon {
+    flex-shrink: 0;
+    color: var(--accent);
+  }
+
+  .agent-caller-name {
+    color: var(--fg);
+  }
+
+  .agent-caller-rm {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs, 4px);
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0.65;
+    touch-action: manipulation;
+    transition: opacity var(--dur-fast, 120ms) var(--ease-out, ease),
+      background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .agent-caller-chip:hover .agent-caller-rm,
+  .agent-caller-rm:focus-visible {
+    opacity: 1;
+  }
+
+  .agent-caller-rm:hover {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--fg);
   }
 
   textarea {
-    flex: 1;
-    min-width: 0;
-    min-height: 54px;
+    flex: 1 1 180px;
+    min-width: 140px;
+    min-height: 44px;
     max-height: 180px;
     resize: none;
     border: none;
     background: transparent;
     color: var(--fg);
-    padding: 2px 0;
+    padding: 0;
     font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
     font-size: 14px;
-    line-height: 1.55;
+    line-height: 22px;
     outline: none;
   }
 
@@ -2173,16 +2581,22 @@
     background: transparent;
   }
 
-  /* Slash menu */
+  /* Floating non-shifting slash menu */
   .slash-menu {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 40;
     display: flex;
     flex-direction: column;
     gap: 1px;
-    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
-    border-radius: var(--radius-md, 8px);
-    background: var(--bg-elevated);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-surface, var(--bg-elevated));
+    box-shadow: var(--shadow-lg, 0 16px 40px rgba(0, 0, 0, 0.42));
     padding: 4px;
-    max-height: 220px;
+    max-height: 230px;
     overflow-y: auto;
     overscroll-behavior: contain;
   }
@@ -2224,52 +2638,12 @@
     font-size: 12px;
   }
 
-  /* Quiet pre-launch skill chips */
-  .skill-chips {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-
-  .chips-label {
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--fg-dim);
-  }
-
-  .skill-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 9px;
-    font-family: var(--font-mono);
-    font-size: 11px;
-    border-radius: var(--radius-pill, 999px);
-    color: var(--accent);
-    border: 1px solid transparent;
-    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
-    cursor: pointer;
-    touch-action: manipulation;
-    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease);
-  }
-
-  .skill-chip:hover {
-    background: color-mix(in srgb, var(--accent) 20%, transparent);
-    border-color: transparent;
-  }
-
-  .chip-x {
-    opacity: 0.7;
-    font-size: 12px;
-  }
-
-  /* Controls toolbar */
+  /* Rock-solid single-row controls toolbar */
   .controls-bar {
     display: flex;
-    align-items: flex-end;
+    align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
     padding-top: 10px;
     border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
@@ -2283,14 +2657,6 @@
     min-width: 0;
   }
 
-  .controls-sep {
-    width: 1px;
-    height: 16px;
-    background: var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
-    margin: 0 2px;
-    flex-shrink: 0;
-  }
-
   .controls-right {
     display: inline-flex;
     align-items: center;
@@ -2298,11 +2664,10 @@
     flex-shrink: 0;
   }
 
-  .icon-group,
-  .scope-group {
+  .icon-group {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     flex-wrap: wrap;
   }
 
@@ -2363,41 +2728,6 @@
     filter: invert(1) opacity(0.92);
   }
 
-  .scope-segment {
-    display: inline-flex;
-    align-items: center;
-    padding: 2px;
-    border-radius: var(--radius-sm, 6px);
-    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
-    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
-  }
-
-  .scope-seg-btn {
-    padding: 2px 8px;
-    font-size: 11.5px;
-    font-weight: 500;
-    border-radius: var(--radius-xs, 4px);
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--fg-muted);
-    cursor: pointer;
-    touch-action: manipulation;
-    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
-      color var(--dur-fast, 120ms) var(--ease-out, ease);
-  }
-
-  .scope-seg-btn:hover:not(.selected) {
-    color: var(--fg);
-    background: var(--bg-hover);
-    border-color: transparent;
-  }
-
-  .scope-seg-btn.selected {
-    color: var(--fg);
-    background: var(--bg-surface, var(--bg-elevated));
-    border-color: var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
-  }
-
   .scope-btn {
     padding: 3px 9px;
     font-size: 11.5px;
@@ -2435,21 +2765,20 @@
     flex-shrink: 0;
   }
 
-  /* "+ New" workspace dropdown menu */
+  /* Floating New Workspace dropdown menu */
   .ws-menu-anchor {
     position: relative;
-    display: inline-flex;
   }
 
   .ws-dropdown-menu {
     position: absolute;
     right: 0;
     top: calc(100% + 6px);
-    min-width: 270px;
+    min-width: 280px;
     background: var(--bg-surface, var(--bg-elevated));
     border: 1px solid var(--border);
     border-radius: var(--radius-lg, 12px);
-    box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
+    box-shadow: var(--shadow-lg, 0 16px 40px rgba(0, 0, 0, 0.42));
     padding: 5px;
     display: flex;
     flex-direction: column;
@@ -2723,14 +3052,6 @@
     color: var(--err);
   }
 
-  .cmd-notice {
-    color: var(--ok);
-    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
-    padding: 5px 10px;
-    border-radius: var(--radius-sm, 6px);
-    font-size: 12px;
-  }
-
   .err {
     color: var(--err);
     background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
@@ -2739,7 +3060,7 @@
     font-size: 12px;
   }
 
-  /* ── Serene quick-open sections (no boxy control-panel grid) ────────── */
+  /* ── Serene quick-open section ──────────────────────────────────────── */
   .quick-section {
     display: flex;
     flex-direction: column;
@@ -2766,62 +3087,69 @@
     color: var(--fg-dim);
   }
 
-  .ws-chip-list {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-
-  .ws-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 7px;
-    max-width: 220px;
-    padding: 5px 12px;
-    font-size: 12.5px;
-    font-weight: 450;
-    border-radius: var(--radius-pill, 999px);
-    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
-    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
-    color: var(--fg-muted);
-    cursor: pointer;
-    touch-action: manipulation;
-    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
-      border-color var(--dur-fast, 120ms) var(--ease-out, ease),
-      color var(--dur-fast, 120ms) var(--ease-out, ease);
-  }
-
-  .ws-chip:hover {
-    background: var(--bg-hover);
-    border-color: var(--border);
-    color: var(--fg);
-  }
-
-  .ws-chip.active {
-    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
-    border-color: color-mix(in srgb, var(--accent) 35%, transparent);
-    color: var(--fg);
-  }
-
-  .ws-chip-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--fg-dim);
-    opacity: 0.45;
-    flex-shrink: 0;
-  }
-
-  .ws-chip-dot.active {
-    background: var(--accent);
-    opacity: 1;
-  }
-
   .empty-list {
     padding: 12px 6px;
     color: var(--fg-dim);
     font-size: 12.5px;
+  }
+
+  .thread-groups {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .thread-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .thread-group-head {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    align-self: flex-start;
+    max-width: 100%;
+    padding: 3px 6px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 11.5px;
+    font-weight: 500;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .thread-group-head:hover {
+    background: var(--bg-hover);
+    border-color: transparent;
+    color: var(--fg);
+  }
+
+  .group-chevron {
+    flex-shrink: 0;
+    color: var(--fg-dim);
+    transition: transform var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .group-chevron.collapsed {
+    transform: rotate(-90deg);
+  }
+
+  .group-active-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+
+  .group-name {
+    min-width: 0;
   }
 
   .item-list {
@@ -2931,13 +3259,6 @@
     flex-shrink: 0;
   }
 
-  .meta {
-    color: var(--fg-dim);
-    font-size: 11.5px;
-    max-width: 130px;
-    flex-shrink: 0;
-  }
-
   .dot {
     width: 7px;
     height: 7px;
@@ -2965,17 +3286,18 @@
 
   /* Focus-visible rings */
   .tab-type-btn:focus-visible,
+  .mode-card:focus-visible,
+  .ws-picker-item:focus-visible,
+  .agent-caller-rm:focus-visible,
   .slash-item:focus-visible,
-  .skill-chip:focus-visible,
   .harness-icon-btn:focus-visible,
-  .scope-seg-btn:focus-visible,
   .scope-btn:focus-visible,
   .ws-menu-item:focus-visible,
   .ws-submit-btn:focus-visible,
   .launcher-mic-btn:focus-visible,
   .launch-send-btn:focus-visible,
   .ghost-icon-btn:focus-visible,
-  .ws-chip:focus-visible,
+  .thread-group-head:focus-visible,
   .list-btn:focus-visible,
   .row-action-btn:focus-visible {
     outline: none;
@@ -2995,11 +3317,15 @@
     }
 
     .tab-type-btn,
+    .mode-card,
+    .mode-card-icon,
+    .ws-picker-box,
+    .ws-picker-list,
+    .ws-picker-item,
     .prompt-card,
+    .agent-caller-rm,
     .slash-item,
-    .skill-chip,
     .harness-icon-btn,
-    .scope-seg-btn,
     .scope-btn,
     .ws-menu-item,
     .ws-input,
@@ -3007,7 +3333,8 @@
     .launcher-mic-btn,
     .launch-send-btn,
     .ghost-icon-btn,
-    .ws-chip,
+    .thread-group-head,
+    .group-chevron,
     .thread-item,
     .thread-item-actions,
     .row-action-btn {

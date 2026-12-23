@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import ApexSelect from './ApexSelect.svelte';
+  import { isApexAgentSkill } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
   import { copyTextToClipboard } from './clipboard';
   import CollapsibleBlock from './CollapsibleBlock.svelte';
@@ -360,9 +361,77 @@
   ];
 
   let workspaceSkills = $state<SkillSummary[]>([]);
+  let agentCallerSkills = $derived(workspaceSkills.filter(isApexAgentSkill));
+  let selectedSkills = $state<string[]>([]);
   let skillsLoadedFor = $state('');
   let slashMenuDismissed = $state(false);
   let slashMenuIndex = $state(0);
+
+  function addAgentSkill(name: string): void {
+    const clean = name.trim();
+    if (!clean) return;
+    if (!selectedSkills.includes(clean)) {
+      selectedSkills = [...selectedSkills, clean];
+    }
+    localError = null;
+  }
+
+  function removeAgentSkill(name: string): void {
+    selectedSkills = selectedSkills.filter((s) => s !== name);
+    void tick().then(() => {
+      resizePrompt();
+      promptEl?.focus();
+    });
+  }
+
+  function consumeInlineSkillTrigger(): boolean {
+    if (agentCallerSkills.length === 0 || !promptText.startsWith('/')) return false;
+    let changed = false;
+
+    while (promptText.startsWith('/')) {
+      const withSpace = /^\/([a-zA-Z0-9_-]+)\s+([\s\S]*)$/.exec(promptText);
+      if (withSpace) {
+        const token = withSpace[1].toLowerCase();
+        const match = agentCallerSkills.find((s) => s.name.toLowerCase() === token);
+        if (match) {
+          addAgentSkill(match.name);
+          promptText = withSpace[2];
+          changed = true;
+          continue;
+        }
+        break;
+      }
+
+      const exact = /^\/([a-zA-Z0-9_-]+)$/.exec(promptText);
+      if (exact) {
+        const token = exact[1].toLowerCase();
+        const match = agentCallerSkills.find((s) => s.name.toLowerCase() === token);
+        if (match) {
+          const hasLongerPrefix = agentCallerSkills.some(
+            (s) =>
+              s.name.toLowerCase() !== match.name.toLowerCase() &&
+              s.name.toLowerCase().startsWith(token),
+          );
+          if (!hasLongerPrefix) {
+            addAgentSkill(match.name);
+            promptText = '';
+            changed = true;
+          }
+        }
+      }
+      break;
+    }
+
+    if (changed) {
+      slashMenuDismissed = false;
+      slashMenuIndex = 0;
+      void tick().then(() => {
+        resizePrompt();
+        promptEl?.focus();
+      });
+    }
+    return changed;
+  }
 
   $effect(() => {
     const cwd = (thread.session.cwd || thread.info.cwd || '').trim();
@@ -436,6 +505,22 @@
   });
 
   function applySlashMenuItem(item: SlashMenuItem): void {
+    if (item.source !== 'builtin') {
+      const rawName = item.cmd.replace(/^\/+/, '');
+      const agentMatch = agentCallerSkills.find(
+        (s) => s.name.toLowerCase() === rawName.toLowerCase(),
+      );
+      if (agentMatch) {
+        addAgentSkill(agentMatch.name);
+        promptText = '';
+        slashMenuDismissed = false;
+        void tick().then(() => {
+          resizePrompt();
+          promptEl?.focus();
+        });
+        return;
+      }
+    }
     if (item.submitImmediately) {
       promptText = item.cmd;
       slashMenuDismissed = false;
@@ -712,7 +797,6 @@
     localError = null;
     try {
       await client.setUltracode(threadId, next);
-      localNotice = next ? 'Ultracode → ON' : 'Ultracode → OFF';
     } catch (err) {
       localError = formatError(err);
     } finally {
@@ -805,6 +889,7 @@
       const nextDraft = getThreadDraft(threadId);
       promptText = nextDraft.text;
       attachedFiles = [...nextDraft.files];
+      selectedSkills = [];
       localError = null;
       pinnedToBottom = true;
       searchOpen = false;
@@ -1313,9 +1398,10 @@
   async function handleSubmit(mode: PromptDeliveryMode = 'soft'): Promise<void> {
     const raw = promptText;
     const trimmed = raw.trim();
-    if (!trimmed) return;
+    const skillsToSend = [...selectedSkills];
+    if (!trimmed && skillsToSend.length === 0) return;
 
-    const cmd = parseSlashCommand(trimmed);
+    const cmd = skillsToSend.length === 0 ? parseSlashCommand(trimmed) : null;
     if (cmd && cmd.kind !== 'unknown') {
       promptText = '';
       slashMenuDismissed = false;
@@ -1524,7 +1610,10 @@
     }
 
     const filesToSend = [...attachedFiles];
+    const skillPrefix = skillsToSend.map((s) => `/${s}`).join(' ');
+    const fullPrompt = [skillPrefix, trimmed].filter(Boolean).join('\n').trim();
     promptText = '';
+    selectedSkills = [];
     attachedFiles = [];
     clearThreadDraft(threadId);
     fileMenuItems = [];
@@ -1534,9 +1623,10 @@
     pinnedToBottom = true;
 
     try {
-      await client.submitPrompt(threadId, trimmed, filesToSend, mode);
+      await client.submitPrompt(threadId, fullPrompt, filesToSend, mode);
     } catch (err) {
       promptText = raw;
+      selectedSkills = skillsToSend;
       attachedFiles = filesToSend;
       setThreadDraft(threadId, raw, filesToSend);
       void tick().then(resizePrompt);
@@ -1626,6 +1716,22 @@
   }
 
   function handlePromptKeydown(event: KeyboardEvent): void {
+    if (
+      event.key === 'Backspace' &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      selectedSkills.length > 0 &&
+      promptEl &&
+      (promptEl.selectionStart ?? 0) === 0 &&
+      (promptEl.selectionEnd ?? 0) === 0
+    ) {
+      event.preventDefault();
+      selectedSkills = selectedSkills.slice(0, -1);
+      void tick().then(resizePrompt);
+      return;
+    }
+
     if (slashMenuItems.length > 0) {
       if (event.key === 'ArrowDown') {
         event.preventDefault();
@@ -1927,7 +2033,7 @@
   {/if}
 
   {#if localNotice}
-    <div class="notice-bar" role="status" aria-live="polite">
+    <div class="notice-bar" class:minimal={minimalChrome} role="status" aria-live="polite">
       <div class="notice-inner">
         <pre class="notice-text">{localNotice}</pre>
         <button
@@ -2683,33 +2789,78 @@
           </div>
         {/if}
 
-        <textarea
-          bind:this={promptEl}
-          bind:value={promptText}
-          class="composer-textarea"
-          data-voice-composer="true"
-          data-tui-autofocus
-          rows="1"
-          placeholder={isRecovering
-            ? 'Recovering agent… type or hold Space to queue…'
-            : session.runState === 'idle'
-              ? 'Ask anything, @file, / commands, or hold Space for voice…'
-              : session.runState === 'starting'
-                ? 'Starting agent… type or hold Space to queue…'
-                : session.runState === 'running'
-                  ? 'Type to queue · ↵ queue · Alt+↵ steer · Ctrl+↵ interrupt…'
-                  : session.runState === 'waiting-permission'
-                    ? 'Permission pending (y/a/n) · or type to queue…'
-                    : 'Session stopped · type /resume or /restart…'}
-          aria-label={`Prompt for ${thread.info.title}`}
-          onfocus={() => onFocusPane?.()}
-          oninput={() => {
-            slashMenuDismissed = false;
-            fileMenuDismissed = false;
-            resizePrompt();
-          }}
-          onkeydown={handlePromptKeydown}
-        ></textarea>
+        <div class="composer-input-row">
+          {#each selectedSkills as sk (sk)}
+            <span
+              class="agent-caller-chip"
+              data-slot="agent-caller-chip"
+              title={`Agent caller (/${sk}) · Backspace to remove`}
+            >
+              <svg
+                class="agent-caller-icon"
+                width="11"
+                height="11"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M8 1.5L14.5 8L8 14.5L1.5 8L8 1.5Z"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linejoin="round"
+                />
+                <path
+                  d="M6.75 5.5L9.75 8L6.75 10.5"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span class="agent-caller-name" translate="no">{sk}</span>
+              <button
+                type="button"
+                class="agent-caller-rm"
+                aria-label={`Remove agent caller ${sk}`}
+                title={`Remove /${sk}`}
+                onclick={() => removeAgentSkill(sk)}
+              >
+                ×
+              </button>
+            </span>
+          {/each}
+          <textarea
+            bind:this={promptEl}
+            bind:value={promptText}
+            class="composer-textarea"
+            data-voice-composer="true"
+            data-tui-autofocus
+            rows="1"
+            placeholder={selectedSkills.length > 0
+              ? 'Describe the task…'
+              : isRecovering
+                ? 'Recovering agent… type or hold Space to queue…'
+                : session.runState === 'idle'
+                  ? 'Ask anything, @file, / commands, or hold Space for voice…'
+                  : session.runState === 'starting'
+                    ? 'Starting agent… type or hold Space to queue…'
+                    : session.runState === 'running'
+                      ? 'Type to queue · ↵ queue · Alt+↵ steer · Ctrl+↵ interrupt…'
+                      : session.runState === 'waiting-permission'
+                        ? 'Permission pending (y/a/n) · or type to queue…'
+                        : 'Session stopped · type /resume or /restart…'}
+            aria-label={`Prompt for ${thread.info.title}`}
+            onfocus={() => onFocusPane?.()}
+            oninput={() => {
+              slashMenuDismissed = false;
+              fileMenuDismissed = false;
+              consumeInlineSkillTrigger();
+              resizePrompt();
+            }}
+            onkeydown={handlePromptKeydown}
+          ></textarea>
+        </div>
 
         <div class="composer-footer" data-slot="composer-footer">
           <div class="composer-tools" aria-label="Session controls">
@@ -2770,7 +2921,7 @@
           </div>
 
           <div class="composer-actions">
-            {#if isBusyForQueue && promptText.trim().length > 0}
+            {#if isBusyForQueue && (promptText.trim().length > 0 || selectedSkills.length > 0)}
               <div class="send-mode-btns" role="group" aria-label="Mid-run send options">
                 <button
                   type="button"
@@ -2829,7 +2980,7 @@
               </button>
             {/if}
 
-            {#if isTurnActive && promptText.trim().length === 0}
+            {#if isTurnActive && promptText.trim().length === 0 && selectedSkills.length === 0}
               <button
                 type="button"
                 class="stop-btn"
@@ -2841,13 +2992,13 @@
                   <rect x="5" y="5" width="14" height="14" rx="2"></rect>
                 </svg>
               </button>
-            {:else if !(isBusyForQueue && promptText.trim().length > 0)}
+            {:else if !(isBusyForQueue && (promptText.trim().length > 0 || selectedSkills.length > 0))}
               <button
                 type="submit"
                 class="send-btn"
                 aria-label="Send prompt"
                 title="Send prompt (Enter)"
-                disabled={!promptText.trim() || canRestart}
+                disabled={(!promptText.trim() && selectedSkills.length === 0) || canRestart}
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <line x1="12" y1="19" x2="12" y2="5"></line>
@@ -2864,6 +3015,7 @@
 
 <style>
   .canvas {
+    position: relative;
     flex: 1;
     min-height: 0;
     min-width: 0;
@@ -3251,22 +3403,34 @@
     background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
   }
 
-  /* ── Inline search, notices & status banners ────────────────────────── */
+  /* ── Floating non-shifting notice pill, search & status banners ─────── */
   .notice-bar {
-    padding: 8px 16px;
-    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
-    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
-    flex-shrink: 0;
+    position: absolute;
+    top: 44px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 30;
+    width: max-content;
+    max-width: min(740px, calc(100% - 32px));
+    padding: 8px 10px 8px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-surface, var(--bg-elevated));
+    box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
+  }
+
+  .notice-bar.minimal {
+    top: 10px;
   }
 
   .notice-inner {
-    width: 100%;
-    max-width: 780px;
-    margin: 0 auto;
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
+    max-height: 220px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .notice-text {
@@ -3276,7 +3440,7 @@
     font-family: var(--font-mono);
     font-size: 11.5px;
     line-height: 1.55;
-    color: var(--fg-muted);
+    color: var(--fg);
   }
 
   .search-bar {
@@ -3876,12 +4040,17 @@
     gap: 8px;
   }
 
-  /* Floating @file and / command popover */
+  /* Floating non-shifting @file and / command popover */
   .slash-menu {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(100% + 6px);
+    z-index: 40;
     background: var(--bg-surface, var(--bg-elevated));
     border: 1px solid var(--border);
     border-radius: var(--radius-lg, 12px);
-    box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
+    box-shadow: var(--shadow-lg, 0 16px 40px rgba(0, 0, 0, 0.42));
     padding: 4px;
     max-height: 230px;
     overflow-y: auto;
@@ -4373,18 +4542,88 @@
     background: transparent;
   }
 
+  .composer-input-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 10px 14px 4px;
+  }
+
+  /* Custom-shaped inline Agent-Caller boxed badge */
+  .agent-caller-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 5px 0 7px;
+    border-radius: 5px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    border-left: 2.5px solid var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: -0.01em;
+    flex-shrink: 0;
+    user-select: none;
+  }
+
+  .agent-caller-icon {
+    flex-shrink: 0;
+    color: var(--accent);
+  }
+
+  .agent-caller-name {
+    color: var(--fg);
+  }
+
+  .agent-caller-rm {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs, 4px);
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0.65;
+    touch-action: manipulation;
+    transition: opacity var(--dur-fast, 120ms) var(--ease-out, ease),
+      background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .agent-caller-chip:hover .agent-caller-rm,
+  .agent-caller-rm:focus-visible {
+    opacity: 1;
+  }
+
+  .agent-caller-rm:hover {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--fg);
+  }
+
   .composer-textarea {
-    width: 100%;
+    flex: 1 1 160px;
+    min-width: 120px;
     resize: none;
-    min-height: 36px;
+    min-height: 22px;
     overflow-y: hidden;
     border: 0;
     background: transparent;
     color: var(--fg);
-    padding: 11px 14px 4px;
+    padding: 0;
     font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
     font-size: calc(var(--tui-font-size, 13px) * 1.03);
-    line-height: 1.5;
+    line-height: 22px;
     outline: none;
   }
 
@@ -4648,6 +4887,7 @@
   .voice-mic-btn:focus-visible,
   .send-btn:focus-visible,
   .stop-btn:focus-visible,
+  .agent-caller-rm:focus-visible,
   .file-chip-rm:focus-visible {
     outline: none;
     box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
@@ -4685,6 +4925,7 @@
     .queue-btn,
     .voice-meter-fill,
     .composer-card,
+    .agent-caller-rm,
     .file-chip-rm,
     .acp-toggle-btn,
     .send-mode-btn,
