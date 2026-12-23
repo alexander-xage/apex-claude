@@ -7,6 +7,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -100,7 +102,8 @@ func withOverride(a AgentConfig) AgentConfig {
 // FallbackDirs are searched after PATH. Apps launched from a GUI get a thin PATH that misses user installs.
 func FallbackDirs() []string {
 	var dirs []string
-	if home, err := os.UserHomeDir(); err == nil {
+	home, homeErr := os.UserHomeDir()
+	if homeErr == nil && home != "" {
 		dirs = append(dirs, filepath.Join(home, ".local", "bin"))
 	}
 	if runtime.GOOS == "windows" {
@@ -121,9 +124,140 @@ func FallbackDirs() []string {
 		} else {
 			dirs = append(dirs, `C:\Program Files\nodejs`)
 		}
+		var optionalWin []string
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			optionalWin = append(optionalWin, filepath.Join(appData, "fnm", "aliases", "default"))
+		}
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+			optionalWin = append(optionalWin, filepath.Join(localAppData, "Volta", "bin"))
+		}
+		if progFiles := strings.TrimSpace(os.Getenv("ProgramFiles")); progFiles != "" {
+			optionalWin = append(optionalWin, filepath.Join(progFiles, "Volta"))
+		}
+		if nvmSymlink := strings.TrimSpace(os.Getenv("NVM_SYMLINK")); nvmSymlink != "" {
+			optionalWin = append(optionalWin, nvmSymlink)
+		}
+		for _, d := range optionalWin {
+			if st, err := os.Stat(d); err == nil && st.IsDir() {
+				dirs = append(dirs, d)
+			}
+		}
 		return dirs
 	}
-	return append(dirs, "/opt/homebrew/bin", "/usr/local/bin")
+	dirs = append(dirs, "/opt/homebrew/bin", "/usr/local/bin")
+	// Append existing version-manager / package-manager bin dirs so GUI apps find node/npm/CLIs
+	// without polluting error messages with nonexistent directories.
+	var optional []string
+	optional = append(optional, "/opt/homebrew/sbin", "/opt/local/bin", "/home/linuxbrew/.linuxbrew/bin")
+	if xdgData := strings.TrimSpace(os.Getenv("XDG_DATA_HOME")); xdgData != "" {
+		optional = append(optional, filepath.Join(xdgData, "fnm", "aliases", "default", "bin"))
+	}
+	if nvmDir := strings.TrimSpace(os.Getenv("NVM_DIR")); nvmDir != "" {
+		if nvmBin := latestNVMNodeBin(filepath.Join(nvmDir, "versions", "node")); nvmBin != "" {
+			optional = append(optional, nvmBin)
+		}
+	}
+	if xdgCfg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdgCfg != "" {
+		if nvmBin := latestNVMNodeBin(filepath.Join(xdgCfg, "nvm", "versions", "node")); nvmBin != "" {
+			optional = append(optional, nvmBin)
+		}
+	}
+	if homeErr == nil && home != "" {
+		optional = append(optional,
+			filepath.Join(home, ".volta", "bin"),
+			filepath.Join(home, "Library", "Application Support", "fnm", "aliases", "default", "bin"),
+			filepath.Join(home, ".local", "share", "fnm", "aliases", "default", "bin"),
+			filepath.Join(home, ".fnm", "aliases", "default", "bin"),
+			filepath.Join(home, ".asdf", "shims"),
+			filepath.Join(home, ".local", "share", "mise", "shims"),
+			filepath.Join(home, ".nodenv", "shims"),
+			filepath.Join(home, ".bun", "bin"),
+			filepath.Join(home, ".npm-global", "bin"),
+		)
+		for _, nvmRoot := range []string{
+			filepath.Join(home, ".nvm", "versions", "node"),
+			filepath.Join(home, ".config", "nvm", "versions", "node"),
+		} {
+			if nvmBin := latestNVMNodeBin(nvmRoot); nvmBin != "" {
+				optional = append(optional, nvmBin)
+			}
+		}
+	}
+	seen := make(map[string]bool, len(dirs))
+	for _, d := range dirs {
+		seen[filepath.Clean(d)] = true
+	}
+	for _, d := range optional {
+		clean := filepath.Clean(d)
+		if seen[clean] {
+			continue
+		}
+		if st, err := os.Stat(clean); err == nil && st.IsDir() {
+			seen[clean] = true
+			dirs = append(dirs, clean)
+		}
+	}
+	return dirs
+}
+
+func latestNVMNodeBin(versionsRoot string) string {
+	entries, err := os.ReadDir(versionsRoot)
+	if err != nil || len(entries) == 0 {
+		return ""
+	}
+	var names []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		binDir := filepath.Join(versionsRoot, e.Name(), "bin")
+		if st, err := os.Stat(binDir); err == nil && st.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	sort.Slice(names, func(i, j int) bool {
+		return compareSemverLike(names[i], names[j]) > 0
+	})
+	return filepath.Join(versionsRoot, names[0], "bin")
+}
+
+func compareSemverLike(a, b string) int {
+	pa := strings.Split(strings.TrimPrefix(strings.TrimSpace(a), "v"), ".")
+	pb := strings.Split(strings.TrimPrefix(strings.TrimSpace(b), "v"), ".")
+	n := len(pa)
+	if len(pb) > n {
+		n = len(pb)
+	}
+	for i := 0; i < n; i++ {
+		var sa, sb string
+		if i < len(pa) {
+			sa = pa[i]
+		}
+		if i < len(pb) {
+			sb = pb[i]
+		}
+		ia, ea := strconv.Atoi(sa)
+		ib, eb := strconv.Atoi(sb)
+		if ea == nil && eb == nil {
+			if ia != ib {
+				if ia > ib {
+					return 1
+				}
+				return -1
+			}
+			continue
+		}
+		if sa != sb {
+			if sa > sb {
+				return 1
+			}
+			return -1
+		}
+	}
+	return 0
 }
 
 // Resolve finds command on PATH, then in fallback. A command containing a path separator is used as is.

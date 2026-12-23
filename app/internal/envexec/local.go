@@ -118,7 +118,11 @@ func (m *Manager) localPrepareACPLaunch(spec WorkspaceSpec, agent acp.AgentConfi
 		sysRO, sysRW := computeTrustedLocalSandboxPaths(spec, agent, extraEnv, root, hostCwd)
 		policy.SystemReadOnlyPaths = sysRO
 		policy.SystemWritablePaths = sysRW
-		prep, err := sandbox.PrepareFor(m.hostOS, m.runner.LookPath, acp.SanitizedEnviron(), policy, agent.Command, agent.Args)
+		var extraPathDirs []string
+		if d := filepath.Dir(agent.Command); d != "" && d != "." {
+			extraPathDirs = append(extraPathDirs, d)
+		}
+		prep, err := sandbox.PrepareFor(m.hostOS, m.runner.LookPath, acp.EnrichedEnviron(extraPathDirs...), policy, agent.Command, agent.Args)
 		if err != nil {
 			return LaunchSpec{}, fmt.Errorf("envexec: prepare local sandbox: %w", err)
 		}
@@ -431,9 +435,11 @@ func computeTrustedLocalSandboxPaths(spec WorkspaceSpec, agent acp.AgentConfig, 
 		sysRW = append(sysRW, d)
 	}
 
-	// Harness binary directory (plus managed harness root under harnesses/bin/<id>).
-	if agent.Command != "" && filepath.IsAbs(agent.Command) {
-		cmdDir := filepath.Dir(filepath.Clean(agent.Command))
+	addHarnessDir := func(rawPath string) {
+		if rawPath == "" || !filepath.IsAbs(rawPath) {
+			return
+		}
+		cmdDir := filepath.Dir(filepath.Clean(rawPath))
 		switch cmdDir {
 		case "/bin", "/usr/bin", "/sbin", "/usr/sbin":
 		default:
@@ -446,6 +452,19 @@ func computeTrustedLocalSandboxPaths(spec WorkspaceSpec, agent acp.AgentConfig, 
 					break
 				}
 			}
+		}
+	}
+
+	// Harness binary directory (plus managed harness root under harnesses/bin/<id>),
+	// inspecting both agent.Command and script entrypoint args (e.g. `node .../harnesses/bin/claude/claude-sdk-acp.mjs`
+	// or `node .../harnesses/bin/codex/node_modules/@agentclientprotocol/codex-acp/dist/index.js`).
+	addHarnessDir(agent.Command)
+	for _, arg := range agent.Args {
+		if !filepath.IsAbs(arg) {
+			continue
+		}
+		if strings.Contains(filepath.ToSlash(arg), "/harnesses/bin/") {
+			addHarnessDir(arg)
 		}
 	}
 	if cleanHome != "" {

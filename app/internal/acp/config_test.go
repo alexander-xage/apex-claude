@@ -117,3 +117,20 @@ func TestContentBlockDisplay(t *testing.T) {
 		}
 	}
 }
+
+func TestLatestNVMNodeBinPicksHighestSemver(t *testing.T) {
+	root := t.TempDir()
+	for _, v := range []string{"v18.20.4", "v22.9.0", "v22.10.0", "v20.19.1"} {
+		if err := os.MkdirAll(filepath.Join(root, v, "bin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Version directory without bin/ must be ignored even if numerically higher.
+	if err := os.MkdirAll(filepath.Join(root, "v99.0.0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(root, "v22.10.0", "bin")
+	if got := latestNVMNodeBin(root); got != want {
+		t.Fatalf("latestNVMNodeBin = %q, want %q", got, want)
+	}
+}

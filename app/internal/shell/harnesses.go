@@ -26,6 +26,93 @@ var claudeSDKBridgeScript []byte
 
 const claudeSDKPackageJSON = "{\"name\":\"apexcode-claude-sdk\",\"private\":true,\"type\":\"module\"}\n"
 
+func ensureNPMDirPackageJSON(dir, pkgName string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	pkgPath := filepath.Join(dir, "package.json")
+	if _, err := os.Stat(pkgPath); err != nil {
+		payload := fmt.Sprintf("{\"name\":%q,\"private\":true}\n", pkgName)
+		if wErr := writeFileAtomic(pkgPath, []byte(payload), 0o644); wErr != nil {
+			return fmt.Errorf("write package.json: %w", wErr)
+		}
+	}
+	return nil
+}
+
+func codexACPIndexPath(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js")
+}
+
+func resolveManagedClaudeCLI(installDir string) string {
+	if installDir == "" {
+		return ""
+	}
+	binName := "claude"
+	var pkgNames []string
+	switch runtime.GOOS {
+	case "darwin":
+		if runtime.GOARCH == "arm64" {
+			pkgNames = []string{"claude-agent-sdk-darwin-arm64"}
+		} else {
+			pkgNames = []string{"claude-agent-sdk-darwin-x64"}
+		}
+	case "linux":
+		if runtime.GOARCH == "arm64" {
+			pkgNames = []string{"claude-agent-sdk-linux-arm64", "claude-agent-sdk-linux-arm64-musl"}
+		} else {
+			pkgNames = []string{"claude-agent-sdk-linux-x64", "claude-agent-sdk-linux-x64-musl"}
+		}
+	case "windows":
+		binName = "claude.exe"
+		if runtime.GOARCH == "arm64" {
+			pkgNames = []string{"claude-agent-sdk-win32-arm64"}
+		} else {
+			pkgNames = []string{"claude-agent-sdk-win32-x64"}
+		}
+	}
+	for _, pkg := range pkgNames {
+		p := filepath.Join(installDir, "node_modules", "@anthropic-ai", pkg, binName)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+func resolveClaudeCLI(installDir string) string {
+	// Prefer the version-matched native binary bundled inside @anthropic-ai/claude-agent-sdk
+	// so sign-in, auth status, and logout stay consistent with the managed SDK runtime.
+	if managed := resolveManagedClaudeCLI(installDir); managed != "" {
+		return managed
+	}
+	if p, err := acp.Resolve("claude", acp.FallbackDirs()); err == nil {
+		return p
+	}
+	return ""
+}
+
+func resolveCodexCLI(installDir string) (string, []string) {
+	if installDir != "" {
+		codexJS := filepath.Join(installDir, "node_modules", "@openai", "codex", "bin", "codex.js")
+		if st, err := os.Stat(codexJS); err == nil && !st.IsDir() {
+			if nodePath, nErr := acp.Resolve("node", acp.FallbackDirs()); nErr == nil {
+				return nodePath, []string{codexJS}
+			}
+		}
+		if managedBin := resolveManagedBin(installDir, filepath.Join("node_modules", ".bin", "codex")); managedBin != "" {
+			return managedBin, nil
+		}
+	}
+	if p, err := acp.Resolve("codex", acp.FallbackDirs()); err == nil {
+		return p, nil
+	}
+	return "", nil
+}
+
 func claudeSDKEntryPath(dir string) string {
 	return filepath.Join(dir, "node_modules", "@anthropic-ai", "claude-agent-sdk", "sdk.mjs")
 }
@@ -133,7 +220,7 @@ var managedHarnessSpecs = []harnessSpec{
 		binRelPath:     "agy",
 		defaultArgs:    []string{"acp", "--stdio"},
 		authEnvKey:     "ANTIGRAVITY_API_KEY",
-		signInCmd:      "agy",
+		signInCmd:      "agy login",
 		sourceBinNames: []string{"agy"},
 	},
 	{
@@ -226,10 +313,10 @@ func NewHarnessManager(stateDir string, emitter Emitter) *HarnessManager {
 		now:            time.Now,
 		runCmd:         defaultRunCmd,
 		openGUI:        defaultLaunchTerminal,
-		probeAuth:      defaultProbeAccountAuth,
 		installs:       map[string]persistedHarnessInstall{},
 		activeAccounts: map[string]string{},
 	}
+	m.probeAuth = m.defaultProbeAccountAuth
 	m.load()
 	return m
 }
@@ -237,11 +324,23 @@ func NewHarnessManager(stateDir string, emitter Emitter) *HarnessManager {
 func defaultRunCmd(ctx context.Context, name string, args ...string) ([]byte, error) {
 	path, err := acp.Resolve(name, acp.FallbackDirs())
 	if err != nil {
+		if name == "npm" || name == "node" {
+			return nil, fmt.Errorf("%s not found (install Node.js from https://nodejs.org or via Homebrew): %w", name, err)
+		}
 		return nil, err
+	}
+	var extraDirs []string
+	if d := filepath.Dir(path); d != "" && d != "." {
+		extraDirs = append(extraDirs, d)
+	}
+	if nodePath, nErr := acp.Resolve("node", acp.FallbackDirs()); nErr == nil {
+		if nd := filepath.Dir(nodePath); nd != "" && nd != "." {
+			extraDirs = append(extraDirs, nd)
+		}
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	hideWindow(cmd)
-	cmd.Env = append(acp.SanitizedEnviron(), "CI=1", "NO_COLOR=1")
+	cmd.Env = append(acp.EnrichedEnviron(extraDirs...), "CI=1", "NO_COLOR=1")
 	return cmd.CombinedOutput()
 }
 
@@ -437,16 +536,39 @@ func (m *HarnessManager) emitChanged() {
 	}
 }
 
+func (m *HarnessManager) emitChangedWith(list []ManagedHarnessStatus) {
+	if m.emitter != nil {
+		m.emitter.Emit(EventHarnessesChanged, list)
+	}
+}
+
 // ListHarnesses returns the managed install state and account profiles for every supported harness.
+// Snapshots registry state under m.mu and runs filesystem/CLI probes outside the lock so concurrent
+// ResolveLaunch / ListModels / swarm-watcher callers are never blocked by subprocess probes.
 func (m *HarnessManager) ListHarnesses() []ManagedHarnessStatus {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	installs := make(map[string]persistedHarnessInstall, len(m.installs))
+	for k, v := range m.installs {
+		installs[k] = v
+	}
+	activeAccounts := make(map[string]string, len(m.activeAccounts))
+	for k, v := range m.activeAccounts {
+		activeAccounts[k] = v
+	}
+	allAccounts := append([]persistedAccount(nil), m.accounts...)
+	probeAuth := m.probeAuth
+	m.mu.Unlock()
 
 	out := make([]ManagedHarnessStatus, 0, len(managedHarnessSpecs))
 	for _, spec := range managedHarnessSpecs {
 		dir := m.installDir(spec.id)
-		rec := m.installs[spec.id]
+		rec := installs[spec.id]
 		binPath := rec.BinPath
+		if binPath != "" {
+			if st, err := os.Stat(binPath); err != nil || st.IsDir() {
+				binPath = ""
+			}
+		}
 		if binPath == "" && dir != "" {
 			binPath = resolveManagedBin(dir, spec.binRelPath)
 		}
@@ -489,12 +611,15 @@ func (m *HarnessManager) ListHarnesses() []ManagedHarnessStatus {
 			}
 		}
 
-		activeID := m.activeAccounts[spec.id]
-		accounts := make([]HarnessAccount, 0)
-		for _, a := range m.accounts {
-			if a.Harness != spec.id {
-				continue
+		activeID := activeAccounts[spec.id]
+		var specAccounts []persistedAccount
+		for _, a := range allAccounts {
+			if a.Harness == spec.id {
+				specAccounts = append(specAccounts, a)
 			}
+		}
+		accounts := make([]HarnessAccount, 0, len(specAccounts))
+		for _, a := range specAccounts {
 			accDir := m.accountDir(spec.id, a.ID)
 			hasKey := accountHasAPIKey(accDir)
 			status := "auth-needed"
@@ -502,9 +627,11 @@ func (m *HarnessManager) ListHarnesses() []ManagedHarnessStatus {
 			if hasKey {
 				status = "ready"
 				authDetail = "api key"
-			} else if ok, detail := m.probeAuth(spec.id, accDir); ok {
-				status = "ready"
-				authDetail = detail
+			} else if probeAuth != nil {
+				if ok, detail := probeAuth(spec.id, accDir); ok {
+					status = "ready"
+					authDetail = detail
+				}
 			}
 			accounts = append(accounts, HarnessAccount{
 				ID:         a.ID,
@@ -607,6 +734,9 @@ func (m *HarnessManager) InstallHarness(ctx context.Context, id, sourcePath stri
 		}
 		binPath = bridgePath
 	case "npm":
+		if err := ensureNPMDirPackageJSON(dir, "apexcode-"+spec.id); err != nil {
+			return ManagedHarnessStatus{}, fmt.Errorf("prepare %s package.json: %w", spec.id, err)
+		}
 		out, err := m.runCmd(ctx, "npm", "install", "--prefix", dir, "--no-audit", "--no-fund", spec.npmPackage)
 		if err != nil {
 			msg := strings.TrimSpace(string(out))
@@ -685,8 +815,9 @@ func (m *HarnessManager) InstallHarness(ctx context.Context, id, sourcePath stri
 	_ = m.saveLocked()
 	m.mu.Unlock()
 
-	m.emitChanged()
-	for _, s := range m.ListHarnesses() {
+	list := m.ListHarnesses()
+	m.emitChangedWith(list)
+	for _, s := range list {
 		if s.ID == spec.id {
 			return s, nil
 		}
@@ -826,7 +957,7 @@ func (m *HarnessManager) RemoveAccount(harnessID, accountID string) error {
 
 	if accDir != "" {
 		if spec.id == "claude" {
-			logoutClaudeAccount(accDir)
+			logoutClaudeAccount(m.installDir("claude"), accDir)
 		}
 		_ = os.RemoveAll(accDir)
 	}
@@ -900,10 +1031,15 @@ func (m *HarnessManager) LaunchAccountSignIn(harnessID, accountID string) (SignI
 	if !found {
 		return SignInResult{}, fmt.Errorf("%w: %q", ErrUnknownAccount, accountID)
 	}
+	if binPath != "" {
+		if st, err := os.Stat(binPath); err != nil || st.IsDir() {
+			binPath = ""
+		}
+	}
 	if accDir != "" {
 		_ = os.MkdirAll(accDir, 0o700)
 	}
-	fullCmd := buildSignInCommand(spec, binPath, accDir)
+	fullCmd := buildSignInCommand(spec, m.installDir(spec.id), binPath, accDir)
 
 	if err := m.openGUI(fullCmd); err != nil {
 		return SignInResult{
@@ -1008,6 +1144,24 @@ func (m *HarnessManager) ResolveLaunch(harnessID, accountID string) (acp.AgentCo
 			env = append(env, "GEMINI_API_KEY="+v)
 		}
 	}
+	if spec.id == "codex" {
+		if indexJS := codexACPIndexPath(m.installDir(spec.id)); indexJS != "" {
+			if st, err := os.Stat(indexJS); err == nil && !st.IsDir() {
+				if nodePath, nErr := acp.Resolve("node", acp.FallbackDirs()); nErr == nil {
+					args := append([]string{indexJS}, spec.defaultArgs...)
+					args = append(args, accountArgs(spec.id, accDir)...)
+					return acp.AgentConfig{
+						ID:      spec.id,
+						Name:    spec.name,
+						Badge:   spec.badge,
+						Command: nodePath,
+						Args:    args,
+						Env:     env,
+					}, nil
+				}
+			}
+		}
+	}
 	args := append([]string(nil), spec.defaultArgs...)
 	args = append(args, accountArgs(spec.id, accDir)...)
 	return acp.AgentConfig{
@@ -1046,16 +1200,16 @@ func accountEnvPairs(harnessID, accDir string) []string {
 
 // logoutClaudeAccount runs a bounded best-effort `claude auth logout` for accDir so macOS Keychain
 // entries keyed by CLAUDE_CONFIG_DIR are cleaned up when an account is removed.
-func logoutClaudeAccount(accDir string) {
-	claudePath, err := acp.Resolve("claude", acp.FallbackDirs())
-	if err != nil {
+func logoutClaudeAccount(installDir, accDir string) {
+	claudePath := resolveClaudeCLI(installDir)
+	if claudePath == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, claudePath, "auth", "logout")
 	hideWindow(cmd)
-	cmd.Env = append(acp.SanitizedEnviron(), "CLAUDE_CONFIG_DIR="+accDir, "NO_COLOR=1")
+	cmd.Env = append(acp.EnrichedEnviron(filepath.Dir(claudePath)), "CLAUDE_CONFIG_DIR="+accDir, "NO_COLOR=1")
 	_ = cmd.Run()
 }
 
@@ -1072,13 +1226,39 @@ func accountArgs(harnessID, accDir string) []string {
 	return nil
 }
 
-func buildSignInCommand(spec harnessSpec, binPath, accDir string) string {
+func agySupportsTopLevelLogin(binPath string) bool {
+	binPath = strings.TrimSpace(binPath)
+	if binPath == "" {
+		return true
+	}
+	resolved, err := acp.Resolve(binPath, acp.FallbackDirs())
+	if err != nil {
+		// Binary isn't resolvable locally yet; default to modern `agy login`.
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, resolved, "login", "--help")
+	hideWindow(cmd)
+	cmd.Env = append(acp.EnrichedEnviron(filepath.Dir(resolved)), "CI=1", "NO_COLOR=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return false
+	}
+	low := strings.ToLower(string(out))
+	return strings.Contains(low, "--status") || strings.Contains(low, "sign in")
+}
+
+func buildSignInCommand(spec harnessSpec, installDir, binPath, accDir string) string {
 	if runtime.GOOS == "windows" {
-		return buildWindowsSignInCommand(spec, binPath, accDir)
+		return buildWindowsSignInCommand(spec, installDir, binPath, accDir)
 	}
 	switch spec.id {
 	case "agy":
 		bin := binPath
+		if bin == "" && installDir != "" {
+			bin = resolveManagedBin(installDir, spec.binRelPath)
+		}
 		if bin == "" {
 			if p, err := acp.Resolve("agy", acp.FallbackDirs()); err == nil {
 				bin = p
@@ -1086,8 +1266,15 @@ func buildSignInCommand(spec harnessSpec, binPath, accDir string) string {
 				bin = "agy"
 			}
 		}
-		// Official Antigravity ACP terminal auth: agy acp --gemini-dir <dir> --app-data-dir antigravity-cli --login
-		// (--app-data-dir must be a relative directory name under --gemini-dir, never an absolute path).
+		// Modern Antigravity CLI (>= 1.5.28) uses top-level `agy login` for unified Google OAuth;
+		// `agy acp --login` refuses whenever an existing unified Google session is active.
+		if agySupportsTopLevelLogin(bin) {
+			if bin == "agy" {
+				return "agy login"
+			}
+			return shellQuote(bin) + " login"
+		}
+		// Legacy fallback for pre-1.5.28 agy binaries without `agy login`.
 		args := []string{shellQuote(bin), "acp"}
 		if accDir != "" {
 			args = append(args,
@@ -1101,8 +1288,10 @@ func buildSignInCommand(spec harnessSpec, binPath, accDir string) string {
 	case "claude":
 		// Official Claude Code auth: CLAUDE_CONFIG_DIR=<dir> claude auth login
 		cmd := "npx -y @anthropic-ai/claude-code auth login"
-		if p, err := acp.Resolve("claude", acp.FallbackDirs()); err == nil {
-			cmd = shellQuote(p) + " auth login"
+		if cli := resolveClaudeCLI(installDir); cli != "" {
+			cmd = shellQuote(cli) + " auth login"
+		} else if npxPath, err := acp.Resolve("npx", acp.FallbackDirs()); err == nil {
+			cmd = shellQuote(npxPath) + " -y @anthropic-ai/claude-code auth login"
 		}
 		if accDir != "" {
 			return fmt.Sprintf("CLAUDE_CONFIG_DIR=%s %s", shellQuote(accDir), cmd)
@@ -1110,10 +1299,18 @@ func buildSignInCommand(spec harnessSpec, binPath, accDir string) string {
 		return cmd
 
 	case "codex":
-		// Official Codex CLI auth: CODEX_HOME=<dir> codex login
+		// Official Codex CLI auth: CODEX_HOME=<dir> codex login (preferring the bundled @openai/codex inside managed codex-acp).
 		cmd := "npx -y @openai/codex login"
-		if p, err := acp.Resolve("codex", acp.FallbackDirs()); err == nil {
-			cmd = shellQuote(p) + " login"
+		if cliBin, cliArgs := resolveCodexCLI(installDir); cliBin != "" {
+			parts := make([]string, 0, len(cliArgs)+2)
+			parts = append(parts, shellQuote(cliBin))
+			for _, a := range cliArgs {
+				parts = append(parts, shellQuote(a))
+			}
+			parts = append(parts, "login")
+			cmd = strings.Join(parts, " ")
+		} else if npxPath, err := acp.Resolve("npx", acp.FallbackDirs()); err == nil {
+			cmd = shellQuote(npxPath) + " -y @openai/codex login"
 		}
 		if accDir != "" {
 			return fmt.Sprintf("CODEX_HOME=%s %s", shellQuote(accDir), cmd)
@@ -1125,16 +1322,25 @@ func buildSignInCommand(spec harnessSpec, binPath, accDir string) string {
 	}
 }
 
-func buildWindowsSignInCommand(spec harnessSpec, binPath, accDir string) string {
+func buildWindowsSignInCommand(spec harnessSpec, installDir, binPath, accDir string) string {
 	switch spec.id {
 	case "agy":
 		bin := binPath
+		if bin == "" && installDir != "" {
+			bin = resolveManagedBin(installDir, spec.binRelPath)
+		}
 		if bin == "" {
 			if p, err := acp.Resolve("agy", acp.FallbackDirs()); err == nil {
 				bin = p
 			} else {
 				bin = "agy"
 			}
+		}
+		if agySupportsTopLevelLogin(bin) {
+			if bin == "agy" {
+				return "agy login"
+			}
+			return "& " + psQuote(bin) + " login"
 		}
 		args := []string{"&", psQuote(bin), "acp"}
 		if accDir != "" {
@@ -1148,8 +1354,10 @@ func buildWindowsSignInCommand(spec harnessSpec, binPath, accDir string) string 
 
 	case "claude":
 		cmd := "npx -y @anthropic-ai/claude-code auth login"
-		if p, err := acp.Resolve("claude", acp.FallbackDirs()); err == nil {
-			cmd = "& " + psQuote(p) + " auth login"
+		if cli := resolveClaudeCLI(installDir); cli != "" {
+			cmd = "& " + psQuote(cli) + " auth login"
+		} else if npxPath, err := acp.Resolve("npx", acp.FallbackDirs()); err == nil {
+			cmd = "& " + psQuote(npxPath) + " -y @anthropic-ai/claude-code auth login"
 		}
 		if accDir != "" {
 			return fmt.Sprintf("$env:CLAUDE_CONFIG_DIR=%s; %s", psQuote(accDir), cmd)
@@ -1158,8 +1366,16 @@ func buildWindowsSignInCommand(spec harnessSpec, binPath, accDir string) string 
 
 	case "codex":
 		cmd := "npx -y @openai/codex login"
-		if p, err := acp.Resolve("codex", acp.FallbackDirs()); err == nil {
-			cmd = "& " + psQuote(p) + " login"
+		if cliBin, cliArgs := resolveCodexCLI(installDir); cliBin != "" {
+			parts := make([]string, 0, len(cliArgs)+3)
+			parts = append(parts, "&", psQuote(cliBin))
+			for _, a := range cliArgs {
+				parts = append(parts, psQuote(a))
+			}
+			parts = append(parts, "login")
+			cmd = strings.Join(parts, " ")
+		} else if npxPath, err := acp.Resolve("npx", acp.FallbackDirs()); err == nil {
+			cmd = "& " + psQuote(npxPath) + " -y @openai/codex login"
 		}
 		if accDir != "" {
 			return fmt.Sprintf("$env:CODEX_HOME=%s; %s", psQuote(accDir), cmd)
@@ -1199,31 +1415,62 @@ func accountHasAPIKey(accDir string) bool {
 	return false
 }
 
-func defaultProbeAccountAuth(harnessID, accDir string) (bool, string) {
+func (m *HarnessManager) defaultProbeAccountAuth(harnessID, accDir string) (bool, string) {
 	if accDir == "" {
 		return false, ""
 	}
+	installDir := m.installDir(harnessID)
 	switch harnessID {
 	case "agy":
-		return probeAgyAuth(accDir)
+		m.mu.Lock()
+		recBin := m.installs["agy"].BinPath
+		agyAccCount := 0
+		for _, a := range m.accounts {
+			if a.Harness == "agy" {
+				agyAccCount++
+			}
+		}
+		m.mu.Unlock()
+		if recBin != "" {
+			if st, err := os.Stat(recBin); err != nil || st.IsDir() {
+				recBin = ""
+			}
+		}
+		if recBin == "" {
+			recBin = resolveManagedBin(installDir, "agy")
+		}
+		ok, detail, unified := probeAgyAuthDetailed(recBin, accDir)
+		if ok && unified && agyAccCount > 1 {
+			return true, detail + " (shared Google login)"
+		}
+		return ok, detail
 	case "claude":
-		return probeClaudeAuth(accDir)
+		return probeClaudeAuthWithDir(installDir, accDir)
 	case "codex":
-		return probeCodexAuth(accDir)
+		return probeCodexAuthWithDir(installDir, accDir)
 	default:
 		return false, ""
 	}
 }
 
 func probeAgyAuth(accDir string) (bool, string) {
-	// Official Antigravity ACP auth state written by `agy acp --login`.
+	return probeAgyAuthWithBin("", accDir)
+}
+
+func probeAgyAuthWithBin(binPath, accDir string) (bool, string) {
+	ok, detail, _ := probeAgyAuthDetailed(binPath, accDir)
+	return ok, detail
+}
+
+func probeAgyAuthDetailed(binPath, accDir string) (ok bool, detail string, unified bool) {
+	// Per-account Antigravity ACP auth state written by legacy `agy acp --login`.
 	statePath := filepath.Join(accDir, "antigravity-cli", "cache", "acp-auth-state.json")
 	if data, err := os.ReadFile(statePath); err == nil {
 		var st struct {
 			MethodID string `json:"methodId"`
 		}
 		if json.Unmarshal(data, &st) == nil && strings.TrimSpace(st.MethodID) != "" {
-			return true, strings.TrimSpace(st.MethodID)
+			return true, strings.TrimSpace(st.MethodID), false
 		}
 	}
 	// Fallback files written by Google OAuth / Antigravity CLI inside --gemini-dir / --app-data-dir.
@@ -1233,21 +1480,73 @@ func probeAgyAuth(accDir string) (bool, string) {
 		filepath.Join(accDir, "antigravity-cli", "jetski_state.pbtxt"),
 	} {
 		if fi, err := os.Stat(p); err == nil && !fi.IsDir() && fi.Size() > 2 {
-			return true, "oauth"
+			return true, "oauth", false
+		}
+	}
+	// Modern Antigravity CLI (>= 1.5.28) stores a unified Google OAuth session in OS keyring;
+	// `agy login --status` is the official non-interactive status probe.
+	agyPath := strings.TrimSpace(binPath)
+	if agyPath == "" {
+		if p, err := acp.Resolve("agy", acp.FallbackDirs()); err == nil {
+			agyPath = p
+		}
+	}
+	if agyPath != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, agyPath, "login", "--status")
+		hideWindow(cmd)
+		cmd.Env = append(acp.EnrichedEnviron(filepath.Dir(agyPath)), "CI=1", "NO_COLOR=1")
+		if out, err := cmd.CombinedOutput(); err == nil {
+			if ok, detail := parseAgyLoginStatus(string(out)); ok {
+				return true, detail, true
+			}
+		}
+	}
+	return false, "", false
+}
+
+func parseAgyLoginStatus(output string) (bool, string) {
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		low := strings.ToLower(line)
+		if strings.Contains(low, "not signed in") || strings.Contains(low, "not logged in") {
+			return false, ""
+		}
+		if strings.Contains(low, "signed in") {
+			const marker = "signed in as "
+			if idx := strings.Index(low, marker); idx >= 0 {
+				rest := strings.TrimSpace(line[idx+len(marker):])
+				rest = strings.TrimSuffix(rest, ".")
+				if paren := strings.Index(rest, " ("); paren > 0 {
+					rest = strings.TrimSpace(rest[:paren])
+				}
+				if rest != "" {
+					return true, rest
+				}
+			}
+			return true, "google oauth"
 		}
 	}
 	return false, ""
 }
 
 func probeClaudeAuth(accDir string) (bool, string) {
+	return probeClaudeAuthWithDir("", accDir)
+}
+
+func probeClaudeAuthWithDir(installDir, accDir string) (bool, string) {
 	// On macOS, Claude Code stores OAuth tokens in the macOS Keychain keyed by CLAUDE_CONFIG_DIR,
 	// so `claude auth status` is the official source of truth.
-	if claudePath, err := acp.Resolve("claude", acp.FallbackDirs()); err == nil {
+	if claudePath := resolveClaudeCLI(installDir); claudePath != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, claudePath, "auth", "status")
 		hideWindow(cmd)
-		cmd.Env = append(acp.SanitizedEnviron(), "CLAUDE_CONFIG_DIR="+accDir, "NO_COLOR=1")
+		cmd.Env = append(acp.EnrichedEnviron(filepath.Dir(claudePath)), "CLAUDE_CONFIG_DIR="+accDir, "NO_COLOR=1")
 		if out, err := cmd.Output(); err == nil {
 			var st struct {
 				LoggedIn   bool   `json:"loggedIn"`
@@ -1274,6 +1573,10 @@ func probeClaudeAuth(accDir string) (bool, string) {
 }
 
 func probeCodexAuth(accDir string) (bool, string) {
+	return probeCodexAuthWithDir("", accDir)
+}
+
+func probeCodexAuthWithDir(installDir, accDir string) (bool, string) {
 	// Official Codex credentials file at $CODEX_HOME/auth.json.
 	authPath := filepath.Join(accDir, "auth.json")
 	if data, err := os.ReadFile(authPath); err == nil && len(data) > 2 {
@@ -1294,13 +1597,18 @@ func probeCodexAuth(accDir string) (bool, string) {
 			}
 		}
 	}
-	// Fallback when Codex uses OS keyring storage (`codex login status`).
-	if codexPath, err := acp.Resolve("codex", acp.FallbackDirs()); err == nil {
+	// Fallback when Codex uses OS keyring storage (`codex login status`), preferring the managed bundled CLI.
+	if codexBin, codexPrefix := resolveCodexCLI(installDir); codexBin != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, codexPath, "login", "status")
+		args := append(append([]string(nil), codexPrefix...), "login", "status")
+		cmd := exec.CommandContext(ctx, codexBin, args...)
 		hideWindow(cmd)
-		cmd.Env = append(acp.SanitizedEnviron(), "CODEX_HOME="+accDir, "NO_COLOR=1")
+		extraDirs := []string{filepath.Dir(codexBin)}
+		if nodePath, nErr := acp.Resolve("node", acp.FallbackDirs()); nErr == nil {
+			extraDirs = append(extraDirs, filepath.Dir(nodePath))
+		}
+		cmd.Env = append(acp.EnrichedEnviron(extraDirs...), "CODEX_HOME="+accDir, "NO_COLOR=1")
 		if out, err := cmd.CombinedOutput(); err == nil {
 			line := strings.TrimSpace(string(out))
 			if line != "" && !strings.Contains(strings.ToLower(line), "not logged in") {
@@ -1337,11 +1645,46 @@ func copyExecutableAtomic(src, dst string) error {
 	return os.Rename(tmp, dst)
 }
 
+func isNodeScriptPath(binPath string) bool {
+	check := func(p string) bool {
+		switch strings.ToLower(filepath.Ext(p)) {
+		case ".js", ".mjs", ".cjs":
+			return true
+		}
+		return false
+	}
+	if check(binPath) {
+		return true
+	}
+	if target, err := filepath.EvalSymlinks(binPath); err == nil && target != "" {
+		return check(target)
+	}
+	return false
+}
+
 func probeBinaryVersion(ctx context.Context, binPath string) string {
-	c, cancel := context.WithTimeout(ctx, 2*time.Second)
+	c, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(c, binPath, "--version")
+	var (
+		cmd       *exec.Cmd
+		extraDirs []string
+	)
+	if d := filepath.Dir(binPath); d != "" && d != "." {
+		extraDirs = append(extraDirs, d)
+	}
+	nodePath, nodeErr := acp.Resolve("node", acp.FallbackDirs())
+	if nodeErr == nil {
+		if nd := filepath.Dir(nodePath); nd != "" && nd != "." {
+			extraDirs = append(extraDirs, nd)
+		}
+	}
+	if isNodeScriptPath(binPath) && nodeErr == nil {
+		cmd = exec.CommandContext(c, nodePath, binPath, "--version")
+	} else {
+		cmd = exec.CommandContext(c, binPath, "--version")
+	}
 	hideWindow(cmd)
+	cmd.Env = append(acp.EnrichedEnviron(extraDirs...), "CI=1", "NO_COLOR=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return ""

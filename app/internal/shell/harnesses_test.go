@@ -5,8 +5,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"apex/app/internal/acp"
 )
@@ -130,12 +132,20 @@ func TestHarnessManagerInstallAndMultiAccountIsolation(t *testing.T) {
 }
 
 func TestHarnessAuthCommandsAndProbes(t *testing.T) {
+	// Isolate HOME/PATH so host credentials or global binaries do not leak into auth probes.
+	emptyEnv := t.TempDir()
+	t.Setenv("PATH", emptyEnv)
+	t.Setenv("HOME", emptyEnv)
+	t.Setenv("USERPROFILE", emptyEnv)
+	t.Setenv("APPDATA", emptyEnv)
+	t.Setenv("LOCALAPPDATA", emptyEnv)
+
 	stateDir := t.TempDir()
 	mgr := NewHarnessManager(stateDir, nil)
 
-	// Stub agy binary install.
-	fakeAgy := filepath.Join(t.TempDir(), "agy")
-	if err := os.WriteFile(fakeAgy, []byte("#!/bin/sh\necho 1.5.27\n"), 0o755); err != nil {
+	// Stub legacy agy binary install (pre-1.5.28: no `login` subcommand).
+	fakeLegacyAgy := filepath.Join(t.TempDir(), "agy")
+	if err := os.WriteFile(fakeLegacyAgy, []byte("#!/bin/sh\nif [ \"$1\" = \"login\" ]; then exit 1; fi\necho 1.5.27\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	var launchedCmd string
@@ -143,19 +153,19 @@ func TestHarnessAuthCommandsAndProbes(t *testing.T) {
 		launchedCmd = cmd
 		return nil
 	}
-	st, err := mgr.InstallHarness(context.Background(), "agy", fakeAgy)
+	st, err := mgr.InstallHarness(context.Background(), "agy", fakeLegacyAgy)
 	if err != nil {
 		t.Fatalf("InstallHarness(agy): %v", err)
 	}
 	acc := st.Accounts[0]
 
-	// LaunchAccountSignIn for agy must use `acp --gemini-dir <accDir> --app-data-dir antigravity-cli --login`.
+	// Legacy agy without `login` falls back to `acp --gemini-dir <accDir> --app-data-dir antigravity-cli --login`.
 	if _, err := mgr.LaunchAccountSignIn("agy", acc.ID); err != nil {
-		t.Fatalf("LaunchAccountSignIn(agy): %v", err)
+		t.Fatalf("LaunchAccountSignIn(agy legacy): %v", err)
 	}
 	for _, want := range []string{" acp ", "--gemini-dir", acc.ConfigDir, "--app-data-dir antigravity-cli", "--login"} {
 		if !strings.Contains(launchedCmd, want) {
-			t.Fatalf("agy sign-in cmd %q missing %q", launchedCmd, want)
+			t.Fatalf("legacy agy sign-in cmd %q missing %q", launchedCmd, want)
 		}
 	}
 
@@ -169,11 +179,11 @@ func TestHarnessAuthCommandsAndProbes(t *testing.T) {
 		t.Fatalf("agy ResolveLaunch args = %v", cfg.Args)
 	}
 
-	// Before auth file exists, probeAgyAuth must be false.
-	if ok, _ := probeAgyAuth(acc.ConfigDir); ok {
-		t.Fatal("probeAgyAuth = true before auth state written")
+	// Before auth file exists, probeAgyAuthWithBin on legacy agy must be false.
+	if ok, _ := probeAgyAuthWithBin(st.BinPath, acc.ConfigDir); ok {
+		t.Fatal("probeAgyAuthWithBin = true before auth state written")
 	}
-	// Write official acp-auth-state.json and verify probeAgyAuth returns ready.
+	// Write official acp-auth-state.json and verify probeAgyAuthWithBin returns ready.
 	cacheDir := filepath.Join(acc.ConfigDir, "antigravity-cli", "cache")
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -181,18 +191,62 @@ func TestHarnessAuthCommandsAndProbes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cacheDir, "acp-auth-state.json"), []byte(`{"methodId":"google-oauth"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if ok, detail := probeAgyAuth(acc.ConfigDir); !ok || detail != "google-oauth" {
-		t.Fatalf("probeAgyAuth = (%v, %q), want (true, google-oauth)", ok, detail)
+	if ok, detail := probeAgyAuthWithBin(st.BinPath, acc.ConfigDir); !ok || detail != "google-oauth" {
+		t.Fatalf("probeAgyAuthWithBin = (%v, %q), want (true, google-oauth)", ok, detail)
+	}
+
+	// Modern agy (>= 1.5.28) with unified Google session: must use top-level `agy login`
+	// (never `agy acp --login`, which refuses when unified Google session is active)
+	// and detect signed-in status from `agy login --status`.
+	if runtime.GOOS != "windows" {
+		modernAgy := filepath.Join(t.TempDir(), "agy")
+		modernScript := `#!/bin/sh
+if [ "$1" = "login" ] && [ "$2" = "--help" ]; then
+  echo "Usage: agy login [flags]"
+  echo "Sign in to your account"
+  echo "  --status  Check current authentication status"
+  exit 0
+fi
+if [ "$1" = "login" ] && [ "$2" = "--status" ]; then
+  if [ -f "` + filepath.Join(stateDir, "agy-signed-in") + `" ]; then
+    echo "Signed in as dev@example.com (Google OAuth)."
+    exit 0
+  fi
+  echo "Error: not signed in; run 'agy login' to sign in" >&2
+  exit 1
+fi
+echo "1.6.3"
+`
+		if err := os.WriteFile(modernAgy, []byte(modernScript), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		modernSt, err := mgr.InstallHarness(context.Background(), "agy", modernAgy)
+		if err != nil {
+			t.Fatalf("InstallHarness(modern agy): %v", err)
+		}
+		if modernSt.Version != "1.6.3" {
+			t.Fatalf("modern agy version = %q, want 1.6.3", modernSt.Version)
+		}
+		launchedCmd = ""
+		if _, err := mgr.LaunchAccountSignIn("agy", acc.ID); err != nil {
+			t.Fatalf("LaunchAccountSignIn(modern agy): %v", err)
+		}
+		if !strings.HasSuffix(launchedCmd, " login") || strings.Contains(launchedCmd, " acp ") {
+			t.Fatalf("modern agy sign-in cmd = %q, want '<bin> login' without 'acp --login'", launchedCmd)
+		}
+		freshAccDir := t.TempDir()
+		if ok, _ := probeAgyAuthWithBin(modernSt.BinPath, freshAccDir); ok {
+			t.Fatal("probeAgyAuthWithBin = true when agy login --status reports not signed in")
+		}
+		if err := os.WriteFile(filepath.Join(stateDir, "agy-signed-in"), []byte("1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if ok, detail := probeAgyAuthWithBin(modernSt.BinPath, freshAccDir); !ok || detail != "dev@example.com" {
+			t.Fatalf("probeAgyAuthWithBin = (%v, %q), want (true, dev@example.com)", ok, detail)
+		}
 	}
 
 	// Codex auth.json probe: empty JSON is not ready; valid tokens JSON is ready.
-	// Isolate PATH and fallback dirs so host keyring logins via `codex login status` do not leak into the test.
-	emptyEnv := t.TempDir()
-	t.Setenv("PATH", emptyEnv)
-	t.Setenv("HOME", emptyEnv)
-	t.Setenv("USERPROFILE", emptyEnv)
-	t.Setenv("APPDATA", emptyEnv)
-	t.Setenv("LOCALAPPDATA", emptyEnv)
 	codexDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(codexDir, "auth.json"), []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -318,5 +372,296 @@ func TestClaudeSDKBridgeACPHandshake(t *testing.T) {
 	}
 	if got := h.text.String(); got != "echo:hi:bypassPermissions" {
 		t.Fatalf("streamed text = %q, want echo:hi:bypassPermissions", got)
+	}
+}
+
+func TestCodexInstallLaunchAndBundledCLISignInAndProbe(t *testing.T) {
+	if _, err := acp.Resolve("node", acp.FallbackDirs()); err != nil {
+		t.Skip("node not installed")
+	}
+	stateDir := t.TempDir()
+	mgr := NewHarnessManager(stateDir, nil)
+
+	var sawPackageJSON bool
+	mgr.runCmd = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name != "npm" {
+			t.Fatalf("unexpected command %q", name)
+		}
+		var prefix string
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "--prefix" {
+				prefix = args[i+1]
+			}
+		}
+		if _, err := os.Stat(filepath.Join(prefix, "package.json")); err == nil {
+			sawPackageJSON = true
+		}
+		indexJS := filepath.Join(prefix, "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js")
+		if err := os.MkdirAll(filepath.Dir(indexJS), 0o755); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(indexJS, []byte("#!/usr/bin/env node\nconsole.log('@agentclientprotocol/codex-acp 2.17.0');\n"), 0o755); err != nil {
+			return nil, err
+		}
+		binDir := filepath.Join(prefix, "node_modules", ".bin")
+		if err := os.MkdirAll(binDir, 0o755); err != nil {
+			return nil, err
+		}
+		binName := "codex-acp"
+		if runtime.GOOS == "windows" {
+			binName += ".cmd"
+		}
+		if err := os.WriteFile(filepath.Join(binDir, binName), []byte("#!/usr/bin/env node\nconsole.log('@agentclientprotocol/codex-acp 2.17.0');\n"), 0o755); err != nil {
+			return nil, err
+		}
+		codexJS := filepath.Join(prefix, "node_modules", "@openai", "codex", "bin", "codex.js")
+		if err := os.MkdirAll(filepath.Dir(codexJS), 0o755); err != nil {
+			return nil, err
+		}
+		codexStub := `const args = process.argv.slice(2);
+if (args[0] === 'login' && args[1] === 'status') {
+  const fs = require('node:fs');
+  const p = require('node:path');
+  if (fs.existsSync(p.join(process.env.CODEX_HOME || '', 'keyring-ok'))) {
+    console.log('Logged in via ChatGPT');
+    process.exit(0);
+  }
+  console.log('Not logged in');
+  process.exit(1);
+}
+`
+		if err := os.WriteFile(codexJS, []byte(codexStub), 0o755); err != nil {
+			return nil, err
+		}
+		return []byte("installed"), nil
+	}
+
+	var launchedCmd string
+	mgr.openGUI = func(cmd string) error {
+		launchedCmd = cmd
+		return nil
+	}
+
+	st, err := mgr.InstallHarness(context.Background(), "codex", "")
+	if err != nil {
+		t.Fatalf("InstallHarness(codex): %v", err)
+	}
+	if !sawPackageJSON {
+		t.Fatal("expected package.json to exist before npm install for codex")
+	}
+	if !st.Installed || len(st.Accounts) != 1 {
+		t.Fatalf("unexpected codex status: %+v", st)
+	}
+	acc := st.Accounts[0]
+
+	// ResolveLaunch must invoke node directly on @agentclientprotocol/codex-acp/dist/index.js.
+	cfg, err := mgr.ResolveLaunch("codex", acc.ID)
+	if err != nil {
+		t.Fatalf("ResolveLaunch(codex): %v", err)
+	}
+	if len(cfg.Args) == 0 || !strings.HasSuffix(cfg.Args[0], filepath.Join("@agentclientprotocol", "codex-acp", "dist", "index.js")) {
+		t.Fatalf("expected node + dist/index.js launch, got cmd=%q args=%v", cfg.Command, cfg.Args)
+	}
+
+	// LaunchAccountSignIn must use bundled codex.js (never npx) and export CODEX_HOME.
+	if _, err := mgr.LaunchAccountSignIn("codex", acc.ID); err != nil {
+		t.Fatalf("LaunchAccountSignIn(codex): %v", err)
+	}
+	if strings.Contains(launchedCmd, "npx") || !strings.Contains(launchedCmd, "codex.js") || !strings.Contains(launchedCmd, acc.ConfigDir) {
+		t.Fatalf("codex sign-in cmd = %q, want bundled codex.js + CODEX_HOME=%s", launchedCmd, acc.ConfigDir)
+	}
+
+	// probeCodexAuthWithDir must use bundled codex.js when auth.json is absent (keyring auth).
+	installDir := mgr.installDir("codex")
+	if ok, _ := probeCodexAuthWithDir(installDir, acc.ConfigDir); ok {
+		t.Fatal("expected codex auth false before keyring marker")
+	}
+	if err := os.WriteFile(filepath.Join(acc.ConfigDir, "keyring-ok"), []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ok, detail := probeCodexAuthWithDir(installDir, acc.ConfigDir); !ok || detail != "chatgpt" {
+		t.Fatalf("probeCodexAuthWithDir = (%v, %q), want (true, chatgpt)", ok, detail)
+	}
+}
+
+func TestClaudeBundledSDKCLIFallback(t *testing.T) {
+	emptyEnv := t.TempDir()
+	t.Setenv("PATH", emptyEnv)
+	t.Setenv("HOME", emptyEnv)
+	t.Setenv("USERPROFILE", emptyEnv)
+	t.Setenv("APPDATA", emptyEnv)
+	t.Setenv("LOCALAPPDATA", emptyEnv)
+
+	installDir := t.TempDir()
+	var pkgDir, binName string
+	switch runtime.GOOS {
+	case "darwin":
+		binName = "claude"
+		if runtime.GOARCH == "arm64" {
+			pkgDir = "claude-agent-sdk-darwin-arm64"
+		} else {
+			pkgDir = "claude-agent-sdk-darwin-x64"
+		}
+	case "linux":
+		binName = "claude"
+		if runtime.GOARCH == "arm64" {
+			pkgDir = "claude-agent-sdk-linux-arm64"
+		} else {
+			pkgDir = "claude-agent-sdk-linux-x64"
+		}
+	case "windows":
+		binName = "claude.exe"
+		if runtime.GOARCH == "arm64" {
+			pkgDir = "claude-agent-sdk-win32-arm64"
+		} else {
+			pkgDir = "claude-agent-sdk-win32-x64"
+		}
+	default:
+		t.Skip("unsupported test GOOS")
+	}
+	bundledBin := filepath.Join(installDir, "node_modules", "@anthropic-ai", pkgDir, binName)
+	if err := os.MkdirAll(filepath.Dir(bundledBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bundledBin, []byte("#!/bin/sh\necho '{\"loggedIn\":true,\"email\":\"sdk@example.com\"}'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	got := resolveManagedClaudeCLI(installDir)
+	if got != bundledBin {
+		t.Fatalf("resolveManagedClaudeCLI = %q, want %q", got, bundledBin)
+	}
+	// Even if a global `claude` binary exists on PATH, resolveClaudeCLI must prefer the
+	// version-matched native binary bundled inside the managed SDK directory.
+	globalBin := filepath.Join(emptyEnv, binName)
+	if err := os.WriteFile(globalBin, []byte("#!/bin/sh\necho old\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if resolved := resolveClaudeCLI(installDir); resolved != bundledBin {
+		t.Fatalf("resolveClaudeCLI = %q, want managed bundled binary %q over global %q", resolved, bundledBin, globalBin)
+	}
+	spec, _ := specByID("claude")
+	accDir := t.TempDir()
+	signIn := buildSignInCommand(spec, installDir, "", accDir)
+	if !strings.Contains(signIn, "CLAUDE_CONFIG_DIR=") || !strings.Contains(signIn, accDir) {
+		t.Fatalf("claude sign-in cmd missing CLAUDE_CONFIG_DIR: %q", signIn)
+	}
+	if !strings.Contains(signIn, bundledBin) {
+		t.Fatalf("claude sign-in cmd should invoke bundled claude binary %q, got %q", bundledBin, signIn)
+	}
+	if strings.Contains(signIn, "npx") {
+		t.Fatalf("claude sign-in cmd should not fall back to npx when bundled or global claude exists: %q", signIn)
+	}
+}
+
+func TestDefaultRunCmdAndProbeBinaryVersionWithThinPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("unix shebang test")
+	}
+	toolDir := t.TempDir()
+	runtimeBin := filepath.Join(toolDir, "fake-node-rt")
+	if err := os.WriteFile(runtimeBin, []byte("#!/bin/sh\necho \"rt-ok:$1\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	wrapperBin := filepath.Join(toolDir, "fake-npm-wrapper")
+	if err := os.WriteFile(wrapperBin, []byte("#!/usr/bin/env fake-node-rt\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a macOS GUI app inheriting only /usr/bin:/bin (missing toolDir and homebrew).
+	t.Setenv("PATH", "/usr/bin:/bin")
+	out, err := defaultRunCmd(context.Background(), wrapperBin)
+	if err != nil {
+		t.Fatalf("defaultRunCmd with thin PATH failed: %v (out=%q)", err, string(out))
+	}
+	if !strings.Contains(string(out), "rt-ok:"+wrapperBin) {
+		t.Fatalf("unexpected wrapper output: %q", string(out))
+	}
+
+	// Also verify probeBinaryVersion runs a .mjs script with #!/usr/bin/env node under thin PATH.
+	if _, err := acp.Resolve("node", acp.FallbackDirs()); err == nil {
+		mjs := filepath.Join(t.TempDir(), "bridge.mjs")
+		if err := os.WriteFile(mjs, []byte("#!/usr/bin/env node\nconsole.log('bridge 1.2.3');\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if ver := probeBinaryVersion(context.Background(), mjs); ver != "bridge 1.2.3" {
+			t.Fatalf("probeBinaryVersion(.mjs under thin PATH) = %q, want %q", ver, "bridge 1.2.3")
+		}
+	}
+}
+
+func TestLiveThinPathAllHarnessesSmoke(t *testing.T) {
+	if os.Getenv("APEXCODE_LIVE_HARNESS_SMOKE") != "1" {
+		t.Skip("set APEXCODE_LIVE_HARNESS_SMOKE=1 to run live npm/agy install + ACP initialize smoke test")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("macOS/Linux thin PATH smoke test")
+	}
+	// Simulate macOS LaunchServices GUI thin PATH.
+	t.Setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+	stateDir := filepath.Join(t.TempDir(), "ApexCode Test State")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewHarnessManager(stateDir, nil)
+	var lastSignInCmd string
+	mgr.openGUI = func(cmd string) error {
+		lastSignInCmd = cmd
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	for _, id := range []string{"agy", "claude", "codex"} {
+		t.Run(id, func(t *testing.T) {
+			st, err := mgr.InstallHarness(ctx, id, "")
+			if err != nil {
+				t.Fatalf("InstallHarness(%s) under thin PATH failed: %v", id, err)
+			}
+			if !st.Installed || st.Version == "" || len(st.Accounts) == 0 {
+				t.Fatalf("unexpected status after install for %s: %+v", id, st)
+			}
+			acc := st.Accounts[0]
+			t.Logf("%s: installed version=%q auth=%s (%s)", id, st.Version, acc.AuthStatus, acc.AuthDetail)
+
+			lastSignInCmd = ""
+			res, err := mgr.LaunchAccountSignIn(id, acc.ID)
+			if err != nil || !res.Launched || lastSignInCmd == "" {
+				t.Fatalf("LaunchAccountSignIn(%s) = (%+v, %v), cmd=%q", id, res, err, lastSignInCmd)
+			}
+			t.Logf("%s sign-in cmd: %s", id, lastSignInCmd)
+			if id == "agy" && strings.Contains(lastSignInCmd, " acp ") {
+				t.Fatalf("modern agy sign-in should use 'agy login', not 'acp --login': %q", lastSignInCmd)
+			}
+			if id == "codex" && strings.Contains(lastSignInCmd, "npx") {
+				t.Fatalf("codex sign-in should use bundled codex CLI, not npx: %q", lastSignInCmd)
+			}
+			if id == "claude" && strings.Contains(lastSignInCmd, "npx") {
+				t.Fatalf("claude sign-in should use bundled/native claude CLI, not npx: %q", lastSignInCmd)
+			}
+
+			cfg, err := mgr.ResolveLaunch(id, acc.ID)
+			if err != nil {
+				t.Fatalf("ResolveLaunch(%s): %v", id, err)
+			}
+			client, err := acp.Start(cfg, stateDir, &claudeSDKTestHandler{})
+			if err != nil {
+				t.Fatalf("acp.Start(%s) under thin PATH: %v", id, err)
+			}
+			defer client.Close()
+
+			initCtx, initCancel := context.WithTimeout(ctx, 15*time.Second)
+			initResp, err := client.Initialize(initCtx, acp.Implementation{Name: "apexcode-smoke", Version: "0.1"})
+			initCancel()
+			if err != nil {
+				t.Fatalf("Initialize(%s) under thin PATH: %v", id, err)
+			}
+			if initResp.ProtocolVersion != acp.ProtocolVersion {
+				t.Fatalf("Initialize(%s) protocolVersion=%d, want %d", id, initResp.ProtocolVersion, acp.ProtocolVersion)
+			}
+			t.Logf("%s ACP initialize OK: %s %s", id, initResp.AgentInfo.Name, initResp.AgentInfo.Version)
+		})
 	}
 }

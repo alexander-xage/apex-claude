@@ -2,6 +2,8 @@ package acp
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -81,4 +83,73 @@ func ScrubAmbientAPIKeyEnv() {
 			_ = os.Unsetenv(key)
 		}
 	}
+}
+
+// WithFallbackPath returns a copy of env with its PATH entry enriched by extraDirs followed by
+// FallbackDirs(), preserving existing PATH entries first and deduplicating all entries.
+// Existing PATH variable name casing (e.g. "Path" on Windows) is preserved.
+func WithFallbackPath(env []string, extraDirs ...string) []string {
+	return withPathDirs(env, append(append([]string(nil), extraDirs...), FallbackDirs()...)...)
+}
+
+func withPathDirs(env []string, appendDirs ...string) []string {
+	pathKey := "PATH"
+	pathVal := ""
+	pathIdx := -1
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		key, val, ok := strings.Cut(entry, "=")
+		if ok && strings.EqualFold(key, "PATH") {
+			if pathIdx < 0 {
+				pathKey = key
+				pathIdx = len(out)
+				out = append(out, entry)
+			}
+			// Match exec.Cmd semantics where a later PATH entry overrides an earlier one.
+			pathVal = val
+			continue
+		}
+		out = append(out, entry)
+	}
+
+	seen := make(map[string]bool)
+	var merged []string
+	addDir := func(d string) {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			return
+		}
+		clean := filepath.Clean(d)
+		norm := clean
+		if runtime.GOOS == "windows" {
+			norm = strings.ToLower(clean)
+		}
+		if seen[norm] {
+			return
+		}
+		seen[norm] = true
+		merged = append(merged, clean)
+	}
+
+	for _, d := range filepath.SplitList(pathVal) {
+		addDir(d)
+	}
+	for _, d := range appendDirs {
+		addDir(d)
+	}
+
+	joined := pathKey + "=" + strings.Join(merged, string(os.PathListSeparator))
+	if pathIdx >= 0 {
+		out[pathIdx] = joined
+	} else {
+		out = append(out, joined)
+	}
+	return out
+}
+
+// EnrichedEnviron returns SanitizedEnviron() with PATH enriched by extraDirs and FallbackDirs(),
+// ensuring GUI-launched subprocesses (and `#!/usr/bin/env node` shims like npm, codex-acp, codex)
+// resolve user-installed runtimes even when the parent app inherited a thin OS launchd PATH.
+func EnrichedEnviron(extraDirs ...string) []string {
+	return WithFallbackPath(SanitizedEnviron(), extraDirs...)
 }

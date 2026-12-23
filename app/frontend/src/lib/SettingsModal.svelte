@@ -545,9 +545,11 @@
     await copyBrowserValue('snippet', buildBrowserExternalSnippet(st));
   }
 
-  async function refreshHarnesses(): Promise<void> {
+  async function refreshHarnesses(preserveError = false): Promise<void> {
     loading = true;
-    error = null;
+    if (!preserveError) {
+      error = null;
+    }
     try {
       const [hList, mRepo, mcpList, vStatus, bStatus, vcStatus] = await Promise.all([
         client.listHarnesses(),
@@ -919,8 +921,8 @@
   $effect(() => {
     if (!open || activeTab !== 'models') return;
     const onFocus = (): void => {
-      if (!loading) {
-        void refreshHarnesses();
+      if (!loading && !busyHarnessId) {
+        void refreshHarnesses(true);
       }
     };
     window.addEventListener('focus', onFocus);
@@ -2287,10 +2289,6 @@
                     </div>
                   {/if}
 
-                  {#if error}
-                    <div class="banner err-banner" role="alert">{error}</div>
-                  {/if}
-
                   {#if harnesses.length === 0}
                     <div class="empty-state">{loading ? 'Loading harnesses…' : 'No harnesses found.'}</div>
                   {:else}
@@ -3619,7 +3617,19 @@
             {/if}
           </div>
 
-          {#if signInNotice && activeTab === 'models'}
+          {#if error}
+            <div class="floating-notice floating-error" role="alert">
+              <span class="floating-notice-text">{error}</span>
+              <button
+                type="button"
+                class="floating-notice-dismiss"
+                aria-label="Dismiss error"
+                onclick={() => (error = null)}
+              >
+                ×
+              </button>
+            </div>
+          {:else if signInNotice && activeTab === 'models'}
             <div class="floating-notice" role="status" aria-live="polite">
               <span class="floating-notice-text">{signInNotice}</span>
               <button
@@ -3992,6 +4002,12 @@
     -webkit-backdrop-filter: blur(8px);
     user-select: text;
     animation: settings-fade-in var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .floating-notice.floating-error {
+    background: color-mix(in srgb, var(--err) 14%, var(--bg-surface, var(--bg-elevated)));
+    border-color: color-mix(in srgb, var(--err) 45%, transparent);
+    color: var(--err);
   }
 
   .floating-notice-text {

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -64,7 +65,11 @@ func Start(cfg AgentConfig, dir string, h Handler) (*Client, error) {
 	}
 	cmd := exec.Command(cfg.Command, cfg.Args...)
 	cmd.Dir = dir
-	cmd.Env = append(SanitizedEnviron(), cfg.Env...)
+	var extraDirs []string
+	if d := filepath.Dir(cfg.Command); d != "" && d != "." {
+		extraDirs = append(extraDirs, d)
+	}
+	cmd.Env = append(EnrichedEnviron(extraDirs...), cfg.Env...)
 	setProcAttr(cmd)
 
 	// Own pipes, not cmd.*Pipe: Wait must not close our read ends or wait on copies that a grandchild holding the

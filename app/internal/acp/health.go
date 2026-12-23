@@ -167,7 +167,11 @@ func runVersionProbe(parent context.Context, binPath string, timeout time.Durati
 
 	cmd := exec.CommandContext(probeCtx, binPath, "--version")
 	cmd.Stdin = nil // /dev/null: never block on interactive terminal reads
-	cmd.Env = append(SanitizedEnviron(), "CI=1", "NO_COLOR=1", "TERM=dumb")
+	var extraDirs []string
+	if d := filepath.Dir(binPath); d != "" && d != "." {
+		extraDirs = append(extraDirs, d)
+	}
+	cmd.Env = append(EnrichedEnviron(extraDirs...), "CI=1", "NO_COLOR=1", "TERM=dumb")
 	setProcAttr(cmd)
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -230,6 +234,7 @@ func checkAuthHint(id string, getenv func(string) string, homeDir, configDir str
 	switch id {
 	case "agy":
 		if hasPath(
+			joinIf(homeDir, ".gemini", "antigravity-unified-session"),
 			joinIf(homeDir, ".gemini", "antigravity-cli"),
 			joinIf(homeDir, ".gemini", "oauth_creds.json"),
 			joinIf(homeDir, ".gemini", "google_accounts.json"),
@@ -239,7 +244,7 @@ func checkAuthHint(id string, getenv func(string) string, homeDir, configDir str
 		) {
 			return true, ""
 		}
-		return false, "no Antigravity credentials detected; sign in with agy in a terminal"
+		return false, "no Antigravity credentials detected; sign in with agy login in a terminal"
 
 	case "claude":
 		claudeCfg := strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR"))

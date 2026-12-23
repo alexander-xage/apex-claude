@@ -1093,6 +1093,22 @@ func TestFullAuditRegressions(t *testing.T) {
 				t.Fatalf("SystemWritablePaths missing %q: %v", wantRW, sysRW)
 			}
 		}
+
+		// Managed Node-launched harnesses (claude-sdk-acp.mjs / codex-acp dist/index.js) pass the script
+		// under .../harnesses/bin/<harness> in Args[0]; verify that <harness> root is also granted RO.
+		managedRoot := filepath.Join(t.TempDir(), "harnesses", "bin", "codex")
+		codexScript := filepath.Join(managedRoot, "node_modules", "@agentclientprotocol", "codex-acp", "dist", "index.js")
+		_ = os.MkdirAll(filepath.Dir(codexScript), 0o755)
+		_ = os.WriteFile(codexScript, []byte("// stub\n"), 0o644)
+		nodeAgent := acp.AgentConfig{
+			ID:      "codex",
+			Command: fakeAgent,
+			Args:    []string{codexScript},
+		}
+		nodeRO, _ := computeTrustedLocalSandboxPaths(spec, nodeAgent, []string{"CODEX_HOME=" + accDir}, repo, offCwd)
+		if !slices.Contains(nodeRO, managedRoot) {
+			t.Fatalf("SystemReadOnlyPaths missing managed harness root %q for node-launched arg: %v", managedRoot, nodeRO)
+		}
 	})
 
 	t.Run("F6 and Arch F1 Manager routes Status Probe Caps FS Git through RemoteDaemonAddr with Vault token", func(t *testing.T) {

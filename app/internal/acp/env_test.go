@@ -2,6 +2,7 @@ package acp
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -75,5 +76,77 @@ func TestScrubAmbientAPIKeyEnv(t *testing.T) {
 	}
 	if v := os.Getenv("APEXCODE_KEEP_ME"); v != "yes" {
 		t.Fatalf("expected unrelated env preserved, got %q", v)
+	}
+}
+
+func TestWithFallbackPathEnrichesThinPathAndDeduplicates(t *testing.T) {
+	extraA := t.TempDir()
+	extraB := t.TempDir()
+	in := []string{
+		"HOME=/Users/dev",
+		"Path=" + extraA + string(os.PathListSeparator) + "/usr/bin",
+	}
+
+	got := WithFallbackPath(in, extraA, extraB)
+	var pathEntry string
+	pathCount := 0
+	for _, kv := range got {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok && strings.EqualFold(k, "PATH") {
+			pathEntry = kv
+			pathCount++
+		}
+	}
+	if pathCount != 1 {
+		t.Fatalf("expected exactly 1 PATH entry, got %d in %v", pathCount, got)
+	}
+	if !strings.HasPrefix(pathEntry, "Path=") {
+		t.Fatalf("expected original PATH key casing preserved, got %q", pathEntry)
+	}
+	_, val, _ := strings.Cut(pathEntry, "=")
+	parts := filepath.SplitList(val)
+	if len(parts) < 3 || parts[0] != filepath.Clean(extraA) || parts[1] != filepath.Clean("/usr/bin") {
+		t.Fatalf("existing PATH order not preserved: %v", parts)
+	}
+	seenExtraA := 0
+	seenExtraB := 0
+	for _, p := range parts {
+		if p == filepath.Clean(extraA) {
+			seenExtraA++
+		}
+		if p == filepath.Clean(extraB) {
+			seenExtraB++
+		}
+	}
+	if seenExtraA != 1 || seenExtraB != 1 {
+		t.Fatalf("expected deduplicated extraDirs (A=%d, B=%d) in %v", seenExtraA, seenExtraB, parts)
+	}
+}
+
+func TestEnrichedEnvironStripsAmbientKeysAndEnrichesPath(t *testing.T) {
+	extra := t.TempDir()
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-must-not-leak")
+	t.Setenv("PATH", "/usr/bin:/bin")
+
+	got := EnrichedEnviron(extra)
+	joined := strings.Join(got, "\n")
+	if strings.Contains(joined, "ANTHROPIC_API_KEY=") {
+		t.Fatalf("EnrichedEnviron leaked ANTHROPIC_API_KEY: %v", got)
+	}
+	var pathVal string
+	for _, kv := range got {
+		if k, v, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, "PATH") {
+			pathVal = v
+		}
+	}
+	parts := filepath.SplitList(pathVal)
+	foundExtra := false
+	for _, p := range parts {
+		if p == filepath.Clean(extra) {
+			foundExtra = true
+		}
+	}
+	if !foundExtra {
+		t.Fatalf("EnrichedEnviron PATH missing %q: %q", extra, pathVal)
 	}
 }
