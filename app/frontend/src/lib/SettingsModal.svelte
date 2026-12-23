@@ -1682,7 +1682,7 @@
                     type="text"
                     class="cmd-input"
                     bind:value={cmdText}
-                    placeholder="Run command… (/theme, /scale, /tab)"
+                    placeholder="Run command… (/theme, /scale)"
                     aria-label="Settings command"
                     spellcheck="false"
                     autocomplete="off"
@@ -2090,8 +2090,8 @@
 
                       <div class="pref-row">
                         <div class="pref-meta">
-                          <span class="pref-label">System Logs (<code>[SYS]</code>)</span>
-                          <span class="pref-desc">Show all diagnostic events or only errors in thread streams</span>
+                          <span class="pref-label">System Logs</span>
+                          <span class="pref-desc">Show all <code>[SYS]</code> diagnostic events or only errors in thread streams</span>
                         </div>
                         <button
                           type="button"
@@ -3878,7 +3878,7 @@
 
   .settings-cmd-wrap {
     position: relative;
-    width: 268px;
+    width: 288px;
     max-width: 100%;
   }
 
@@ -4117,8 +4117,7 @@
   }
 
   .hint code,
-  .pref-desc code,
-  .pref-label code {
+  .pref-desc code {
     font-family: var(--font-mono);
     font-size: 0.9em;
     padding: 1px 5px;
