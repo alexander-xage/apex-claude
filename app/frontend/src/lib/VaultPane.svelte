@@ -67,6 +67,22 @@
   type VaultFilterTab = 'all' | 'secret' | 'password' | 'auth_code' | 'ssh_key' | 'audit';
   type VaultImportMode = 'browser' | 'dotenv';
 
+  const FILTER_TABS: readonly VaultFilterTab[] = [
+    'all',
+    'secret',
+    'password',
+    'auth_code',
+    'ssh_key',
+    'audit',
+  ];
+
+  const CREDENTIAL_KINDS: readonly VaultCredentialKind[] = [
+    'secret',
+    'password',
+    'auth_code',
+    'ssh_key',
+  ];
+
   interface BrowserImportClientCapable {
     previewBrowserImport?: (csvText: string) => Promise<BrowserImportPreview>;
     importBrowserPasswords?: (req: BrowserImportRequest) => Promise<BrowserImportResult>;
@@ -124,6 +140,12 @@
 
   let activeTab = $state<VaultFilterTab>('all');
   let searchQuery = $state('');
+  let selectedId = $state<string>('');
+  let filterTablistEl = $state<HTMLDivElement | null>(null);
+  let importTablistEl = $state<HTMLDivElement | null>(null);
+  let kindGroupEl = $state<HTMLDivElement | null>(null);
+  let railListEl = $state<HTMLUListElement | null>(null);
+
   let loading = $state(true);
   let mcpBusy = $state(false);
   let auditLoading = $state(false);
@@ -342,6 +364,18 @@
     });
   });
 
+  let selectedCred = $derived(
+    filteredCredentials.find((c) => c.id === selectedId) ?? filteredCredentials[0] ?? null,
+  );
+
+  $effect(() => {
+    const list = filteredCredentials;
+    if (list.length === 0) return;
+    if (!selectedId || !list.some((c) => c.id === selectedId)) {
+      selectedId = list[0].id;
+    }
+  });
+
   let visibleAuthCodeIds = $derived(
     activeTab === 'all' || activeTab === 'auth_code'
       ? filteredCredentials.filter((c) => c.kind === 'auth_code').map((c) => c.id)
@@ -382,6 +416,133 @@
     })),
   ]);
 
+  function kindLabel(kind: VaultCredentialKind): string {
+    if (kind === 'secret') return 'Secret';
+    if (kind === 'password') return 'Password';
+    if (kind === 'ssh_key') return 'SSH Key';
+    return '2FA';
+  }
+
+  function credSubtitle(cred: VaultCredentialSummary): string {
+    if (cred.kind === 'secret') return cred.envVar || formatScopeLabel(cred.scope);
+    if (cred.kind === 'password') {
+      return cred.username || cred.domains?.[0] || formatScopeLabel(cred.scope);
+    }
+    if (cred.kind === 'ssh_key') {
+      return cred.username || cred.allowedHosts?.[0] || cred.sshKeyFingerprint || 'Host-only key';
+    }
+    return [cred.issuer, cred.account].filter(Boolean).join(' · ') || formatScopeLabel(cred.scope);
+  }
+
+  function selectCredential(id: string): void {
+    selectedId = id;
+    confirmDeleteId = null;
+  }
+
+  function jumpToCredential(id: string): void {
+    const found = credentials.find((c) => c.id === id);
+    if (!found) return;
+    if (activeTab !== 'all' && activeTab !== found.kind) {
+      activeTab = 'all';
+    }
+    searchQuery = '';
+    selectedId = id;
+    confirmDeleteId = null;
+  }
+
+  function handleFilterTabKeydown(event: KeyboardEvent, idx: number): void {
+    let nextIdx = idx;
+    switch (event.key) {
+      case 'ArrowLeft':
+        nextIdx = idx > 0 ? idx - 1 : FILTER_TABS.length - 1;
+        break;
+      case 'ArrowRight':
+        nextIdx = idx < FILTER_TABS.length - 1 ? idx + 1 : 0;
+        break;
+      case 'Home':
+        nextIdx = 0;
+        break;
+      case 'End':
+        nextIdx = FILTER_TABS.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    activeTab = FILTER_TABS[nextIdx];
+    filterTablistEl?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[nextIdx]?.focus();
+  }
+
+  function handleImportTabKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') {
+      return;
+    }
+    event.preventDefault();
+    const next: VaultImportMode =
+      event.key === 'Home'
+        ? 'browser'
+        : event.key === 'End'
+          ? 'dotenv'
+          : importMode === 'browser'
+            ? 'dotenv'
+            : 'browser';
+    if (next !== importMode) {
+      openImportPanel(next);
+    }
+    const idx = next === 'browser' ? 0 : 1;
+    importTablistEl?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[idx]?.focus();
+  }
+
+  function handleKindRadioKeydown(event: KeyboardEvent, idx: number): void {
+    if (editingId) return;
+    let nextIdx = idx;
+    switch (event.key) {
+      case 'ArrowLeft':
+      case 'ArrowUp':
+        nextIdx = idx > 0 ? idx - 1 : CREDENTIAL_KINDS.length - 1;
+        break;
+      case 'ArrowRight':
+      case 'ArrowDown':
+        nextIdx = idx < CREDENTIAL_KINDS.length - 1 ? idx + 1 : 0;
+        break;
+      case 'Home':
+        nextIdx = 0;
+        break;
+      case 'End':
+        nextIdx = CREDENTIAL_KINDS.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    formKind = CREDENTIAL_KINDS[nextIdx];
+    kindGroupEl?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[nextIdx]?.focus();
+  }
+
+  function handleRailKeydown(event: KeyboardEvent, idx: number): void {
+    const len = filteredCredentials.length;
+    if (len === 0) return;
+    let nextIdx = idx;
+    if (event.key === 'ArrowDown') {
+      nextIdx = idx < len - 1 ? idx + 1 : 0;
+    } else if (event.key === 'ArrowUp') {
+      nextIdx = idx > 0 ? idx - 1 : len - 1;
+    } else if (event.key === 'Home') {
+      nextIdx = 0;
+    } else if (event.key === 'End') {
+      nextIdx = len - 1;
+    } else {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const target = filteredCredentials[nextIdx];
+    if (target) {
+      selectCredential(target.id);
+      railListEl?.querySelectorAll<HTMLButtonElement>('.rail-btn')[nextIdx]?.focus();
+    }
+  }
+
   function flashCopy(key: string, label?: string): void {
     copiedKey = key;
     if (label) notice = label;
@@ -403,7 +564,7 @@
   }
 
   function formatScopeLabel(scope: string): string {
-    if (!scope || scope === 'global') return 'global';
+    if (!scope || scope === 'global') return 'Global';
     return workspaceNameById[scope] ?? scope;
   }
 
@@ -1208,7 +1369,8 @@
       }
 
       formOpen = false;
-      notice = editingId ? `Updated "${saved.name}"` : `Saved "${saved.name}"`;
+      selectedId = saved.id;
+      notice = editingId ? `Updated “${saved.name}”` : `Saved “${saved.name}”`;
       await refreshAll();
       if (saved.kind === 'auth_code') {
         void fetchLiveCode(saved.id);
@@ -1288,7 +1450,10 @@
       if (editingId === cred.id) {
         formOpen = false;
       }
-      notice = `Deleted "${cred.name}"`;
+      if (selectedId === cred.id) {
+        selectedId = '';
+      }
+      notice = `Deleted “${cred.name}”`;
       await refreshAll();
     } catch (err) {
       paneError = formatError(err);
@@ -1298,11 +1463,24 @@
   }
 </script>
 
-<div class="vault-pane" class:embedded>
+<div class="vault-pane" class:embedded data-slot="vault-pane">
   <!-- Header -->
   <header class="vault-header">
     <div class="vault-head-left">
-      <span class="vault-title">[VAULT]</span>
+      <div class="vault-brand">
+        <span class="vault-emblem" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+            <path
+              d="M8 1.5 13.25 3.6v4.1c0 3.25-2.2 5.6-5.25 6.8-3.05-1.2-5.25-3.55-5.25-6.8V3.6L8 1.5Z"
+              stroke="currentColor"
+              stroke-width="1.4"
+              stroke-linejoin="round"
+            />
+            <circle cx="8" cy="7.5" r="1.4" stroke="currentColor" stroke-width="1.3" />
+          </svg>
+        </span>
+        <span class="vault-title">Credential Vault</span>
+      </div>
       <span class="vault-counts">
         {counts.secrets} {counts.secrets === 1 ? 'secret' : 'secrets'} · {counts.passwords} {counts.passwords === 1 ? 'password' : 'passwords'} · {counts.authCodes} {counts.authCodes === 1 ? 'auth code' : 'auth codes'} · {counts.sshKeys} {counts.sshKeys === 1 ? 'SSH key' : 'SSH keys'}
       </span>
@@ -1318,24 +1496,42 @@
       </button>
       <button
         type="button"
-        class:btn-primary={importOpen}
+        class="btn-quiet"
+        class:active={importOpen && importMode === 'browser'}
         title="Import browser passwords (Chrome, Edge, Opera, Firefox, Brave, Vivaldi, Safari, 1Password, Bitwarden)"
         onclick={() => openImportPanel('browser')}
       >
-        {importOpen && importMode === 'browser' ? 'Close Import' : '↑ Import Browser Passwords'}
+        {importOpen && importMode === 'browser' ? 'Close Import' : 'Import Browser'}
       </button>
       <button
         type="button"
+        class="btn-quiet"
+        class:active={importOpen && importMode === 'dotenv'}
         title="Auto-discover and import secrets from workspace .env files"
         onclick={() => openImportPanel('dotenv')}
       >
-        {importOpen && importMode === 'dotenv' ? 'Close .env' : '↑ Import .env'}
+        {importOpen && importMode === 'dotenv' ? 'Close .env' : 'Import .env'}
       </button>
-      <button type="button" disabled={loading} onclick={() => void refreshAll()}>
-        {loading ? 'Loading…' : '↻ Refresh'}
+      <button
+        type="button"
+        class="btn-icon"
+        disabled={loading}
+        title="Refresh vault"
+        aria-label="Refresh vault"
+        onclick={() => void refreshAll()}
+      >
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path
+            d="M13.5 8a5.5 5.5 0 1 1-1.45-3.72M13.5 2.5v2.75h-2.75"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
       </button>
       {#if onOpenSettings}
-        <button type="button" title="Configure MCP servers in Settings" onclick={onOpenSettings}>
+        <button type="button" class="btn-quiet" title="Configure MCP servers in Settings" onclick={onOpenSettings}>
           MCP Settings
         </button>
       {/if}
@@ -1345,23 +1541,26 @@
   <!-- Live MCP Status Strip -->
   <div class="mcp-strip" aria-label="Vault MCP status">
     <div class="mcp-strip-group">
-      <span class="strip-label">apexcode-vault MCP</span>
+      <span class="strip-label">Vault MCP</span>
       <button
         type="button"
         class="toggle-chip"
         class:on={mcpStatus.internalEnabled}
+        aria-pressed={mcpStatus.internalEnabled}
         disabled={mcpBusy}
         title="Inject apexcode-vault MCP into ApexCode ACP sessions"
         onclick={() => void updateMCPToggle({ internalEnabled: !mcpStatus.internalEnabled })}
       >
-        <span class="status-dot" class:ok={mcpStatus.internalEnabled}></span>
-        Internal MCP: {mcpStatus.internalEnabled ? 'ON' : 'OFF'}
+        <span class="status-dot" class:ok={mcpStatus.internalEnabled} aria-hidden="true"></span>
+        <span>Internal</span>
+        <span class="chip-state">{mcpStatus.internalEnabled ? 'On' : 'Off'}</span>
       </button>
 
       <button
         type="button"
         class="toggle-chip"
         class:on={mcpStatus.externalEnabled}
+        aria-pressed={mcpStatus.externalEnabled}
         disabled={mcpBusy}
         title="Expose Streamable HTTP MCP on localhost for external clients"
         onclick={() => void updateMCPToggle({ externalEnabled: !mcpStatus.externalEnabled })}
@@ -1370,8 +1569,10 @@
           class="status-dot"
           class:ok={mcpStatus.externalRunning}
           class:err={mcpStatus.externalEnabled && Boolean(mcpStatus.externalError)}
+          aria-hidden="true"
         ></span>
-        External MCP: {mcpStatus.externalEnabled ? 'ON' : 'OFF'}
+        <span>External</span>
+        <span class="chip-state">{mcpStatus.externalEnabled ? 'On' : 'Off'}</span>
       </button>
 
       {#if mcpStatus.externalRunning}
@@ -1380,129 +1581,169 @@
         </span>
         <button
           type="button"
-          class="small-btn"
+          class="btn-quiet compact"
           onclick={() => void handleCopyExternalConfig()}
         >
-          {copiedKey === 'ext-mcp-config' ? 'Copied ✓' : 'Copy External MCP Config'}
+          {copiedKey === 'ext-mcp-config' ? 'Copied ✓' : 'Copy MCP Config'}
         </button>
       {/if}
     </div>
 
     {#if mcpStatus.externalError}
-      <div class="strip-err">[err] {mcpStatus.externalError}</div>
+      <div class="strip-err" role="alert">{mcpStatus.externalError}</div>
     {/if}
   </div>
 
-  <!-- Filter Tabs & Search -->
+  <!-- Filter Tabs & Search (keeps .filter-bar class for SettingsModal keyboard guard) -->
   <div class="filter-bar">
-    <div class="filter-tabs" role="tablist" aria-label="Vault sections">
+    <div
+      bind:this={filterTablistEl}
+      class="filter-tabs"
+      role="tablist"
+      aria-label="Vault sections"
+    >
       <button
         type="button"
         role="tab"
         aria-selected={activeTab === 'all'}
+        tabindex={activeTab === 'all' ? 0 : -1}
         class="filter-tab"
         class:selected={activeTab === 'all'}
         onclick={() => (activeTab = 'all')}
+        onkeydown={(e) => handleFilterTabKeydown(e, 0)}
       >
-        All ({counts.total})
+        <span>All</span>
+        <span class="tab-count">{counts.total}</span>
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={activeTab === 'secret'}
+        tabindex={activeTab === 'secret' ? 0 : -1}
         class="filter-tab"
         class:selected={activeTab === 'secret'}
         onclick={() => (activeTab = 'secret')}
+        onkeydown={(e) => handleFilterTabKeydown(e, 1)}
       >
-        Secrets (Env) ({counts.secrets})
+        <span>Secrets</span>
+        <span class="tab-count">{counts.secrets}</span>
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={activeTab === 'password'}
+        tabindex={activeTab === 'password' ? 0 : -1}
         class="filter-tab"
         class:selected={activeTab === 'password'}
         onclick={() => (activeTab = 'password')}
+        onkeydown={(e) => handleFilterTabKeydown(e, 2)}
       >
-        Passwords (Web) ({counts.passwords})
+        <span>Passwords</span>
+        <span class="tab-count">{counts.passwords}</span>
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={activeTab === 'auth_code'}
+        tabindex={activeTab === 'auth_code' ? 0 : -1}
         class="filter-tab"
         class:selected={activeTab === 'auth_code'}
         onclick={() => (activeTab = 'auth_code')}
+        onkeydown={(e) => handleFilterTabKeydown(e, 3)}
       >
-        Auth Codes (2FA) ({counts.authCodes})
+        <span>2FA Codes</span>
+        <span class="tab-count">{counts.authCodes}</span>
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={activeTab === 'ssh_key'}
+        tabindex={activeTab === 'ssh_key' ? 0 : -1}
         class="filter-tab"
         class:selected={activeTab === 'ssh_key'}
         onclick={() => (activeTab = 'ssh_key')}
+        onkeydown={(e) => handleFilterTabKeydown(e, 4)}
       >
-        SSH Keys ({counts.sshKeys})
+        <span>SSH Keys</span>
+        <span class="tab-count">{counts.sshKeys}</span>
       </button>
       <button
         type="button"
         role="tab"
         aria-selected={activeTab === 'audit'}
+        tabindex={activeTab === 'audit' ? 0 : -1}
         class="filter-tab"
         class:selected={activeTab === 'audit'}
         onclick={() => (activeTab = 'audit')}
+        onkeydown={(e) => handleFilterTabKeydown(e, 5)}
       >
-        Audit Log
+        <span>Audit Log</span>
       </button>
     </div>
 
     {#if activeTab !== 'audit'}
-      <input
-        type="search"
-        class="search-input"
-        bind:value={searchQuery}
-        placeholder="Filter by name, env var, domain, host, issuer…"
-        aria-label="Filter credentials"
-      />
+      <div class="search-wrap">
+        <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="7.25" cy="7.25" r="4.75" stroke="currentColor" stroke-width="1.5" />
+          <path d="m11 11 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+        </svg>
+        <input
+          type="search"
+          class="search-input"
+          bind:value={searchQuery}
+          placeholder="Search name, env var, domain, issuer…"
+          aria-label="Filter credentials"
+          autocomplete="off"
+          spellcheck={false}
+        />
+      </div>
     {/if}
   </div>
 
   {#if paneError}
     <div class="banner banner-err" role="alert">
-      <span>[err] {paneError}</span>
-      <button type="button" class="banner-dismiss" onclick={() => (paneError = null)}>×</button>
+      <span>{paneError}</span>
+      <button type="button" class="banner-dismiss" aria-label="Dismiss error" onclick={() => (paneError = null)}>
+        ×
+      </button>
     </div>
   {/if}
   {#if notice}
-    <div class="banner banner-ok" role="status">
+    <div class="banner banner-ok" role="status" aria-live="polite">
       <span>✓ {notice}</span>
-      <button type="button" class="banner-dismiss" onclick={() => (notice = null)}>×</button>
+      <button type="button" class="banner-dismiss" aria-label="Dismiss notice" onclick={() => (notice = null)}>
+        ×
+      </button>
     </div>
   {/if}
 
-  <!-- Scrollable Main Body -->
-  <div class="vault-body">
-    <!-- Unified Browser Passwords & .env Auto-Import Panel -->
-    {#if importOpen}
+  <!-- Main Content Region -->
+  {#if importOpen}
+    <div class="vault-scroll">
       <section
-        class="cred-form import-panel"
+        class="sheet-card import-panel"
         aria-label={importMode === 'browser' ? 'Import browser passwords from CSV' : 'Import secrets from .env'}
       >
-        <div class="form-head">
+        <div class="sheet-head">
           <div class="import-head-left">
-            <span class="form-title">
-              {importMode === 'browser' ? 'IMPORT BROWSER PASSWORDS' : 'IMPORT .ENV SECRETS'}
-            </span>
-            <div class="kind-switcher" role="tablist" aria-label="Import source">
+            <h3 class="sheet-title">
+              {importMode === 'browser' ? 'Import Browser Passwords' : 'Import .env Secrets'}
+            </h3>
+            <div
+              bind:this={importTablistEl}
+              class="segmented-switch"
+              role="tablist"
+              aria-label="Import source"
+            >
               <button
                 type="button"
                 role="tab"
                 aria-selected={importMode === 'browser'}
-                class="kind-btn"
+                tabindex={importMode === 'browser' ? 0 : -1}
+                class="seg-option"
                 class:selected={importMode === 'browser'}
                 onclick={() => openImportPanel('browser')}
+                onkeydown={handleImportTabKeydown}
               >
                 Browser Passwords
               </button>
@@ -1510,9 +1751,11 @@
                 type="button"
                 role="tab"
                 aria-selected={importMode === 'dotenv'}
-                class="kind-btn"
+                tabindex={importMode === 'dotenv' ? 0 : -1}
+                class="seg-option"
                 class:selected={importMode === 'dotenv'}
                 onclick={() => openImportPanel('dotenv')}
+                onkeydown={handleImportTabKeydown}
               >
                 .env Files
               </button>
@@ -1526,7 +1769,7 @@
             {/if}
             <button
               type="button"
-              class="small-btn"
+              class="btn-quiet compact"
               disabled={importSubmitBusy || dotEnvSubmitBusy}
               onclick={() => closeImportPanel()}
             >
@@ -1541,14 +1784,21 @@
           </p>
 
           {#if importError}
-            <div class="banner banner-err" role="alert">
-              <span>[err] {importError}</span>
+            <div class="inline-banner banner-err" role="alert">
+              <span>{importError}</span>
             </div>
           {/if}
           {#if browserLaunchNotice}
-            <div class="banner banner-ok" role="status">
+            <div class="inline-banner banner-ok" role="status" aria-live="polite">
               <span>{browserLaunchNotice}</span>
-              <button type="button" class="banner-dismiss" onclick={() => (browserLaunchNotice = null)}>×</button>
+              <button
+                type="button"
+                class="banner-dismiss"
+                aria-label="Dismiss notice"
+                onclick={() => (browserLaunchNotice = null)}
+              >
+                ×
+              </button>
             </div>
           {/if}
 
@@ -1556,13 +1806,13 @@
           <div class="auto-box">
             <div class="auto-box-head">
               <span class="auto-box-title">
-                DETECTED BROWSERS ({installedBrowsers.length} installed)
+                Detected Browsers ({installedBrowsers.length} installed)
               </span>
               <div class="auto-box-actions">
                 {#if otherBrowsers.length > 0}
                   <button
                     type="button"
-                    class="tiny-btn"
+                    class="btn-ghost tiny"
                     onclick={() => (showUninstalledBrowsers = !showUninstalledBrowsers)}
                   >
                     {showUninstalledBrowsers ? 'Hide not installed' : `+ ${otherBrowsers.length} more`}
@@ -1570,11 +1820,11 @@
                 {/if}
                 <button
                   type="button"
-                  class="tiny-btn"
+                  class="btn-ghost tiny"
                   disabled={browserScanBusy}
                   onclick={() => void refreshBrowserImportSources()}
                 >
-                  {browserScanBusy ? 'Scanning…' : '↻ Rescan'}
+                  {browserScanBusy ? 'Scanning…' : 'Rescan'}
                 </button>
               </div>
             </div>
@@ -1585,7 +1835,7 @@
                   <div class="browser-card-top">
                     <span class="browser-name">{browser.name}</span>
                     <span class="pill" class:pill-ok={browser.installed} class:pill-muted={!browser.installed}>
-                      {browser.installed ? 'installed' : 'not found'}
+                      {browser.installed ? 'Installed' : 'Not found'}
                     </span>
                   </div>
                   <div class="browser-steps">{browser.exportSteps}</div>
@@ -1593,17 +1843,17 @@
                     {#if browser.canLaunchExport}
                       <button
                         type="button"
-                        class="small-btn btn-primary"
+                        class="btn-primary compact"
                         disabled={launchingBrowserId === browser.id}
                         onclick={() => void handleLaunchBrowserExport(browser)}
                       >
-                        {launchingBrowserId === browser.id ? 'Opening…' : '↗ Open Export Page'}
+                        {launchingBrowserId === browser.id ? 'Opening…' : 'Open Export Page'}
                       </button>
                     {/if}
                     {#if browser.exportUrl}
                       <button
                         type="button"
-                        class="small-btn"
+                        class="btn-quiet compact"
                         onclick={() => void handleCopyBrowserExportUrl(browser)}
                       >
                         {copiedKey === `browser-url:${browser.id}` ? 'Copied ✓' : 'Copy URL'}
@@ -1619,15 +1869,15 @@
           <div class="auto-box">
             <div class="auto-box-head">
               <span class="auto-box-title">
-                AUTO-DETECTED EXPORTS IN DOWNLOADS / DESKTOP ({discoveredCSVs.length})
+                Auto-Detected Exports in Downloads / Desktop ({discoveredCSVs.length})
               </span>
               <button
                 type="button"
-                class="tiny-btn"
+                class="btn-ghost tiny"
                 disabled={browserScanBusy}
                 onclick={() => void scanBrowserExportsOnly()}
               >
-                {browserScanBusy ? 'Scanning…' : '↻ Scan Downloads'}
+                {browserScanBusy ? 'Scanning…' : 'Scan Downloads'}
               </button>
             </div>
             {#if discoveredCSVs.length === 0}
@@ -1649,7 +1899,7 @@
                     </div>
                     <button
                       type="button"
-                      class="small-btn btn-primary"
+                      class="btn-primary compact"
                       disabled={importPreviewBusy || importSubmitBusy}
                       onclick={() => void handleSelectDiscoveredCSV(item)}
                     >
@@ -1661,10 +1911,10 @@
             {/if}
           </div>
 
-          <!-- Custom Styled TUI CSV Picker & Dropzone (no OS default file input button) -->
+          <!-- Styled CSV Picker & Dropzone -->
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
-            class="tui-file-dropzone"
+            class="file-dropzone"
             class:drop-active={csvDropActive}
             ondragover={(e) => {
               e.preventDefault();
@@ -1685,11 +1935,11 @@
             />
             <button
               type="button"
-              class="tui-file-btn"
+              class="btn-soft-accent"
               disabled={importPreviewBusy || importSubmitBusy}
               onclick={() => csvFileInputEl?.click()}
             >
-              ↑ Choose CSV File…
+              Choose CSV File…
             </button>
             {#if importFileName}
               <span class="pill pill-domain">{importFileName}</span>
@@ -1699,7 +1949,7 @@
             {#if importFileName || importCsvText || importFilePath}
               <button
                 type="button"
-                class="small-btn"
+                class="btn-ghost tiny"
                 disabled={importPreviewBusy || importSubmitBusy}
                 onclick={() => {
                   importCsvText = '';
@@ -1716,14 +1966,14 @@
           </div>
 
           <label class="field">
-            <span>Or paste exported CSV text</span>
+            <span class="field-label">Or paste exported CSV text</span>
             <textarea
               rows="3"
-              class="pem-textarea"
+              class="field-control mono-control"
               bind:value={importCsvText}
-              placeholder="name,url,username,password,note"
+              placeholder="name,url,username,password,note…"
               disabled={importSubmitBusy}
-              spellcheck="false"
+              spellcheck={false}
               oninput={() => {
                 importFilePath = '';
                 importDeleteSource = false;
@@ -1734,7 +1984,7 @@
 
           <div class="form-grid-2">
             <div class="field">
-              <span>Scope</span>
+              <span class="field-label">Scope</span>
               <ApexSelect
                 value={importScope}
                 options={scopeSelectOptions}
@@ -1743,7 +1993,7 @@
               />
             </div>
             <div class="field">
-              <span>Duplicate Logins</span>
+              <span class="field-label">Duplicate Logins</span>
               <ApexSelect
                 value={importDuplicateMode}
                 options={DUPLICATE_MODE_OPTIONS}
@@ -1757,7 +2007,7 @@
             <input type="checkbox" bind:checked={importAllowAgentRead} disabled={importSubmitBusy} />
             <span>
               <strong>Allow direct agent read</strong>
-              <span class="check-hint">Default OFF: blind browser autofill works without exposing plaintext passwords to agents.</span>
+              <span class="check-hint">Default off: blind browser autofill works without exposing plaintext passwords to agents.</span>
             </span>
           </label>
 
@@ -1787,8 +2037,8 @@
               </div>
 
               {#if importPreview.entries.length > 0}
-                <div class="audit-table-wrap import-table-wrap">
-                  <table class="audit-table">
+                <div class="table-wrap import-table-wrap">
+                  <table class="data-table">
                     <thead>
                       <tr>
                         <th>Row</th>
@@ -1804,16 +2054,16 @@
                         <tr>
                           <td class="col-time">#{entry.row}</td>
                           <td>{entry.name}</td>
-                          <td>{entry.domains.join(', ')}</td>
+                          <td class="mono-cell">{entry.domains.join(', ')}</td>
                           <td class="col-caller">{entry.username || '—'}</td>
                           <td>{entry.hasTOTP ? 'TOTP' : '—'}</td>
                           <td>
                             {#if entry.duplicate}
                               <span class="pill pill-warn">
-                                {importDuplicateMode === 'update' ? 'update' : 'duplicate'}
+                                {importDuplicateMode === 'update' ? 'Update' : 'Duplicate'}
                               </span>
                             {:else}
-                              <span class="pill pill-ok">new</span>
+                              <span class="pill pill-ok">New</span>
                             {/if}
                           </td>
                         </tr>
@@ -1841,6 +2091,7 @@
           <div class="form-actions">
             <button
               type="button"
+              class="btn-quiet"
               disabled={importSubmitBusy}
               onclick={() => closeImportPanel()}
             >
@@ -1848,6 +2099,7 @@
             </button>
             <button
               type="button"
+              class="btn-quiet"
               disabled={importPreviewBusy || importSubmitBusy || (!importFilePath && !importCsvText.trim())}
               onclick={() => void handlePreviewBrowserImport()}
             >
@@ -1878,20 +2130,20 @@
           </p>
 
           {#if dotEnvError}
-            <div class="banner banner-err" role="alert">
-              <span>[err] {dotEnvError}</span>
+            <div class="inline-banner banner-err" role="alert">
+              <span>{dotEnvError}</span>
             </div>
           {/if}
 
           <div class="auto-box">
             <div class="auto-box-head">
               <span class="auto-box-title">
-                DISCOVERED WORKSPACE .ENV FILES ({discoveredDotEnvs.length})
+                Discovered Workspace .env Files ({discoveredDotEnvs.length})
               </span>
               <div class="auto-box-actions">
                 <button
                   type="button"
-                  class="tiny-btn"
+                  class="btn-ghost tiny"
                   disabled={dotEnvScanBusy}
                   onclick={() => void handleScanDotEnvFolder()}
                 >
@@ -1899,11 +2151,11 @@
                 </button>
                 <button
                   type="button"
-                  class="tiny-btn"
+                  class="btn-ghost tiny"
                   disabled={dotEnvScanBusy}
                   onclick={() => void scanWorkspaceDotEnvs()}
                 >
-                  {dotEnvScanBusy ? 'Scanning…' : '↻ Rescan'}
+                  {dotEnvScanBusy ? 'Scanning…' : 'Rescan'}
                 </button>
               </div>
             </div>
@@ -1932,7 +2184,7 @@
                     </div>
                     <button
                       type="button"
-                      class="small-btn btn-primary"
+                      class="btn-primary compact"
                       disabled={dotEnvPreviewBusy || dotEnvSubmitBusy}
                       onclick={() => void handleSelectDiscoveredDotEnv(envFile)}
                     >
@@ -1944,10 +2196,10 @@
             {/if}
           </div>
 
-          <!-- Custom Styled TUI .env File Picker & Dropzone -->
+          <!-- Styled .env File Picker & Dropzone -->
           <!-- svelte-ignore a11y_no_static_element_interactions -->
           <div
-            class="tui-file-dropzone"
+            class="file-dropzone"
             class:drop-active={dotEnvDropActive}
             ondragover={(e) => {
               e.preventDefault();
@@ -1967,11 +2219,11 @@
             />
             <button
               type="button"
-              class="tui-file-btn"
+              class="btn-soft-accent"
               disabled={dotEnvPreviewBusy || dotEnvSubmitBusy}
               onclick={() => dotEnvFileInputEl?.click()}
             >
-              ↑ Choose .env File…
+              Choose .env File…
             </button>
             {#if dotEnvFileName}
               <span class="pill pill-domain">{dotEnvFileName}</span>
@@ -1981,7 +2233,7 @@
             {#if dotEnvFileName || dotEnvText || dotEnvFilePath}
               <button
                 type="button"
-                class="small-btn"
+                class="btn-ghost tiny"
                 disabled={dotEnvPreviewBusy || dotEnvSubmitBusy}
                 onclick={() => {
                   dotEnvText = '';
@@ -1998,14 +2250,14 @@
           </div>
 
           <label class="field">
-            <span>Or paste .env content</span>
+            <span class="field-label">Or paste .env content</span>
             <textarea
               rows="3"
-              class="pem-textarea"
+              class="field-control mono-control"
               bind:value={dotEnvText}
-              placeholder={"OPENAI_API_KEY=sk-...\nDATABASE_URL=postgres://..."}
+              placeholder={"OPENAI_API_KEY=sk-…\nDATABASE_URL=postgres://…"}
               disabled={dotEnvSubmitBusy}
-              spellcheck="false"
+              spellcheck={false}
               oninput={() => {
                 dotEnvFilePath = '';
                 dotEnvPreview = null;
@@ -2016,7 +2268,7 @@
 
           <div class="form-grid-3">
             <div class="field">
-              <span>Scope</span>
+              <span class="field-label">Scope</span>
               <ApexSelect
                 value={dotEnvScope}
                 options={scopeSelectOptions}
@@ -2025,7 +2277,7 @@
               />
             </div>
             <div class="field">
-              <span>Environment Tag</span>
+              <span class="field-label">Environment Tag</span>
               <ApexSelect
                 value={dotEnvTag}
                 options={ENV_TAG_OPTIONS}
@@ -2034,7 +2286,7 @@
               />
             </div>
             <div class="field">
-              <span>Duplicate Env Vars</span>
+              <span class="field-label">Duplicate Env Vars</span>
               <ApexSelect
                 value={dotEnvDuplicateMode}
                 options={DUPLICATE_MODE_OPTIONS}
@@ -2064,21 +2316,21 @@
                 <div class="selection-quick-btns">
                   <button
                     type="button"
-                    class="tiny-btn"
+                    class="btn-ghost tiny"
                     onclick={() => dotEnvPreview && applyDotEnvPreviewSelection(dotEnvPreview, 'secrets')}
                   >
                     Secrets only
                   </button>
                   <button
                     type="button"
-                    class="tiny-btn"
+                    class="btn-ghost tiny"
                     onclick={() => dotEnvPreview && applyDotEnvPreviewSelection(dotEnvPreview, 'all')}
                   >
                     Select all
                   </button>
                   <button
                     type="button"
-                    class="tiny-btn"
+                    class="btn-ghost tiny"
                     onclick={() => dotEnvPreview && applyDotEnvPreviewSelection(dotEnvPreview, 'none')}
                   >
                     None
@@ -2087,8 +2339,8 @@
               </div>
 
               {#if dotEnvPreview.entries.length > 0}
-                <div class="audit-table-wrap import-table-wrap">
-                  <table class="audit-table">
+                <div class="table-wrap import-table-wrap">
+                  <table class="data-table">
                     <thead>
                       <tr>
                         <th>Pick</th>
@@ -2115,12 +2367,12 @@
                               }}
                             />
                           </td>
-                          <td><code>{entry.key}</code></td>
+                          <td><code class="mono-code">{entry.key}</code></td>
                           <td>
                             {#if entry.likelySecret}
-                              <span class="pill pill-accent">SECRET</span>
+                              <span class="pill pill-accent">Secret</span>
                             {:else}
-                              <span class="pill pill-muted">config</span>
+                              <span class="pill pill-muted">Config</span>
                             {/if}
                           </td>
                           <td class="col-time">
@@ -2128,13 +2380,13 @@
                           </td>
                           <td>
                             {#if entry.empty}
-                              <span class="pill pill-muted">skipped</span>
+                              <span class="pill pill-muted">Skipped</span>
                             {:else if entry.duplicate}
                               <span class="pill pill-warn">
-                                {dotEnvDuplicateMode === 'update' ? 'update' : 'duplicate'}
+                                {dotEnvDuplicateMode === 'update' ? 'Update' : 'Duplicate'}
                               </span>
                             {:else}
-                              <span class="pill pill-ok">new</span>
+                              <span class="pill pill-ok">New</span>
                             {/if}
                           </td>
                         </tr>
@@ -2157,6 +2409,7 @@
           <div class="form-actions">
             <button
               type="button"
+              class="btn-quiet"
               disabled={dotEnvSubmitBusy}
               onclick={() => closeImportPanel()}
             >
@@ -2164,6 +2417,7 @@
             </button>
             <button
               type="button"
+              class="btn-quiet"
               disabled={dotEnvPreviewBusy || dotEnvSubmitBusy || (!dotEnvFilePath && !dotEnvText.trim())}
               onclick={() => void handlePreviewDotEnvText()}
             >
@@ -2189,24 +2443,30 @@
           </div>
         {/if}
       </section>
-    {/if}
-
-    <!-- Add / Edit Credential Drawer -->
-    {#if formOpen}
-      <form class="cred-form" onsubmit={handleSaveForm}>
-        <div class="form-head">
-          <span class="form-title">
-            {editingId ? 'EDIT CREDENTIAL' : 'ADD CREDENTIAL'}
-          </span>
-          <div class="kind-switcher" role="radiogroup" aria-label="Credential kind">
+    </div>
+  {:else if formOpen}
+    <div class="vault-scroll">
+      <form class="sheet-card cred-form" onsubmit={handleSaveForm}>
+        <div class="sheet-head">
+          <h3 class="sheet-title">
+            {editingId ? 'Edit Credential' : 'New Credential'}
+          </h3>
+          <div
+            bind:this={kindGroupEl}
+            class="segmented-switch"
+            role="radiogroup"
+            aria-label="Credential kind"
+          >
             <button
               type="button"
               role="radio"
               aria-checked={formKind === 'secret'}
-              class="kind-btn"
+              tabindex={formKind === 'secret' ? 0 : -1}
+              class="seg-option"
               class:selected={formKind === 'secret'}
               disabled={Boolean(editingId)}
               onclick={() => (formKind = 'secret')}
+              onkeydown={(e) => handleKindRadioKeydown(e, 0)}
             >
               Secret (Env)
             </button>
@@ -2214,10 +2474,12 @@
               type="button"
               role="radio"
               aria-checked={formKind === 'password'}
-              class="kind-btn"
+              tabindex={formKind === 'password' ? 0 : -1}
+              class="seg-option"
               class:selected={formKind === 'password'}
               disabled={Boolean(editingId)}
               onclick={() => (formKind = 'password')}
+              onkeydown={(e) => handleKindRadioKeydown(e, 1)}
             >
               Password (Web)
             </button>
@@ -2225,10 +2487,12 @@
               type="button"
               role="radio"
               aria-checked={formKind === 'auth_code'}
-              class="kind-btn"
+              tabindex={formKind === 'auth_code' ? 0 : -1}
+              class="seg-option"
               class:selected={formKind === 'auth_code'}
               disabled={Boolean(editingId)}
               onclick={() => (formKind = 'auth_code')}
+              onkeydown={(e) => handleKindRadioKeydown(e, 2)}
             >
               Auth Code (2FA)
             </button>
@@ -2236,10 +2500,12 @@
               type="button"
               role="radio"
               aria-checked={formKind === 'ssh_key'}
-              class="kind-btn"
+              tabindex={formKind === 'ssh_key' ? 0 : -1}
+              class="seg-option"
               class:selected={formKind === 'ssh_key'}
               disabled={Boolean(editingId)}
               onclick={() => (formKind = 'ssh_key')}
+              onkeydown={(e) => handleKindRadioKeydown(e, 3)}
             >
               SSH Key
             </button>
@@ -2247,8 +2513,8 @@
         </div>
 
         {#if formError}
-          <div class="banner banner-err" role="alert">
-            <span>[err] {formError}</span>
+          <div class="inline-banner banner-err" role="alert">
+            <span>{formError}</span>
           </div>
         {/if}
 
@@ -2256,12 +2522,15 @@
         {#if formKind === 'auth_code'}
           <div class="otp-import-box">
             <label class="field">
-              <span>Quick-import <code>otpauth://totp/...</code> URI</span>
+              <span class="field-label">Quick-import <code>otpauth://totp/…</code> URI</span>
               <div class="input-with-btn">
                 <input
                   type="text"
+                  class="field-control mono-control"
                   bind:value={formOtpUri}
-                  placeholder="Paste otpauth://totp/Issuer:user@example.com?secret=JBSWY3DPEHPK3PXP&issuer=Issuer"
+                  placeholder="Paste otpauth://totp/Issuer:user@example.com?secret=JBSWY3DPEHPK3PXP…"
+                  autocomplete="off"
+                  spellcheck={false}
                   onpaste={(e) => {
                     const pasted = e.clipboardData?.getData('text') ?? '';
                     if (pasted.trim().toLowerCase().startsWith('otpauth://')) {
@@ -2273,6 +2542,7 @@
                 />
                 <button
                   type="button"
+                  class="btn-quiet"
                   disabled={formOtpBusy || !formOtpUri.trim()}
                   onclick={() => void handleImportOTPAuthURI()}
                 >
@@ -2286,22 +2556,24 @@
         <!-- Common Name / Scope / Env Tag -->
         <div class="form-grid-3">
           <label class="field">
-            <span>Name *</span>
+            <span class="field-label">Name *</span>
             <input
               type="text"
+              class="field-control"
               bind:value={formName}
               placeholder={formKind === 'secret'
-                ? 'e.g. Stripe Staging Key'
+                ? 'e.g. Stripe Staging Key…'
                 : formKind === 'password'
-                  ? 'e.g. GitHub Work'
+                  ? 'e.g. GitHub Work…'
                   : formKind === 'ssh_key'
-                    ? 'e.g. Tart Ubuntu Dev Key'
-                    : 'e.g. GitHub 2FA'}
+                    ? 'e.g. Tart Ubuntu Dev Key…'
+                    : 'e.g. GitHub 2FA…'}
+              autocomplete="off"
               required
             />
           </label>
           <div class="field">
-            <span>Scope</span>
+            <span class="field-label">Scope</span>
             <ApexSelect
               value={formScope}
               options={scopeSelectOptions}
@@ -2310,7 +2582,7 @@
             />
           </div>
           <div class="field">
-            <span>Environment Tag</span>
+            <span class="field-label">Environment Tag</span>
             <ApexSelect
               value={formEnvTag}
               options={ENV_TAG_OPTIONS}
@@ -2324,26 +2596,32 @@
         {#if formKind === 'secret'}
           <div class="form-grid-2">
             <label class="field">
-              <span>Env Var *</span>
+              <span class="field-label">Env Var *</span>
               <input
                 type="text"
+                class="field-control mono-control"
                 bind:value={formEnvVar}
-                placeholder="e.g. STRIPE_API_KEY"
+                placeholder="e.g. STRIPE_API_KEY…"
+                autocomplete="off"
+                spellcheck={false}
                 required
               />
             </label>
             <label class="field">
-              <span>Secret Value {editingId ? '(blank keeps existing)' : '*'}</span>
+              <span class="field-label">Secret Value {editingId ? '(blank keeps existing)' : '*'}</span>
               <div class="input-with-btn">
                 <input
                   type={formShowSecret ? 'text' : 'password'}
+                  class="field-control mono-control"
                   bind:value={formSecretValue}
-                  placeholder={editingId ? '•••••••• (unchanged)' : 'Enter secret value'}
+                  placeholder={editingId ? '•••••••• (unchanged)' : 'Enter secret value…'}
                   required={!editingId}
                   autocomplete="off"
+                  spellcheck={false}
                 />
                 <button
                   type="button"
+                  class="btn-quiet"
                   onclick={() => (formShowSecret = !formShowSecret)}
                 >
                   {formShowSecret ? 'Hide' : 'Show'}
@@ -2356,44 +2634,52 @@
             <input type="checkbox" bind:checked={formAutoInjectShell} />
             <span>
               <strong>Auto-inject into workspace shells</strong>
-              <span class="check-hint">Injects {formEnvVar.trim() || 'ENV_VAR'} into ACP agent processes in matching scope.</span>
+              <span class="check-hint">Injects <code>{formEnvVar.trim() || 'ENV_VAR'}</code> into ACP agent processes in matching scope.</span>
             </span>
           </label>
         {:else if formKind === 'password'}
           <div class="form-grid-2">
             <label class="field">
-              <span>Site Domains * (comma-separated)</span>
+              <span class="field-label">Site Domains * (comma-separated)</span>
               <input
                 type="text"
+                class="field-control mono-control"
                 bind:value={formDomainsText}
-                placeholder="github.com, *.myapp.com"
+                placeholder="github.com, *.myapp.com…"
+                autocomplete="off"
+                spellcheck={false}
                 required
               />
             </label>
             <label class="field">
-              <span>Username / Email</span>
+              <span class="field-label">Username / Email</span>
               <input
                 type="text"
+                class="field-control"
                 bind:value={formUsername}
-                placeholder="user@example.com"
+                placeholder="user@example.com…"
                 autocomplete="off"
+                spellcheck={false}
               />
             </label>
           </div>
 
           <div class="form-grid-2">
             <label class="field">
-              <span>Password {editingId ? '(blank keeps existing)' : '*'}</span>
+              <span class="field-label">Password {editingId ? '(blank keeps existing)' : '*'}</span>
               <div class="input-with-btn">
                 <input
                   type={formShowPassword ? 'text' : 'password'}
+                  class="field-control mono-control"
                   bind:value={formPassword}
-                  placeholder={editingId ? '•••••••• (unchanged)' : 'Enter password'}
+                  placeholder={editingId ? '•••••••• (unchanged)' : 'Enter password…'}
                   required={!editingId}
                   autocomplete="new-password"
+                  spellcheck={false}
                 />
                 <button
                   type="button"
+                  class="btn-quiet"
                   onclick={() => (formShowPassword = !formShowPassword)}
                 >
                   {formShowPassword ? 'Hide' : 'Show'}
@@ -2401,7 +2687,7 @@
               </div>
             </label>
             <div class="field">
-              <span>Linked Auth Code (optional)</span>
+              <span class="field-label">Linked Auth Code (optional)</span>
               <ApexSelect
                 value={formLinkedAuthCodeId}
                 options={linkedAuthCodeOptions}
@@ -2415,36 +2701,41 @@
             <input type="checkbox" bind:checked={formAllowAgentRead} />
             <span>
               <strong>Allow direct agent read</strong>
-              <span class="check-hint">Default OFF: domain-checked blind browser fill only.</span>
+              <span class="check-hint">Default off: domain-checked blind browser fill only.</span>
             </span>
           </label>
         {:else if formKind === 'ssh_key'}
           <div class="form-grid-2">
             <label class="field">
-              <span>SSH Username (optional)</span>
+              <span class="field-label">SSH Username (optional)</span>
               <input
                 type="text"
+                class="field-control mono-control"
                 bind:value={formUsername}
-                placeholder="e.g. admin, ubuntu, dev"
+                placeholder="e.g. admin, ubuntu, dev…"
                 autocomplete="off"
+                spellcheck={false}
               />
             </label>
             <label class="field">
-              <span>Allowed Hosts / VMs (comma-separated, optional)</span>
+              <span class="field-label">Allowed Hosts / VMs (comma-separated, optional)</span>
               <input
                 type="text"
+                class="field-control mono-control"
                 bind:value={formAllowedHostsText}
-                placeholder="ubuntu-dev, 10.0.0.5, *.internal"
+                placeholder="ubuntu-dev, 10.0.0.5, *.internal…"
+                autocomplete="off"
+                spellcheck={false}
               />
             </label>
           </div>
 
           <label class="field">
             <span class="field-head-inline">
-              <span>Private Key PEM {editingId ? '(blank keeps existing)' : '*'}</span>
+              <span class="field-label">Private Key PEM {editingId ? '(blank keeps existing)' : '*'}</span>
               <button
                 type="button"
-                class="tiny-btn"
+                class="btn-ghost tiny"
                 onclick={() => (formShowSshPrivateKey = !formShowSshPrivateKey)}
               >
                 {formShowSshPrivateKey ? 'Mask PEM' : 'Show PEM'}
@@ -2452,30 +2743,33 @@
             </span>
             <textarea
               rows="5"
-              class="pem-textarea"
+              class="field-control mono-control pem-textarea"
               class:masked-pem={!formShowSshPrivateKey}
               bind:value={formSshPrivateKey}
               placeholder={editingId
                 ? '•••••••• (leave blank to keep existing private key)'
-                : '-----BEGIN OPENSSH PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----'}
+                : '-----BEGIN OPENSSH PRIVATE KEY-----\n…\n-----END OPENSSH PRIVATE KEY-----'}
               required={!editingId}
-              spellcheck="false"
+              spellcheck={false}
               autocomplete="off"
             ></textarea>
           </label>
 
           <div class="form-grid-2">
             <label class="field">
-              <span>Passphrase (optional)</span>
+              <span class="field-label">Passphrase (optional)</span>
               <div class="input-with-btn">
                 <input
                   type={formShowSshPassphrase ? 'text' : 'password'}
+                  class="field-control mono-control"
                   bind:value={formSshPassphrase}
-                  placeholder={editingId ? '•••••••• (unchanged if blank)' : 'Optional key passphrase'}
+                  placeholder={editingId ? '•••••••• (unchanged if blank)' : 'Optional key passphrase…'}
                   autocomplete="new-password"
+                  spellcheck={false}
                 />
                 <button
                   type="button"
+                  class="btn-quiet"
                   onclick={() => (formShowSshPassphrase = !formShowSshPassphrase)}
                 >
                   {formShowSshPassphrase ? 'Hide' : 'Show'}
@@ -2483,12 +2777,14 @@
               </div>
             </label>
             <label class="field">
-              <span>Public Key (optional)</span>
+              <span class="field-label">Public Key (optional)</span>
               <input
                 type="text"
+                class="field-control mono-control"
                 bind:value={formSshPublicKey}
-                placeholder="ssh-ed25519 AAAA... user@host"
-                spellcheck="false"
+                placeholder="ssh-ed25519 AAAA… user@host"
+                autocomplete="off"
+                spellcheck={false}
               />
             </label>
           </div>
@@ -2499,28 +2795,44 @@
         {:else}
           <div class="form-grid-2">
             <label class="field">
-              <span>Issuer</span>
-              <input type="text" bind:value={formIssuer} placeholder="e.g. GitHub, AWS, Cloudflare" />
+              <span class="field-label">Issuer</span>
+              <input
+                type="text"
+                class="field-control"
+                bind:value={formIssuer}
+                placeholder="e.g. GitHub, AWS, Cloudflare…"
+                autocomplete="off"
+              />
             </label>
             <label class="field">
-              <span>Account</span>
-              <input type="text" bind:value={formAccount} placeholder="e.g. dev@example.com" />
+              <span class="field-label">Account</span>
+              <input
+                type="text"
+                class="field-control"
+                bind:value={formAccount}
+                placeholder="e.g. dev@example.com…"
+                autocomplete="off"
+                spellcheck={false}
+              />
             </label>
           </div>
 
           <div class="form-grid-2">
             <label class="field">
-              <span>Base32 Seed {editingId ? '(blank keeps existing)' : '*'}</span>
+              <span class="field-label">Base32 Seed {editingId ? '(blank keeps existing)' : '*'}</span>
               <div class="input-with-btn">
                 <input
                   type={formShowSeed ? 'text' : 'password'}
+                  class="field-control mono-control"
                   bind:value={formSeed}
-                  placeholder={editingId ? '•••••••• (unchanged)' : 'JBSWY3DPEHPK3PXP'}
+                  placeholder={editingId ? '•••••••• (unchanged)' : 'JBSWY3DPEHPK3PXP…'}
                   required={!editingId}
                   autocomplete="off"
+                  spellcheck={false}
                 />
                 <button
                   type="button"
+                  class="btn-quiet"
                   onclick={() => (formShowSeed = !formShowSeed)}
                 >
                   {formShowSeed ? 'Hide' : 'Show'}
@@ -2528,18 +2840,21 @@
               </div>
             </label>
             <label class="field">
-              <span>Site Domains (comma-separated)</span>
+              <span class="field-label">Site Domains (comma-separated)</span>
               <input
                 type="text"
+                class="field-control mono-control"
                 bind:value={formDomainsText}
-                placeholder="github.com, *.example.com"
+                placeholder="github.com, *.example.com…"
+                autocomplete="off"
+                spellcheck={false}
               />
             </label>
           </div>
 
           <div class="form-grid-3">
             <div class="field">
-              <span>Digits</span>
+              <span class="field-label">Digits</span>
               <ApexSelect
                 value={formDigits}
                 options={DIGITS_OPTIONS}
@@ -2548,11 +2863,18 @@
               />
             </div>
             <label class="field">
-              <span>Period (seconds)</span>
-              <input type="number" min="1" max="300" step="1" bind:value={formPeriod} />
+              <span class="field-label">Period (seconds)</span>
+              <input
+                type="number"
+                class="field-control mono-control"
+                min="1"
+                max="300"
+                step="1"
+                bind:value={formPeriod}
+              />
             </label>
             <div class="field">
-              <span>Algorithm</span>
+              <span class="field-label">Algorithm</span>
               <ApexSelect
                 value={formAlgorithm}
                 options={ALGORITHM_OPTIONS}
@@ -2564,17 +2886,19 @@
         {/if}
 
         <label class="field">
-          <span>Notes (optional)</span>
+          <span class="field-label">Notes (optional)</span>
           <textarea
             rows="2"
+            class="field-control"
             bind:value={formNotes}
-            placeholder="Non-secret description for humans & agents"
+            placeholder="Non-secret description for humans & agents…"
           ></textarea>
         </label>
 
         <div class="form-actions">
           <button
             type="button"
+            class="btn-quiet"
             disabled={formBusy}
             onclick={() => {
               formOpen = false;
@@ -2588,30 +2912,35 @@
           </button>
         </div>
       </form>
-    {/if}
-
+    </div>
+  {:else if activeTab === 'audit'}
     <!-- Audit Log Tab -->
-    {#if activeTab === 'audit'}
+    <div class="vault-scroll">
       <section class="audit-section">
         <div class="audit-head">
-          <span class="section-subtitle">
-            VAULT AUDIT LOG ({auditEntries.length} recent {auditEntries.length === 1 ? 'entry' : 'entries'} · zero secret values stored)
-          </span>
-          <button type="button" class="small-btn" disabled={auditLoading} onclick={() => void refreshAudit()}>
-            {auditLoading ? 'Refreshing…' : '↻ Refresh Audit'}
+          <div class="audit-head-meta">
+            <h3 class="section-title">Vault Audit Log</h3>
+            <span class="section-subtitle">
+              {auditEntries.length} recent {auditEntries.length === 1 ? 'entry' : 'entries'} · zero secret values stored
+            </span>
+          </div>
+          <button type="button" class="btn-quiet compact" disabled={auditLoading} onclick={() => void refreshAudit()}>
+            {auditLoading ? 'Refreshing…' : 'Refresh Audit'}
           </button>
         </div>
 
         {#if auditEntries.length === 0}
-          <div class="empty-state">
-            <div class="empty-title">No vault audit entries yet.</div>
-            <div class="empty-sub">
-              Every MCP tool invocation, reveal, password read/denial, and secret run is logged here.
+          <div class="welcome-wrap">
+            <div class="welcome-card compact-card">
+              <div class="welcome-title">No audit entries yet</div>
+              <div class="welcome-sub">
+                Every MCP tool invocation, reveal, password read or denial, and secret execution is recorded here.
+              </div>
             </div>
           </div>
         {:else}
-          <div class="audit-table-wrap">
-            <table class="audit-table">
+          <div class="table-wrap">
+            <table class="data-table">
               <thead>
                 <tr>
                   <th>Time</th>
@@ -2627,9 +2956,9 @@
                   <tr>
                     <td class="col-time">{formatAuditTimestamp(entry.timestamp)}</td>
                     <td class="col-caller">{entry.caller || '—'}</td>
-                    <td class="col-action"><code>{entry.action}</code></td>
+                    <td class="col-action"><code class="mono-code">{entry.action}</code></td>
                     <td class="col-cred">
-                      {entry.credentialName || entry.credentialId || (entry.credentialIds?.join(', ') ?? '—')}
+                      <span>{entry.credentialName || entry.credentialId || (entry.credentialIds?.join(', ') ?? '—')}</span>
                       {#if entry.scrubbedCount && entry.scrubbedCount > 0}
                         <span class="pill pill-muted">{entry.scrubbedCount} scrubbed</span>
                       {/if}
@@ -2639,7 +2968,7 @@
                     </td>
                     <td class="col-outcome">
                       <span
-                        class="outcome-badge"
+                        class="outcome-pill"
                         class:outcome-ok={entry.outcome === 'ok'}
                         class:outcome-denied={entry.outcome === 'denied'}
                         class:outcome-error={entry.outcome !== 'ok' && entry.outcome !== 'denied'}
@@ -2654,76 +2983,165 @@
           </div>
         {/if}
       </section>
-    {:else}
-      <!-- Credential Cards List -->
-      {#if filteredCredentials.length === 0}
-        <div class="empty-state">
-          {#if credentials.length === 0}
-            <div class="empty-title">Vault is empty</div>
-            <div class="empty-sub">
-              Store API secrets (blind shell/HTTP injection), web passwords (domain-checked), and 2FA authenticators (live TOTP codes) encrypted locally with AES-256-GCM.
-            </div>
-            <div class="empty-actions">
-              <button type="button" class="btn-primary" onclick={() => openAddForm('secret')}>
-                + Add Secret
-              </button>
-              <button type="button" onclick={() => openAddForm('password')}>
-                + Add Password
-              </button>
-              <button type="button" onclick={() => openAddForm('auth_code')}>
-                + Add Auth Code (2FA)
-              </button>
-              <button type="button" onclick={() => openAddForm('ssh_key')}>
-                + Add SSH Key
-              </button>
-              <button type="button" onclick={() => openImportPanel('browser')}>
-                ↑ Import Browser Passwords
-              </button>
-              <button type="button" onclick={() => openImportPanel('dotenv')}>
-                ↑ Import .env Secrets
-              </button>
-            </div>
-          {:else}
-            <div class="empty-title">No matching credentials</div>
-            <div class="empty-sub">Try clearing the filter or switching tabs.</div>
-          {/if}
+    </div>
+  {:else if credentials.length === 0}
+    <!-- Sleek 1Password/Linear Vault Welcome / Ready Card -->
+    <div class="vault-scroll welcome-scroll">
+      <div class="welcome-card" data-slot="vault-empty-card">
+        <div class="welcome-icon" aria-hidden="true">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none">
+            <path
+              d="M12 2.5 19.5 5.5v6.1c0 4.8-3.15 8.2-7.5 9.9-4.35-1.7-7.5-5.1-7.5-9.9V5.5L12 2.5Z"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linejoin="round"
+            />
+            <rect x="9" y="10.5" width="6" height="4.8" rx="1.2" stroke="currentColor" stroke-width="1.5" />
+            <path d="M10.3 10.5V9a1.7 1.7 0 0 1 3.4 0v1.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
         </div>
-      {:else}
-        <ul class="cred-list">
-          {#each filteredCredentials as cred (cred.id)}
-            {@const revealed = revealedById[cred.id] ?? null}
-            {@const isRevealing = revealingId === cred.id}
-            {@const isDeleting = deletingId === cred.id}
-            <li class="cred-card">
-              <div class="cred-card-top">
-                <div class="cred-title-row">
-                  <span class="kind-tag kind-{cred.kind}">
-                    {cred.kind === 'secret'
-                      ? 'SECRET'
-                      : cred.kind === 'password'
-                        ? 'PASSWORD'
-                        : cred.kind === 'ssh_key'
-                          ? 'SSH KEY'
-                          : '2FA'}
-                  </span>
-                  <span class="cred-name">{cred.name}</span>
-
-                  {#if cred.kind === 'secret' && cred.envVar}
-                    <span class="pill pill-accent"><code>{cred.envVar}</code></span>
+        <h3 class="welcome-title">Encrypted Local Vault</h3>
+        <p class="welcome-sub">
+          Store API secrets for blind shell injection, web passwords for domain-checked autofill, live 2FA authenticators, and host-only SSH keys — encrypted locally with AES-256-GCM.
+        </p>
+        {#if vaultStatus.storageBackend}
+          <div class="welcome-backend">
+            <span class="status-dot ok" aria-hidden="true"></span>
+            <span>Master key protected by <strong>{vaultStatus.storageBackend}</strong></span>
+          </div>
+        {/if}
+        <div class="welcome-primary-row">
+          <button type="button" class="btn-primary" onclick={() => openAddForm('secret')}>
+            + Add Secret
+          </button>
+          <button type="button" class="btn-quiet" onclick={() => openAddForm('password')}>
+            + Add Password
+          </button>
+          <button type="button" class="btn-quiet" onclick={() => openAddForm('auth_code')}>
+            + Add 2FA Code
+          </button>
+          <button type="button" class="btn-quiet" onclick={() => openAddForm('ssh_key')}>
+            + Add SSH Key
+          </button>
+        </div>
+        <div class="welcome-import-row">
+          <button type="button" class="btn-ghost" onclick={() => openImportPanel('browser')}>
+            Import Browser Passwords…
+          </button>
+          <span class="dot-sep" aria-hidden="true">·</span>
+          <button type="button" class="btn-ghost" onclick={() => openImportPanel('dotenv')}>
+            Import Workspace .env…
+          </button>
+        </div>
+      </div>
+    </div>
+  {:else if filteredCredentials.length === 0}
+    <div class="vault-scroll welcome-scroll">
+      <div class="welcome-card compact-card">
+        <div class="welcome-title">No matching credentials</div>
+        <div class="welcome-sub">Try clearing the search query or switching category filters.</div>
+        {#if searchQuery.trim() || activeTab !== 'all'}
+          <div class="welcome-primary-row">
+            <button
+              type="button"
+              class="btn-quiet"
+              onclick={() => {
+                searchQuery = '';
+                activeTab = 'all';
+              }}
+            >
+              Reset Filters
+            </button>
+          </div>
+        {/if}
+      </div>
+    </div>
+  {:else}
+    <!-- Split Master-Detail Layout -->
+    <div class="vault-split" data-slot="vault-split">
+      <!-- Recessed Entry List Rail -->
+      <aside class="vault-rail" aria-label="Vault credentials">
+        <ul bind:this={railListEl} class="rail-list">
+          {#each filteredCredentials as cred, idx (cred.id)}
+            {@const isSelected = selectedCred?.id === cred.id}
+            {@const railLive = cred.kind === 'auth_code' ? liveCodes[cred.id] : undefined}
+            <li class="rail-item">
+              <button
+                type="button"
+                class="rail-btn"
+                class:selected={isSelected}
+                data-state={isSelected ? 'active' : 'inactive'}
+                aria-current={isSelected ? 'true' : undefined}
+                onclick={() => selectCredential(cred.id)}
+                onkeydown={(e) => handleRailKeydown(e, idx)}
+              >
+                <span class="rail-kind-icon kind-{cred.kind}" aria-hidden="true">
+                  {#if cred.kind === 'secret'}
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                      <circle cx="5.5" cy="8" r="2.75" stroke="currentColor" stroke-width="1.4" />
+                      <path d="M8.25 8h5.5m-2 0v2m-1.75-2v1.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                    </svg>
+                  {:else if cred.kind === 'password'}
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                      <rect x="3" y="7" width="10" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.4" />
+                      <path d="M5.5 7V5.25a2.5 2.5 0 0 1 5 0V7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                    </svg>
+                  {:else if cred.kind === 'ssh_key'}
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                      <path d="M2.5 4.5 6 8l-3.5 3.5M7.5 11.5h6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  {:else}
+                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+                      <circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.4" />
+                      <path d="M8 5v3.25l2 1.25" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+                    </svg>
                   {/if}
+                </span>
+
+                <span class="rail-text">
+                  <span class="rail-name truncate">{cred.name}</span>
+                  <span class="rail-sub truncate" class:mono-sub={cred.kind === 'secret' || cred.kind === 'ssh_key'}>
+                    {credSubtitle(cred)}
+                  </span>
+                </span>
+
+                {#if cred.kind === 'auth_code' && railLive?.code}
+                  <span class="rail-totp">{formatTOTPCode(railLive.code)}</span>
+                {:else if cred.envTag}
+                  <span class="pill pill-env env-{cred.envTag} rail-env">{cred.envTag}</span>
+                {/if}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </aside>
+
+      <!-- Detail Canvas -->
+      {#if selectedCred}
+        {@const cred = selectedCred}
+        {@const revealed = revealedById[cred.id] ?? null}
+        {@const isRevealing = revealingId === cred.id}
+        {@const isDeleting = deletingId === cred.id}
+        <section class="vault-detail" aria-label={`Details for ${cred.name}`}>
+          <div class="detail-inner">
+            <!-- Hero Header -->
+            <header class="detail-head">
+              <div class="detail-identity">
+                <div class="detail-badges">
+                  <span class="kind-pill kind-{cred.kind}">{kindLabel(cred.kind)}</span>
                   <span class="pill pill-muted">{formatScopeLabel(cred.scope)}</span>
                   {#if cred.envTag}
                     <span class="pill pill-env env-{cred.envTag}">{cred.envTag}</span>
                   {/if}
                   {#if cred.kind === 'secret' && cred.autoInjectShell}
-                    <span class="pill pill-ok" title="Auto-injected into workspace shells">auto-shell</span>
+                    <span class="pill pill-ok" title="Auto-injected into workspace shells">Auto-shell</span>
                   {/if}
                   {#if cred.kind === 'ssh_key'}
                     <span class="pill pill-ok" title="Host-side environment auth only; blocked from agent MCP">
                       Host-Only
                     </span>
                     {#if cred.hasPassphrase}
-                      <span class="pill pill-warn" title="Encrypted with passphrase">passphrase</span>
+                      <span class="pill pill-warn" title="Encrypted with passphrase">Passphrase</span>
                     {/if}
                   {/if}
                   {#if cred.kind === 'password'}
@@ -2738,286 +3156,353 @@
                     {/if}
                   {/if}
                 </div>
-
-                <div class="cred-actions">
-                  {#if cred.kind === 'auth_code'}
-                    {@const live = liveCodes[cred.id]}
-                    <button
-                      type="button"
-                      class="small-btn btn-primary"
-                      disabled={!live?.code}
-                      onclick={() => live?.code && void copyValue(`code:${cred.id}`, live.code, `Copied 2FA code for ${cred.name}`)}
-                    >
-                      {copiedKey === `code:${cred.id}` ? 'Copied ✓' : 'Copy Code'}
-                    </button>
-                    <button
-                      type="button"
-                      class="small-btn"
-                      disabled={isRevealing}
-                      onclick={() => void handleToggleReveal(cred)}
-                    >
-                      {revealed ? 'Hide Seed' : isRevealing ? '…' : 'Reveal Seed'}
-                    </button>
-                  {:else if cred.kind === 'ssh_key'}
-                    {#if cred.sshPublicKey}
-                      <button
-                        type="button"
-                        class="small-btn btn-primary"
-                        onclick={() => void copyValue(`pub:${cred.id}`, cred.sshPublicKey!, `Copied public key for ${cred.name}`)}
-                      >
-                        {copiedKey === `pub:${cred.id}` ? 'Copied ✓' : 'Copy Public Key'}
-                      </button>
-                    {/if}
-                    <button
-                      type="button"
-                      class="small-btn"
-                      disabled={isRevealing}
-                      onclick={() => void handleToggleReveal(cred)}
-                    >
-                      {revealed ? 'Hide Key' : isRevealing ? '…' : 'Reveal Key'}
-                    </button>
-                    <button
-                      type="button"
-                      class="small-btn"
-                      onclick={() => void handleCopyCredentialSecret(cred)}
-                    >
-                      {copiedKey === `secret:${cred.id}` ? 'Copied ✓' : 'Copy Private'}
-                    </button>
-                  {:else}
-                    <button
-                      type="button"
-                      class="small-btn"
-                      disabled={isRevealing}
-                      onclick={() => void handleToggleReveal(cred)}
-                    >
-                      {revealed ? 'Hide' : isRevealing ? '…' : 'Reveal'}
-                    </button>
-                    <button
-                      type="button"
-                      class="small-btn"
-                      onclick={() => void handleCopyCredentialSecret(cred)}
-                    >
-                      {copiedKey === `secret:${cred.id}` ? 'Copied ✓' : 'Copy'}
-                    </button>
-                  {/if}
-
-                  <button type="button" class="small-btn" onclick={() => openEditForm(cred)}>
-                    Edit
-                  </button>
-
-                  {#if confirmDeleteId === cred.id}
-                    <button
-                      type="button"
-                      class="small-btn btn-danger"
-                      disabled={isDeleting}
-                      onclick={() => void handleDelete(cred)}
-                    >
-                      {isDeleting ? 'Deleting…' : 'Confirm'}
-                    </button>
-                    <button
-                      type="button"
-                      class="small-btn"
-                      disabled={isDeleting}
-                      onclick={() => (confirmDeleteId = null)}
-                    >
-                      Cancel
-                    </button>
-                  {:else}
-                    <button
-                      type="button"
-                      class="small-btn btn-danger-ghost"
-                      onclick={() => (confirmDeleteId = cred.id)}
-                    >
-                      Delete
-                    </button>
-                  {/if}
-                </div>
+                <h3 class="detail-title">{cred.name}</h3>
               </div>
 
-              <!-- Card Details by Kind -->
-              <div class="cred-card-body">
-                {#if cred.kind === 'secret'}
-                  <div class="meta-row">
-                    <span class="meta-label">Value</span>
+              <div class="detail-actions">
+                {#if cred.kind === 'auth_code'}
+                  {@const live = liveCodes[cred.id]}
+                  <button
+                    type="button"
+                    class="btn-primary compact"
+                    disabled={!live?.code}
+                    onclick={() => live?.code && void copyValue(`code:${cred.id}`, live.code, `Copied 2FA code for ${cred.name}`)}
+                  >
+                    {copiedKey === `code:${cred.id}` ? 'Copied ✓' : 'Copy Code'}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-quiet compact"
+                    disabled={isRevealing}
+                    onclick={() => void handleToggleReveal(cred)}
+                  >
+                    {revealed ? 'Hide Seed' : isRevealing ? '…' : 'Reveal Seed'}
+                  </button>
+                {:else if cred.kind === 'ssh_key'}
+                  {#if cred.sshPublicKey}
+                    <button
+                      type="button"
+                      class="btn-primary compact"
+                      onclick={() => void copyValue(`pub:${cred.id}`, cred.sshPublicKey!, `Copied public key for ${cred.name}`)}
+                    >
+                      {copiedKey === `pub:${cred.id}` ? 'Copied ✓' : 'Copy Public Key'}
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    class="btn-quiet compact"
+                    disabled={isRevealing}
+                    onclick={() => void handleToggleReveal(cred)}
+                  >
+                    {revealed ? 'Hide Key' : isRevealing ? '…' : 'Reveal Key'}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-quiet compact"
+                    onclick={() => void handleCopyCredentialSecret(cred)}
+                  >
+                    {copiedKey === `secret:${cred.id}` ? 'Copied ✓' : 'Copy Private'}
+                  </button>
+                {:else}
+                  <button
+                    type="button"
+                    class="btn-primary compact"
+                    onclick={() => void handleCopyCredentialSecret(cred)}
+                  >
+                    {copiedKey === `secret:${cred.id}`
+                      ? 'Copied ✓'
+                      : cred.kind === 'password'
+                        ? 'Copy Password'
+                        : 'Copy Value'}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-quiet compact"
+                    disabled={isRevealing}
+                    onclick={() => void handleToggleReveal(cred)}
+                  >
+                    {revealed ? 'Hide' : isRevealing ? '…' : 'Reveal'}
+                  </button>
+                {/if}
+
+                <button type="button" class="btn-quiet compact" onclick={() => openEditForm(cred)}>
+                  Edit
+                </button>
+
+                {#if confirmDeleteId === cred.id}
+                  <button
+                    type="button"
+                    class="btn-danger compact"
+                    disabled={isDeleting}
+                    onclick={() => void handleDelete(cred)}
+                  >
+                    {isDeleting ? 'Deleting…' : 'Confirm Delete'}
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-ghost compact"
+                    disabled={isDeleting}
+                    onclick={() => (confirmDeleteId = null)}
+                  >
+                    Cancel
+                  </button>
+                {:else}
+                  <button
+                    type="button"
+                    class="btn-danger-ghost compact"
+                    onclick={() => (confirmDeleteId = cred.id)}
+                  >
+                    Delete
+                  </button>
+                {/if}
+              </div>
+            </header>
+
+            <!-- Prominent Live TOTP Readout Card for Auth Codes -->
+            {#if cred.kind === 'auth_code'}
+              {@const live = liveCodes[cred.id]}
+              {@const period = live?.period || cred.period || 30}
+              {@const rem = remainingSecondsFor(live, nowMs)}
+              {@const pct = Math.max(0, Math.min(100, (rem / period) * 100))}
+              <div class="totp-hero-card" data-slot="totp-card">
+                <div class="totp-hero-top">
+                  <div class="totp-identity">
+                    <span class="totp-eyebrow">One-Time Verification Code</span>
+                    {#if cred.issuer || cred.account}
+                      <div class="totp-issuer-line">
+                        {#if cred.issuer}<span class="totp-issuer">{cred.issuer}</span>{/if}
+                        {#if cred.issuer && cred.account}<span class="meta-sep">·</span>{/if}
+                        {#if cred.account}<span class="totp-account">{cred.account}</span>{/if}
+                      </div>
+                    {/if}
+                  </div>
+                  {#if live?.code}
+                    <span class="totp-timer-pill" class:expiring={rem <= 5}>
+                      {rem}s
+                    </span>
+                  {/if}
+                </div>
+
+                {#if live?.error}
+                  <div class="totp-err" role="alert">{live.error}</div>
+                {:else if live?.code}
+                  <div class="totp-code-row">
+                    <span class="totp-code" class:expiring={rem <= 5} translate="no">
+                      {formatTOTPCode(live.code)}
+                    </span>
+                    <button
+                      type="button"
+                      class="btn-soft-accent compact"
+                      onclick={() => void copyValue(`code:${cred.id}`, live.code, `Copied 2FA code for ${cred.name}`)}
+                    >
+                      {copiedKey === `code:${cred.id}` ? 'Copied ✓' : 'Copy'}
+                    </button>
+                  </div>
+                  <div
+                    class="totp-bar-track"
+                    role="progressbar"
+                    aria-label="Seconds remaining"
+                    aria-valuenow={rem}
+                    aria-valuemin={0}
+                    aria-valuemax={period}
+                  >
+                    <div
+                      class="totp-bar-fill"
+                      class:expiring={rem <= 5}
+                      style="transform: scaleX({pct / 100});"
+                    ></div>
+                  </div>
+                {:else}
+                  <span class="totp-loading">Generating…</span>
+                {/if}
+              </div>
+            {/if}
+
+            <!-- Structured Details Property Card -->
+            <div class="detail-card">
+              {#if cred.kind === 'secret'}
+                {#if cred.envVar}
+                  <div class="prop-row">
+                    <span class="prop-label">Env Variable</span>
+                    <div class="prop-value-group">
+                      <code class="mono-code accent-code">{cred.envVar}</code>
+                      <button
+                        type="button"
+                        class="btn-ghost tiny"
+                        onclick={() => void copyValue(`envvar:${cred.id}`, cred.envVar!, `Copied ${cred.envVar}`)}
+                      >
+                        {copiedKey === `envvar:${cred.id}` ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+                {/if}
+                <div class="prop-row">
+                  <span class="prop-label">Value</span>
+                  <div class="prop-value-group">
                     <code class="secret-display" class:revealed={Boolean(revealed?.value)}>
                       {revealed?.value ?? '••••••••••••'}
                     </code>
                   </div>
-                {:else if cred.kind === 'password'}
-                  {#if cred.domains && cred.domains.length > 0}
-                    <div class="meta-row">
-                      <span class="meta-label">Domains</span>
-                      <div class="domain-pills">
-                        {#each cred.domains as d (d)}
-                          <span class="pill pill-domain">{d}</span>
-                        {/each}
-                      </div>
+                </div>
+              {:else if cred.kind === 'password'}
+                {#if cred.domains && cred.domains.length > 0}
+                  <div class="prop-row">
+                    <span class="prop-label">Domains</span>
+                    <div class="domain-pills">
+                      {#each cred.domains as d (d)}
+                        <span class="pill pill-domain">{d}</span>
+                      {/each}
                     </div>
-                  {/if}
-                  <div class="meta-row">
-                    <span class="meta-label">Username</span>
-                    <span class="meta-val">{cred.username || '—'}</span>
+                  </div>
+                {/if}
+                <div class="prop-row">
+                  <span class="prop-label">Username</span>
+                  <div class="prop-value-group">
+                    <span class="prop-text">{cred.username || '—'}</span>
                     {#if cred.username}
                       <button
                         type="button"
-                        class="tiny-btn"
+                        class="btn-ghost tiny"
                         onclick={() => void copyValue(`user:${cred.id}`, cred.username!, 'Copied username')}
                       >
                         {copiedKey === `user:${cred.id}` ? 'Copied' : 'Copy'}
                       </button>
                     {/if}
                   </div>
-                  <div class="meta-row">
-                    <span class="meta-label">Password</span>
+                </div>
+                <div class="prop-row">
+                  <span class="prop-label">Password</span>
+                  <div class="prop-value-group">
                     <code class="secret-display" class:revealed={Boolean(revealed?.password)}>
                       {revealed?.password ?? '••••••••••••'}
                     </code>
                   </div>
-                  {#if cred.linkedAuthCodeId}
-                    <div class="meta-row">
-                      <span class="meta-label">Linked 2FA</span>
-                      <span class="pill pill-accent">
-                        {authCodeNameById[cred.linkedAuthCodeId] ?? cred.linkedAuthCodeId}
-                      </span>
+                </div>
+                {#if cred.linkedAuthCodeId}
+                  <div class="prop-row">
+                    <span class="prop-label">Linked 2FA</span>
+                    <div class="prop-value-group">
+                      <button
+                        type="button"
+                        class="linked-pill"
+                        onclick={() => jumpToCredential(cred.linkedAuthCodeId!)}
+                      >
+                        {authCodeNameById[cred.linkedAuthCodeId] ?? cred.linkedAuthCodeId} →
+                      </button>
                     </div>
-                  {/if}
-                {:else if cred.kind === 'ssh_key'}
-                  {#if cred.sshKeyFingerprint}
-                    <div class="meta-row">
-                      <span class="meta-label">Fingerprint</span>
+                  </div>
+                {/if}
+              {:else if cred.kind === 'ssh_key'}
+                {#if cred.sshKeyFingerprint}
+                  <div class="prop-row">
+                    <span class="prop-label">Fingerprint</span>
+                    <div class="prop-value-group">
                       <code class="secret-display">{cred.sshKeyFingerprint}</code>
                       <button
                         type="button"
-                        class="tiny-btn"
+                        class="btn-ghost tiny"
                         onclick={() => void copyValue(`fp:${cred.id}`, cred.sshKeyFingerprint!, 'Copied SSH key fingerprint')}
                       >
                         {copiedKey === `fp:${cred.id}` ? 'Copied' : 'Copy'}
                       </button>
                     </div>
-                  {/if}
-                  {#if cred.username}
-                    <div class="meta-row">
-                      <span class="meta-label">Username</span>
-                      <span class="meta-val">{cred.username}</span>
+                  </div>
+                {/if}
+                {#if cred.username}
+                  <div class="prop-row">
+                    <span class="prop-label">Username</span>
+                    <span class="prop-text mono-text">{cred.username}</span>
+                  </div>
+                {/if}
+                {#if cred.allowedHosts && cred.allowedHosts.length > 0}
+                  <div class="prop-row">
+                    <span class="prop-label">Allowed Hosts</span>
+                    <div class="domain-pills">
+                      {#each cred.allowedHosts as host (host)}
+                        <span class="pill pill-domain">{host}</span>
+                      {/each}
                     </div>
-                  {/if}
-                  {#if cred.allowedHosts && cred.allowedHosts.length > 0}
-                    <div class="meta-row">
-                      <span class="meta-label">Allowed Hosts</span>
-                      <div class="domain-pills">
-                        {#each cred.allowedHosts as host (host)}
-                          <span class="pill pill-domain">{host}</span>
-                        {/each}
-                      </div>
-                    </div>
-                  {/if}
-                  {#if cred.sshPublicKey}
-                    <div class="meta-row">
-                      <span class="meta-label">Public Key</span>
+                  </div>
+                {/if}
+                {#if cred.sshPublicKey}
+                  <div class="prop-row">
+                    <span class="prop-label">Public Key</span>
+                    <div class="prop-value-group">
                       <code class="secret-display truncate-key" title={cred.sshPublicKey}>
                         {cred.sshPublicKey}
                       </code>
                     </div>
+                  </div>
+                {/if}
+                <div class="prop-row stack-row">
+                  <span class="prop-label">Private Key</span>
+                  {#if revealed?.sshPrivateKey}
+                    <pre class="pem-reveal"><code>{revealed.sshPrivateKey}</code></pre>
+                  {:else}
+                    <code class="secret-display">•••••••••••• (encrypted PEM)</code>
                   {/if}
-                  <div class="meta-row">
-                    <span class="meta-label">Private Key</span>
-                    {#if revealed?.sshPrivateKey}
-                      <pre class="pem-reveal"><code>{revealed.sshPrivateKey}</code></pre>
-                    {:else}
-                      <code class="secret-display">•••••••••••• (encrypted PEM)</code>
+                </div>
+                {#if cred.hasPassphrase}
+                  <div class="prop-row">
+                    <span class="prop-label">Passphrase</span>
+                    <code class="secret-display" class:revealed={Boolean(revealed?.sshPassphrase)}>
+                      {revealed?.sshPassphrase ?? '••••••••••••'}
+                    </code>
+                  </div>
+                {/if}
+              {:else}
+                {#if cred.domains && cred.domains.length > 0}
+                  <div class="prop-row">
+                    <span class="prop-label">Domains</span>
+                    <div class="domain-pills">
+                      {#each cred.domains as d (d)}
+                        <span class="pill pill-domain">{d}</span>
+                      {/each}
+                    </div>
+                  </div>
+                {/if}
+                <div class="prop-row">
+                  <span class="prop-label">Base32 Seed</span>
+                  <div class="prop-value-group">
+                    <code class="secret-display" class:revealed={Boolean(revealed?.seed)}>
+                      {revealed?.seed ?? '••••••••••••'}
+                    </code>
+                    {#if revealed?.seed}
+                      <button
+                        type="button"
+                        class="btn-ghost tiny"
+                        onclick={() => void copyValue(`secret:${cred.id}`, revealed.seed!, 'Copied TOTP seed')}
+                      >
+                        {copiedKey === `secret:${cred.id}` ? 'Copied' : 'Copy Seed'}
+                      </button>
                     {/if}
                   </div>
-                  {#if cred.hasPassphrase}
-                    <div class="meta-row">
-                      <span class="meta-label">Passphrase</span>
-                      <code class="secret-display" class:revealed={Boolean(revealed?.sshPassphrase)}>
-                        {revealed?.sshPassphrase ?? '••••••••••••'}
-                      </code>
-                    </div>
-                  {/if}
-                {:else}
-                  {@const live = liveCodes[cred.id]}
-                  {@const period = live?.period || cred.period || 30}
-                  {@const rem = remainingSecondsFor(live, nowMs)}
-                  {@const pct = Math.max(0, Math.min(100, (rem / period) * 100))}
-                  <div class="totp-row">
-                    <div class="totp-meta">
-                      {#if cred.issuer || cred.account}
-                        <div class="totp-identity">
-                          {#if cred.issuer}<span class="totp-issuer">{cred.issuer}</span>{/if}
-                          {#if cred.issuer && cred.account}<span class="meta-sep">·</span>{/if}
-                          {#if cred.account}<span class="totp-account">{cred.account}</span>{/if}
-                        </div>
-                      {/if}
-                      {#if cred.domains && cred.domains.length > 0}
-                        <div class="domain-pills">
-                          {#each cred.domains as d (d)}
-                            <span class="pill pill-domain">{d}</span>
-                          {/each}
-                        </div>
-                      {/if}
-                      <div class="meta-row">
-                        <span class="meta-label">Seed</span>
-                        <code class="secret-display" class:revealed={Boolean(revealed?.seed)}>
-                          {revealed?.seed ?? '••••••••••••'}
-                        </code>
-                        {#if revealed?.seed}
-                          <button
-                            type="button"
-                            class="tiny-btn"
-                            onclick={() => void copyValue(`secret:${cred.id}`, revealed.seed!, 'Copied TOTP seed')}
-                          >
-                            {copiedKey === `secret:${cred.id}` ? 'Copied' : 'Copy Seed'}
-                          </button>
-                        {/if}
-                      </div>
-                    </div>
+                </div>
+                <div class="prop-row">
+                  <span class="prop-label">Parameters</span>
+                  <span class="prop-text mono-text">
+                    {cred.digits || 6} digits · {cred.period || 30}s · {cred.algorithm || 'SHA1'}
+                  </span>
+                </div>
+              {/if}
 
-                    <div class="totp-live-box">
-                      {#if live?.error}
-                        <span class="totp-err">[err] {live.error}</span>
-                      {:else if live?.code}
-                        <div class="totp-code-line">
-                          <span class="totp-code" class:expiring={rem <= 5}>
-                            {formatTOTPCode(live.code)}
-                          </span>
-                          <span class="totp-rem" class:expiring={rem <= 5}>{rem}s</span>
-                        </div>
-                        <div
-                          class="totp-bar-track"
-                          role="progressbar"
-                          aria-label="Seconds remaining"
-                          aria-valuenow={rem}
-                          aria-valuemin={0}
-                          aria-valuemax={period}
-                        >
-                          <div
-                            class="totp-bar-fill"
-                            class:expiring={rem <= 5}
-                            style="width: {pct}%;"
-                          ></div>
-                        </div>
-                      {:else}
-                        <span class="totp-loading">Generating…</span>
-                      {/if}
-                    </div>
-                  </div>
-                {/if}
-
-                {#if cred.notes}
+              {#if cred.notes}
+                <div class="prop-row stack-row">
+                  <span class="prop-label">Notes</span>
                   <div class="cred-notes">{cred.notes}</div>
-                {/if}
-              </div>
-            </li>
-          {/each}
-        </ul>
+                </div>
+              {/if}
+            </div>
+          </div>
+        </section>
       {/if}
-    {/if}
-  </div>
+    </div>
+  {/if}
 </div>
 
 <style>
   .vault-pane {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     width: 100%;
@@ -3026,6 +3511,7 @@
     min-height: 0;
     background: var(--bg);
     color: var(--fg);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
     overflow: hidden;
   }
 
@@ -3033,27 +3519,15 @@
     border: none;
   }
 
-  .vault-pane.embedded .vault-header {
-    padding: 8px 14px;
-    background: var(--bg-elevated);
-    border-top: none;
-  }
-
-  .vault-pane.embedded .mcp-strip,
-  .vault-pane.embedded .filter-bar,
-  .vault-pane.embedded .vault-body {
-    padding-left: 14px;
-    padding-right: 14px;
-  }
-
+  /* Header */
   .vault-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 8px;
-    padding: 8px 14px;
-    border-bottom: 1px solid var(--border);
+    gap: 10px;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-elevated);
     flex-shrink: 0;
   }
@@ -3067,24 +3541,173 @@
     min-width: 0;
   }
 
-  .vault-title {
-    font-weight: 700;
+  .vault-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .vault-emblem {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
     color: var(--accent);
-    letter-spacing: 0.04em;
+    flex-shrink: 0;
+  }
+
+  .vault-title {
+    font-size: 14px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    color: var(--fg);
   }
 
   .vault-counts {
-    font-size: 0.86em;
+    font-size: 11.5px;
     color: var(--fg-muted);
+    font-variant-numeric: tabular-nums;
   }
 
+  /* Buttons */
+  .btn-primary,
+  .btn-quiet,
+  .btn-ghost,
+  .btn-soft-accent,
+  .btn-danger,
+  .btn-danger-ghost,
+  .btn-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    border-radius: var(--radius-sm, 6px);
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 11px;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .btn-primary {
+    background: var(--accent);
+    color: var(--accent-fg, #fff);
+    border: 1px solid transparent;
+    font-weight: 600;
+  }
+
+  .btn-primary:hover:not(:disabled) {
+    opacity: 0.92;
+    background: var(--accent);
+    border-color: transparent;
+  }
+
+  .btn-quiet {
+    background: var(--bg-surface, var(--bg-elevated));
+    color: var(--fg-muted);
+    border: 1px solid var(--border);
+  }
+
+  .btn-quiet:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
+    border-color: var(--border-strong);
+  }
+
+  .btn-quiet.active {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+
+  .btn-ghost {
+    background: transparent;
+    color: var(--fg-muted);
+    border: 1px solid transparent;
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+
+  .btn-soft-accent {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+    font-weight: 600;
+  }
+
+  .btn-soft-accent:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  }
+
+  .btn-danger {
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    color: var(--err);
+    border: 1px solid color-mix(in srgb, var(--err) 35%, transparent);
+    font-weight: 600;
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--err) 20%, transparent);
+    border-color: color-mix(in srgb, var(--err) 50%, transparent);
+  }
+
+  .btn-danger-ghost {
+    background: transparent;
+    color: var(--fg-muted);
+    border: 1px solid transparent;
+  }
+
+  .btn-danger-ghost:hover:not(:disabled) {
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    color: var(--err);
+    border-color: color-mix(in srgb, var(--err) 26%, transparent);
+  }
+
+  .btn-icon {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    background: transparent;
+    color: var(--fg-muted);
+    border: 1px solid transparent;
+  }
+
+  .btn-icon:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
+    border-color: var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .compact {
+    font-size: 11.5px;
+    padding: 4px 9px;
+  }
+
+  .tiny {
+    font-size: 11px;
+    padding: 2px 7px;
+  }
+
+  /* MCP Strip */
   .mcp-strip {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    padding: 6px 14px;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg-code);
+    padding: 7px 16px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     flex-shrink: 0;
   }
 
@@ -3096,27 +3719,50 @@
   }
 
   .strip-label {
-    font-size: 0.8em;
-    text-transform: uppercase;
-    letter-spacing: 0.05em;
-    color: var(--fg-dim);
+    font-size: 11px;
     font-weight: 600;
+    color: var(--fg-dim);
+    letter-spacing: 0.02em;
   }
 
   .toggle-chip {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    font-size: 0.84em;
-    padding: 2px 8px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 3px 10px;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg);
     color: var(--fg-muted);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .toggle-chip:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
   }
 
   .toggle-chip.on {
-    border-color: var(--border-strong);
     color: var(--fg);
+    background: var(--bg-elevated);
+    border-color: var(--border);
+  }
+
+  .chip-state {
+    font-size: 10.5px;
+    color: var(--fg-dim);
+  }
+
+  .toggle-chip.on .chip-state {
+    color: var(--ok);
+    font-weight: 600;
   }
 
   .status-dot {
@@ -3129,33 +3775,38 @@
 
   .status-dot.ok {
     background: var(--ok);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 22%, transparent);
   }
 
   .status-dot.err {
     background: var(--err);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--err) 22%, transparent);
   }
 
   .endpoint-pill {
-    font-size: 0.82em;
+    font-family: var(--font-mono);
+    font-size: 11px;
     color: var(--fg-muted);
-    padding: 1px 6px;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    padding: 2px 8px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
   .strip-err {
-    font-size: 0.84em;
+    font-size: 11.5px;
     color: var(--err);
   }
 
+  /* Filter Bar */
   .filter-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px;
-    padding: 6px 14px;
-    border-bottom: 1px solid var(--border);
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg);
     flex-shrink: 0;
   }
@@ -3168,136 +3819,158 @@
   }
 
   .filter-tab {
-    font-size: 0.86em;
-    padding: 3px 9px;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid transparent;
+    background: transparent;
     color: var(--fg-muted);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .filter-tab:hover {
+  .filter-tab:hover:not(.selected) {
     color: var(--fg);
     background: var(--bg-hover);
+    border-color: transparent;
   }
 
   .filter-tab.selected {
-    border-color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
     color: var(--accent);
-    background: var(--bg-elevated);
     font-weight: 600;
+    border-color: transparent;
+  }
+
+  .tab-count {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    opacity: 0.78;
+  }
+
+  .search-wrap {
+    position: relative;
+    display: flex;
+    align-items: center;
+    min-width: 190px;
+    max-width: 280px;
+    flex: 1 1 190px;
+  }
+
+  .search-icon {
+    position: absolute;
+    left: 10px;
+    color: var(--fg-dim);
+    pointer-events: none;
   }
 
   .search-input {
-    min-width: 200px;
-    max-width: 300px;
-    flex: 1 1 200px;
-    font-size: 0.86em;
-    padding: 3px 8px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
+    width: 100%;
+    font-size: 12px;
+    padding: 5px 10px 5px 29px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     color: var(--fg);
+    transition:
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .banner {
+  .search-input:focus-visible {
+    outline: none;
+    background: var(--bg);
+    border-color: var(--accent);
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
+  }
+
+  /* Banners */
+  .banner,
+  .inline-banner {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 6px 14px;
-    font-size: 0.86em;
-    border-bottom: 1px solid var(--border);
+    font-size: 12px;
     flex-shrink: 0;
+  }
+
+  .banner {
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .inline-banner {
+    padding: 8px 12px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid transparent;
   }
 
   .banner-err {
     color: var(--err);
-    background: var(--bg-elevated);
-    border-color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    border-color: color-mix(in srgb, var(--err) 26%, transparent);
   }
 
   .banner-ok {
     color: var(--ok);
-    background: var(--bg-elevated);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    border-color: color-mix(in srgb, var(--ok) 26%, transparent);
   }
 
   .banner-dismiss {
-    border: none;
+    border: 0;
     background: transparent;
-    padding: 0 4px;
+    padding: 2px 6px;
+    border-radius: var(--radius-xs, 4px);
     color: inherit;
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
   }
 
-  .vault-body {
-    flex: 1;
-    min-height: 0;
-    overflow-y: auto;
-    padding: 12px 14px 20px;
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
+  .banner-dismiss:hover {
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
   }
 
-  .btn-primary {
-    border-color: var(--accent);
-    color: var(--accent);
-    font-weight: 600;
-  }
-
-  .btn-primary:hover:not(:disabled) {
-    background: var(--bg-hover);
-    border-color: var(--accent);
-  }
-
-  .small-btn {
-    font-size: 0.82em;
-    padding: 2px 7px;
-  }
-
-  .tiny-btn {
-    font-size: 0.78em;
-    padding: 1px 5px;
-    color: var(--fg-muted);
-  }
-
-  .btn-danger {
-    border-color: var(--err);
-    color: var(--err);
-    font-weight: 600;
-  }
-
-  .btn-danger-ghost:hover:not(:disabled) {
-    border-color: var(--err);
-    color: var(--err);
-  }
-
+  /* Soft Pills */
   .pill {
     display: inline-flex;
     align-items: center;
-    font-size: 0.78em;
-    padding: 1px 6px;
-    border: 1px solid var(--border);
-    background: var(--bg-code);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
     color: var(--fg-muted);
     line-height: 1.35;
   }
 
   .pill-backend {
-    border-color: var(--border-strong);
     color: var(--fg);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
   }
 
   .pill-accent {
-    border-color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
     color: var(--accent);
   }
 
   .pill-ok {
-    border-color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
     color: var(--ok);
   }
 
   .pill-warn {
-    border-color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
     color: var(--warn);
   }
 
@@ -3306,103 +3979,756 @@
   }
 
   .pill-domain {
+    font-family: var(--font-mono);
+    font-size: 11px;
     color: var(--fg);
-    border-color: var(--border-strong);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
   .pill-env.env-prod {
-    border-color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
     color: var(--err);
   }
 
   .pill-env.env-staging {
-    border-color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
     color: var(--warn);
   }
 
   .pill-env.env-dev {
-    border-color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
     color: var(--ok);
   }
 
-  /* Add / Edit Form */
-  .cred-form {
+  /* Full-pane Scroll Containers */
+  .vault-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 18px 20px 28px;
+  }
+
+  .welcome-scroll {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* Centered Elevated Welcome / Ready Card */
+  .welcome-wrap {
+    display: flex;
+    justify-content: center;
+    padding: 20px 0;
+  }
+
+  .welcome-card {
+    width: 100%;
+    max-width: 520px;
+    padding: 28px 26px;
+    border-radius: var(--radius-xl, 14px);
+    background: var(--bg-surface, var(--bg-elevated));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 12px;
+  }
+
+  .welcome-card.compact-card {
+    max-width: 440px;
+    padding: 24px 22px;
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+  }
+
+  .welcome-icon {
+    width: 48px;
+    height: 48px;
+    border-radius: var(--radius-lg, 12px);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .welcome-title {
+    margin: 0;
+    font-size: 17px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    color: var(--fg);
+    text-wrap: balance;
+  }
+
+  .welcome-sub {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--fg-muted);
+    max-width: 44ch;
+    text-wrap: pretty;
+  }
+
+  .welcome-backend {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    padding: 4px 12px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .welcome-backend strong {
+    color: var(--fg);
+    font-weight: 600;
+  }
+
+  .welcome-primary-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    padding-top: 6px;
+  }
+
+  .welcome-import-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px;
+    padding-top: 4px;
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    width: 100%;
+  }
+
+  .dot-sep {
+    color: var(--fg-dim);
+  }
+
+  /* Split Master-Detail Layout */
+  .vault-split {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    overflow: hidden;
+  }
+
+  .vault-rail {
+    width: clamp(220px, 32%, 290px);
+    flex-shrink: 0;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 8px;
+  }
+
+  .rail-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .rail-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px 9px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-md, 8px);
+    background: transparent;
+    color: var(--fg);
+    text-align: left;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .rail-btn:hover:not(.selected) {
+    background: var(--bg-hover);
+    border-color: transparent;
+  }
+
+  .rail-btn.selected {
+    background: var(--bg-surface, var(--bg-elevated));
+    border-color: var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    box-shadow: var(--shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.14));
+  }
+
+  .rail-kind-icon {
+    width: 26px;
+    height: 26px;
+    border-radius: var(--radius-sm, 6px);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    color: var(--fg-muted);
+  }
+
+  .rail-kind-icon.kind-secret,
+  .rail-kind-icon.kind-ssh_key {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+  }
+
+  .rail-kind-icon.kind-password {
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    color: var(--warn);
+  }
+
+  .rail-kind-icon.kind-auth_code {
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    color: var(--ok);
+  }
+
+  .rail-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .rail-name {
+    font-size: 12.5px;
+    font-weight: 550;
+    color: var(--fg);
+    line-height: 1.3;
+  }
+
+  .rail-sub {
+    font-size: 11px;
+    color: var(--fg-dim);
+    line-height: 1.3;
+  }
+
+  .rail-sub.mono-sub {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+  }
+
+  .rail-totp {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    padding: 2px 6px;
+    border-radius: var(--radius-xs, 4px);
+    flex-shrink: 0;
+  }
+
+  .rail-env {
+    font-size: 10px;
+    padding: 1px 6px;
+    flex-shrink: 0;
+  }
+
+  /* Detail Canvas */
+  .vault-detail {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 20px 24px 32px;
+    background: var(--bg);
+  }
+
+  .detail-inner {
+    max-width: 680px;
+    width: 100%;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .detail-head {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .detail-identity {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .detail-badges {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .kind-pill {
+    font-size: 10.5px;
+    font-weight: 650;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 999px);
+    letter-spacing: 0.02em;
+  }
+
+  .kind-pill.kind-secret,
+  .kind-pill.kind-ssh_key {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+  }
+
+  .kind-pill.kind-password {
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    color: var(--warn);
+  }
+
+  .kind-pill.kind-auth_code {
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    color: var(--ok);
+  }
+
+  .detail-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    line-height: 1.25;
+    color: var(--fg);
+    text-wrap: balance;
+    word-break: break-word;
+  }
+
+  .detail-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  /* TOTP Live Hero Card */
+  .totp-hero-card {
     display: flex;
     flex-direction: column;
     gap: 10px;
-    padding: 12px 14px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-elevated);
+    padding: 16px 18px;
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
-  .form-head {
+  .totp-hero-top {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .totp-identity {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .totp-eyebrow {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--fg-dim);
+    letter-spacing: 0.02em;
+  }
+
+  .totp-issuer-line {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 12.5px;
+  }
+
+  .totp-issuer {
+    color: var(--fg);
+    font-weight: 600;
+  }
+
+  .meta-sep {
+    color: var(--fg-dim);
+  }
+
+  .totp-account {
+    color: var(--fg-muted);
+  }
+
+  .totp-timer-pill {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg-muted);
+    background: var(--bg);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 999px);
+    flex-shrink: 0;
+  }
+
+  .totp-timer-pill.expiring {
+    color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    border-color: color-mix(in srgb, var(--warn) 30%, transparent);
+  }
+
+  .totp-code-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .totp-code {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 28px;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    color: var(--accent);
+    line-height: 1.15;
+  }
+
+  .totp-code.expiring {
+    color: var(--warn);
+  }
+
+  .totp-bar-track {
+    width: 100%;
+    height: 4px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    overflow: hidden;
+  }
+
+  .totp-bar-fill {
+    width: 100%;
+    height: 100%;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--accent);
+    transform-origin: left center;
+    transition:
+      transform 250ms linear,
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .totp-bar-fill.expiring {
+    background: var(--warn);
+  }
+
+  .totp-loading {
+    font-size: 12.5px;
+    color: var(--fg-dim);
+  }
+
+  .totp-err {
+    font-size: 12px;
+    color: var(--err);
+  }
+
+  /* Property Card */
+  .detail-card {
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-surface, var(--bg-elevated));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    overflow: hidden;
+  }
+
+  .prop-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 8px;
+    gap: 8px 14px;
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
-  .form-title {
-    font-size: 0.86em;
-    font-weight: 700;
-    letter-spacing: 0.05em;
-    color: var(--accent);
+  .prop-row:last-child {
+    border-bottom: 0;
   }
 
-  .kind-switcher {
+  .prop-row.stack-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 7px;
+  }
+
+  .prop-label {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--fg-dim);
+    min-width: 96px;
+    flex-shrink: 0;
+  }
+
+  .prop-value-group {
     display: flex;
-    gap: 4px;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    flex: 1 1 200px;
+    min-width: 0;
   }
 
-  .kind-btn {
-    font-size: 0.82em;
-    padding: 2px 8px;
-    color: var(--fg-muted);
-    background: var(--bg);
+  .prop-text {
+    font-size: 12.5px;
+    color: var(--fg);
+    word-break: break-word;
   }
 
-  .kind-btn.selected {
-    border-color: var(--accent);
+  .mono-text {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+  }
+
+  .mono-code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    padding: 2px 7px;
+    border-radius: var(--radius-xs, 4px);
+    background: var(--bg-code);
+    color: var(--fg);
+  }
+
+  .mono-code.accent-code {
     color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .domain-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    flex: 1 1 200px;
+  }
+
+  .linked-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
     font-weight: 600;
+    padding: 3px 10px;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .linked-pill:hover {
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+
+  .secret-display {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    color: var(--fg-muted);
+    word-break: break-all;
+  }
+
+  .secret-display.revealed {
+    color: var(--fg);
+    border-color: var(--border);
+  }
+
+  .truncate-key {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .pem-reveal {
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-code);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    color: var(--fg);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.5;
+    max-height: 180px;
+    overflow: auto;
+    overscroll-behavior: contain;
+    white-space: pre;
+    width: 100%;
+  }
+
+  .cred-notes {
+    font-size: 12.5px;
+    line-height: 1.55;
+    color: var(--fg-muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  /* Forms & Import Wizard Sheet */
+  .sheet-card {
+    max-width: 920px;
+    width: 100%;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 18px 20px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-surface, var(--bg-elevated));
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+  }
+
+  .cred-form {
+    max-width: 780px;
+  }
+
+  .sheet-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .sheet-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 650;
+    letter-spacing: -0.015em;
+    color: var(--fg);
+    text-wrap: balance;
+  }
+
+  .segmented-switch {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .seg-option {
+    font-size: 11.5px;
+    font-weight: 500;
+    padding: 4px 10px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--fg-muted);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .seg-option:hover:not(:disabled):not(.selected) {
+    color: var(--fg);
+    background: var(--bg-hover);
+  }
+
+  .seg-option.selected {
+    background: var(--bg-elevated);
+    color: var(--fg);
+    font-weight: 600;
+    border-color: var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    box-shadow: var(--shadow-xs, 0 1px 2px rgba(0, 0, 0, 0.14));
   }
 
   .otp-import-box {
-    padding: 8px 10px;
+    padding: 12px 14px;
+    border-radius: var(--radius-md, 8px);
     border: 1px dashed var(--border-strong);
-    background: var(--bg-code);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
   }
 
   .form-grid-2 {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
+    gap: 12px;
   }
 
   .form-grid-3 {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
+    gap: 12px;
   }
 
   .field {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    font-size: 0.84em;
-    color: var(--fg-muted);
+    gap: 5px;
     min-width: 0;
   }
 
-  .field input,
-  .field textarea {
+  .field-label {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--fg-muted);
+  }
+
+  .field-label code {
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+
+  .field-control {
     width: 100%;
     min-width: 0;
     background: var(--bg);
     border: 1px solid var(--border);
+    border-radius: var(--radius-sm, 6px);
     color: var(--fg);
-    padding: 5px 8px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    transition: border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .mono-control {
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .field-control:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
   }
 
   .input-with-btn {
@@ -3411,21 +4737,48 @@
     align-items: stretch;
   }
 
-  .input-with-btn input {
+  .input-with-btn .field-control {
     flex: 1;
     min-width: 0;
+  }
+
+  .field-head-inline {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .pem-textarea {
+    line-height: 1.45;
+    resize: vertical;
+  }
+
+  .pem-textarea.masked-pem {
+    -webkit-text-security: disc;
+  }
+
+  .ssh-isolation-note {
+    font-size: 12px;
+    color: var(--fg-muted);
+    padding: 10px 12px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    line-height: 1.45;
   }
 
   .check-row {
     display: flex;
     align-items: flex-start;
-    gap: 8px;
-    font-size: 0.85em;
+    gap: 9px;
+    font-size: 12px;
     color: var(--fg);
     cursor: pointer;
-    padding: 6px 8px;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    padding: 10px 12px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
   }
 
   .check-row input[type='checkbox'] {
@@ -3435,24 +4788,32 @@
 
   .check-hint {
     display: block;
-    font-size: 0.9em;
+    font-size: 11.5px;
     color: var(--fg-muted);
     margin-top: 2px;
+    line-height: 1.4;
+  }
+
+  .check-hint code {
+    font-family: var(--font-mono);
+    font-size: 11px;
   }
 
   .form-actions {
     display: flex;
     justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 8px;
-    padding-top: 4px;
+    padding-top: 6px;
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
-  /* Browser CSV & .env Auto-Import Panel */
+  /* Import Wizard Components */
   .import-head-left {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 12px;
   }
 
   .import-head-right {
@@ -3463,18 +4824,28 @@
 
   .import-instructions {
     margin: 0;
-    font-size: 0.84em;
+    font-size: 12.5px;
     color: var(--fg-muted);
-    line-height: 1.4;
+    line-height: 1.5;
+  }
+
+  .import-instructions code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs, 4px);
+    background: var(--bg-code);
+    color: var(--fg);
   }
 
   .auto-box {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 8px 10px;
-    border: 1px solid var(--border);
-    background: var(--bg);
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
   }
 
   .auto-box-head {
@@ -3486,41 +4857,46 @@
   }
 
   .auto-box-title {
-    font-size: 0.78em;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    color: var(--fg-muted);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
   }
 
   .auto-box-actions {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
   }
 
   .auto-empty {
-    font-size: 0.82em;
+    font-size: 12px;
     color: var(--fg-dim);
-    line-height: 1.4;
+    line-height: 1.45;
+  }
+
+  .auto-empty code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
   }
 
   .browser-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-    gap: 8px;
+    gap: 10px;
   }
 
   .browser-card {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    padding: 8px 10px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-elevated);
+    gap: 8px;
+    padding: 12px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-surface, var(--bg-elevated));
   }
 
   .browser-card.not-installed {
-    opacity: 0.72;
+    opacity: 0.7;
     border-style: dashed;
   }
 
@@ -3533,14 +4909,14 @@
 
   .browser-name {
     font-weight: 600;
-    font-size: 0.88em;
+    font-size: 12.5px;
     color: var(--fg);
   }
 
   .browser-steps {
-    font-size: 0.78em;
+    font-size: 11.5px;
     color: var(--fg-muted);
-    line-height: 1.35;
+    line-height: 1.4;
     flex: 1 1 auto;
   }
 
@@ -3564,14 +4940,15 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 8px;
-    padding: 6px 8px;
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
+    padding: 9px 11px;
+    border-radius: var(--radius-md, 8px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-surface, var(--bg-elevated));
   }
 
   .discovered-row.selected {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated));
+    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .discovered-main {
@@ -3585,26 +4962,29 @@
 
   .discovered-name {
     font-family: var(--font-mono);
-    font-size: 0.84em;
+    font-size: 12px;
     font-weight: 600;
     color: var(--fg);
   }
 
-  .tui-file-dropzone {
+  .file-dropzone {
     position: relative;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
     gap: 10px;
-    padding: 8px 10px;
-    border: 1px dashed var(--border-strong);
-    background: var(--bg);
-    transition: border-color 120ms ease, background-color 120ms ease;
+    padding: 12px 14px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1.5px dashed var(--border);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    transition:
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .tui-file-dropzone.drop-active {
+  .file-dropzone.drop-active {
     border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .file-input-hidden {
@@ -3621,22 +5001,8 @@
     pointer-events: none;
   }
 
-  .tui-file-btn {
-    border: 1px solid var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, var(--bg-elevated));
-    color: var(--accent);
-    font-weight: 600;
-    font-size: 0.84em;
-    padding: 4px 10px;
-    cursor: pointer;
-  }
-
-  .tui-file-btn:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--accent) 22%, var(--bg-elevated));
-  }
-
   .dropzone-hint {
-    font-size: 0.82em;
+    font-size: 12px;
     color: var(--fg-dim);
   }
 
@@ -3650,10 +5016,11 @@
   .import-preview-box {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 8px 10px;
-    border: 1px solid var(--border);
-    background: var(--bg-code);
+    gap: 10px;
+    padding: 12px 14px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
   }
 
   .import-summary-row {
@@ -3664,362 +5031,106 @@
   }
 
   .import-total-note {
-    font-size: 0.8em;
+    font-size: 11.5px;
     color: var(--fg-dim);
+    font-variant-numeric: tabular-nums;
   }
 
   .import-table-wrap {
-    max-height: 200px;
+    max-height: 220px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     background: var(--bg);
   }
 
   .import-warnings {
     margin: 0;
     padding-left: 16px;
-    font-size: 0.8em;
+    font-size: 11.5px;
     color: var(--warn);
     display: flex;
     flex-direction: column;
     gap: 2px;
   }
 
-  /* Credential Cards */
-  .cred-list {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .cred-card {
-    border: 1px solid var(--border);
-    background: var(--bg-elevated);
-    padding: 10px 12px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .cred-card:hover {
-    border-color: var(--border-strong);
-  }
-
-  .cred-card-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .cred-title-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  .kind-tag {
-    font-size: 0.74em;
-    font-weight: 700;
-    padding: 1px 5px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-code);
-    letter-spacing: 0.04em;
-  }
-
-  .kind-tag.kind-secret {
-    color: var(--accent);
-    border-color: var(--accent);
-  }
-
-  .kind-tag.kind-password {
-    color: var(--warn);
-    border-color: var(--warn);
-  }
-
-  .kind-tag.kind-auth_code {
-    color: var(--ok);
-    border-color: var(--ok);
-  }
-
-  .kind-tag.kind-ssh_key {
-    color: var(--accent);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, var(--bg-code));
-  }
-
-  .field-head-inline {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .pem-textarea {
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    line-height: 1.4;
-    resize: vertical;
-  }
-
-  .pem-textarea.masked-pem {
-    -webkit-text-security: disc;
-  }
-
-  .ssh-isolation-note {
-    font-size: 0.82em;
-    color: var(--fg-muted);
-    padding: 6px 8px;
-    border: 1px solid var(--border);
-    background: var(--bg-code);
-    line-height: 1.4;
-  }
-
-  .truncate-key {
-    max-width: 420px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .pem-reveal {
-    margin: 0;
-    padding: 6px 8px;
-    background: var(--bg-code);
-    border: 1px solid var(--border-strong);
-    color: var(--fg);
-    font-family: var(--font-mono);
-    font-size: 11px;
-    max-height: 160px;
-    overflow: auto;
-    white-space: pre;
-    width: 100%;
-  }
-
-  .cred-name {
-    font-weight: 600;
-    color: var(--fg);
-  }
-
-  .cred-actions {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 5px;
-  }
-
-  .cred-card-body {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    font-size: 0.88em;
-  }
-
-  .meta-row {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .meta-label {
-    font-size: 0.84em;
-    color: var(--fg-dim);
-    min-width: 72px;
-  }
-
-  .meta-val {
-    color: var(--fg);
-  }
-
-  .domain-pills {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-
-  .secret-display {
-    padding: 1px 6px;
-    background: var(--bg-code);
-    border: 1px solid var(--border);
-    color: var(--fg-muted);
-    word-break: break-all;
-  }
-
-  .secret-display.revealed {
-    color: var(--fg);
-    border-color: var(--border-strong);
-  }
-
-  .cred-notes {
-    font-size: 0.86em;
-    color: var(--fg-muted);
-    padding-top: 2px;
-  }
-
-  /* Live TOTP Block */
-  .totp-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 12px;
-  }
-
-  .totp-meta {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    min-width: 0;
-    flex: 1 1 220px;
-  }
-
-  .totp-identity {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    color: var(--fg-muted);
-  }
-
-  .totp-issuer {
-    color: var(--fg);
-    font-weight: 600;
-  }
-
-  .meta-sep {
-    color: var(--fg-dim);
-  }
-
-  .totp-account {
-    color: var(--fg-muted);
-  }
-
-  .totp-live-box {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    min-width: 150px;
-    padding: 6px 10px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-code);
-  }
-
-  .totp-code-line {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 10px;
-  }
-
-  .totp-code {
-    font-size: 1.35em;
-    font-weight: 700;
-    letter-spacing: 0.08em;
-    color: var(--accent);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .totp-code.expiring {
-    color: var(--warn);
-  }
-
-  .totp-rem {
-    font-size: 0.84em;
-    color: var(--fg-muted);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .totp-rem.expiring {
-    color: var(--warn);
-    font-weight: 600;
-  }
-
-  .totp-bar-track {
-    width: 100%;
-    height: 4px;
-    background: var(--bg-hover);
-    overflow: hidden;
-  }
-
-  .totp-bar-fill {
-    height: 100%;
-    background: var(--accent);
-    transition: width 250ms linear;
-  }
-
-  .totp-bar-fill.expiring {
-    background: var(--warn);
-  }
-
-  .totp-loading {
-    font-size: 0.86em;
-    color: var(--fg-dim);
-  }
-
-  .totp-err {
-    font-size: 0.84em;
-    color: var(--err);
-  }
-
-  /* Audit Log */
+  /* Audit Log & Tables */
   .audit-section {
+    max-width: 980px;
+    width: 100%;
+    margin: 0 auto;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
   }
 
   .audit-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 8px;
   }
 
+  .audit-head-meta {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .section-title {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 650;
+    color: var(--fg);
+  }
+
   .section-subtitle {
-    font-size: 0.82em;
+    font-size: 12px;
     color: var(--fg-muted);
-    letter-spacing: 0.04em;
-    font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
 
-  .audit-table-wrap {
-    border: 1px solid var(--border);
+  .table-wrap {
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-lg, 12px);
     overflow-x: auto;
+    background: var(--bg-surface, var(--bg-elevated));
   }
 
-  .audit-table {
+  .data-table {
     width: 100%;
     border-collapse: collapse;
-    font-size: 0.85em;
+    font-size: 12px;
   }
 
-  .audit-table th,
-  .audit-table td {
+  .data-table th,
+  .data-table td {
     text-align: left;
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--border);
+    padding: 8px 11px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     vertical-align: middle;
   }
 
-  .audit-table th {
-    background: var(--bg-elevated);
-    color: var(--fg-muted);
-    font-weight: 600;
-    text-transform: uppercase;
-    font-size: 0.86em;
-    letter-spacing: 0.04em;
+  .data-table tbody tr:last-child td {
+    border-bottom: 0;
   }
 
-  .audit-table tbody tr:hover {
+  .data-table th {
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    color: var(--fg-muted);
+    font-weight: 600;
+    font-size: 11px;
+    letter-spacing: 0.02em;
+  }
+
+  .data-table tbody tr:hover td {
     background: var(--bg-hover);
   }
 
   .col-time {
+    font-family: var(--font-mono);
+    font-size: 11px;
     white-space: nowrap;
     color: var(--fg-dim);
     font-variant-numeric: tabular-nums;
@@ -4034,6 +5145,11 @@
     white-space: nowrap;
   }
 
+  .mono-cell {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+  }
+
   .col-cred {
     display: flex;
     align-items: center;
@@ -4045,6 +5161,35 @@
     color: var(--fg-muted);
   }
 
+  .col-outcome {
+    white-space: nowrap;
+  }
+
+  .outcome-pill {
+    display: inline-flex;
+    align-items: center;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 999px);
+    text-transform: capitalize;
+  }
+
+  .outcome-ok {
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    color: var(--ok);
+  }
+
+  .outcome-denied {
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    color: var(--warn);
+  }
+
+  .outcome-error {
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    color: var(--err);
+  }
+
   .truncate {
     display: block;
     overflow: hidden;
@@ -4052,67 +5197,71 @@
     white-space: nowrap;
   }
 
-  .col-outcome {
-    white-space: nowrap;
+  .btn-primary:focus-visible,
+  .btn-quiet:focus-visible,
+  .btn-ghost:focus-visible,
+  .btn-soft-accent:focus-visible,
+  .btn-danger:focus-visible,
+  .btn-danger-ghost:focus-visible,
+  .btn-icon:focus-visible,
+  .toggle-chip:focus-visible,
+  .filter-tab:focus-visible,
+  .rail-btn:focus-visible,
+  .seg-option:focus-visible,
+  .linked-pill:focus-visible,
+  .banner-dismiss:focus-visible {
+    outline: none;
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
   }
 
-  .outcome-badge {
-    display: inline-block;
-    font-size: 0.84em;
-    padding: 1px 6px;
-    border: 1px solid var(--border);
-    text-transform: uppercase;
-    font-weight: 600;
-  }
+  /* Responsive adaptation for narrow modal / split pane containers */
+  @container (max-width: 639px) {
+    .vault-split {
+      flex-direction: column;
+    }
 
-  .outcome-ok {
-    color: var(--ok);
-    border-color: var(--ok);
-  }
+    .vault-rail {
+      width: 100%;
+      max-height: 190px;
+      border-right: 0;
+      border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    }
 
-  .outcome-denied {
-    color: var(--warn);
-    border-color: var(--warn);
-  }
+    .vault-detail {
+      padding: 14px 16px 24px;
+    }
 
-  .outcome-error {
-    color: var(--err);
-    border-color: var(--err);
-  }
-
-  /* Empty State */
-  .empty-state {
-    border: 1px dashed var(--border-strong);
-    background: var(--bg-elevated);
-    padding: 24px 18px;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 8px;
-  }
-
-  .empty-title {
-    font-weight: 700;
-    color: var(--fg);
-  }
-
-  .empty-sub {
-    font-size: 0.88em;
-    color: var(--fg-muted);
-    max-width: 640px;
-  }
-
-  .empty-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    padding-top: 4px;
+    .form-grid-2,
+    .form-grid-3 {
+      grid-template-columns: 1fr;
+    }
   }
 
   @media (max-width: 720px) {
     .form-grid-2,
     .form-grid-3 {
       grid-template-columns: 1fr;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .btn-primary,
+    .btn-quiet,
+    .btn-ghost,
+    .btn-soft-accent,
+    .btn-danger,
+    .btn-danger-ghost,
+    .btn-icon,
+    .toggle-chip,
+    .filter-tab,
+    .search-input,
+    .rail-btn,
+    .totp-bar-fill,
+    .linked-pill,
+    .seg-option,
+    .field-control,
+    .file-dropzone {
+      transition: none;
     }
   }
 </style>

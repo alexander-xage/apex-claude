@@ -24,6 +24,7 @@
     agents: AgentLedger[];
     apexRevision: number;
     lastApexEvent: ApexChangedEvent | null;
+    embedded?: boolean;
     onOpenLedger: (
       repoRoot: string,
       agent: string,
@@ -40,6 +41,7 @@
     agents,
     apexRevision,
     lastApexEvent,
+    embedded = false,
     onOpenLedger,
     onMutated,
   }: Props = $props();
@@ -65,6 +67,8 @@
 
   let loadSeq = 0;
 
+  let isOpen = $derived(embedded || expanded);
+
   // Keep selectedAgent valid whenever agents list changes.
   $effect(() => {
     const next = resolveSelectedAgent(agents, selectedAgent);
@@ -84,6 +88,7 @@
         ? activeAgentMeta.counts.inProgress + activeAgentMeta.counts.open
         : 0,
   );
+  let closedCount = $derived(listData?.counts.closed ?? activeAgentMeta?.counts.closed ?? 0);
 
   async function loadItems(): Promise<void> {
     if (!repoRoot || !selectedAgent) {
@@ -209,83 +214,111 @@
   }
 </script>
 
-<section class="drawer" aria-label="Ledger drawer">
-  <div class="drawer-head">
-    <button
-      type="button"
-      class="drawer-toggle"
-      aria-expanded={expanded}
-      onclick={() => (expanded = !expanded)}
-    >
-      <span>{expanded ? '▾' : '▸'} LEDGER ({activeCount})</span>
-    </button>
-    <div class="head-controls">
-      {#if expanded && selectedAgent && !activeAgentMeta?.error}
-        <button
-          type="button"
-          class="head-btn"
-          title="Add ledger item"
-          aria-expanded={showAddForm}
-          onclick={() => (showAddForm = !showAddForm)}
-        >
-          {showAddForm ? '−' : '+'}
-        </button>
-      {/if}
+<section class="drawer" data-slot="ledger-drawer" aria-label="Ledger drawer">
+  {#if !embedded}
+    <div class="drawer-head">
+      <button
+        type="button"
+        class="drawer-toggle"
+        aria-expanded={expanded}
+        onclick={() => (expanded = !expanded)}
+      >
+        <span class="caret" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+        <span>Ledger</span>
+        <span class="head-count">{activeCount}</span>
+      </button>
+      <div class="head-controls">
+        {#if expanded && selectedAgent && !activeAgentMeta?.error}
+          <button
+            type="button"
+            class="icon-action"
+            class:active={showAddForm}
+            title={showAddForm ? 'Close add item form' : 'Add ledger item'}
+            aria-label={showAddForm ? 'Close add item form' : 'Add ledger item'}
+            aria-expanded={showAddForm}
+            onclick={() => (showAddForm = !showAddForm)}
+          >
+            {showAddForm ? '−' : '+'}
+          </button>
+        {/if}
+      </div>
     </div>
-  </div>
+  {/if}
 
-  {#if expanded}
+  {#if isOpen}
     {#if agents.length === 0}
-      <div class="muted">no agent ledgers in repo</div>
+      <div class="empty-state">No agent ledgers in this repository.</div>
     {:else}
       <div class="agent-row">
-        <ApexSelect
-          bind:value={selectedAgent}
-          ariaLabel="Ledger agent"
-          compact={true}
-          fullWidth={true}
-          options={agents.map((a) => ({
-            value: a.agent,
-            label: `${a.agent} (${a.counts.inProgress}/${a.counts.open})${a.error ? ' !' : ''}`,
-          }))}
-        />
+        <div class="select-wrap">
+          <ApexSelect
+            bind:value={selectedAgent}
+            ariaLabel="Ledger agent"
+            compact={true}
+            fullWidth={true}
+            options={agents.map((a) => ({
+              value: a.agent,
+              label: `${a.agent} (${a.counts.inProgress}/${a.counts.open})${a.error ? ' !' : ''}`,
+            }))}
+          />
+        </div>
         <button
           type="button"
-          class="chip-btn"
-          class:active-chip={showClosed}
+          class="pill-toggle"
+          class:active={showClosed}
+          aria-pressed={showClosed}
           title="Toggle closed items"
           onclick={() => (showClosed = !showClosed)}
         >
-          closed ({listData?.counts.closed ?? activeAgentMeta?.counts.closed ?? 0})
+          <span>Closed</span>
+          <span class="pill-num">{closedCount}</span>
         </button>
+        {#if embedded && selectedAgent && !activeAgentMeta?.error}
+          <button
+            type="button"
+            class="icon-action"
+            class:active={showAddForm}
+            title={showAddForm ? 'Close add item form' : 'Add ledger item'}
+            aria-label={showAddForm ? 'Close add item form' : 'Add ledger item'}
+            aria-expanded={showAddForm}
+            onclick={() => (showAddForm = !showAddForm)}
+          >
+            {showAddForm ? '−' : '+'}
+          </button>
+        {/if}
       </div>
 
       {#if activeAgentMeta?.ticket}
-        <div class="ticket-note">ticket: {activeAgentMeta.ticket}</div>
+        <div class="ticket-row">
+          <span class="ticket-label">Ticket</span>
+          <span class="ticket-val">{activeAgentMeta.ticket}</span>
+        </div>
       {/if}
 
       {#if activeAgentMeta?.error}
         <div class="inline-err" role="alert">
-          <span>[ledger] {activeAgentMeta.error}</span>
+          <span>{activeAgentMeta.error}</span>
         </div>
       {/if}
 
       {#if error && error !== activeAgentMeta?.error}
         <div class="inline-err" role="alert">
-          <span>[err] {error}</span>
-          <button type="button" class="icon-btn" onclick={() => (error = null)} aria-label="Dismiss">
+          <span>{error}</span>
+          <button type="button" class="dismiss-btn" onclick={() => (error = null)} aria-label="Dismiss error">
             ×
           </button>
         </div>
       {/if}
 
       {#if showAddForm && !activeAgentMeta?.error}
-        <form class="mini-form" onsubmit={handleAddSubmit}>
+        <form class="sub-card" onsubmit={handleAddSubmit}>
           <input
             type="text"
+            class="field-input"
             bind:value={newTitle}
-            placeholder="item title"
+            placeholder="New ledger item title…"
             aria-label="New ledger item title"
+            autocomplete="off"
             disabled={adding}
             required
           />
@@ -296,37 +329,43 @@
               compact={true}
               disabled={adding}
               options={[
-                { value: 'task', label: 'task' },
-                { value: 'followup', label: 'followup' },
+                { value: 'task', label: 'Task' },
+                { value: 'followup', label: 'Follow-up' },
               ]}
             />
-            <button type="submit" class="mini accent" disabled={adding || !newTitle.trim()}>
-              {adding ? 'adding…' : '+ Add'}
+            <button type="submit" class="btn-primary" disabled={adding || !newTitle.trim()}>
+              {adding ? 'Adding…' : 'Add Item'}
             </button>
           </div>
         </form>
       {/if}
 
       {#if loading && !listData}
-        <div class="muted">loading…</div>
+        <div class="empty-state">Loading ledger…</div>
       {:else if visibleItems.length === 0}
-        <div class="muted">
-          {showClosed ? 'no ledger items' : 'no open or in-progress items'}
+        <div class="empty-state">
+          {showClosed ? 'No ledger items yet.' : 'No open or in-progress items.'}
         </div>
       {:else}
-        <ul class="item-list">
+        <ul class="item-list" data-slot="ledger-list">
           {#each visibleItems as item (item.id)}
             {@const label = `#${formatLedgerId(item.id)} ${item.title}`}
-            <li class="item-row status-{item.status}">
+            <li
+              class="item-row status-{item.status}"
+              data-state={item.status}
+            >
               <div class="item-top">
                 <button
                   type="button"
                   class="item-main"
                   onclick={() => onOpenLedger(repoRoot, selectedAgent, item.id, 'active', label)}
-                  title={`#${formatLedgerId(item.id)} [${item.status}] ${item.title}`}
+                  title={`#${formatLedgerId(item.id)} · ${item.status} · ${item.title}`}
                 >
-                  <span class="st-glyph st-{item.status}" aria-hidden="true">
-                    {item.status === 'in-progress' ? '●' : item.status === 'closed' ? '✓' : '○'}
+                  <span
+                    class="status-dot st-{item.status}"
+                    aria-hidden="true"
+                  >
+                    {#if item.status === 'closed'}✓{/if}
                   </span>
                   <span class="id-tag">{formatLedgerId(item.id)}</span>
                   <span class="item-title truncate">{item.title}</span>
@@ -336,7 +375,7 @@
                   {#if item.status === 'open'}
                     <button
                       type="button"
-                      class="icon-btn ok"
+                      class="row-btn ok"
                       title="Start item"
                       aria-label={`Start ${label}`}
                       disabled={actionBusyId === item.id}
@@ -348,7 +387,7 @@
                   {#if item.status !== 'closed'}
                     <button
                       type="button"
-                      class="icon-btn"
+                      class="row-btn"
                       title="Close item"
                       aria-label={`Close ${label}`}
                       disabled={actionBusyId === item.id}
@@ -363,7 +402,7 @@
                   {#if item.status !== 'open'}
                     <button
                       type="button"
-                      class="icon-btn"
+                      class="row-btn"
                       title="Reopen item"
                       aria-label={`Reopen ${label}`}
                       disabled={actionBusyId === item.id}
@@ -374,7 +413,7 @@
                   {/if}
                   <button
                     type="button"
-                    class="icon-btn"
+                    class="row-btn"
                     title="Open in split pane"
                     aria-label={`Split open ${label}`}
                     onclick={() => onOpenLedger(repoRoot, selectedAgent, item.id, 'split', label)}
@@ -397,13 +436,19 @@
                   />
                   <input
                     type="text"
+                    class="field-input"
                     bind:value={closeText}
-                    placeholder="reason"
+                    placeholder="Reason…"
                     aria-label="Close reason"
+                    autocomplete="off"
                     required
                   />
-                  <button type="submit" class="mini accent" disabled={actionBusyId === item.id || !closeText.trim()}>
-                    ok
+                  <button
+                    type="submit"
+                    class="btn-primary compact"
+                    disabled={actionBusyId === item.id || !closeText.trim()}
+                  >
+                    Close
                   </button>
                 </form>
               {/if}
@@ -419,27 +464,36 @@
   .drawer {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif);
+    min-width: 0;
   }
 
   .drawer-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    border-bottom: 1px solid var(--border);
-    padding-bottom: 3px;
-    gap: 4px;
+    padding: 2px 0;
+    gap: 6px;
   }
 
   .drawer-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
     border: 0;
     background: transparent;
-    padding: 0;
+    padding: 2px 4px;
+    border-radius: var(--radius-xs, 4px);
     color: var(--fg-muted);
     font-size: 11px;
-    letter-spacing: 0.06em;
+    font-weight: 600;
+    letter-spacing: 0.02em;
     text-align: left;
     flex: 1;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
   .drawer-toggle:hover {
@@ -447,86 +501,192 @@
     color: var(--fg);
   }
 
-  .head-controls {
-    display: flex;
-    gap: 3px;
+  .caret {
+    font-size: 10px;
+    color: var(--fg-dim);
   }
 
-  .head-btn {
+  .head-count {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg-dim);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
     padding: 0 5px;
-    font-size: 12px;
-    line-height: 1.2;
+    border-radius: var(--radius-pill, 999px);
+  }
+
+  .head-controls {
+    display: flex;
+    gap: 4px;
   }
 
   .agent-row {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
+    min-width: 0;
   }
 
-  .agent-select {
-    flex: 1;
+  .select-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .pill-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: var(--radius-pill, 999px);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--fg-muted);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    flex-shrink: 0;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .pill-toggle:hover {
+    color: var(--fg);
+    background: var(--bg-hover);
+  }
+
+  .pill-toggle.active {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+
+  .pill-num {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
+  }
+
+  .icon-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    color: var(--fg-muted);
+    font-size: 14px;
+    line-height: 1;
+    flex-shrink: 0;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .icon-action:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
+    border-color: var(--border);
+  }
+
+  .icon-action.active {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+
+  .ticket-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11px;
+    padding: 0 2px;
+  }
+
+  .ticket-label {
+    color: var(--fg-dim);
+  }
+
+  .ticket-val {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--fg-muted);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    padding: 1px 6px;
+    border-radius: var(--radius-pill, 999px);
+  }
+
+  .sub-card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+  }
+
+  .field-input {
+    width: 100%;
     min-width: 0;
     background: var(--bg);
     color: var(--fg);
     border: 1px solid var(--border);
-    padding: 2px 5px;
+    border-radius: var(--radius-sm, 6px);
+    padding: 5px 8px;
     font-family: inherit;
-    font-size: 11px;
+    font-size: 11.5px;
+    transition: border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .chip-btn {
-    padding: 1px 5px;
-    font-size: 10px;
-    color: var(--fg-dim);
-    border-color: var(--border);
-    background: var(--bg);
-    flex-shrink: 0;
-  }
-
-  .chip-btn.active-chip {
-    color: var(--accent);
+  .field-input:focus-visible {
+    outline: none;
     border-color: var(--accent);
-  }
-
-  .ticket-note {
-    font-size: 10px;
-    color: var(--fg-dim);
-  }
-
-  .mini-form {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-  }
-
-  .mini-form input,
-  .quick-close input {
-    background: var(--bg);
-    color: var(--fg);
-    border: 1px solid var(--border);
-    padding: 2px 5px;
-    font-family: inherit;
-    font-size: 11px;
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
   }
 
   .form-row {
     display: flex;
-    gap: 4px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
   }
 
-  .mini {
-    padding: 2px 6px;
+  .btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 10px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid transparent;
+    background: var(--accent);
+    color: var(--accent-fg, #fff);
     font-size: 11px;
+    font-weight: 600;
+    cursor: pointer;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition: opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .mini.accent {
-    border-color: var(--border-strong);
+  .btn-primary.compact {
+    padding: 4px 8px;
   }
 
-  .mini.accent:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
+  .btn-primary:hover:not(:disabled) {
+    opacity: 0.92;
+    background: var(--accent);
+    border-color: transparent;
   }
 
   .item-list {
@@ -536,41 +696,54 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    max-height: 220px;
+    max-height: 260px;
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .item-row {
     display: flex;
     flex-direction: column;
-    gap: 3px;
-    background: var(--bg);
-    border: 1px solid transparent;
-    padding: 2px 3px;
+    gap: 4px;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    padding: 3px 5px;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .item-row:hover {
+    background: var(--bg-hover);
   }
 
   .item-row.status-in-progress {
-    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .item-row.status-in-progress:hover {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
   }
 
   .item-top {
     display: flex;
     align-items: center;
-    gap: 3px;
+    gap: 4px;
     min-width: 0;
   }
 
   .item-main {
     display: flex;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
     flex: 1;
     min-width: 0;
     border: 0;
     background: transparent;
-    padding: 1px 2px;
+    padding: 2px 2px;
+    border-radius: var(--radius-xs, 4px);
     text-align: left;
-    font-size: 11px;
+    font-size: 12px;
+    cursor: pointer;
+    touch-action: manipulation;
   }
 
   .item-main:hover {
@@ -578,96 +751,190 @@
     color: var(--fg);
   }
 
-  .st-glyph {
-    font-size: 10px;
+  .status-dot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
     flex-shrink: 0;
   }
 
-  .st-in-progress {
-    color: var(--accent);
+  .status-dot.st-in-progress {
+    background: var(--accent);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 24%, transparent);
   }
 
-  .st-open {
-    color: var(--ok);
+  .status-dot.st-open {
+    background: transparent;
+    border: 1.5px solid var(--ok);
   }
 
-  .st-closed {
+  .status-dot.st-closed {
+    width: auto;
+    height: auto;
+    border-radius: 0;
+    font-size: 10px;
     color: var(--fg-dim);
   }
 
   .id-tag {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     color: var(--fg-dim);
-    font-size: 10px;
+    font-size: 10.5px;
     flex-shrink: 0;
   }
 
   .item-title {
     color: var(--fg);
+    font-weight: 450;
+    min-width: 0;
+  }
+
+  .item-row.status-in-progress .item-title {
+    font-weight: 500;
   }
 
   .item-row.status-closed .item-title {
     color: var(--fg-dim);
+    text-decoration: line-through;
+    text-decoration-color: color-mix(in srgb, var(--fg-dim) 50%, transparent);
   }
 
   .row-actions {
     display: flex;
     align-items: center;
-    gap: 1px;
+    gap: 2px;
     flex-shrink: 0;
+    opacity: 0.4;
+    transition: opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .icon-btn {
+  .item-row:hover .row-actions,
+  .item-row:focus-within .row-actions {
+    opacity: 1;
+  }
+
+  .row-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
     border: 1px solid transparent;
+    border-radius: var(--radius-xs, 4px);
     background: transparent;
-    color: var(--fg-dim);
-    padding: 0 3px;
-    font-size: 11px;
-    line-height: 1.2;
+    color: var(--fg-muted);
+    padding: 0;
+    font-size: 10.5px;
+    line-height: 1;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
   }
 
-  .icon-btn:hover:not(:disabled) {
+  .row-btn:hover:not(:disabled) {
     color: var(--fg);
-    border-color: var(--border);
-    background: var(--bg-hover);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    border-color: transparent;
   }
 
-  .icon-btn.ok:hover:not(:disabled) {
+  .row-btn.ok:hover:not(:disabled) {
     color: var(--ok);
-    border-color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
   }
 
   .quick-close {
     display: flex;
     align-items: center;
-    gap: 3px;
-    padding-top: 2px;
+    gap: 4px;
+    padding: 5px;
+    border-radius: var(--radius-sm, 6px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
   }
 
-  .quick-close input {
+  .quick-close .field-input {
     flex: 1;
-    min-width: 0;
+    padding: 3px 6px;
   }
 
   .inline-err {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 4px;
-    border: 1px solid var(--err);
+    gap: 6px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid color-mix(in srgb, var(--err) 26%, transparent);
     color: var(--err);
-    background: color-mix(in srgb, var(--err) 8%, transparent);
-    padding: 2px 5px;
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    padding: 6px 8px;
     font-size: 11px;
+    line-height: 1.35;
   }
 
-  .muted {
+  .dismiss-btn {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    padding: 0 4px;
+    border-radius: var(--radius-xs, 4px);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .dismiss-btn:hover {
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+  }
+
+  .empty-state {
+    padding: 12px 10px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     color: var(--fg-dim);
-    font-size: 11px;
+    font-size: 11.5px;
+    text-align: center;
   }
 
   .truncate {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .drawer-toggle:focus-visible,
+  .pill-toggle:focus-visible,
+  .icon-action:focus-visible,
+  .btn-primary:focus-visible,
+  .item-main:focus-visible,
+  .row-btn:focus-visible,
+  .dismiss-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
+  }
+
+  @media (hover: none) {
+    .row-actions {
+      opacity: 0.9;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .drawer-toggle,
+    .pill-toggle,
+    .icon-action,
+    .field-input,
+    .btn-primary,
+    .item-row,
+    .row-actions,
+    .row-btn {
+      transition: none;
+    }
   }
 </style>
