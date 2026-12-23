@@ -572,13 +572,27 @@
   let canRestart = $derived(
     !session.recovering && (session.runState === 'stopped' || session.runState === 'error'),
   );
-  let displayStateLabel = $derived(
-    session.recovering
-      ? session.runState === 'starting'
-        ? 'reconnecting'
-        : 'recovering'
-      : session.runState,
-  );
+  let displayStateLabel = $derived.by(() => {
+    if (session.recovering) {
+      return session.runState === 'starting' ? 'Reconnecting' : 'Recovering';
+    }
+    switch (session.runState) {
+      case 'idle':
+        return 'Idle';
+      case 'starting':
+        return 'Starting';
+      case 'running':
+        return 'Running';
+      case 'waiting-permission':
+        return 'Approval needed';
+      case 'stopped':
+        return 'Stopped';
+      case 'error':
+        return 'Error';
+      default:
+        return session.runState;
+    }
+  });
   let displayStateClass = $derived(session.recovering ? 'recovering' : session.runState);
   let threadHarness = $derived(session.harness || thread.info.harness || 'agy');
   let badge = $derived(harnessBadge(threadHarness, agents));
@@ -1020,6 +1034,100 @@
       if (copiedCodeKey === key) copiedCodeKey = null;
       copyTimer = null;
     }, 1500);
+  }
+
+  interface InlineRun {
+    kind: 'text' | 'code' | 'strong';
+    text: string;
+  }
+
+  type ProseLine =
+    | { kind: 'blank' }
+    | { kind: 'heading'; level: 1 | 2 | 3; runs: InlineRun[] }
+    | { kind: 'quote'; runs: InlineRun[] }
+    | { kind: 'bullet'; indent: number; runs: InlineRun[] }
+    | { kind: 'paragraph'; runs: InlineRun[] };
+
+  function parseInlineRuns(line: string): InlineRun[] {
+    const runs: InlineRun[] = [];
+    let buf = '';
+    let i = 0;
+
+    const flush = (): void => {
+      if (buf.length > 0) {
+        runs.push({ kind: 'text', text: buf });
+        buf = '';
+      }
+    };
+
+    while (i < line.length) {
+      const ch = line[i];
+      if (ch === '`') {
+        const end = line.indexOf('`', i + 1);
+        if (end > i + 1 && !line.slice(i + 1, end).includes('\n')) {
+          flush();
+          runs.push({ kind: 'code', text: line.slice(i + 1, end) });
+          i = end + 1;
+          continue;
+        }
+      }
+      if (ch === '*' && line[i + 1] === '*') {
+        const end = line.indexOf('**', i + 2);
+        if (end > i + 2 && !line.slice(i + 2, end).includes('\n')) {
+          flush();
+          runs.push({ kind: 'strong', text: line.slice(i + 2, end) });
+          i = end + 2;
+          continue;
+        }
+      }
+      buf += ch;
+      i++;
+    }
+    flush();
+    return runs;
+  }
+
+  function parseProseLines(text: string): ProseLine[] {
+    const rawLines = text.replace(/\r\n/g, '\n').split('\n');
+    let start = 0;
+    let end = rawLines.length;
+    while (start < end && rawLines[start].trim() === '') start++;
+    while (end > start && rawLines[end - 1].trim() === '') end--;
+    const out: ProseLine[] = [];
+    for (let i = start; i < end; i++) {
+      const line = rawLines[i];
+      if (line.trim() === '') {
+        if (out.length > 0 && out[out.length - 1].kind !== 'blank') {
+          out.push({ kind: 'blank' });
+        }
+        continue;
+      }
+      const heading = /^(#{1,3})\s+(.+)$/.exec(line);
+      if (heading) {
+        out.push({
+          kind: 'heading',
+          level: heading[1].length as 1 | 2 | 3,
+          runs: parseInlineRuns(heading[2]),
+        });
+        continue;
+      }
+      const quote = /^>\s?(.*)$/.exec(line);
+      if (quote) {
+        out.push({ kind: 'quote', runs: parseInlineRuns(quote[1]) });
+        continue;
+      }
+      const bullet = /^(\s*)[-*•]\s+(.+)$/.exec(line);
+      if (bullet) {
+        out.push({
+          kind: 'bullet',
+          indent: Math.min(3, Math.floor(bullet[1].length / 2)),
+          runs: parseInlineRuns(bullet[2]),
+        });
+        continue;
+      }
+      out.push({ kind: 'paragraph', runs: parseInlineRuns(line) });
+    }
+    return out;
   }
 
   function segmentOffsets(
@@ -1735,12 +1843,29 @@
 
 <svelte:window onkeydown={handleGlobalKeydown} onkeyup={handleGlobalKeyup} />
 
-<section class="canvas" aria-label={`Thread ${thread.info.title}`}>
+<section
+  class="canvas"
+  data-slot="chat-canvas"
+  data-state={displayStateClass}
+  aria-label={`Thread ${thread.info.title}`}
+>
   {#if !minimalChrome}
-    <header class="canvas-head">
+    <header class="canvas-head" data-slot="canvas-header">
       <div class="head-left">
         <span class="dot state-{displayStateClass}" aria-hidden="true"></span>
-        <span class="pill">{badge}</span>
+        <span class="head-title truncate" title={thread.info.title}>{thread.info.title}</span>
+        <span class="pill" translate="no">{badge}</span>
+        {#if session.branch}
+          <span class="branch-chip truncate" title={session.branch} translate="no">
+            <svg class="inline-icon" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="6" y1="3" x2="6" y2="15"></line>
+              <circle cx="18" cy="6" r="3"></circle>
+              <circle cx="6" cy="18" r="3"></circle>
+              <path d="M18 9a9 9 0 0 1-9 9"></path>
+            </svg>
+            <span class="truncate">{session.branch}</span>
+          </span>
+        {/if}
         {#if envBadgeLabel}
           <button
             type="button"
@@ -1765,122 +1890,183 @@
             <span class="truncate">{sandboxBadgeLabel}</span>
           </button>
         {/if}
-        <span class="head-title truncate" title={thread.info.title}>{thread.info.title}</span>
-        {#if session.branch}
-          <span class="meta truncate" title={session.branch}>({session.branch})</span>
-        {/if}
-        <span class="state-label state-text-{displayStateClass}">{displayStateLabel}</span>
       </div>
-      {#if onOpenSwarm && threadHarness === 'agy' && Boolean(agySwarm?.exists)}
-        <div class="head-actions">
+      <div class="head-actions">
+        <span class="state-pill state-text-{displayStateClass}">{displayStateLabel}</span>
+        {#if onOpenSwarm && threadHarness === 'agy' && Boolean(agySwarm?.exists)}
           <button
             type="button"
-            class="mini swarm-head-btn"
+            class="swarm-head-btn"
             class:has-active={swarmActiveCount > 0 || Boolean(agySwarm?.exists)}
             title="Open Antigravity Swarm Board"
             onclick={() => onOpenSwarm(threadId)}
           >
-            Swarm{#if swarmActiveCount > 0}{' '}<span class="swarm-badge">{swarmActiveCount}</span>{:else if agySwarm?.exists && agySwarm.postCount > 0}{' '}<span class="swarm-badge muted">#{agySwarm.postCount}</span>{/if}
+            <span>Swarm</span>
+            {#if swarmActiveCount > 0}
+              <span class="swarm-badge">{swarmActiveCount}</span>
+            {:else if agySwarm?.exists && agySwarm.postCount > 0}
+              <span class="swarm-badge muted">#{agySwarm.postCount}</span>
+            {/if}
           </button>
-        </div>
-      {/if}
+        {/if}
+        <button
+          type="button"
+          class="head-icon-btn"
+          class:active={searchOpen}
+          aria-label="Search conversation"
+          title="Search conversation (Cmd/Ctrl+F)"
+          onclick={() => (searchOpen ? closeSearch() : openSearch())}
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+          </svg>
+        </button>
+      </div>
     </header>
   {/if}
 
   {#if localNotice}
-    <div class="notice-bar" role="status">
-      <pre class="notice-text">{localNotice}</pre>
-      <button type="button" class="mini" onclick={() => (localNotice = null)}>×</button>
+    <div class="notice-bar" role="status" aria-live="polite">
+      <div class="notice-inner">
+        <pre class="notice-text">{localNotice}</pre>
+        <button
+          type="button"
+          class="ghost-icon-btn"
+          aria-label="Dismiss notice"
+          title="Dismiss"
+          onclick={() => (localNotice = null)}
+        >
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
+      </div>
     </div>
   {/if}
 
   {#if searchOpen}
     <div class="search-bar" role="search" aria-label="Search scrollback">
-      <span class="search-glyph" aria-hidden="true">/</span>
-      <input
-        bind:this={searchInputEl}
-        bind:value={searchQuery}
-        type="text"
-        class="search-input"
-        placeholder="find in scrollback (Enter next · Shift+Enter prev · Esc close)"
-        aria-label="Search scrollback"
-        oninput={() => {
-          activeMatchIdx = 0;
-          if (searchQuery.trim().length > 0) {
-            void tick().then(() => void scrollToActiveMatch(0));
-          }
-        }}
-        onkeydown={handleSearchKeydown}
-      />
-      <span class="search-count" aria-live="polite">
-        {#if activeSearchQuery}
-          {totalMatches > 0 ? `${activeMatchIdx + 1}/${totalMatches}` : '0 matches'}
-        {/if}
-      </span>
-      <button
-        type="button"
-        class="mini"
-        disabled={totalMatches === 0}
-        title="Previous match (Shift+Enter)"
-        onclick={() => stepSearch(-1)}
-      >
-        ↑
-      </button>
-      <button
-        type="button"
-        class="mini"
-        disabled={totalMatches === 0}
-        title="Next match (Enter)"
-        onclick={() => stepSearch(1)}
-      >
-        ↓
-      </button>
-      <button type="button" class="mini" title="Close search (Esc)" onclick={closeSearch}>
-        ×
-      </button>
+      <div class="search-inner">
+        <svg class="search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input
+          bind:this={searchInputEl}
+          bind:value={searchQuery}
+          type="text"
+          class="search-input"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Find in conversation…"
+          aria-label="Search scrollback"
+          oninput={() => {
+            activeMatchIdx = 0;
+            if (searchQuery.trim().length > 0) {
+              void tick().then(() => void scrollToActiveMatch(0));
+            }
+          }}
+          onkeydown={handleSearchKeydown}
+        />
+        <span class="search-count" aria-live="polite">
+          {#if activeSearchQuery}
+            {totalMatches > 0 ? `${activeMatchIdx + 1} / ${totalMatches}` : '0 matches'}
+          {/if}
+        </span>
+        <div class="search-actions">
+          <button
+            type="button"
+            class="ghost-icon-btn"
+            disabled={totalMatches === 0}
+            aria-label="Previous match"
+            title="Previous match (Shift+Enter)"
+            onclick={() => stepSearch(-1)}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="18 15 12 9 6 15"></polyline>
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="ghost-icon-btn"
+            disabled={totalMatches === 0}
+            aria-label="Next match"
+            title="Next match (Enter)"
+            onclick={() => stepSearch(1)}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="ghost-icon-btn"
+            aria-label="Close search"
+            title="Close search (Esc)"
+            onclick={closeSearch}
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+      </div>
     </div>
   {/if}
 
   {#if isRecovering}
-    <div class="banner recovering" role="status">
-      <span class="truncate">
-        {#if session.runState === 'starting'}
-          [sys] Reconnecting agent{#if session.crashCount > 0}{' '}(attempt {session.crashCount}/{MAX_CRASH_RETRIES}){/if}…
-        {:else}
-          [sys] Agent exited unexpectedly — auto-recovery{#if session.crashCount > 0}{' '}attempt {session.crashCount}/{MAX_CRASH_RETRIES}{/if} in progress…
-        {/if}
-      </span>
-      <div class="banner-actions">
-        {#if session.runState !== 'starting'}
+    <div class="banner recovering" role="status" aria-live="polite">
+      <div class="banner-inner">
+        <div class="banner-msg">
+          <span class="dot state-recovering" aria-hidden="true"></span>
+          <span class="truncate">
+            {#if session.runState === 'starting'}
+              Reconnecting agent{#if session.crashCount > 0}{' '}(attempt {session.crashCount}/{MAX_CRASH_RETRIES}){/if}…
+            {:else}
+              Agent exited unexpectedly — auto-recovery{#if session.crashCount > 0}{' '}attempt {session.crashCount}/{MAX_CRASH_RETRIES}{/if} in progress…
+            {/if}
+          </span>
+        </div>
+        <div class="banner-actions">
+          {#if session.runState !== 'starting'}
+            <button
+              type="button"
+              class="pill-btn ok"
+              disabled={actionBusy}
+              onclick={() => void handleResume()}
+              title="Cancel backoff and resume immediately"
+            >
+              Resume now
+            </button>
+          {/if}
           <button
             type="button"
-            class="mini ok"
+            class="pill-btn danger"
             disabled={actionBusy}
-            onclick={() => void handleResume()}
-            title="Cancel backoff and resume immediately"
+            onclick={() => void handleStop()}
+            title="Cancel automatic crash recovery"
           >
-            ▶ Resume now
+            Stop
           </button>
-        {/if}
-        <button
-          type="button"
-          class="mini danger"
-          disabled={actionBusy}
-          onclick={() => void handleStop()}
-          title="Cancel automatic crash recovery"
-        >
-          ✕ Stop
-        </button>
+        </div>
       </div>
     </div>
   {/if}
 
   {#if localError || (session.error && !isRecovering)}
     <div class="banner error" role="alert">
-      <span class="truncate">[err] {localError || session.error}</span>
-      {#if localError}
-        <button type="button" class="mini" onclick={() => (localError = null)}>dismiss</button>
-      {/if}
+      <div class="banner-inner">
+        <div class="banner-msg">
+          <span class="dot state-error" aria-hidden="true"></span>
+          <span class="truncate">{localError || session.error}</span>
+        </div>
+        {#if localError}
+          <button type="button" class="pill-btn" onclick={() => (localError = null)}>Dismiss</button>
+        {/if}
+      </div>
     </div>
   {/if}
 
@@ -1894,26 +2080,38 @@
     >
       {#if !thread.hydrated}
         <div class="empty">
-          <div class="muted">&gt; Connecting to thread <code>{threadId}</code>…</div>
+          <div class="empty-dot state-starting" aria-hidden="true"></div>
+          <div class="empty-title">Connecting to thread…</div>
+          <div class="empty-sub"><code translate="no">{threadId}</code></div>
         </div>
       {:else}
         {#if session.truncated}
-          <div class="sys-line warn">[sys] earlier events truncated (ring buffer cap reached)</div>
+          <div class="stream-cap-notice">
+            Earlier events were truncated because the ring buffer cap was reached.
+          </div>
         {/if}
 
         {#if displayBlocks.length === 0}
           <div class="empty">
-            <div class="muted">
+            <div class="empty-dot state-{displayStateClass}" aria-hidden="true"></div>
+            <div class="empty-title">
               {#if isRecovering}
-                &gt; Recovering…
+                Recovering session…
               {:else if session.runState === 'starting'}
-                &gt; Starting…
+                Starting session…
               {:else if isRecoveryExhausted}
-                &gt; Crashed · /resume or /restart
+                Session crashed
               {:else if session.runState === 'stopped' || session.runState === 'error'}
-                &gt; {session.runState} · /resume or /restart
+                Session {session.runState}
               {:else}
-                &gt; Ready
+                Ready when you are
+              {/if}
+            </div>
+            <div class="empty-sub">
+              {#if isRecoveryExhausted || session.runState === 'stopped' || session.runState === 'error'}
+                Run <code translate="no">/resume</code> to continue or <code translate="no">/restart</code> for a fresh session
+              {:else if !isRecovering && session.runState !== 'starting'}
+                Ask a question, mention <code translate="no">@file</code>, or type <code translate="no">/</code> for commands
               {/if}
             </div>
           </div>
@@ -1932,35 +2130,64 @@
               {@const blockCount = searchResult.blockMatchCounts[block.id] ?? 0}
               <div
                 class="virtual-row"
+                class:is-user={block.kind === 'user'}
+                class:is-collapsible={block.kind !== 'user' && block.kind !== 'assistant' && block.kind !== 'plan' && block.kind !== 'system'}
                 data-block-index={blockIndex}
                 use:measureBlock={{ key: blockMeasureKey(block), index: blockIndex, block }}
               >
                 {#if block.kind === 'user'}
-                  <div class="user-line">
-                    <span class="prompt-glyph" aria-hidden="true">&gt;</span>
-                    <pre class="text-body user-text"><HighlightedText
-                        text={block.text}
-                        query={activeSearchQuery}
-                        baseMatchIndex={blockOffset}
-                        activeMatchIndex={activeMatchIdx}
-                      /></pre>
+                  <div class="user-bubble" data-slot="user-turn">
+                    {#if activeSearchQuery}
+                      <div class="text-body user-text"><HighlightedText
+                          text={block.text}
+                          query={activeSearchQuery}
+                          baseMatchIndex={blockOffset}
+                          activeMatchIndex={activeMatchIdx}
+                        /></div>
+                    {:else}
+                      {@const userRuns = parseInlineRuns(block.text)}
+                      <div class="text-body user-text">
+                        {#each userRuns as run, rIdx (rIdx)}
+                          {#if run.kind === 'code'}
+                            <code class="inline-code" translate="no">{run.text}</code>
+                          {:else if run.kind === 'strong'}
+                            <strong>{run.text}</strong>
+                          {:else}
+                            {run.text}
+                          {/if}
+                        {/each}
+                      </div>
+                    {/if}
                   </div>
                 {:else if block.kind === 'assistant'}
                   {@const segments = parseMessageSegments(block.text)}
                   {@const segOffsets = segmentOffsets(segments, blockOffset, activeSearchQuery)}
-                  <div class="assistant-block">
+                  <div class="assistant-block" data-slot="assistant-turn">
                     {#each segments as seg, sIdx (sIdx)}
                       {#if seg.kind === 'code'}
                         {@const copyKey = `${block.id}:${sIdx}`}
                         <div class="code-block">
                           <div class="code-head">
-                            <span class="code-lang">{seg.lang || 'text'}</span>
+                            <span class="code-lang" translate="no">{seg.lang || 'text'}</span>
                             <button
                               type="button"
                               class="copy-btn"
+                              class:copied={copiedCodeKey === copyKey}
+                              aria-label={copiedCodeKey === copyKey ? 'Code copied' : 'Copy code block'}
                               onclick={() => void handleCopyCode(copyKey, seg.code)}
                             >
-                              {copiedCodeKey === copyKey ? 'Copied' : 'Copy'}
+                              {#if copiedCodeKey === copyKey}
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                  <polyline points="20 6 9 17 4 12"></polyline>
+                                </svg>
+                                <span>Copied</span>
+                              {:else}
+                                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+                                </svg>
+                                <span>Copy</span>
+                              {/if}
                             </button>
                           </div>
                           <pre class="code-pre"><code><HighlightedCode
@@ -1971,25 +2198,88 @@
                                 activeMatchIndex={activeMatchIdx}
                               /></code></pre>
                         </div>
-                      {:else}
-                        <pre class="text-body"><HighlightedText
+                      {:else if activeSearchQuery}
+                        <div class="text-body"><HighlightedText
                             text={seg.text}
                             query={activeSearchQuery}
                             baseMatchIndex={segOffsets[sIdx] ?? 0}
                             activeMatchIndex={activeMatchIdx}
-                          /></pre>
+                          /></div>
+                      {:else}
+                        {@const proseLines = parseProseLines(seg.text)}
+                        {#if proseLines.length > 0}
+                          <div class="prose-block">
+                            {#each proseLines as line, lIdx (lIdx)}
+                              {#if line.kind === 'blank'}
+                                <div class="prose-gap" aria-hidden="true"></div>
+                              {:else if line.kind === 'heading'}
+                                <div class="prose-heading level-{line.level}">
+                                  {#each line.runs as run, rIdx (rIdx)}
+                                    {#if run.kind === 'code'}
+                                      <code class="inline-code" translate="no">{run.text}</code>
+                                    {:else if run.kind === 'strong'}
+                                      <strong>{run.text}</strong>
+                                    {:else}
+                                      {run.text}
+                                    {/if}
+                                  {/each}
+                                </div>
+                              {:else if line.kind === 'quote'}
+                                <div class="prose-quote">
+                                  {#each line.runs as run, rIdx (rIdx)}
+                                    {#if run.kind === 'code'}
+                                      <code class="inline-code" translate="no">{run.text}</code>
+                                    {:else if run.kind === 'strong'}
+                                      <strong>{run.text}</strong>
+                                    {:else}
+                                      {run.text}
+                                    {/if}
+                                  {/each}
+                                </div>
+                              {:else if line.kind === 'bullet'}
+                                <div class="prose-bullet" style:padding-left="{line.indent * 16}px">
+                                  <span class="bullet-dot" aria-hidden="true"></span>
+                                  <span class="bullet-body">
+                                    {#each line.runs as run, rIdx (rIdx)}
+                                      {#if run.kind === 'code'}
+                                        <code class="inline-code" translate="no">{run.text}</code>
+                                      {:else if run.kind === 'strong'}
+                                        <strong>{run.text}</strong>
+                                      {:else}
+                                        {run.text}
+                                      {/if}
+                                    {/each}
+                                  </span>
+                                </div>
+                              {:else}
+                                <p class="prose-para">
+                                  {#each line.runs as run, rIdx (rIdx)}
+                                    {#if run.kind === 'code'}
+                                      <code class="inline-code" translate="no">{run.text}</code>
+                                    {:else if run.kind === 'strong'}
+                                      <strong>{run.text}</strong>
+                                    {:else}
+                                      {run.text}
+                                    {/if}
+                                  {/each}
+                                </p>
+                              {/if}
+                            {/each}
+                          </div>
+                        {/if}
                       {/if}
                     {/each}
                   </div>
                 {:else if block.kind === 'plan'}
                   {@const entryOffsets = planEntryOffsets(block.entries, blockOffset, activeSearchQuery)}
                   <div class="plan-block">
-                    <div class="plan-head">[plan]</div>
+                    <div class="plan-head">Plan</div>
                     <ul class="plan-list">
                       {#each block.entries as entry, idx (idx)}
-                        <li class="plan-item">
-                          <span class="plan-status">[{entry.status}]</span>
-                          <span>
+                        <li class="plan-item status-{entry.status}">
+                          <span class="plan-dot" aria-hidden="true"></span>
+                          <span class="plan-status">{entry.status.replace(/_/g, ' ')}</span>
+                          <span class="plan-content">
                             <HighlightedText
                               text={entry.content}
                               query={activeSearchQuery}
@@ -2003,13 +2293,13 @@
                   </div>
                 {:else if block.kind === 'system'}
                   <div class="sys-line {block.level}">
-                    <span class="sys-tag">[{block.level === 'error' ? 'err' : 'sys'}]</span>
-                    <pre class="text-body"><HighlightedText
+                    <span class="sys-dot" aria-hidden="true"></span>
+                    <div class="sys-body"><HighlightedText
                         text={block.message}
                         query={activeSearchQuery}
                         baseMatchIndex={blockOffset}
                         activeMatchIndex={activeMatchIdx}
-                      /></pre>
+                      /></div>
                   </div>
                 {:else}
                   <CollapsibleBlock
@@ -2041,27 +2331,27 @@
             <div class="resume-bar">
               <span class="muted">
                 {#if isRecoveryExhausted}
-                  [sys] Auto-recovery exhausted after {session.crashCount} {session.crashCount === 1 ? 'crash' : 'crashes'}. Click Resume to retry or Restart fresh.
+                  Auto-recovery stopped after {session.crashCount} {session.crashCount === 1 ? 'crash' : 'crashes'}. Resume to retry or start a fresh session.
                 {:else}
-                  [sys] Thread is {session.runState} (scrollback restored).
+                  Session is {session.runState} (conversation history preserved).
                 {/if}
               </span>
               <div class="resume-actions">
                 <button
                   type="button"
-                  class="mini ok"
+                  class="pill-btn ok"
                   disabled={actionBusy}
                   onclick={() => void handleResume()}
                 >
-                  ▶ Resume
+                  Resume
                 </button>
                 <button
                   type="button"
-                  class="mini"
+                  class="pill-btn"
                   disabled={actionBusy}
                   onclick={() => void handleRestart()}
                 >
-                  ↻ Restart fresh
+                  Restart fresh
                 </button>
               </div>
             </div>
@@ -2071,454 +2361,505 @@
     </div>
 
     {#if !pinnedToBottom}
-      <button type="button" class="jump-bottom" onclick={scrollToBottom}>↓ bottom</button>
+      <button type="button" class="jump-bottom" onclick={scrollToBottom}>
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="12" y1="5" x2="12" y2="19"></line>
+          <polyline points="19 12 12 19 5 12"></polyline>
+        </svg>
+        <span>Jump to bottom</span>
+      </button>
     {/if}
   </div>
 
-  {#if activePermission}
-    <PermissionPrompt
-      request={activePermission}
-      queueCount={session.pendingPermissions.length}
-      busy={respondingPermissionId === activePermission.requestId}
-      onRespond={(resp) => void handleRespondPermission(resp)}
-      onCancelTurn={() => void handleCancelTurn()}
-    />
-  {/if}
+  <div class="composer-dock" data-slot="composer-dock">
+    <div class="composer-dock-inner">
+      {#if activePermission}
+        <PermissionPrompt
+          request={activePermission}
+          queueCount={session.pendingPermissions.length}
+          busy={respondingPermissionId === activePermission.requestId}
+          onRespond={(resp) => void handleRespondPermission(resp)}
+          onCancelTurn={() => void handleCancelTurn()}
+        />
+      {/if}
 
-  {#if activeVaultRequest}
-    <VaultRequestPrompt
-      request={activeVaultRequest}
-      queueCount={matchingVaultRequests.length}
-      busy={resolvingVaultReqId === activeVaultRequest.id}
-      error={vaultReqError}
-      onApprove={handleApproveVaultRequest}
-      onDeny={handleDenyVaultRequest}
-    />
-  {/if}
+      {#if activeVaultRequest}
+        <VaultRequestPrompt
+          request={activeVaultRequest}
+          queueCount={matchingVaultRequests.length}
+          busy={resolvingVaultReqId === activeVaultRequest.id}
+          error={vaultReqError}
+          onApprove={handleApproveVaultRequest}
+          onDeny={handleDenyVaultRequest}
+        />
+      {/if}
 
-  {#if slashMenuItems.length > 0}
-    <div class="slash-menu" role="listbox" aria-label="Slash commands and skills">
-      {#each slashMenuItems as item, idx (item.cmd)}
-        <button
-          type="button"
-          role="option"
-          aria-selected={idx === slashMenuIndex}
-          class="slash-item"
-          class:active={idx === slashMenuIndex}
-          onmousedown={(e) => {
-            e.preventDefault();
-            applySlashMenuItem(item);
-          }}
-        >
-          <span class="slash-cmd">{item.usage ?? item.cmd}</span>
-          <span class="slash-kind">
-            {item.source === 'skill' ? 'skill' : item.source === 'agent' ? 'acp' : 'cmd'}
-          </span>
-          <span class="slash-desc truncate">{item.description}</span>
-        </button>
-      {/each}
-    </div>
-  {/if}
-
-  {#if fileMenuItems.length > 0}
-    <div class="slash-menu" role="listbox" aria-label="Workspace files">
-      {#each fileMenuItems as item, idx (item.path)}
-        <button
-          type="button"
-          role="option"
-          aria-selected={idx === fileMenuIndex}
-          class="slash-item"
-          class:active={idx === fileMenuIndex}
-          onmousedown={(e) => {
-            e.preventDefault();
-            applyFileMenuItem(item);
-          }}
-        >
-          <span class="slash-cmd">@{item.name}</span>
-          <span class="slash-kind">file</span>
-          <span class="slash-desc truncate">{item.path}</span>
-        </button>
-      {/each}
-    </div>
-  {/if}
-
-  {#if attachedFiles.length > 0}
-    <div class="attached-files-bar" aria-label="Attached files">
-      {#each attachedFiles as filePath (filePath)}
-        <span class="file-chip" title={filePath}>
-          <span class="file-chip-tag">@</span>
-          <span class="file-chip-path truncate">{filePath}</span>
-          <button
-            type="button"
-            class="file-chip-rm"
-            aria-label={`Remove ${filePath}`}
-            onclick={() => removeAttachedFile(filePath)}
-          >
-            ×
-          </button>
-        </span>
-      {/each}
-    </div>
-  {/if}
-
-  {#if showLiveConfigBar || (minimalChrome && (session.contextUsed > 0 || session.contextSize > 0))}
-    {@const miniCtx = minimalChrome
-      ? formatContextUsage(session.contextUsed, session.contextSize)
-      : null}
-    {@const miniCost = minimalChrome
-      ? formatSessionCost(session.costAmount, session.costCurrency)
-      : null}
-    <div class="acp-config-bar" aria-label="Session ACP controls">
-      <div class="acp-config-left">
-        {#each selectConfigOptions as opt (opt.id)}
-          <div class="acp-config-control">
-            <span class="acp-config-label">{opt.name || opt.id}:</span>
-            <ApexSelect
-              value={opt.currentValue}
-              options={(opt.options ?? []).map((v) => ({
-                value: v.value,
-                label: v.name || v.value,
-                detail: v.group,
-              }))}
-              disabled={configBusy}
-              compact
-              ariaLabel={`Session ${opt.name || opt.id}`}
-              onChange={(val) => void handleSelectConfigOption(opt.id, val)}
-            />
-          </div>
-        {/each}
-        {#if threadHarness === 'claude'}
-          <button
-            type="button"
-            class="acp-toggle-btn"
-            class:selected={Boolean(session.ultracode)}
-            disabled={configBusy}
-            aria-pressed={Boolean(session.ultracode)}
-            title="Toggle Claude Ultracode mode"
-            onclick={() => void handleToggleUltracode()}
-          >
-            Ultracode
-          </button>
-        {/if}
-      </div>
-      {#if miniCtx || miniCost || (minimalChrome && onOpenSwarm && threadHarness === 'agy' && Boolean(agySwarm?.exists))}
-        <div class="acp-config-right">
-          {#if minimalChrome && onOpenSwarm && threadHarness === 'agy' && Boolean(agySwarm?.exists)}
+      {#if slashMenuItems.length > 0}
+        <div class="slash-menu" role="listbox" aria-label="Slash commands and skills">
+          {#each slashMenuItems as item, idx (item.cmd)}
             <button
               type="button"
-              class="acp-toggle-btn"
-              class:selected={swarmActiveCount > 0 || Boolean(agySwarm?.exists)}
-              title="Open Antigravity Swarm Board"
-              onclick={() => onOpenSwarm(threadId)}
+              role="option"
+              aria-selected={idx === slashMenuIndex}
+              class="slash-item"
+              class:active={idx === slashMenuIndex}
+              onmousedown={(e) => {
+                e.preventDefault();
+                applySlashMenuItem(item);
+              }}
             >
-              Swarm{#if swarmActiveCount > 0}{' '}{swarmActiveCount}{:else if agySwarm?.exists && agySwarm.postCount > 0}{' '}#{agySwarm.postCount}{/if}
+              <span class="slash-cmd" translate="no">{item.usage ?? item.cmd}</span>
+              <span class="slash-kind">
+                {item.source === 'skill' ? 'skill' : item.source === 'agent' ? 'acp' : 'cmd'}
+              </span>
+              <span class="slash-desc truncate">{item.description}</span>
             </button>
-          {/if}
-          {#if miniCtx}
-            <span class="mini-ctx ctx-{miniCtx.level}" title={miniCtx.tooltip}>{miniCtx.label}</span>
-          {/if}
-          {#if miniCost}
-            <span class="mini-cost">{miniCost}</span>
-          {/if}
+          {/each}
         </div>
       {/if}
-    </div>
-  {/if}
 
-  {#if showSwarmStatusRow && agySwarm}
-    <div class="swarm-status-row" role="status" aria-label="Antigravity swarm status">
-      <div class="swarm-status-main">
-        <span class="swarm-status-tag">[SWARM]</span>
-        {#if agySwarm.live}
-          <span class="swarm-live-dot" title="Swarm live" aria-hidden="true"></span>
-        {/if}
-        <span class="swarm-status-title truncate" title={agySwarm.title || agySwarm.swarmId}>
-          {agySwarm.title || 'Antigravity Swarm'}
-        </span>
-        <span class="swarm-status-meta">
-          {agySwarm.workingCount > 0 ? `${agySwarm.workingCount} working` : 'idle'}
-        </span>
-        <span class="swarm-status-sep">·</span>
-        <span class="swarm-status-meta">#{agySwarm.postCount} posts</span>
-        {#if swarmLatest}
-          <span class="swarm-status-sep">·</span>
-          <span class="swarm-status-snippet truncate" title={`#${swarmLatest.seq} @${swarmLatest.agent}: ${swarmLatest.snippet}`}>
-            <span class="swarm-status-agent">@{swarmLatest.agent}:</span> {swarmLatest.snippet}
-          </span>
-        {/if}
-      </div>
-      <div class="swarm-status-actions">
-        {#if onOpenSwarm}
-          <button
-            type="button"
-            class="swarm-status-btn"
-            onclick={() => onOpenSwarm(threadId)}
-          >
-            Board
-          </button>
-        {/if}
-        <button
-          type="button"
-          class="swarm-status-dismiss"
-          title="Dismiss until next post"
-          aria-label="Dismiss swarm status row"
-          onclick={() => {
-            dismissedSwarmThreadId = threadId;
-            dismissedSwarmPostCount = agySwarm.postCount;
-          }}
-        >
-          ×
-        </button>
-      </div>
-    </div>
-  {/if}
-
-  {#if pttSnapshot.state !== 'idle' || voiceError}
-    <div
-      class="voice-bar"
-      class:recording={pttSnapshot.state === 'recording'}
-      class:transcribing={pttSnapshot.state === 'transcribing'}
-      class:has-error={Boolean(voiceError)}
-      role="status"
-      aria-live="polite"
-    >
-      {#if pttSnapshot.state === 'recording'}
-        <span class="voice-rec-dot" aria-hidden="true"></span>
-        <span class="voice-tag">REC {formatVoiceDuration(pttSnapshot.durationMs)}</span>
-        <span class="voice-meter" aria-hidden="true">
-          <span
-            class="voice-meter-fill"
-            style="width: {Math.min(100, Math.round(pttSnapshot.level * 280))}%"
-          ></span>
-        </span>
-        <span class="voice-preview truncate">
-          {pttSnapshot.previewText || 'Listening locally (whisper.cpp)…'}
-        </span>
-        <span class="voice-hint">Release Space · Esc cancel</span>
-        <button
-          type="button"
-          class="mini"
-          onclick={() => pttController?.cancel()}
-          aria-label="Cancel voice recording"
-        >
-          Cancel
-        </button>
-      {:else if pttSnapshot.state === 'holding'}
-        <span class="voice-tag">VOICE</span>
-        <span class="voice-preview">Hold Spacebar to start dictation…</span>
-      {:else if pttSnapshot.state === 'transcribing'}
-        <span class="voice-tag">TRANSCRIBING</span>
-        <span class="voice-preview truncate">
-          {pttSnapshot.previewText || 'Finalizing local whisper.cpp transcript…'}
-        </span>
-      {:else if voiceError}
-        <span class="voice-err-text truncate">[voice] {voiceError}</span>
-        {#if onOpenVoiceSettings}
-          <button
-            type="button"
-            class="mini ok"
-            onclick={() => {
-              voiceError = null;
-              onOpenVoiceSettings();
-            }}
-          >
-            Voice Settings
-          </button>
-        {/if}
-        <button
-          type="button"
-          class="mini"
-          onclick={() => (voiceError = null)}
-          aria-label="Dismiss voice error"
-        >
-          ×
-        </button>
-      {/if}
-    </div>
-  {/if}
-
-  {#if session.queuedPrompts.length > 0}
-    <div class="queue-tray" role="region" aria-label="Queued prompts">
-      <div class="queue-tray-head">
-        <span class="queue-tag">QUEUED ({session.queuedPrompts.length})</span>
-        {#if session.queuePaused}
-          <span class="queue-status paused">paused</span>
-        {:else if hasWaitingSteer}
-          <span class="queue-status steer">
-            waiting for {session.activeToolCount} {session.activeToolCount === 1 ? 'tool' : 'tools'}…
-          </span>
-        {:else}
-          <span class="queue-hint">auto-sends FIFO when ready</span>
-        {/if}
-        <div class="queue-head-actions">
-          {#if session.queuePaused || session.runState === 'idle'}
+      {#if fileMenuItems.length > 0}
+        <div class="slash-menu" role="listbox" aria-label="Workspace files">
+          {#each fileMenuItems as item, idx (item.path)}
             <button
               type="button"
-              class="mini ok"
-              disabled={queueBusy}
-              onclick={() => void handleResumePromptQueue()}
-              title="Send the next queued prompt now"
+              role="option"
+              aria-selected={idx === fileMenuIndex}
+              class="slash-item"
+              class:active={idx === fileMenuIndex}
+              onmousedown={(e) => {
+                e.preventDefault();
+                applyFileMenuItem(item);
+              }}
             >
-              Send Next
+              <span class="slash-cmd" translate="no">@{item.name}</span>
+              <span class="slash-kind">file</span>
+              <span class="slash-desc mono truncate">{item.path}</span>
             </button>
-          {/if}
-          <button
-            type="button"
-            class="mini"
-            disabled={queueBusy}
-            onclick={() => void handleClearPromptQueue()}
-            title="Clear all queued prompts"
-          >
-            Clear
-          </button>
+          {/each}
         </div>
-      </div>
-      <div class="queue-list">
-        {#each session.queuedPrompts as item, idx (item.id)}
-          <div class="queue-row mode-{item.mode}">
-            <span class="queue-idx">#{idx + 1}</span>
-            <span class="queue-mode-badge mode-{item.mode}">
-              {item.mode === 'hard' ? 'steer' : item.mode}
-            </span>
-            <span class="queue-text truncate" title={item.text}>
-              {item.text.replace(/\s+/g, ' ').trim()}
-            </span>
-            {#if item.files && item.files.length > 0}
-              <span class="queue-files">+{item.files.length}f</span>
+      {/if}
+
+      {#if showSwarmStatusRow && agySwarm}
+        <div class="swarm-status-row" role="status" aria-label="Antigravity swarm status">
+          <div class="swarm-status-main">
+            {#if agySwarm.live}
+              <span class="swarm-live-dot" title="Swarm live" aria-hidden="true"></span>
             {/if}
-            <div class="queue-row-actions">
-              {#if item.mode === 'soft'}
-                <button
-                  type="button"
-                  class="queue-btn steer"
-                  disabled={queueBusy}
-                  title="Hard Send (Steer): send after active tool finishes without killing it"
-                  onclick={() => void handlePromoteQueuedPrompt(item.id, 'hard')}
-                >
-                  Steer
-                </button>
-              {/if}
-              {#if item.mode !== 'interrupt'}
-                <button
-                  type="button"
-                  class="queue-btn interrupt"
-                  disabled={queueBusy}
-                  title="Interrupt: cancel active turn immediately and send now"
-                  onclick={() => void handlePromoteQueuedPrompt(item.id, 'interrupt')}
-                >
-                  Now
-                </button>
-              {/if}
+            <span class="swarm-status-tag">Swarm</span>
+            <span class="swarm-status-title truncate" title={agySwarm.title || agySwarm.swarmId}>
+              {agySwarm.title || 'Antigravity Swarm'}
+            </span>
+            <span class="swarm-status-meta">
+              {agySwarm.workingCount > 0 ? `${agySwarm.workingCount} working` : 'idle'}
+            </span>
+            <span class="swarm-status-sep" aria-hidden="true">·</span>
+            <span class="swarm-status-meta">#{agySwarm.postCount} posts</span>
+            {#if swarmLatest}
+              <span class="swarm-status-sep" aria-hidden="true">·</span>
+              <span class="swarm-status-snippet truncate" title={`#${swarmLatest.seq} @${swarmLatest.agent}: ${swarmLatest.snippet}`}>
+                <span class="swarm-status-agent" translate="no">@{swarmLatest.agent}:</span> {swarmLatest.snippet}
+              </span>
+            {/if}
+          </div>
+          <div class="swarm-status-actions">
+            {#if onOpenSwarm}
               <button
                 type="button"
-                class="queue-btn"
-                disabled={queueBusy}
-                title="Move back into composer to edit"
-                onclick={() => void handleEditQueuedPrompt(item.id)}
+                class="swarm-status-btn"
+                onclick={() => onOpenSwarm(threadId)}
               >
-                Edit
+                Board
               </button>
+            {/if}
+            <button
+              type="button"
+              class="ghost-icon-btn"
+              title="Dismiss until next post"
+              aria-label="Dismiss swarm status row"
+              onclick={() => {
+                dismissedSwarmThreadId = threadId;
+                dismissedSwarmPostCount = agySwarm.postCount;
+              }}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      {#if session.queuedPrompts.length > 0}
+        <div class="queue-tray" role="region" aria-label="Queued prompts">
+          <div class="queue-tray-head">
+            <span class="queue-tag">Queued <span class="queue-count">{session.queuedPrompts.length}</span></span>
+            {#if session.queuePaused}
+              <span class="queue-status paused">Paused</span>
+            {:else if hasWaitingSteer}
+              <span class="queue-status steer">
+                Waiting for {session.activeToolCount} {session.activeToolCount === 1 ? 'tool' : 'tools'}…
+              </span>
+            {:else}
+              <span class="queue-hint">Auto-sends in order when ready</span>
+            {/if}
+            <div class="queue-head-actions">
+              {#if session.queuePaused || session.runState === 'idle'}
+                <button
+                  type="button"
+                  class="pill-btn ok"
+                  disabled={queueBusy}
+                  onclick={() => void handleResumePromptQueue()}
+                  title="Send the next queued prompt now"
+                >
+                  Send next
+                </button>
+              {/if}
               <button
                 type="button"
-                class="queue-btn"
+                class="pill-btn"
                 disabled={queueBusy}
-                aria-label="Remove queued prompt"
-                title="Remove from queue"
-                onclick={() => void handleRemoveQueuedPrompt(item.id)}
+                onclick={() => void handleClearPromptQueue()}
+                title="Clear all queued prompts"
               >
-                ×
+                Clear
               </button>
             </div>
           </div>
-        {/each}
-      </div>
-    </div>
-  {/if}
+          <div class="queue-list">
+            {#each session.queuedPrompts as item, idx (item.id)}
+              <div class="queue-row mode-{item.mode}">
+                <span class="queue-idx">#{idx + 1}</span>
+                <span class="queue-mode-badge mode-{item.mode}">
+                  {item.mode === 'hard' ? 'steer' : item.mode}
+                </span>
+                <span class="queue-text truncate" title={item.text}>
+                  {item.text.replace(/\s+/g, ' ').trim()}
+                </span>
+                {#if item.files && item.files.length > 0}
+                  <span class="queue-files">+{item.files.length}f</span>
+                {/if}
+                <div class="queue-row-actions">
+                  {#if item.mode === 'soft'}
+                    <button
+                      type="button"
+                      class="queue-btn steer"
+                      disabled={queueBusy}
+                      title="Hard Send (Steer): send after active tool finishes without killing it"
+                      onclick={() => void handlePromoteQueuedPrompt(item.id, 'hard')}
+                    >
+                      Steer
+                    </button>
+                  {/if}
+                  {#if item.mode !== 'interrupt'}
+                    <button
+                      type="button"
+                      class="queue-btn interrupt"
+                      disabled={queueBusy}
+                      title="Interrupt: cancel active turn immediately and send now"
+                      onclick={() => void handlePromoteQueuedPrompt(item.id, 'interrupt')}
+                    >
+                      Now
+                    </button>
+                  {/if}
+                  <button
+                    type="button"
+                    class="queue-btn"
+                    disabled={queueBusy}
+                    title="Move back into composer to edit"
+                    onclick={() => void handleEditQueuedPrompt(item.id)}
+                  >
+                    Edit
+                  </button>
+                  <button
+                    type="button"
+                    class="queue-btn queue-rm"
+                    disabled={queueBusy}
+                    aria-label="Remove queued prompt"
+                    title="Remove from queue"
+                    onclick={() => void handleRemoveQueuedPrompt(item.id)}
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
 
-  <form
-    class="prompt-bar"
-    onsubmit={(e) => {
-      e.preventDefault();
-      void handleSubmit('soft');
-    }}
-  >
-    <span class="prompt-prefix" aria-hidden="true">&gt;</span>
-    <textarea
-      bind:this={promptEl}
-      bind:value={promptText}
-      data-voice-composer="true"
-      data-tui-autofocus
-      rows="1"
-      placeholder={isRecovering
-        ? 'recovering agent… type or hold Space to queue'
-        : session.runState === 'idle'
-          ? 'prompt, @file, / commands, or hold Spacebar for voice'
-          : session.runState === 'starting'
-            ? 'starting agent… type or hold Space to queue'
-            : session.runState === 'running'
-              ? 'type or hold Space to queue · ↵ soft · Alt+↵ steer · Ctrl+↵ interrupt'
-              : session.runState === 'waiting-permission'
-                ? 'permission pending (y/a/n) · or queue / steer / interrupt'
-                : '/resume · /restart · /help'}
-      aria-label={`Prompt for ${thread.info.title}`}
-      onfocus={() => onFocusPane?.()}
-      oninput={() => {
-        slashMenuDismissed = false;
-        fileMenuDismissed = false;
-        resizePrompt();
-      }}
-      onkeydown={handlePromptKeydown}
-    ></textarea>
-    {#if isBusyForQueue && promptText.trim().length > 0}
-      <div class="send-mode-btns" role="group" aria-label="Mid-run send options">
-        <button
-          type="button"
-          class="send-mode-btn soft"
-          title="Soft Send (Enter): queue to send automatically when turn finishes"
-          onclick={() => void handleSubmit('soft')}
+      {#if pttSnapshot.state !== 'idle' || voiceError}
+        <div
+          class="voice-bar"
+          class:recording={pttSnapshot.state === 'recording'}
+          class:transcribing={pttSnapshot.state === 'transcribing'}
+          class:has-error={Boolean(voiceError)}
+          role="status"
+          aria-live="polite"
         >
-          Queue
-        </button>
-        <button
-          type="button"
-          class="send-mode-btn steer"
-          title="Hard Send / Steer (Alt+Enter): wait for active tool(s) to finish cleanly, then steer"
-          onclick={() => void handleSubmit('hard')}
-        >
-          Steer
-        </button>
-        <button
-          type="button"
-          class="send-mode-btn interrupt"
-          title="Interrupt (Ctrl+Enter): cancel current turn/command immediately and send now"
-          onclick={() => void handleSubmit('interrupt')}
-        >
-          Interrupt
-        </button>
-      </div>
-    {/if}
-    {#if voiceStatus === null || voiceStatus.config.enabled}
-      <button
-        type="button"
-        class="voice-mic-btn"
-        class:recording={pttSnapshot.state === 'recording'}
-        class:transcribing={pttSnapshot.state === 'transcribing'}
-        aria-label="Hold to dictate (local whisper.cpp)"
-        title="Hold to dictate (or hold Spacebar / Ctrl+Shift+Space)"
-        onpointerdown={handleMicPointerDown}
-        onpointerup={handleMicPointerUp}
-        onpointerleave={handleMicPointerUp}
-        onpointercancel={handleMicPointerUp}
-        onkeydown={handleMicKeydown}
+          {#if pttSnapshot.state === 'recording'}
+            <span class="voice-rec-dot" aria-hidden="true"></span>
+            <span class="voice-tag">REC {formatVoiceDuration(pttSnapshot.durationMs)}</span>
+            <span class="voice-meter" aria-hidden="true">
+              <span
+                class="voice-meter-fill"
+                style="width: {Math.min(100, Math.round(pttSnapshot.level * 280))}%"
+              ></span>
+            </span>
+            <span class="voice-preview truncate">
+              {pttSnapshot.previewText || 'Listening locally (whisper.cpp)…'}
+            </span>
+            <span class="voice-hint">Release Space · Esc cancel</span>
+            <button
+              type="button"
+              class="pill-btn"
+              onclick={() => pttController?.cancel()}
+              aria-label="Cancel voice recording"
+            >
+              Cancel
+            </button>
+          {:else if pttSnapshot.state === 'holding'}
+            <span class="voice-tag">Voice</span>
+            <span class="voice-preview">Hold Spacebar to start dictation…</span>
+          {:else if pttSnapshot.state === 'transcribing'}
+            <span class="voice-tag">Transcribing</span>
+            <span class="voice-preview truncate">
+              {pttSnapshot.previewText || 'Finalizing local whisper.cpp transcript…'}
+            </span>
+          {:else if voiceError}
+            <span class="voice-err-text truncate">{voiceError}</span>
+            {#if onOpenVoiceSettings}
+              <button
+                type="button"
+                class="pill-btn ok"
+                onclick={() => {
+                  voiceError = null;
+                  onOpenVoiceSettings();
+                }}
+              >
+                Voice settings
+              </button>
+            {/if}
+            <button
+              type="button"
+              class="ghost-icon-btn"
+              onclick={() => (voiceError = null)}
+              aria-label="Dismiss voice error"
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <line x1="18" y1="6" x2="6" y2="18"></line>
+                <line x1="6" y1="6" x2="18" y2="18"></line>
+              </svg>
+            </button>
+          {/if}
+        </div>
+      {/if}
+
+      <form
+        class="composer-card"
+        data-slot="composer"
+        onsubmit={(e) => {
+          e.preventDefault();
+          void handleSubmit('soft');
+        }}
       >
-        {pttSnapshot.state === 'recording'
-          ? '● REC'
-          : pttSnapshot.state === 'transcribing'
-            ? '…'
-            : 'MIC'}
-      </button>
-    {/if}
-  </form>
+        {#if attachedFiles.length > 0}
+          <div class="attached-files-bar" aria-label="Attached files">
+            {#each attachedFiles as filePath (filePath)}
+              <span class="file-chip" title={filePath}>
+                <span class="file-chip-tag" aria-hidden="true">@</span>
+                <span class="file-chip-path truncate" translate="no">{filePath}</span>
+                <button
+                  type="button"
+                  class="file-chip-rm"
+                  aria-label={`Remove ${filePath}`}
+                  onclick={() => removeAttachedFile(filePath)}
+                >
+                  ×
+                </button>
+              </span>
+            {/each}
+          </div>
+        {/if}
+
+        <textarea
+          bind:this={promptEl}
+          bind:value={promptText}
+          class="composer-textarea"
+          data-voice-composer="true"
+          data-tui-autofocus
+          rows="1"
+          placeholder={isRecovering
+            ? 'Recovering agent… type or hold Space to queue…'
+            : session.runState === 'idle'
+              ? 'Ask anything, @file, / commands, or hold Space for voice…'
+              : session.runState === 'starting'
+                ? 'Starting agent… type or hold Space to queue…'
+                : session.runState === 'running'
+                  ? 'Type to queue · ↵ queue · Alt+↵ steer · Ctrl+↵ interrupt…'
+                  : session.runState === 'waiting-permission'
+                    ? 'Permission pending (y/a/n) · or type to queue…'
+                    : 'Session stopped · type /resume or /restart…'}
+          aria-label={`Prompt for ${thread.info.title}`}
+          onfocus={() => onFocusPane?.()}
+          oninput={() => {
+            slashMenuDismissed = false;
+            fileMenuDismissed = false;
+            resizePrompt();
+          }}
+          onkeydown={handlePromptKeydown}
+        ></textarea>
+
+        <div class="composer-footer" data-slot="composer-footer">
+          <div class="composer-tools" aria-label="Session controls">
+            {#if showLiveConfigBar || (minimalChrome && (session.contextUsed > 0 || session.contextSize > 0))}
+              {@const miniCtx = minimalChrome
+                ? formatContextUsage(session.contextUsed, session.contextSize)
+                : null}
+              {@const miniCost = minimalChrome
+                ? formatSessionCost(session.costAmount, session.costCurrency)
+                : null}
+              {#each selectConfigOptions as opt (opt.id)}
+                <div class="acp-config-control">
+                  <ApexSelect
+                    value={opt.currentValue}
+                    options={(opt.options ?? []).map((v) => ({
+                      value: v.value,
+                      label: v.name || v.value,
+                      detail: v.group,
+                    }))}
+                    disabled={configBusy}
+                    compact
+                    ariaLabel={`Session ${opt.name || opt.id}`}
+                    onChange={(val) => void handleSelectConfigOption(opt.id, val)}
+                  />
+                </div>
+              {/each}
+              {#if threadHarness === 'claude'}
+                <button
+                  type="button"
+                  class="acp-toggle-btn"
+                  class:selected={Boolean(session.ultracode)}
+                  disabled={configBusy}
+                  aria-pressed={Boolean(session.ultracode)}
+                  title="Toggle Claude Ultracode mode"
+                  onclick={() => void handleToggleUltracode()}
+                >
+                  Ultracode
+                </button>
+              {/if}
+              {#if minimalChrome && onOpenSwarm && threadHarness === 'agy' && Boolean(agySwarm?.exists)}
+                <button
+                  type="button"
+                  class="acp-toggle-btn"
+                  class:selected={swarmActiveCount > 0 || Boolean(agySwarm?.exists)}
+                  title="Open Antigravity Swarm Board"
+                  onclick={() => onOpenSwarm(threadId)}
+                >
+                  Swarm{#if swarmActiveCount > 0}{' '}{swarmActiveCount}{:else if agySwarm?.exists && agySwarm.postCount > 0}{' '}#{agySwarm.postCount}{/if}
+                </button>
+              {/if}
+              {#if miniCtx}
+                <span class="mini-ctx ctx-{miniCtx.level}" title={miniCtx.tooltip}>{miniCtx.label}</span>
+              {/if}
+              {#if miniCost}
+                <span class="mini-cost">{miniCost}</span>
+              {/if}
+            {/if}
+          </div>
+
+          <div class="composer-actions">
+            {#if isBusyForQueue && promptText.trim().length > 0}
+              <div class="send-mode-btns" role="group" aria-label="Mid-run send options">
+                <button
+                  type="button"
+                  class="send-mode-btn soft"
+                  title="Soft Send (Enter): queue to send automatically when turn finishes"
+                  onclick={() => void handleSubmit('soft')}
+                >
+                  Queue
+                </button>
+                <button
+                  type="button"
+                  class="send-mode-btn steer"
+                  title="Hard Send / Steer (Alt+Enter): wait for active tool(s) to finish cleanly, then steer"
+                  onclick={() => void handleSubmit('hard')}
+                >
+                  Steer
+                </button>
+                <button
+                  type="button"
+                  class="send-mode-btn interrupt"
+                  title="Interrupt (Ctrl+Enter): cancel current turn/command immediately and send now"
+                  onclick={() => void handleSubmit('interrupt')}
+                >
+                  Interrupt
+                </button>
+              </div>
+            {/if}
+
+            {#if voiceStatus === null || voiceStatus.config.enabled}
+              <button
+                type="button"
+                class="voice-mic-btn"
+                class:recording={pttSnapshot.state === 'recording'}
+                class:transcribing={pttSnapshot.state === 'transcribing'}
+                aria-label="Hold to dictate (local whisper.cpp)"
+                title="Hold to dictate (or hold Spacebar / Ctrl+Shift+Space)"
+                onpointerdown={handleMicPointerDown}
+                onpointerup={handleMicPointerUp}
+                onpointerleave={handleMicPointerUp}
+                onpointercancel={handleMicPointerUp}
+                onkeydown={handleMicKeydown}
+              >
+                {#if pttSnapshot.state === 'recording'}
+                  <span class="mic-rec-dot" aria-hidden="true"></span>
+                  <span>REC</span>
+                {:else if pttSnapshot.state === 'transcribing'}
+                  <span>…</span>
+                {:else}
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path>
+                    <path d="M19 10v2a7 7 0 0 1-14 0v-2"></path>
+                    <line x1="12" y1="19" x2="12" y2="23"></line>
+                    <line x1="8" y1="23" x2="16" y2="23"></line>
+                  </svg>
+                {/if}
+              </button>
+            {/if}
+
+            {#if isTurnActive && promptText.trim().length === 0}
+              <button
+                type="button"
+                class="stop-btn"
+                aria-label="Stop response"
+                title="Stop response (Esc / Ctrl+C)"
+                onclick={() => void handleCancelTurn()}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <rect x="5" y="5" width="14" height="14" rx="2"></rect>
+                </svg>
+              </button>
+            {:else if !(isBusyForQueue && promptText.trim().length > 0)}
+              <button
+                type="submit"
+                class="send-btn"
+                aria-label="Send prompt"
+                title="Send prompt (Enter)"
+                disabled={!promptText.trim() || canRestart}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <line x1="12" y1="19" x2="12" y2="5"></line>
+                  <polyline points="5 12 12 5 19 12"></polyline>
+                </svg>
+              </button>
+            {/if}
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
 </section>
 
 <style>
@@ -2529,16 +2870,20 @@
     display: flex;
     flex-direction: column;
     background: var(--bg);
+    color: var(--fg);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
   }
 
+  /* ── Quiet slim header ──────────────────────────────────────────────── */
   .canvas-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 4px 8px;
-    background: var(--bg-elevated);
-    border-bottom: 1px solid var(--border);
+    min-height: 40px;
+    padding: 6px clamp(10px, 2%, 16px);
+    background: var(--bg);
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-shrink: 0;
     min-width: 0;
   }
@@ -2547,7 +2892,7 @@
   .head-actions {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
     min-width: 0;
   }
 
@@ -2562,56 +2907,92 @@
 
   .head-title {
     color: var(--fg);
-    font-size: 12px;
-    font-weight: 600;
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    flex: 0 1 auto;
+    min-width: 60px;
   }
 
   .pill {
-    color: var(--accent);
-    font-size: 10px;
-    border: 1px solid var(--border);
-    padding: 0 4px;
-    background: var(--bg);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--fg-muted);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    border-radius: var(--radius-pill, 999px);
+    padding: 2px 8px;
+    line-height: 1.4;
     flex-shrink: 0;
-    letter-spacing: 0.04em;
+  }
+
+  .branch-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 140px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--fg-dim);
+    flex: 0 2 auto;
+    min-width: 0;
+  }
+
+  .inline-icon {
+    flex-shrink: 0;
+    opacity: 0.75;
   }
 
   .env-pill {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     max-width: 190px;
-    font-size: 10px;
-    padding: 0 5px;
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-    background: color-mix(in srgb, var(--accent) 10%, var(--bg));
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 9px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
     color: var(--accent);
     cursor: pointer;
     flex-shrink: 0;
-    line-height: 1.5;
+    line-height: 1.4;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
   }
 
   .env-pill:hover {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 18%, var(--bg));
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    border-color: transparent;
   }
 
   .env-pill.tone-ok {
-    border-color: color-mix(in srgb, var(--ok) 50%, transparent);
     color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 10%, var(--bg));
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+  }
+
+  .env-pill.tone-ok:hover {
+    background: color-mix(in srgb, var(--ok) 18%, transparent);
   }
 
   .env-pill.tone-warn {
-    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
     color: var(--warn);
-    background: color-mix(in srgb, var(--warn) 10%, var(--bg));
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+  }
+
+  .env-pill.tone-warn:hover {
+    background: color-mix(in srgb, var(--warn) 18%, transparent);
   }
 
   .env-pill.tone-err {
-    border-color: color-mix(in srgb, var(--err) 55%, transparent);
     color: var(--err);
-    background: color-mix(in srgb, var(--err) 10%, var(--bg));
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+  }
+
+  .env-pill.tone-err:hover {
+    background: color-mix(in srgb, var(--err) 18%, transparent);
   }
 
   .env-dot {
@@ -2638,54 +3019,61 @@
     display: inline-flex;
     align-items: center;
     max-width: 150px;
-    font-size: 10px;
-    padding: 0 5px;
-    border: 1px solid color-mix(in srgb, var(--ok) 50%, transparent);
-    background: color-mix(in srgb, var(--ok) 10%, var(--bg));
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 9px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
     color: var(--ok);
     cursor: pointer;
     flex-shrink: 0;
-    line-height: 1.5;
-    letter-spacing: 0.03em;
+    line-height: 1.4;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease);
   }
 
   .sbx-pill:hover {
-    border-color: var(--ok);
-    background: color-mix(in srgb, var(--ok) 18%, var(--bg));
+    background: color-mix(in srgb, var(--ok) 18%, transparent);
+    border-color: transparent;
   }
 
   .sbx-pill.strict {
-    border-color: color-mix(in srgb, var(--warn) 55%, transparent);
-    background: color-mix(in srgb, var(--warn) 10%, var(--bg));
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
     color: var(--warn);
   }
 
   .sbx-pill.strict:hover {
-    border-color: var(--warn);
-    background: color-mix(in srgb, var(--warn) 18%, var(--bg));
+    background: color-mix(in srgb, var(--warn) 18%, transparent);
   }
 
-  .state-label {
+  .state-pill {
     font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 999px);
     flex-shrink: 0;
   }
 
   .state-text-idle {
-    color: var(--ok);
+    color: var(--fg-dim);
   }
 
   .state-text-running,
   .state-text-starting {
     color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .state-text-waiting-permission,
   .state-text-recovering {
     color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
   .state-text-error {
     color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
   .state-text-stopped {
@@ -2709,16 +3097,24 @@
     background: var(--accent);
   }
 
+  .dot.state-running {
+    animation: status-pulse 1.8s ease-in-out infinite;
+  }
+
   .dot.state-waiting-permission,
   .dot.state-recovering {
     background: var(--warn);
   }
 
   .dot.state-recovering {
-    animation: recovery-pulse 1.4s ease-in-out infinite;
+    animation: status-pulse 1.4s ease-in-out infinite;
   }
 
-  @keyframes recovery-pulse {
+  .dot.state-error {
+    background: var(--err);
+  }
+
+  @keyframes status-pulse {
     0%,
     100% {
       opacity: 1;
@@ -2728,95 +3124,251 @@
     }
   }
 
-  .dot.state-error {
-    background: var(--err);
+  .head-icon-btn,
+  .ghost-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    color: var(--fg-dim);
+    cursor: pointer;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
   }
 
-  .mini {
-    padding: 1px 6px;
-    font-size: 11px;
+  .head-icon-btn:hover:not(:disabled),
+  .ghost-icon-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: transparent;
+    color: var(--fg);
   }
 
-  .mini.ok {
-    border-color: var(--ok);
+  .head-icon-btn.active {
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    color: var(--fg);
+  }
+
+  .pill-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 3px 10px;
+    font-size: 11.5px;
+    font-weight: 500;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-surface, var(--bg-elevated));
+    color: var(--fg-muted);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      border-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .pill-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border);
+    color: var(--fg);
+  }
+
+  .pill-btn.ok {
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    border-color: transparent;
     color: var(--ok);
   }
 
-  .mini.ok:hover:not(:disabled) {
-    background: var(--bg-hover);
+  .pill-btn.ok:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ok) 20%, transparent);
+    border-color: transparent;
   }
 
-  .mini.accent {
-    border-color: var(--border-strong);
-  }
-
-  .mini.accent:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-
-  .mini.warn:hover:not(:disabled) {
-    border-color: var(--warn);
-    color: var(--warn);
-  }
-
-  .mini.danger:hover:not(:disabled) {
-    border-color: var(--err);
+  .pill-btn.danger {
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    border-color: transparent;
     color: var(--err);
   }
 
-  .search-bar {
-    display: flex;
+  .pill-btn.danger:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--err) 20%, transparent);
+    border-color: transparent;
+  }
+
+  .swarm-head-btn {
+    display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
-    background: var(--bg-elevated);
-    border-bottom: 1px solid var(--border);
+    gap: 5px;
+    padding: 3px 10px;
+    font-size: 11.5px;
+    font-weight: 500;
+    border-radius: var(--radius-pill, 999px);
+    border: 1px solid transparent;
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    color: var(--fg-muted);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .swarm-head-btn:hover {
+    background: var(--bg-hover);
+    border-color: transparent;
+    color: var(--fg);
+  }
+
+  .swarm-head-btn.has-active {
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    color: var(--accent);
+  }
+
+  .swarm-head-btn.has-active:hover {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+
+  .swarm-badge {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
+    border-radius: var(--radius-pill, 999px);
+    padding: 0 5px;
+    line-height: 1.4;
+  }
+
+  .swarm-badge.muted {
+    color: var(--fg-muted);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+  }
+
+  /* ── Inline search, notices & status banners ────────────────────────── */
+  .notice-bar {
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     flex-shrink: 0;
   }
 
-  .search-glyph {
-    color: var(--accent);
-    font-weight: 700;
+  .notice-inner {
+    width: 100%;
+    max-width: 780px;
+    margin: 0 auto;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .notice-text {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    line-height: 1.55;
+    color: var(--fg-muted);
+  }
+
+  .search-bar {
+    padding: 6px 16px;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    flex-shrink: 0;
+  }
+
+  .search-inner {
+    width: 100%;
+    max-width: 780px;
+    margin: 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .search-icon {
+    color: var(--fg-dim);
     flex-shrink: 0;
   }
 
   .search-input {
     flex: 1;
     min-width: 0;
-    padding: 2px 6px;
-    font-size: 12px;
+    padding: 4px 10px;
+    font-size: 12.5px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-surface, var(--bg-elevated));
+    color: var(--fg);
+    transition: border-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .search-input:focus-visible {
+    outline: none;
+    border-color: var(--accent);
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
   }
 
   .search-count {
+    font-family: var(--font-mono);
     font-size: 11px;
+    font-variant-numeric: tabular-nums;
     color: var(--fg-muted);
-    min-width: 58px;
+    min-width: 60px;
     text-align: right;
     flex-shrink: 0;
   }
 
+  .search-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+  }
+
   .banner {
+    padding: 7px 16px;
+    font-size: 12.5px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    flex-shrink: 0;
+  }
+
+  .banner-inner {
+    width: 100%;
+    max-width: 780px;
+    margin: 0 auto;
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 12px;
+  }
+
+  .banner-msg {
+    display: flex;
+    align-items: center;
     gap: 8px;
-    padding: 4px 8px;
-    font-size: 12px;
-    border-bottom: 1px solid var(--border);
-    flex-shrink: 0;
+    min-width: 0;
+    flex: 1;
   }
 
   .banner.error {
     color: var(--err);
-    background: color-mix(in srgb, var(--err) 8%, transparent);
-    border-bottom-color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
   .banner.recovering {
     color: var(--warn);
-    background: color-mix(in srgb, var(--warn) 10%, transparent);
-    border-bottom-color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
   .banner-actions {
@@ -2826,6 +3378,7 @@
     flex-shrink: 0;
   }
 
+  /* ── Editorial conversation stream ──────────────────────────────────── */
   .stream-wrap {
     position: relative;
     flex: 1;
@@ -2838,13 +3391,17 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: 8px 10px;
+    overscroll-behavior: contain;
+    padding: 18px clamp(12px, 3%, 24px) 24px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 12px;
   }
 
   .virtual-list {
+    width: 100%;
+    max-width: 780px;
+    margin: 0 auto;
     display: flex;
     flex-direction: column;
     gap: 0;
@@ -2858,59 +3415,222 @@
 
   .virtual-row {
     box-sizing: border-box;
-    padding-bottom: 6px;
+    padding-bottom: 14px;
     flex-shrink: 0;
   }
 
-  .virtual-row[data-block-index='0'] .user-line {
-    border-top: 0;
+  .virtual-row.is-collapsible {
+    padding-bottom: 8px;
+  }
+
+  .virtual-row.is-user {
+    padding-top: 8px;
+    padding-bottom: 14px;
+  }
+
+  .virtual-row[data-block-index='0'].is-user {
+    padding-top: 0;
+  }
+
+  .stream-cap-notice {
+    width: 100%;
+    max-width: 780px;
+    margin: 0 auto;
+    padding: 7px 12px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    color: var(--warn);
+    font-size: 12px;
   }
 
   .empty {
+    width: 100%;
+    max-width: 780px;
+    margin: auto;
+    padding: 48px 16px;
     display: flex;
     flex-direction: column;
-    gap: 5px;
-    padding: 4px 0;
-  }
-
-  .empty code {
-    color: var(--accent);
-    font-family: inherit;
-  }
-
-  .user-line {
-    display: flex;
-    align-items: flex-start;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
     gap: 8px;
-    padding: 4px 0 2px;
-    border-top: 1px solid var(--border);
   }
 
-  .user-line:first-child {
-    border-top: 0;
+  .empty-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--fg-dim);
+    margin-bottom: 2px;
   }
 
-  .prompt-glyph {
-    color: var(--accent);
-    font-weight: 700;
-    flex-shrink: 0;
+  .empty-dot.state-idle {
+    background: var(--ok);
+  }
+
+  .empty-dot.state-running,
+  .empty-dot.state-starting {
+    background: var(--accent);
+  }
+
+  .empty-dot.state-waiting-permission,
+  .empty-dot.state-recovering {
+    background: var(--warn);
+  }
+
+  .empty-dot.state-error {
+    background: var(--err);
+  }
+
+  .empty-title {
+    font-size: 15px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    color: var(--fg);
+    text-wrap: balance;
+  }
+
+  .empty-sub {
+    font-size: 12.5px;
+    color: var(--fg-muted);
+    text-wrap: pretty;
+  }
+
+  .empty-sub code {
+    font-family: var(--font-mono);
+    font-size: 0.92em;
+    color: var(--fg);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    padding: 1px 6px;
+    border-radius: var(--radius-xs, 4px);
+  }
+
+  /* User prompt card */
+  .user-bubble {
+    background: var(--bg-elevated);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-lg, 12px);
+    padding: 11px 15px;
   }
 
   .user-text {
     color: var(--fg);
-    font-weight: 600;
+    font-weight: 450;
+    line-height: 1.55;
   }
 
+  /* Open editorial assistant turn */
   .assistant-block {
-    padding: 2px 0 2px 16px;
+    padding: 2px 2px;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 12px;
   }
 
+  .text-body {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
+    font-size: calc(var(--tui-font-size, 13px) * 1.05);
+    line-height: 1.62;
+    color: var(--fg);
+  }
+
+  /* Editorial markdown prose */
+  .prose-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
+    font-size: calc(var(--tui-font-size, 13px) * 1.05);
+    line-height: 1.62;
+    color: var(--fg);
+    word-break: break-word;
+  }
+
+  .prose-gap {
+    height: 6px;
+    flex-shrink: 0;
+  }
+
+  .prose-para {
+    margin: 0;
+    white-space: pre-wrap;
+  }
+
+  .prose-heading {
+    margin: 4px 0 2px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+    color: var(--fg);
+    text-wrap: balance;
+  }
+
+  .prose-heading.level-1 {
+    font-size: 1.2em;
+    line-height: 1.35;
+  }
+
+  .prose-heading.level-2 {
+    font-size: 1.1em;
+    line-height: 1.4;
+  }
+
+  .prose-heading.level-3 {
+    font-size: 1.02em;
+    line-height: 1.45;
+  }
+
+  .prose-quote {
+    margin: 2px 0;
+    padding: 4px 12px;
+    border-left: 2px solid var(--border-strong);
+    color: var(--fg-muted);
+    white-space: pre-wrap;
+  }
+
+  .prose-bullet {
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+  }
+
+  .bullet-dot {
+    width: 4.5px;
+    height: 4.5px;
+    border-radius: 50%;
+    background: var(--fg-dim);
+    margin-top: 0.62em;
+    flex-shrink: 0;
+  }
+
+  .bullet-body {
+    flex: 1;
+    min-width: 0;
+    white-space: pre-wrap;
+  }
+
+  .prose-block strong {
+    font-weight: 600;
+    color: var(--fg);
+  }
+
+  .inline-code {
+    font-family: var(--font-mono);
+    font-size: 0.89em;
+    padding: 1px 5px;
+    border-radius: var(--radius-xs, 4px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    color: var(--fg);
+  }
+
+  /* Code blocks */
   .code-block {
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-md, 8px);
     background: var(--bg-code);
+    overflow: hidden;
   }
 
   .code-head {
@@ -2918,39 +3638,56 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 2px 8px;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg-elevated);
+    padding: 5px 10px 5px 13px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
   }
 
   .code-lang {
+    font-family: var(--font-mono);
     font-size: 11px;
-    color: var(--fg-muted);
-    letter-spacing: 0.03em;
+    color: var(--fg-dim);
+    letter-spacing: 0.02em;
   }
 
   .copy-btn {
-    font-size: 10px;
-    padding: 0 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm, 6px);
     color: var(--fg-muted);
-    background: var(--bg);
-    border: 1px solid var(--border);
-    line-height: 1.5;
+    background: transparent;
+    border: 1px solid transparent;
+    line-height: 1.4;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
   }
 
   .copy-btn:hover {
-    color: var(--accent);
-    border-color: var(--accent);
+    color: var(--fg);
+    background: var(--bg-hover);
+    border-color: transparent;
+  }
+
+  .copy-btn.copied {
+    color: var(--ok);
+    background: var(--ok-soft, color-mix(in srgb, var(--ok) 12%, transparent));
   }
 
   .code-pre {
     margin: 0;
-    padding: 6px 8px;
+    padding: 12px 14px;
     overflow-x: auto;
     white-space: pre;
-    font-family: inherit;
-    font-size: inherit;
-    line-height: 1.45;
+    font-family: var(--font-mono);
+    font-size: calc(var(--tui-font-size, 13px) * 0.94);
+    line-height: 1.55;
   }
 
   .code-pre code {
@@ -2958,26 +3695,22 @@
     font-size: inherit;
   }
 
-  .text-body {
-    margin: 0;
-    white-space: pre-wrap;
-    word-break: break-word;
-    font-family: inherit;
-    font-size: inherit;
-    line-height: 1.45;
-  }
-
+  /* Plan block */
   .plan-block {
-    border-left: 2px solid var(--border-strong);
-    padding: 4px 8px;
-    background: var(--bg-elevated);
-    font-size: 12px;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-md, 8px);
+    padding: 10px 14px;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    font-size: 12.5px;
   }
 
   .plan-head {
     color: var(--fg-muted);
     font-size: 11px;
-    margin-bottom: 3px;
+    font-weight: 600;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    margin-bottom: 8px;
   }
 
   .plan-list {
@@ -2986,49 +3719,107 @@
     padding: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 6px;
   }
 
   .plan-item {
     display: flex;
-    gap: 6px;
+    align-items: baseline;
+    gap: 8px;
+    line-height: 1.45;
+  }
+
+  .plan-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--fg-dim);
+    flex-shrink: 0;
+    transform: translateY(-1px);
+  }
+
+  .plan-item.status-completed .plan-dot {
+    background: var(--ok);
+  }
+
+  .plan-item.status-in_progress .plan-dot {
+    background: var(--accent);
   }
 
   .plan-status {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
     color: var(--fg-dim);
     flex-shrink: 0;
   }
 
+  .plan-item.status-completed .plan-status {
+    color: var(--ok);
+  }
+
+  .plan-item.status-in_progress .plan-status {
+    color: var(--accent);
+  }
+
+  .plan-content {
+    color: var(--fg);
+    min-width: 0;
+  }
+
+  /* System lines */
   .sys-line {
     display: flex;
     align-items: flex-start;
-    gap: 6px;
+    gap: 8px;
+    padding: 6px 11px;
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     font-size: 12px;
     color: var(--fg-muted);
   }
 
   .sys-line.warn {
     color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
   .sys-line.error {
     color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
-  .sys-tag {
+  .sys-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.7;
+    margin-top: 6px;
     flex-shrink: 0;
   }
 
+  .sys-body {
+    margin: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.5;
+    min-width: 0;
+  }
+
+  /* Resume bar */
   .resume-bar {
+    width: 100%;
+    max-width: 780px;
+    margin: 8px auto 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 6px 8px;
-    margin-top: 4px;
-    border: 1px solid var(--border);
+    gap: 12px;
+    padding: 10px 14px;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-lg, 12px);
     background: var(--bg-elevated);
-    font-size: 12px;
+    font-size: 12.5px;
     flex-wrap: wrap;
   }
 
@@ -3038,269 +3829,151 @@
     gap: 6px;
   }
 
+  /* Jump to bottom floating pill */
   .jump-bottom {
     position: absolute;
-    right: 12px;
-    bottom: 10px;
-    font-size: 11px;
-    padding: 2px 8px;
-    background: var(--bg-elevated);
-    border: 1px solid var(--accent);
-    color: var(--accent);
-  }
-
-  .prompt-bar {
-    display: flex;
-    align-items: flex-end;
-    gap: 6px;
-    padding: 6px 8px;
-    border-top: 1px solid var(--border);
-    background: var(--bg-elevated);
-    flex-shrink: 0;
-  }
-
-  .prompt-prefix {
-    color: var(--accent);
-    font-weight: 700;
-    padding-bottom: 4px;
-    flex-shrink: 0;
-  }
-
-  .prompt-bar textarea {
-    flex: 1;
-    resize: none;
-    min-height: 26px;
-    overflow-y: hidden;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 14px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 5px 12px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-surface, var(--bg-elevated));
     border: 1px solid var(--border);
+    box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
+    color: var(--fg);
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      border-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      transform var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .jump-bottom:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    transform: translateX(-50%) translateY(-1px);
+  }
+
+  /* ── Floating modern composer dock ──────────────────────────────────── */
+  .composer-dock {
+    padding: 4px clamp(10px, 2.5%, 20px) 12px;
     background: var(--bg);
-    padding: 4px 8px;
-  }
-
-  .prompt-bar textarea::-webkit-scrollbar {
-    width: 4px;
-  }
-
-  .prompt-bar textarea::-webkit-scrollbar-thumb {
-    background: color-mix(in srgb, var(--fg-dim) 28%, transparent);
-    border-radius: 999px;
-  }
-
-  .prompt-bar textarea::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in srgb, var(--fg-muted) 52%, transparent);
-  }
-
-  .send-btn {
-    flex-shrink: 0;
-    padding: 4px 10px;
-  }
-
-  .truncate {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .meta {
-    color: var(--fg-dim);
-    font-size: 11px;
     flex-shrink: 0;
   }
 
-  .muted {
-    color: var(--fg-muted);
-  }
-
-  .notice-bar {
+  .composer-dock-inner {
+    position: relative;
+    width: 100%;
+    max-width: 780px;
+    margin: 0 auto;
     display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
+    flex-direction: column;
     gap: 8px;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg-elevated);
-    font-size: 11px;
-    color: var(--fg-muted);
-    flex-shrink: 0;
   }
 
-  .notice-text {
-    margin: 0;
-    white-space: pre-wrap;
-    font-family: inherit;
-    line-height: 1.5;
-  }
-
+  /* Floating @file and / command popover */
   .slash-menu {
-    border-top: 1px solid var(--border-strong);
-    background: var(--bg-elevated);
-    max-height: 220px;
+    background: var(--bg-surface, var(--bg-elevated));
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg, 12px);
+    box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
+    padding: 4px;
+    max-height: 230px;
     overflow-y: auto;
     overscroll-behavior: contain;
     display: flex;
     flex-direction: column;
-    flex-shrink: 0;
+    gap: 1px;
   }
 
   .slash-item {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 5px 10px;
-    border: none;
-    border-bottom: 1px solid var(--border);
+    width: 100%;
+    padding: 6px 10px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm, 6px);
     background: transparent;
     text-align: left;
-    font-size: 12px;
+    font-size: 12.5px;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease);
   }
 
   .slash-item.active,
   .slash-item:hover {
     background: var(--bg-hover);
+    border-color: transparent;
   }
 
   .slash-cmd {
+    font-family: var(--font-mono);
+    font-size: 12px;
     color: var(--accent);
-    font-weight: 600;
+    font-weight: 500;
     flex-shrink: 0;
   }
 
   .slash-kind {
+    font-family: var(--font-mono);
     font-size: 10px;
     color: var(--fg-dim);
-    border: 1px solid var(--border);
-    padding: 0 4px;
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    border-radius: var(--radius-pill, 999px);
+    padding: 1px 6px;
     flex-shrink: 0;
   }
 
   .slash-desc {
     color: var(--fg-muted);
-    font-size: 11px;
+    font-size: 12px;
     min-width: 0;
     flex: 1 1 auto;
   }
 
-  .dim {
-    color: var(--fg-dim);
-    font-size: 12px;
-  }
-
-  .acp-config-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 3px 10px;
-    border-top: 1px solid var(--border);
-    background: var(--bg-panel);
-    font-size: 11px;
-    flex-wrap: wrap;
-    flex-shrink: 0;
-  }
-
-  .acp-config-left,
-  .acp-config-right {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
-    min-width: 0;
-  }
-
-  .acp-config-control {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-  }
-
-  .acp-config-label {
-    color: var(--fg-dim);
+  .slash-desc.mono {
+    font-family: var(--font-mono);
     font-size: 11px;
   }
 
-  .acp-toggle-btn {
-    padding: 1px 7px;
-    font-size: 11px;
-    background: var(--bg);
-    color: var(--fg-muted);
-    border: 1px solid var(--border);
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-
-  .acp-toggle-btn:hover:not(:disabled) {
-    color: var(--fg);
-    border-color: var(--accent);
-  }
-
-  .acp-toggle-btn.selected {
-    color: var(--accent);
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 12%, transparent);
-  }
-
-  .swarm-head-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    background: var(--bg);
-    color: var(--fg-muted);
-    border: 1px solid var(--border);
-    cursor: pointer;
-  }
-
-  .swarm-head-btn:hover {
-    color: var(--fg);
-    border-color: var(--accent);
-  }
-
-  .swarm-head-btn.has-active {
-    color: var(--accent);
-    border-color: var(--accent);
-  }
-
-  .swarm-badge {
-    font-size: 9px;
-    font-weight: 700;
-    color: var(--ok);
-    border: 1px solid color-mix(in srgb, var(--ok) 65%, transparent);
-    background: color-mix(in srgb, var(--ok) 14%, transparent);
-    padding: 0 3px;
-    line-height: 1.2;
-  }
-
-  .swarm-badge.muted {
-    color: var(--fg-muted);
-    border-color: var(--border);
-    background: var(--bg-elevated);
-  }
-
+  /* Swarm live status card */
   .swarm-status-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 4px 10px;
-    border-top: 1px solid var(--border);
-    background: var(--bg-elevated);
-    font-size: 11px;
+    gap: 10px;
+    padding: 6px 10px 6px 12px;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    font-size: 12px;
     color: var(--fg);
-    flex-shrink: 0;
     min-width: 0;
   }
 
   .swarm-status-main {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     min-width: 0;
     flex: 1 1 auto;
     overflow: hidden;
   }
 
   .swarm-status-tag {
+    font-size: 10.5px;
+    font-weight: 600;
     color: var(--accent);
-    font-weight: 700;
-    letter-spacing: 0.04em;
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    padding: 1px 7px;
+    border-radius: var(--radius-pill, 999px);
     flex-shrink: 0;
   }
 
@@ -3313,13 +3986,15 @@
   }
 
   .swarm-status-title {
-    font-weight: 600;
+    font-weight: 500;
     color: var(--fg);
     max-width: 180px;
     flex-shrink: 0;
   }
 
   .swarm-status-meta {
+    font-family: var(--font-mono);
+    font-size: 11px;
     color: var(--fg-muted);
     font-variant-numeric: tabular-nums;
     flex-shrink: 0;
@@ -3337,8 +4012,10 @@
   }
 
   .swarm-status-agent {
+    font-family: var(--font-mono);
+    font-size: 11px;
     color: var(--accent);
-    font-weight: 600;
+    font-weight: 500;
   }
 
   .swarm-status-actions {
@@ -3349,208 +4026,33 @@
   }
 
   .swarm-status-btn {
-    padding: 1px 7px;
+    padding: 2px 9px;
     font-size: 11px;
+    font-weight: 500;
+    border-radius: var(--radius-pill, 999px);
     color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-    border: 1px solid var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border: 1px solid transparent;
     cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease);
   }
 
   .swarm-status-btn:hover {
-    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    background: color-mix(in srgb, var(--accent) 20%, transparent);
+    border-color: transparent;
   }
 
-  .swarm-status-dismiss {
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--fg-dim);
-    padding: 0 4px;
-    font-size: 13px;
-    line-height: 1;
-    cursor: pointer;
-  }
-
-  .swarm-status-dismiss:hover {
-    color: var(--fg);
-    border-color: var(--border);
-  }
-
-  .mini-ctx {
-    font-variant-numeric: tabular-nums;
-    color: var(--fg-muted);
-  }
-
-  .mini-ctx.ctx-warn {
-    color: var(--warn);
-  }
-
-  .mini-ctx.ctx-err {
-    color: var(--err);
-  }
-
-  .mini-cost {
-    color: var(--fg-dim);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .attached-files-bar {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-top: 1px solid var(--border);
-    background: var(--bg-panel);
-    flex-wrap: wrap;
-    flex-shrink: 0;
-  }
-
-  .file-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    max-width: 280px;
-    padding: 1px 6px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg);
-    font-size: 11px;
-    color: var(--fg);
-  }
-
-  .file-chip-tag {
-    color: var(--accent);
-    font-weight: 600;
-  }
-
-  .file-chip-path {
-    min-width: 0;
-  }
-
-  .file-chip-rm {
-    border: 0;
-    background: transparent;
-    color: var(--fg-muted);
-    padding: 0 2px;
-    font-size: 12px;
-    line-height: 1;
-    cursor: pointer;
-  }
-
-  .file-chip-rm:hover {
-    color: var(--err);
-  }
-
-  .voice-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 5px 10px;
-    border-top: 1px solid var(--border);
-    background: var(--bg-elevated);
-    font-size: 11px;
-    color: var(--fg);
-    flex-shrink: 0;
-    min-width: 0;
-  }
-
-  .voice-bar.recording {
-    border-top-color: var(--accent);
-    background: color-mix(in srgb, var(--accent) 10%, var(--bg-elevated));
-  }
-
-  .voice-bar.has-error {
-    border-top-color: var(--err);
-  }
-
-  .voice-rec-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--err);
-    flex-shrink: 0;
-    animation: recovery-pulse 1s ease-in-out infinite;
-  }
-
-  .voice-tag {
-    color: var(--accent);
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    font-variant-numeric: tabular-nums;
-    flex-shrink: 0;
-  }
-
-  .voice-meter {
-    width: 48px;
-    height: 6px;
-    border: 1px solid var(--border);
-    background: var(--bg);
-    overflow: hidden;
-    flex-shrink: 0;
-  }
-
-  .voice-meter-fill {
-    display: block;
-    height: 100%;
-    background: var(--ok);
-    transition: width 60ms linear;
-  }
-
-  .voice-preview {
-    flex: 1 1 auto;
-    min-width: 0;
-    color: var(--fg);
-    font-style: italic;
-  }
-
-  .voice-hint {
-    color: var(--fg-dim);
-    font-size: 10px;
-    flex-shrink: 0;
-  }
-
-  .voice-err-text {
-    flex: 1 1 auto;
-    min-width: 0;
-    color: var(--err);
-  }
-
-  .voice-mic-btn {
-    align-self: flex-end;
-    padding: 2px 7px;
-    font-size: 10px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    color: var(--fg-muted);
-    border: 1px solid var(--border);
-    background: var(--bg);
-    flex-shrink: 0;
-    user-select: none;
-  }
-
-  .voice-mic-btn:hover {
-    color: var(--fg);
-    border-color: var(--accent);
-  }
-
-  .voice-mic-btn.recording {
-    color: var(--err);
-    border-color: var(--err);
-    background: color-mix(in srgb, var(--err) 14%, var(--bg));
-  }
-
-  .voice-mic-btn.transcribing {
-    color: var(--accent);
-    border-color: var(--accent);
-  }
-
+  /* Queued prompts strip */
   .queue-tray {
-    border-top: 1px solid var(--border);
-    background: var(--bg-elevated);
-    padding: 4px 8px;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-lg, 12px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    padding: 8px 10px;
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    font-size: 11px;
+    gap: 6px;
+    font-size: 12px;
   }
 
   .queue-tray-head {
@@ -3561,32 +4063,46 @@
   }
 
   .queue-tag {
-    color: var(--accent);
-    font-weight: 700;
-    letter-spacing: 0.04em;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--fg);
+    font-size: 11.5px;
+    font-weight: 600;
     flex-shrink: 0;
   }
 
+  .queue-count {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border-radius: var(--radius-pill, 999px);
+    padding: 0 6px;
+  }
+
   .queue-status {
-    font-size: 10px;
-    padding: 0 5px;
-    border: 1px solid var(--border);
+    font-size: 10.5px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: var(--radius-pill, 999px);
     flex-shrink: 0;
   }
 
   .queue-status.paused {
     color: var(--warn);
-    border-color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
   .queue-status.steer {
     color: var(--accent);
-    border-color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
   }
 
   .queue-hint {
     color: var(--fg-dim);
-    font-size: 10px;
+    font-size: 11px;
     flex: 1;
     min-width: 0;
     overflow: hidden;
@@ -3605,39 +4121,45 @@
   .queue-list {
     display: flex;
     flex-direction: column;
-    gap: 3px;
-    max-height: 132px;
+    gap: 4px;
+    max-height: 136px;
     overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .queue-row {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 2px 6px;
-    background: var(--bg);
-    border-left: 2px solid var(--border);
+    gap: 7px;
+    padding: 5px 8px;
+    background: var(--bg-surface, var(--bg-elevated));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-sm, 6px);
     min-width: 0;
   }
 
   .queue-row.mode-hard {
-    border-left-color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 35%, transparent);
   }
 
   .queue-row.mode-interrupt {
-    border-left-color: var(--err);
+    border-color: color-mix(in srgb, var(--err) 35%, transparent);
   }
 
   .queue-idx {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     color: var(--fg-dim);
-    font-size: 10px;
+    font-size: 10.5px;
     flex-shrink: 0;
   }
 
   .queue-mode-badge {
+    font-family: var(--font-mono);
     font-size: 10px;
-    padding: 0 4px;
-    border: 1px solid var(--border);
+    padding: 1px 6px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
     color: var(--fg-muted);
     flex-shrink: 0;
     text-transform: lowercase;
@@ -3645,12 +4167,12 @@
 
   .queue-mode-badge.mode-hard {
     color: var(--warn);
-    border-color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
   .queue-mode-badge.mode-interrupt {
     color: var(--err);
-    border-color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
   }
 
   .queue-text {
@@ -3660,8 +4182,10 @@
   }
 
   .queue-files {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
     color: var(--fg-dim);
-    font-size: 10px;
+    font-size: 10.5px;
     flex-shrink: 0;
   }
 
@@ -3673,59 +4197,501 @@
   }
 
   .queue-btn {
-    padding: 0 5px;
-    font-size: 10px;
-    line-height: 1.5;
+    padding: 2px 7px;
+    font-size: 10.5px;
+    font-weight: 500;
+    border-radius: var(--radius-sm, 6px);
     color: var(--fg-muted);
-    background: var(--bg-elevated);
-    border: 1px solid var(--border);
+    background: transparent;
+    border: 1px solid transparent;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
   }
 
   .queue-btn:hover:not(:disabled) {
     color: var(--fg);
-    border-color: var(--accent);
+    background: var(--bg-hover);
+    border-color: transparent;
   }
 
   .queue-btn.steer:hover:not(:disabled) {
     color: var(--warn);
-    border-color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
   }
 
   .queue-btn.interrupt:hover:not(:disabled) {
     color: var(--err);
-    border-color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+  }
+
+  .queue-btn.queue-rm {
+    padding: 2px 6px;
+  }
+
+  /* Voice live feedback strip */
+  .voice-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 12px;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-radius: var(--radius-md, 8px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    font-size: 12px;
+    color: var(--fg);
+    min-width: 0;
+  }
+
+  .voice-bar.recording {
+    border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .voice-bar.has-error {
+    border-color: color-mix(in srgb, var(--err) 40%, transparent);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+  }
+
+  .voice-rec-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--err);
+    flex-shrink: 0;
+    animation: status-pulse 1s ease-in-out infinite;
+  }
+
+  .voice-tag {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--accent);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  .voice-meter {
+    width: 52px;
+    height: 5px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .voice-meter-fill {
+    display: block;
+    height: 100%;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--ok);
+    transition: width 60ms linear;
+  }
+
+  .voice-preview {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--fg);
+    font-style: italic;
+  }
+
+  .voice-hint {
+    color: var(--fg-dim);
+    font-size: 11px;
+    flex-shrink: 0;
+  }
+
+  .voice-err-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--err);
+  }
+
+  /* Elevated modern composer card */
+  .composer-card {
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-surface, var(--bg-elevated));
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg, 12px);
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+    transition: border-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      box-shadow var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .composer-card:focus-within {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent)),
+      var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+  }
+
+  .attached-files-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 9px 12px 2px;
+    flex-wrap: wrap;
+  }
+
+  .file-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 280px;
+    padding: 2px 8px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--fg);
+  }
+
+  .file-chip-tag {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .file-chip-path {
+    min-width: 0;
+  }
+
+  .file-chip-rm {
+    border: 0;
+    background: transparent;
+    color: var(--fg-muted);
+    padding: 0 2px;
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    border-radius: var(--radius-pill, 999px);
+    transition: color var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .file-chip-rm:hover {
+    color: var(--err);
+    background: transparent;
+  }
+
+  .composer-textarea {
+    width: 100%;
+    resize: none;
+    min-height: 36px;
+    overflow-y: hidden;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    padding: 11px 14px 4px;
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
+    font-size: calc(var(--tui-font-size, 13px) * 1.03);
+    line-height: 1.5;
+    outline: none;
+  }
+
+  .composer-textarea:focus,
+  .composer-textarea:focus-visible {
+    outline: none;
+    border-color: transparent;
+    background: transparent;
+  }
+
+  .composer-textarea::-webkit-scrollbar {
+    width: 4px;
+  }
+
+  .composer-textarea::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--fg-dim) 28%, transparent);
+    border-radius: var(--radius-pill, 999px);
+  }
+
+  .composer-textarea::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--fg-muted) 52%, transparent);
+  }
+
+  /* Composer bottom utility bar */
+  .composer-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px 8px 10px;
+    flex-wrap: wrap;
+  }
+
+  .composer-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+
+  .composer-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+
+  .acp-config-control {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .acp-toggle-btn {
+    padding: 3px 9px;
+    font-size: 11.5px;
+    font-weight: 500;
+    border-radius: var(--radius-pill, 999px);
+    background: transparent;
+    color: var(--fg-muted);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    cursor: pointer;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      border-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .acp-toggle-btn:hover:not(:disabled) {
+    color: var(--fg);
+    background: var(--bg-hover);
+    border-color: var(--border);
+  }
+
+  .acp-toggle-btn.selected {
+    color: var(--accent);
+    border-color: transparent;
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .mini-ctx {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg-muted);
+    padding: 0 4px;
+  }
+
+  .mini-ctx.ctx-warn {
+    color: var(--warn);
+  }
+
+  .mini-ctx.ctx-err {
+    color: var(--err);
+  }
+
+  .mini-cost {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--fg-dim);
+    font-variant-numeric: tabular-nums;
   }
 
   .send-mode-btns {
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    align-self: flex-end;
+    padding: 2px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-shrink: 0;
   }
 
   .send-mode-btn {
-    padding: 2px 6px;
-    font-size: 10px;
-    font-weight: 600;
+    padding: 3px 9px;
+    font-size: 11px;
+    font-weight: 500;
+    border-radius: var(--radius-pill, 999px);
     color: var(--fg-muted);
-    background: var(--bg);
-    border: 1px solid var(--border);
+    background: transparent;
+    border: 1px solid transparent;
     user-select: none;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
   }
 
   .send-mode-btn.soft:hover {
     color: var(--accent);
-    border-color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    border-color: transparent;
   }
 
   .send-mode-btn.steer:hover {
     color: var(--warn);
-    border-color: var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
+    border-color: transparent;
   }
 
   .send-mode-btn.interrupt:hover {
     color: var(--err);
-    border-color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    border-color: transparent;
+  }
+
+  .voice-mic-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 28px;
+    height: 28px;
+    padding: 0 7px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    border-radius: var(--radius-pill, 999px);
+    color: var(--fg-muted);
+    border: 1px solid transparent;
+    background: transparent;
+    flex-shrink: 0;
+    user-select: none;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      color var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .voice-mic-btn:hover {
+    color: var(--fg);
+    background: var(--bg-hover);
+    border-color: transparent;
+  }
+
+  .voice-mic-btn.recording {
+    color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+  }
+
+  .voice-mic-btn.transcribing {
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .mic-rec-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--err);
+    animation: status-pulse 1s ease-in-out infinite;
+  }
+
+  .send-btn,
+  .stop-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid transparent;
+    border-radius: var(--radius-pill, 999px);
+    cursor: pointer;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      opacity var(--dur-fast, 120ms) var(--ease-out, ease),
+      transform var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .send-btn {
+    background: var(--accent);
+    color: var(--accent-fg, #fff);
+  }
+
+  .send-btn:hover:not(:disabled) {
+    opacity: 0.9;
+    border-color: transparent;
+  }
+
+  .send-btn:active:not(:disabled) {
+    transform: scale(0.96);
+  }
+
+  .send-btn:disabled {
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
+    color: var(--fg-dim);
+    opacity: 0.6;
+    cursor: default;
+  }
+
+  .stop-btn {
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    color: var(--err);
+  }
+
+  .stop-btn:hover {
+    background: color-mix(in srgb, var(--err) 22%, transparent);
+    border-color: transparent;
+  }
+
+  /* Focus-visible rings */
+  .env-pill:focus-visible,
+  .sbx-pill:focus-visible,
+  .head-icon-btn:focus-visible,
+  .ghost-icon-btn:focus-visible,
+  .pill-btn:focus-visible,
+  .swarm-head-btn:focus-visible,
+  .copy-btn:focus-visible,
+  .jump-bottom:focus-visible,
+  .slash-item:focus-visible,
+  .swarm-status-btn:focus-visible,
+  .queue-btn:focus-visible,
+  .acp-toggle-btn:focus-visible,
+  .send-mode-btn:focus-visible,
+  .voice-mic-btn:focus-visible,
+  .send-btn:focus-visible,
+  .stop-btn:focus-visible,
+  .file-chip-rm:focus-visible {
+    outline: none;
+    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
+  }
+
+  .truncate {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .muted {
+    color: var(--fg-muted);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .dot.state-running,
+    .dot.state-recovering,
+    .voice-rec-dot,
+    .mic-rec-dot {
+      animation: none;
+    }
+
+    .env-pill,
+    .sbx-pill,
+    .head-icon-btn,
+    .ghost-icon-btn,
+    .pill-btn,
+    .swarm-head-btn,
+    .search-input,
+    .copy-btn,
+    .jump-bottom,
+    .slash-item,
+    .swarm-status-btn,
+    .queue-btn,
+    .voice-meter-fill,
+    .composer-card,
+    .file-chip-rm,
+    .acp-toggle-btn,
+    .send-mode-btn,
+    .voice-mic-btn,
+    .send-btn,
+    .stop-btn {
+      transition: none;
+    }
   }
 </style>
