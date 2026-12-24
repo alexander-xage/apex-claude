@@ -2276,6 +2276,39 @@
   function handleFocusBlock(id: string): void {
     onUpdateSession(threadId, (s) => ({ ...s, focusedBlockId: id }));
   }
+
+  function formatSteerTime(ts?: string): string {
+    if (!ts) return '';
+    const d = new Date(ts);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  }
+
+  function formatSteerDelay(sentTs?: string, readTs?: string): string {
+    if (!sentTs || !readTs) return '';
+    const sent = Date.parse(sentTs);
+    const read = Date.parse(readTs);
+    if (Number.isNaN(sent) || Number.isNaN(read)) return '';
+    const sec = Math.floor((read - sent) / 1000);
+    if (sec < 1) return '';
+    if (sec < 60) return `+${sec}s`;
+    const mins = Math.floor(sec / 60);
+    const rem = sec % 60;
+    return rem > 0 ? `+${mins}m ${rem}s` : `+${mins}m`;
+  }
+
+  function formatSteerReceiptTooltip(sentTs?: string, readTs?: string): string {
+    const sent = formatSteerTime(sentTs);
+    const read = formatSteerTime(readTs);
+    const delay = formatSteerDelay(sentTs, readTs);
+    if (read) {
+      const parts = [];
+      if (sent) parts.push(`Steered at ${sent}`);
+      parts.push(`Read by agent at ${read}${delay ? ` (${delay})` : ''}`);
+      return parts.join(' · ');
+    }
+    return sent ? `Steered at ${sent} · waiting for agent to pick up` : 'Steer prompt · waiting for agent to pick up';
+  }
 </script>
 
 <svelte:window onkeydown={handleGlobalKeydown} onkeyup={handleGlobalKeyup} onblur={handleGlobalBlur} />
@@ -2592,7 +2625,7 @@
                 use:measureBlock={{ key: blockMeasureKey(block), index: blockIndex, block }}
               >
                 {#if block.kind === 'user'}
-                  <div class="user-bubble" data-slot="user-turn">
+                  <div class="user-bubble" class:is-steer={block.delivery === 'hard'} data-slot="user-turn">
                     {#if activeSearchQuery}
                       <div class="text-body user-text"><HighlightedText
                           text={block.text}
@@ -2609,6 +2642,32 @@
                           mode="inline"
                           {onOpenFileLink}
                         />
+                      </div>
+                    {/if}
+                    {#if block.delivery === 'hard'}
+                      {@const readLabel = formatSteerTime(block.steerReadAt)}
+                      {@const sentLabel = formatSteerTime(block.timestamp)}
+                      {@const delayLabel = formatSteerDelay(block.timestamp, block.steerReadAt)}
+                      <div
+                        class="steer-receipt"
+                        class:is-read={Boolean(block.steerReadAt)}
+                        data-slot="steer-receipt"
+                        title={formatSteerReceiptTooltip(block.timestamp, block.steerReadAt)}
+                      >
+                        {#if block.steerReadAt}
+                          <svg class="steer-receipt-icon" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <polyline points="20 6 9 17 4 12"></polyline>
+                          </svg>
+                          <span>Steer · Read{readLabel ? ` ${readLabel}` : ''}</span>
+                          {#if delayLabel}
+                            <span class="steer-receipt-delay">({delayLabel})</span>
+                          {/if}
+                        {:else if isTurnActive}
+                          <span class="steer-receipt-dot" aria-hidden="true"></span>
+                          <span>Steer · Sent{sentLabel ? ` ${sentLabel}` : ''} · waiting</span>
+                        {:else}
+                          <span>Steer · Sent{sentLabel ? ` ${sentLabel}` : ''}</span>
+                        {/if}
                       </div>
                     {/if}
                   </div>
@@ -3976,6 +4035,36 @@
     color: var(--fg);
     font-weight: 450;
     line-height: 1.55;
+  }
+
+  .steer-receipt {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.2;
+    color: var(--fg-dim);
+    user-select: none;
+  }
+
+  .steer-receipt-icon {
+    color: var(--ok);
+    flex-shrink: 0;
+  }
+
+  .steer-receipt-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+    animation: status-pulse 1.4s ease-in-out infinite;
+  }
+
+  .steer-receipt-delay {
+    opacity: 0.8;
   }
 
   /* Open editorial assistant turn */

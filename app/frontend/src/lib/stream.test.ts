@@ -1006,4 +1006,43 @@ describe('groupToolBlocks and nextDisplayBlockFocus', () => {
       'later answer',
     ]);
   });
+
+  it('tracks steer delivery metadata and steer_read timestamps on user blocks', () => {
+    let state = createInitialSessionState();
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 10,
+        kind: 'user_message',
+        text: 'pivot now',
+        delivery: 'hard',
+        timestamp: '2026-12-24T22:56:18Z',
+      }),
+    );
+
+    expect(state.blocks).toHaveLength(1);
+    const before = state.blocks[0];
+    expect(before.kind).toBe('user');
+    if (before.kind === 'user') {
+      expect(before.delivery).toBe('hard');
+      expect(before.steerReadAt).toBeUndefined();
+    }
+
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 11,
+        kind: 'steer_read',
+        targetSeq: 10,
+        timestamp: '2026-12-24T22:56:25Z',
+      }),
+    );
+
+    const after = state.blocks[0];
+    expect(after.kind).toBe('user');
+    if (after.kind === 'user') {
+      expect(after.delivery).toBe('hard');
+      expect(after.steerReadAt).toBe('2026-12-24T22:56:25Z');
+    }
+  });
 });

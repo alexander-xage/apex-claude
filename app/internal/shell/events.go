@@ -90,6 +90,7 @@ type EventKind string
 const (
 	EvState              EventKind = "state"
 	EvUserMessage        EventKind = "user_message"
+	EvSteerRead          EventKind = "steer_read"
 	EvAgentChunk         EventKind = "agent_chunk"
 	EvThoughtChunk       EventKind = "thought_chunk"
 	EvToolCall           EventKind = "tool_call"
@@ -212,8 +213,10 @@ type SessionEvent struct {
 	QueuePaused       bool               `json:"queuePaused,omitempty"`
 	HasEarlierHistory bool               `json:"hasEarlierHistory,omitempty"`
 
-	// user_message, agent_chunk, thought_chunk
-	Text string `json:"text,omitempty"`
+	// user_message, agent_chunk, thought_chunk, steer_read
+	Text      string             `json:"text,omitempty"`
+	Delivery  PromptDeliveryMode `json:"delivery,omitempty"`
+	TargetSeq int64              `json:"targetSeq,omitempty"`
 
 	// tool_call, tool_update, permission_request
 	ToolCallID string          `json:"toolCallId,omitempty"`

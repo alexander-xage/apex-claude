@@ -4,6 +4,7 @@ import type {
   ConfigOption,
   PermissionRequest,
   PlanEntry,
+  PromptDeliveryMode,
   QueuedPromptItem,
   RunState,
   SessionEvent,
@@ -19,6 +20,8 @@ export interface UserBlock {
   kind: 'user';
   text: string;
   timestamp?: string;
+  delivery?: PromptDeliveryMode;
+  steerReadAt?: string;
 }
 
 export interface AssistantBlock {
@@ -981,11 +984,33 @@ export function applySessionEvent(
         kind: 'user',
         text,
         timestamp: ev.timestamp,
+        ...(ev.delivery ? { delivery: ev.delivery } : {}),
       };
       return cap({
         ...next,
         blocks: [...next.blocks, block],
       });
+    }
+
+    case 'steer_read': {
+      const targetId = typeof ev.targetSeq === 'number' && ev.targetSeq > 0 ? `user:${ev.targetSeq}` : '';
+      if (!targetId) {
+        return next;
+      }
+      const readAt = ev.timestamp || new Date().toISOString();
+      let changed = false;
+      const blocks = next.blocks.map((block) => {
+        if (block.kind === 'user' && block.id === targetId && !block.steerReadAt) {
+          changed = true;
+          return {
+            ...block,
+            delivery: block.delivery ?? 'hard',
+            steerReadAt: readAt,
+          };
+        }
+        return block;
+      });
+      return changed ? { ...next, blocks } : next;
     }
 
     case 'agent_chunk': {

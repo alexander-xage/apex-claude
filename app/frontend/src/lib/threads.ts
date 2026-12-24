@@ -59,6 +59,7 @@ export function isUnreadActivityEvent(ev: SessionEvent): boolean {
     case 'state':
       return ev.state === 'waiting-permission' || ev.state === 'error' || Boolean(ev.recovering);
     case 'user_message':
+    case 'steer_read':
     case 'permission_resolved':
     case 'clear':
       return false;

@@ -568,13 +568,27 @@ func TestPromptQueue_AgyConcurrentPromptSteerDuringActiveTool(t *testing.T) {
 				t.Fatalf("agy steer must NOT cancel active tool")
 			}
 			userMsgCount := 0
+			var steerSeq int64
 			for _, ev := range final.Events {
 				if ev.Kind == EvUserMessage && ev.Text == "pivot mid tool" {
 					userMsgCount++
+					steerSeq = ev.Seq
+					if ev.Delivery != PromptDeliveryHard {
+						t.Fatalf("agy steer EvUserMessage delivery = %q, want %q", ev.Delivery, PromptDeliveryHard)
+					}
 				}
 			}
 			if userMsgCount != 1 {
 				t.Fatalf("expected exactly 1 EvUserMessage for steered prompt, got %d", userMsgCount)
+			}
+			steerReadCount := 0
+			for _, ev := range final.Events {
+				if ev.Kind == EvSteerRead && ev.TargetSeq == steerSeq {
+					steerReadCount++
+				}
+			}
+			if steerReadCount != 1 {
+				t.Fatalf("expected exactly 1 EvSteerRead for agy steer seq %d, got %d", steerSeq, steerReadCount)
 			}
 		})
 	}
@@ -752,4 +766,123 @@ func TestPromptQueue_ManualCancelPausesQueueAndManagementWorks(t *testing.T) {
 		s := th.Snapshot()
 		return s.State == StateIdle && !s.QueuePaused && len(s.QueuedPrompts) == 0 && historyHasText(s, "reply:keep me")
 	})
+}
+
+func TestPromptQueue_SteerReadReceiptFiresAfterActiveTool(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	em := &fakeEmitter{}
+	th := newThread(em, t.TempDir())
+	th.lookup = func(string) (acp.AgentConfig, error) {
+		return acp.AgentConfig{
+			ID:      "claude",
+			Name:    "SteerReadTest",
+			Command: exe,
+			Args:    []string{"-test.run=^TestHelperQueueAgent$"},
+			Env:     []string{"APEXCODE_QUEUE_TEST_AGENT=1", "APEXCODE_QUEUE_TEST_NATIVE_STEER=1"},
+		}, nil
+	}
+	th.branch = func(string) string { return "" }
+	if _, err := th.Start(StartSessionRequest{Harness: "claude"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { th.Stop() })
+
+	if _, err := th.SubmitPrompt("slow-tool", nil, PromptDeliverySoft); err != nil {
+		t.Fatalf("start slow-tool: %v", err)
+	}
+	waitQueueCond(t, 2*time.Second, "slow-tool active", func() bool {
+		return th.Snapshot().ActiveToolCount == 1
+	})
+
+	if _, err := th.SubmitPrompt("steer receipt check", nil, PromptDeliveryHard); err != nil {
+		t.Fatalf("steer submit: %v", err)
+	}
+
+	// While the tool is still active, EvUserMessage must carry Delivery=hard and NO EvSteerRead yet.
+	mid := th.Snapshot()
+	var steerSeq int64
+	for _, ev := range mid.Events {
+		if ev.Kind == EvUserMessage && ev.Text == "steer receipt check" {
+			if ev.Delivery != PromptDeliveryHard {
+				t.Fatalf("steer EvUserMessage delivery = %q, want %q", ev.Delivery, PromptDeliveryHard)
+			}
+			steerSeq = ev.Seq
+		}
+		if ev.Kind == EvSteerRead && ev.TargetSeq == steerSeq && steerSeq > 0 {
+			t.Fatalf("EvSteerRead fired prematurely while tool was still active: %+v", ev)
+		}
+	}
+	if steerSeq == 0 {
+		t.Fatalf("expected steer EvUserMessage in mid snapshot, got %+v", mid.Events)
+	}
+
+	// Once tool finishes and the agent emits its response, EvSteerRead must fire targeting steerSeq.
+	waitQueueCond(t, 5*time.Second, "steer read receipt emitted", func() bool {
+		s := th.Snapshot()
+		return s.State == StateIdle && historyHasText(s, "mid-tool-steer:steer receipt check")
+	})
+
+	final := th.Snapshot()
+	readCount := 0
+	for _, ev := range final.Events {
+		if ev.Kind == EvSteerRead && ev.TargetSeq == steerSeq {
+			readCount++
+			if ev.Timestamp == "" {
+				t.Fatalf("EvSteerRead missing timestamp: %+v", ev)
+			}
+		}
+	}
+	if readCount != 1 {
+		t.Fatalf("expected exactly 1 EvSteerRead for seq %d, got %d (events=%+v)", steerSeq, readCount, final.Events)
+	}
+}
+
+func TestPromptQueue_SteerReadReceiptNotEmittedWhenCancelled(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	em := &fakeEmitter{}
+	th := newThread(em, t.TempDir())
+	th.lookup = func(string) (acp.AgentConfig, error) {
+		return acp.AgentConfig{
+			ID:      "claude",
+			Name:    "SteerCancelTest",
+			Command: exe,
+			Args:    []string{"-test.run=^TestHelperQueueAgent$"},
+			Env:     []string{"APEXCODE_QUEUE_TEST_AGENT=1", "APEXCODE_QUEUE_TEST_NATIVE_STEER=1"},
+		}, nil
+	}
+	th.branch = func(string) string { return "" }
+	if _, err := th.Start(StartSessionRequest{Harness: "claude"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { th.Stop() })
+
+	if _, err := th.SubmitPrompt("hang-tool", nil, PromptDeliverySoft); err != nil {
+		t.Fatalf("start hang-tool: %v", err)
+	}
+	waitQueueCond(t, 2*time.Second, "hang-tool active", func() bool {
+		return th.Snapshot().ActiveToolCount == 1
+	})
+
+	if _, err := th.SubmitPrompt("cancelled steer", nil, PromptDeliveryHard); err != nil {
+		t.Fatalf("steer submit: %v", err)
+	}
+	if err := th.CancelTurn(); err != nil {
+		t.Fatalf("CancelTurn: %v", err)
+	}
+	waitQueueCond(t, 3*time.Second, "cancelled turn idle", func() bool {
+		return th.Snapshot().State == StateIdle
+	})
+
+	final := th.Snapshot()
+	for _, ev := range final.Events {
+		if ev.Kind == EvSteerRead {
+			t.Fatalf("cancelled turn must not emit EvSteerRead; got %+v", ev)
+		}
+	}
 }

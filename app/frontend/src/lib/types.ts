@@ -619,6 +619,7 @@ export interface PermissionResponse {
 export type SessionEventKind =
   | 'state'
   | 'user_message'
+  | 'steer_read'
   | 'agent_chunk'
   | 'thought_chunk'
   | 'tool_call'
@@ -701,8 +702,10 @@ export interface SessionEvent {
   sandboxMode?: string;
   sandboxBackend?: string;
 
-  // user_message | agent_chunk | thought_chunk
+  // user_message | agent_chunk | thought_chunk | steer_read
   text?: string;
+  delivery?: PromptDeliveryMode;
+  targetSeq?: number;
 
   // tool_call | tool_update | permission_request
   toolCallId?: string;
