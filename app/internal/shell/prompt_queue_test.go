@@ -108,7 +108,10 @@ func runQueueTestAgent() {
 		case "initialize":
 			caps := map[string]any{}
 			if os.Getenv("APEXCODE_QUEUE_TEST_NATIVE_STEER") == "1" {
-				caps["_meta"] = map[string]any{"steer": true}
+				caps["_meta"] = map[string]any{
+					"steer":    true,
+					"steering": map[string]any{"supported": true},
+				}
 			}
 			send(map[string]any{
 				"jsonrpc": "2.0",
@@ -129,7 +132,7 @@ func runQueueTestAgent() {
 			})
 		case "session/cancel":
 			triggerCancel()
-		case "session/steer":
+		case "_session/steering", "session/steer":
 			var p struct {
 				SessionID string `json:"sessionId"`
 				Prompt    []struct {
@@ -138,14 +141,16 @@ func runQueueTestAgent() {
 				} `json:"prompt"`
 			}
 			_ = json.Unmarshal(msg.Params, &p)
-			var text string
+			var parts []string
 			for _, b := range p.Prompt {
-				if b.Type == "text" {
-					text += b.Text
+				if b.Type == "text" && strings.TrimSpace(b.Text) != "" {
+					parts = append(parts, strings.TrimSpace(b.Text))
 				}
 			}
-			if pushSteer(strings.TrimSpace(text)) {
-				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"accepted": true}})
+			if pushSteer(strings.Join(parts, " + ")) {
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"accepted": true, "outcome": "injected"}})
+			} else if msg.Method == "_session/steering" {
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"outcome": "promptRequired", "reason": "noRunningTurn"}})
 			} else {
 				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "no active turn"}})
 			}
@@ -191,6 +196,9 @@ func runQueueTestAgent() {
 					}
 					// Simulate model thinking after tool finished before ending turn.
 					select {
+					case steered := <-steers:
+						sendChunk(sid, " post-tool-native-steer:"+steered)
+						send(map[string]any{"jsonrpc": "2.0", "id": reqID, "result": map[string]any{"stopReason": "end_turn"}})
 					case <-time.After(600 * time.Millisecond):
 						sendChunk(sid, " post-tool-done")
 						send(map[string]any{"jsonrpc": "2.0", "id": reqID, "result": map[string]any{"stopReason": "end_turn"}})
@@ -314,22 +322,29 @@ func TestPromptQueue_HardSendWaitsForActiveToolThenSteers(t *testing.T) {
 		return th.Snapshot().ActiveToolCount == 1
 	})
 
-	// Enqueue one soft prompt, then a hard (steer) prompt while the tool is running.
+	// Enqueue one soft prompt, then two hard (steer) prompts while the tool is running.
 	if _, err := th.SubmitPrompt("later soft", nil, PromptDeliverySoft); err != nil {
 		t.Fatalf("soft queue: %v", err)
 	}
-	resHard, err := th.SubmitPrompt("steer now", nil, PromptDeliveryHard)
-	if err != nil || resHard.Delivery != "steering" {
-		t.Fatalf("hard steer = (%+v, %v), want steering", resHard, err)
+	resHard1, err := th.SubmitPrompt("steer one", nil, PromptDeliveryHard)
+	if err != nil || resHard1.Delivery != "steering" {
+		t.Fatalf("hard steer #1 = (%+v, %v), want steering", resHard1, err)
+	}
+	resHard2, err := th.SubmitPrompt("steer two", nil, PromptDeliveryHard)
+	if err != nil || resHard2.Delivery != "steering" {
+		t.Fatalf("hard steer #2 = (%+v, %v), want steering", resHard2, err)
 	}
 
-	// Hard prompt must be placed ahead of the soft prompt while the tool is still active.
+	// Both steer prompts must sit ahead of the soft prompt while the tool is still active.
 	snap := th.Snapshot()
-	if len(snap.QueuedPrompts) != 2 || snap.QueuedPrompts[0].Mode != PromptDeliveryHard || snap.QueuedPrompts[1].Mode != PromptDeliverySoft {
-		t.Fatalf("expected hard ahead of soft, got %+v", snap.QueuedPrompts)
+	if len(snap.QueuedPrompts) != 3 ||
+		snap.QueuedPrompts[0].Mode != PromptDeliveryHard ||
+		snap.QueuedPrompts[1].Mode != PromptDeliveryHard ||
+		snap.QueuedPrompts[2].Mode != PromptDeliverySoft {
+		t.Fatalf("expected [hard, hard, soft], got %+v", snap.QueuedPrompts)
 	}
 
-	waitQueueCond(t, 5*time.Second, "steered and soft prompts completed", func() bool {
+	waitQueueCond(t, 5*time.Second, "steered batch and soft prompt completed", func() bool {
 		s := th.Snapshot()
 		return s.State == StateIdle && len(s.QueuedPrompts) == 0 && historyHasText(s, "reply:later soft")
 	})
@@ -337,13 +352,99 @@ func TestPromptQueue_HardSendWaitsForActiveToolThenSteers(t *testing.T) {
 	final := th.Snapshot()
 	// Steer on a non-native-steer harness MUST NEVER cancel the active turn or kill an in-flight tool call!
 	if historyHasText(final, "tool-aborted") || historyHasText(final, "steered-after-tool") {
-		t.Fatalf("Steer must NOT cancel the active turn on harnesses without native session/steer")
+		t.Fatalf("Steer must NOT cancel the active turn on harnesses without native _session/steering")
 	}
 	if !historyHasText(final, "tool-finished") || !historyHasText(final, "post-tool-done") {
-		t.Fatalf("expected active turn to finish naturally before priority steer runs")
+		t.Fatalf("expected active turn to finish naturally before batched steer runs")
 	}
-	if !historyHasText(final, "reply:steer now") || !historyHasText(final, "reply:later soft") {
-		t.Fatalf("expected both steered and later soft replies")
+	// Both steer prompts must have been batched and fed all at once in a single turn.
+	if !historyHasText(final, "reply:steer one\n\nsteer two") && !historyHasText(final, "reply:steer onesteer two") {
+		t.Fatalf("expected both steer prompts batched into one turn; events=%+v", final.Events)
+	}
+	if !historyHasText(final, "reply:later soft") {
+		t.Fatalf("expected later soft reply after batched steer")
+	}
+}
+
+func TestPromptQueue_SteerNudgeDrainsAllPendingWithoutCancellingOrDroppingQueue(t *testing.T) {
+	th, _ := newQueueTestThread(t)
+
+	if _, err := th.SubmitPrompt("hang-tool", nil, PromptDeliverySoft); err != nil {
+		t.Fatalf("start hang-tool: %v", err)
+	}
+	waitQueueCond(t, 2*time.Second, "hang-tool active", func() bool {
+		return th.Snapshot().ActiveToolCount == 1
+	})
+
+	if _, err := th.SubmitPrompt("keep queued", nil, PromptDeliverySoft); err != nil {
+		t.Fatalf("queue soft: %v", err)
+	}
+	if _, err := th.SubmitPrompt("nudge A", nil, PromptDeliveryHard); err != nil {
+		t.Fatalf("steer A: %v", err)
+	}
+	if _, err := th.SubmitPrompt("nudge B", nil, PromptDeliveryHard); err != nil {
+		t.Fatalf("steer B: %v", err)
+	}
+
+	// MCP tool completion calls drainSteerNudge(): drains ALL Steer items at once while preserving Queue items.
+	nudges := th.drainSteerNudge()
+	if len(nudges) != 2 || nudges[0] != "nudge A" || nudges[1] != "nudge B" {
+		t.Fatalf("drainSteerNudge = %v, want [nudge A, nudge B]", nudges)
+	}
+	snap := th.Snapshot()
+	if len(snap.QueuedPrompts) != 1 || snap.QueuedPrompts[0].Text != "keep queued" {
+		t.Fatalf("expected soft queue preserved after steer nudge drain, got %+v", snap.QueuedPrompts)
+	}
+}
+
+func TestPromptQueue_NativeSteerWaitsForToolThenInjectsBatchViaSessionSteering(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	em := &fakeEmitter{}
+	th := newThread(em, t.TempDir())
+	th.lookup = func(string) (acp.AgentConfig, error) {
+		return acp.AgentConfig{
+			ID:      "codex",
+			Name:    "NativeSteerTest",
+			Command: exe,
+			Args:    []string{"-test.run=^TestHelperQueueAgent$"},
+			Env:     []string{"APEXCODE_QUEUE_TEST_AGENT=1", "APEXCODE_QUEUE_TEST_NATIVE_STEER=1"},
+		}, nil
+	}
+	th.branch = func(string) string { return "" }
+	if _, err := th.Start(StartSessionRequest{Harness: "codex"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { th.Stop() })
+
+	if _, err := th.SubmitPrompt("slow-tool", nil, PromptDeliverySoft); err != nil {
+		t.Fatalf("start slow-tool: %v", err)
+	}
+	waitQueueCond(t, 2*time.Second, "slow-tool active", func() bool {
+		return th.Snapshot().ActiveToolCount == 1
+	})
+
+	// Submit TWO steer prompts while tool is running -> both wait for tool completion, then inject together!
+	if _, err := th.SubmitPrompt("first steer", nil, PromptDeliveryHard); err != nil {
+		t.Fatalf("steer #1: %v", err)
+	}
+	if _, err := th.SubmitPrompt("second steer", nil, PromptDeliveryHard); err != nil {
+		t.Fatalf("steer #2: %v", err)
+	}
+
+	waitQueueCond(t, 5*time.Second, "post-tool native steer batch injected", func() bool {
+		s := th.Snapshot()
+		return s.State == StateIdle && historyHasText(s, "post-tool-native-steer:first steer + second steer")
+	})
+
+	final := th.Snapshot()
+	if historyHasText(final, "tool-aborted") || historyHasText(final, "steered-after-tool") {
+		t.Fatalf("native steer must NEVER cancel active tool or turn")
+	}
+	if !historyHasText(final, "tool-finished") {
+		t.Fatalf("expected tool to finish cleanly before native steer batch injection")
 	}
 }
 
@@ -402,9 +503,17 @@ func TestPromptQueue_InterruptCancelsInFlightToolImmediately(t *testing.T) {
 		return th.Snapshot().ActiveToolCount == 1
 	})
 
+	// Queue stale prompts first — Interrupt MUST automatically clear the FULL thread backlog!
+	if _, err := th.SubmitPrompt("stale queued 1", nil, PromptDeliverySoft); err != nil {
+		t.Fatalf("queue stale 1: %v", err)
+	}
+	if _, err := th.SubmitPrompt("stale steer 2", nil, PromptDeliveryHard); err != nil {
+		t.Fatalf("steer stale 2: %v", err)
+	}
+
 	resInt, err := th.SubmitPrompt("urgent override", nil, PromptDeliveryInterrupt)
-	if err != nil || resInt.Delivery != "interrupting" {
-		t.Fatalf("interrupt submit = (%+v, %v), want interrupting", resInt, err)
+	if err != nil || resInt.Delivery != "interrupting" || resInt.Depth != 1 {
+		t.Fatalf("interrupt submit = (%+v, %v), want interrupting with cleared backlog depth=1", resInt, err)
 	}
 
 	waitQueueCond(t, 5*time.Second, "interrupt prompt completed", func() bool {
@@ -415,6 +524,9 @@ func TestPromptQueue_InterruptCancelsInFlightToolImmediately(t *testing.T) {
 	final := th.Snapshot()
 	if !historyHasText(final, "hang-aborted") {
 		t.Fatalf("expected Interrupt to cancel the hanging tool immediately")
+	}
+	if historyHasText(final, "reply:stale queued 1") || historyHasText(final, "reply:stale steer 2") {
+		t.Fatalf("Interrupt must clear the full prior thread backlog; events=%+v", final.Events)
 	}
 }
 

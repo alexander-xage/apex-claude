@@ -202,6 +202,9 @@ func (m *SessionManager) ConfigureSettings(_ context.Context, callerThreadID str
 			if patch.AutoExpandTools != nil {
 				entry.AutoExpandTools = *patch.AutoExpandTools
 			}
+			if patch.MidRunDelivery != nil {
+				entry.MidRunDelivery = normalizeMidRunDelivery(*patch.MidRunDelivery)
+			}
 			merged[id] = entry
 		}
 		next.ACPPrefs = normalizeACPPrefs(merged)

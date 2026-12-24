@@ -17,6 +17,7 @@ const (
 	MethodSessionClose           = "session/close"
 	MethodSessionPrompt          = "session/prompt"
 	MethodSessionSteer           = "session/steer"
+	MethodSessionSteering        = "_session/steering"
 	MethodSessionCancel          = "session/cancel"
 	MethodSessionSetMode         = "session/set_mode"
 	MethodSessionSetModel        = "session/set_model"
@@ -120,22 +121,38 @@ func (r InitializeResponse) SupportsLoadSession() bool {
 	return caps.LoadSession || caps.LoadSessionSnake
 }
 
-// SupportsSteer reports whether AgentCapabilities advertises native mid-turn steering via session/steer
-// (agentCapabilities._meta.steer == true or agentCapabilities.steer == true).
-func (r InitializeResponse) SupportsSteer() bool {
+// SteerMethod returns the mid-turn steering RPC method advertised by the agent:
+//   - "_session/steering" when agentCapabilities._meta.steering.supported == true (Codex-ACP / pre-standard ACP)
+//   - "session/steer" when agentCapabilities._meta.steer == true or agentCapabilities.steer == true
+//   - "" when native mid-turn steering is not advertised.
+func (r InitializeResponse) SteerMethod() string {
 	if len(r.AgentCapabilities) == 0 {
-		return false
+		return ""
 	}
 	var caps struct {
 		Steer bool `json:"steer"`
 		Meta  *struct {
-			Steer bool `json:"steer"`
+			Steer    bool `json:"steer"`
+			Steering *struct {
+				Supported bool `json:"supported"`
+			} `json:"steering"`
 		} `json:"_meta"`
 	}
 	if err := json.Unmarshal(r.AgentCapabilities, &caps); err != nil {
-		return false
+		return ""
 	}
-	return caps.Steer || (caps.Meta != nil && caps.Meta.Steer)
+	if caps.Meta != nil && caps.Meta.Steering != nil && caps.Meta.Steering.Supported {
+		return MethodSessionSteering
+	}
+	if caps.Steer || (caps.Meta != nil && caps.Meta.Steer) {
+		return MethodSessionSteer
+	}
+	return ""
+}
+
+// SupportsSteer reports whether AgentCapabilities advertises native mid-turn steering.
+func (r InitializeResponse) SupportsSteer() bool {
+	return r.SteerMethod() != ""
 }
 
 // SupportsSessionClose reports whether AgentCapabilities advertises session/close support.
@@ -487,6 +504,28 @@ func (b ContentBlock) Display() string {
 type PromptRequest struct {
 	SessionID string         `json:"sessionId"`
 	Prompt    []ContentBlock `json:"prompt"`
+}
+
+// SteerMeta configures pre-standard ACP `_session/steering` metadata (Codex-ACP).
+type SteerMeta struct {
+	Steering *SteerOptions `json:"steering,omitempty"`
+}
+
+type SteerOptions struct {
+	IdleBehavior string `json:"idleBehavior,omitempty"` // "promptRequired"
+}
+
+type SteerRequest struct {
+	SessionID string         `json:"sessionId"`
+	Prompt    []ContentBlock `json:"prompt"`
+	Meta      *SteerMeta     `json:"_meta,omitempty"`
+}
+
+type SteerResponse struct {
+	MessageID string `json:"messageId,omitempty"`
+	Outcome   string `json:"outcome,omitempty"` // "injected" | "startedNewTurn" | "promptRequired"
+	Reason    string `json:"reason,omitempty"`
+	Accepted  bool   `json:"accepted,omitempty"`
 }
 
 // StopReason is why a prompt turn ended.

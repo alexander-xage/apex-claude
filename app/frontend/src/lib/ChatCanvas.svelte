@@ -89,6 +89,7 @@
     showSystemLogs?: boolean;
     showThoughts?: boolean;
     autoExpandTools?: boolean;
+    midRunDelivery?: 'queue' | 'steer';
     minimalChrome?: boolean;
     onUpdateSession: (threadId: string, updater: (state: SessionState) => SessionState) => void;
     onResumeThread: (threadId: string) => Promise<void>;
@@ -122,6 +123,7 @@
     showSystemLogs = false,
     showThoughts = true,
     autoExpandTools = false,
+    midRunDelivery = 'queue',
     minimalChrome = false,
     onUpdateSession,
     onResumeThread,
@@ -866,6 +868,9 @@
   );
   let isBusyForQueue = $derived(
     isTurnActive || session.runState === 'starting' || isRecovering,
+  );
+  let defaultBusyDelivery = $derived<'soft' | 'hard'>(
+    midRunDelivery === 'steer' ? 'hard' : 'soft',
   );
   let hasWaitingSteer = $derived(
     session.activeToolCount > 0 && session.queuedPrompts.some((q) => q.mode === 'hard'),
@@ -1740,22 +1745,6 @@
     }
   }
 
-  async function handlePromoteQueuedPrompt(
-    queueId: string,
-    mode: PromptDeliveryMode,
-  ): Promise<void> {
-    if (queueBusy) return;
-    queueBusy = true;
-    localError = null;
-    try {
-      await client.updateQueuedPrompt(threadId, queueId, mode);
-    } catch (err) {
-      localError = formatError(err);
-    } finally {
-      queueBusy = false;
-    }
-  }
-
   async function handleEditQueuedPrompt(queueId: string): Promise<void> {
     if (queueBusy) return;
     queueBusy = true;
@@ -1895,7 +1884,7 @@
       }
     }
 
-    const delivery = resolvePromptSubmitDelivery(event, isBusyForQueue);
+    const delivery = resolvePromptSubmitDelivery(event, isBusyForQueue, defaultBusyDelivery);
     if (delivery) {
       event.preventDefault();
       void handleSubmit(delivery);
@@ -2703,28 +2692,6 @@
                   <span class="queue-files">+{item.files.length}f</span>
                 {/if}
                 <div class="queue-row-actions">
-                  {#if item.mode === 'soft'}
-                    <button
-                      type="button"
-                      class="queue-btn steer"
-                      disabled={queueBusy}
-                      title="Hard Send (Steer): send after active tool finishes without killing it"
-                      onclick={() => void handlePromoteQueuedPrompt(item.id, 'hard')}
-                    >
-                      Steer
-                    </button>
-                  {/if}
-                  {#if item.mode !== 'interrupt'}
-                    <button
-                      type="button"
-                      class="queue-btn interrupt"
-                      disabled={queueBusy}
-                      title="Interrupt: cancel active turn immediately and send now"
-                      onclick={() => void handlePromoteQueuedPrompt(item.id, 'interrupt')}
-                    >
-                      Now
-                    </button>
-                  {/if}
                   <button
                     type="button"
                     class="queue-btn"
@@ -2823,7 +2790,7 @@
         data-slot="composer"
         onsubmit={(e) => {
           e.preventDefault();
-          void handleSubmit('soft');
+          void handleSubmit(isBusyForQueue ? defaultBusyDelivery : 'soft');
         }}
       >
         {#if attachedFiles.length > 0}
@@ -2952,7 +2919,9 @@
                   : session.runState === 'starting'
                     ? `Starting agent… type or hold ${voiceShortcutLabel} to queue…`
                     : session.runState === 'running'
-                      ? 'Type to queue · ↵ queue · Alt+↵ steer · Ctrl+↵ interrupt…'
+                      ? defaultBusyDelivery === 'hard'
+                        ? 'Type to steer · ↵ steer · Ctrl+↵ interrupt & clear backlog…'
+                        : 'Type to queue · ↵ queue · Ctrl+↵ interrupt & clear backlog…'
                       : session.runState === 'waiting-permission'
                         ? 'Permission pending (y/a/n) · or type to queue…'
                         : 'Session stopped · type /resume or /restart…'}
@@ -3028,35 +2997,6 @@
           </div>
 
           <div class="composer-actions">
-            {#if isBusyForQueue && (promptText.trim().length > 0 || selectedSkills.length > 0)}
-              <div class="send-mode-btns" role="group" aria-label="Mid-run send options">
-                <button
-                  type="button"
-                  class="send-mode-btn soft"
-                  title="Soft Send (Enter): queue to send automatically when turn finishes"
-                  onclick={() => void handleSubmit('soft')}
-                >
-                  Queue
-                </button>
-                <button
-                  type="button"
-                  class="send-mode-btn steer"
-                  title="Steer (Alt+Enter): inject mid-turn without cancelling (or jump ahead of queue on next turn)"
-                  onclick={() => void handleSubmit('hard')}
-                >
-                  Steer
-                </button>
-                <button
-                  type="button"
-                  class="send-mode-btn interrupt"
-                  title="Interrupt (Ctrl+Enter): cancel current turn/command immediately and send now"
-                  onclick={() => void handleSubmit('interrupt')}
-                >
-                  Interrupt
-                </button>
-              </div>
-            {/if}
-
             {#if voiceStatus === null || voiceStatus.config.enabled}
               <button
                 type="button"

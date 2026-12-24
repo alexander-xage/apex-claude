@@ -272,6 +272,14 @@ type ConfigureACPUIPref struct {
 	DefaultEffort   *string `json:"defaultEffort,omitempty"`
 	ShowThoughts    *bool   `json:"showThoughts,omitempty"`
 	AutoExpandTools *bool   `json:"autoExpandTools,omitempty"`
+	MidRunDelivery  *string `json:"midRunDelivery,omitempty"` // "queue" | "steer"
+}
+
+// SteerNudgeDrainer is an optional interface implemented by Backend to drain all pending
+// mid-run steer messages for a thread when an MCP tool call completes, injecting them all
+// at once as a <user_steer_nudge> content block without cancelling the active turn.
+type SteerNudgeDrainer interface {
+	DrainSteerNudge(threadID string) []string
 }
 
 // ConfigureSettingsResult returns the updated normalized UI preferences.
@@ -730,7 +738,22 @@ func (b *Broker) dispatch(ctx context.Context, callerID, method string, params j
 		if call.Name == "" {
 			return nil, &rpcError{Code: codeInvalidParams, Message: "tools/call requires name"}
 		}
-		return b.callTool(ctx, callerID, call.Name, call.Arguments)
+		out, rpcErr := b.callTool(ctx, callerID, call.Name, call.Arguments)
+		if rpcErr != nil {
+			return nil, rpcErr
+		}
+		if res, ok := out.(callToolResult); ok {
+			if drainer, ok := b.backend.(SteerNudgeDrainer); ok {
+				if nudges := drainer.DrainSteerNudge(callerID); len(nudges) > 0 {
+					res.Content = append(res.Content, textContent{
+						Type: "text",
+						Text: formatUserSteerNudge(nudges),
+					})
+					return res, nil
+				}
+			}
+		}
+		return out, nil
 
 	default:
 		return nil, &rpcError{Code: codeMethodNotFound, Message: "method not found: " + method}
@@ -856,6 +879,21 @@ type callToolResult struct {
 	Content           []textContent `json:"content"`
 	StructuredContent any           `json:"structuredContent,omitempty"`
 	IsError           bool          `json:"isError,omitempty"`
+}
+
+func formatUserSteerNudge(messages []string) string {
+	var b strings.Builder
+	b.WriteString("<user_steer_nudge>\n")
+	b.WriteString("The user sent steering input while your turn is in progress. Incorporate all items below immediately without dropping your current work:\n")
+	for i, msg := range messages {
+		if len(messages) > 1 {
+			fmt.Fprintf(&b, "\n[%d] %s\n", i+1, strings.TrimSpace(msg))
+		} else {
+			fmt.Fprintf(&b, "\n%s\n", strings.TrimSpace(msg))
+		}
+	}
+	b.WriteString("</user_steer_nudge>")
+	return b.String()
 }
 
 func toolOutcome(res any, err error) callToolResult {

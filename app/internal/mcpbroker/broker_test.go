@@ -21,6 +21,18 @@ type stubBackend struct {
 	callers  []string
 	blockCh  chan struct{} // closed when a blocking call enters
 	errToRet error
+	nudges   map[string][]string
+}
+
+func (s *stubBackend) DrainSteerNudge(threadID string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.nudges) == 0 {
+		return nil
+	}
+	out := s.nudges[threadID]
+	delete(s.nudges, threadID)
+	return out
 }
 
 func (s *stubBackend) record(caller string) {
@@ -461,5 +473,57 @@ func TestShutdownUnblocksInFlightToolCallAndClosesPortIdempotently(t *testing.T)
 	if conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond); err == nil {
 		_ = conn.Close()
 		t.Fatalf("port %s still accepting connections after Close", addr)
+	}
+}
+
+func TestSteerNudgeAppendedToToolCallResult(t *testing.T) {
+	sb := &stubBackend{
+		nudges: map[string][]string{
+			"t-steer": {"keep the legacy API", "add unit tests too"},
+		},
+	}
+	b, err := mcpbroker.Start(sb)
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+
+	tok, err := b.IssueToken("t-steer")
+	if err != nil {
+		t.Fatalf("IssueToken: %v", err)
+	}
+
+	req, _ := http.NewRequest(http.MethodPost, b.URL(),
+		strings.NewReader(`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"list_sessions"}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status=%d body=%s", resp.StatusCode, body)
+	}
+	var rpcResp struct {
+		Result struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &rpcResp); err != nil {
+		t.Fatalf("unmarshal: %v (%s)", err, body)
+	}
+	if len(rpcResp.Result.Content) != 2 {
+		t.Fatalf("expected 2 content blocks (tool result + steer nudge), got %d: %+v", len(rpcResp.Result.Content), rpcResp.Result.Content)
+	}
+	nudgeText := rpcResp.Result.Content[1].Text
+	if !strings.Contains(nudgeText, "<user_steer_nudge>") ||
+		!strings.Contains(nudgeText, "keep the legacy API") ||
+		!strings.Contains(nudgeText, "add unit tests too") {
+		t.Fatalf("unexpected steer nudge block: %q", nudgeText)
 	}
 }

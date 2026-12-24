@@ -142,17 +142,16 @@ describe('shouldSubmitPrompt', () => {
     expect(shouldSubmitPrompt({ key: 'a', shiftKey: false })).toBe(false);
   });
 
-  it('resolves soft, hard (Alt+Enter), and interrupt (Ctrl/Cmd+Enter) delivery modes when busy', () => {
+  it('resolves per-ACP default busy mode (soft/hard) on Enter and interrupt on Ctrl/Cmd+Enter', () => {
     expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: true }, true)).toBeNull();
     expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false }, false)).toBe('soft');
-    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false }, true)).toBe('soft');
-    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false, altKey: true }, true)).toBe(
-      'hard',
-    );
-    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false, ctrlKey: true }, true)).toBe(
+    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false }, false, 'hard')).toBe('soft');
+    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false }, true, 'soft')).toBe('soft');
+    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false }, true, 'hard')).toBe('hard');
+    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false, ctrlKey: true }, true, 'soft')).toBe(
       'interrupt',
     );
-    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false, metaKey: true }, true)).toBe(
+    expect(resolvePromptSubmitDelivery({ key: 'Enter', shiftKey: false, metaKey: true }, true, 'hard')).toBe(
       'interrupt',
     );
   });

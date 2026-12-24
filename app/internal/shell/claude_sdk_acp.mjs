@@ -393,8 +393,10 @@ async function handlePrompt(id, params) {
     return lines.join('\n');
   }
 
+  let stream = null;
   try {
-    const stream = query({ prompt: promptStream, options });
+    stream = query({ prompt: promptStream, options });
+    sess.activeStream = stream;
     for await (const msg of stream) {
       if (!msg || typeof msg !== 'object') continue;
 
@@ -611,12 +613,12 @@ async function handlePrompt(id, params) {
       }
     }
 
-    if (abortController.signal.aborted) {
+    if (sess.interrupted || abortController.signal.aborted) {
       stopReason = 'cancelled';
     }
     sendResult(id, { stopReason });
   } catch (err) {
-    if (abortController.signal.aborted) {
+    if (sess.interrupted || abortController.signal.aborted) {
       sendResult(id, { stopReason: 'cancelled' });
       return;
     }
@@ -627,6 +629,10 @@ async function handlePrompt(id, params) {
     sendError(id, CODE_INTERNAL_ERROR, String(err?.message ?? err));
   } finally {
     closeInput();
+    sess.interrupted = false;
+    if (sess.activeStream === stream) {
+      sess.activeStream = null;
+    }
     if (sess.steerPush === pushUserInput) {
       sess.steerPush = null;
     }
@@ -649,8 +655,17 @@ async function handleMessage(line) {
 
   if (method === 'session/cancel') {
     const sess = sessions.get(String(params?.sessionId ?? ''));
-    if (sess?.abort) {
-      sess.abort.abort();
+    if (sess) {
+      sess.interrupted = true;
+      // Prefer Claude Agent SDK's graceful turn-level interrupt() to preserve session context;
+      // fall back to AbortController.abort() if interrupt() is unavailable or fails.
+      if (sess.activeStream && typeof sess.activeStream.interrupt === 'function') {
+        void Promise.resolve(sess.activeStream.interrupt()).catch(() => {
+          sess.abort?.abort();
+        });
+      } else if (sess.abort) {
+        sess.abort.abort();
+      }
     }
     return;
   }
@@ -666,7 +681,10 @@ async function handleMessage(line) {
         agentCapabilities: {
           loadSession: true,
           mcpCapabilities: { http: true, sse: true },
-          _meta: { steer: true },
+          _meta: {
+            steer: true,
+            steering: { supported: true },
+          },
         },
         agentInfo: {
           name: 'claude-agent-sdk-acp',
@@ -815,6 +833,7 @@ async function handleMessage(line) {
       void handlePrompt(id, params);
       return;
 
+    case '_session/steering':
     case 'session/steer': {
       const sessionId = String(params?.sessionId ?? '');
       const sess = sessions.get(sessionId);
@@ -824,11 +843,15 @@ async function handleMessage(line) {
       }
       const steerText = extractPromptText(params?.prompt);
       if (!steerText) {
-        sendResult(id, { accepted: true });
+        sendResult(id, { accepted: true, outcome: 'injected' });
         return;
       }
       if (typeof sess.steerPush === 'function' && sess.steerPush(steerText)) {
-        sendResult(id, { accepted: true });
+        sendResult(id, { accepted: true, outcome: 'injected', messageId: randomUUID() });
+        return;
+      }
+      if (method === '_session/steering') {
+        sendResult(id, { outcome: 'promptRequired', reason: 'noRunningTurn' });
         return;
       }
       sendError(id, CODE_INVALID_PARAMS, 'no active turn to steer');

@@ -203,6 +203,9 @@ export function normalizeACPPrefs(raw: unknown): Record<string, ACPUIPrefs> | un
     if (src.ultracode === true) {
       entry.ultracode = true;
     }
+    if (src.midRunDelivery === 'queue' || src.midRunDelivery === 'steer') {
+      entry.midRunDelivery = src.midRunDelivery;
+    }
     if (Object.keys(entry).length > 0) {
       out[id] = entry;
     }

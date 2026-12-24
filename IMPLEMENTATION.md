@@ -91,7 +91,9 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   `tokyo-night`, `gruvbox-dark`, `nord`, `catppuccin-mocha`, `light-tui`, `solarized-light`), font size, UI scale,
   `defaultProjectsDir` (used by `CloneWorkspace` and onboarding when no parent dir is supplied), `defaultOffloadRoot`
   (used to suggest per-project offload targets during onboarding), and per-harness default model, default effort, thought
-  visibility, and tool-call auto-expand toggles in `ui_state.json` (`Settings → General` / `Settings → TUI`). Both
+  visibility, tool-call auto-expand toggles, and per-ACP `midRunDelivery` (`queue` 1-by-1 FIFO vs `steer` post-tool
+  batch nudge via `_session/steering` / `session/steer` / MCP `<user_steer_nudge>`, with keybind-only `Ctrl/Cmd+Enter`
+  Interrupt clearing the full thread backlog) in `ui_state.json` (`Settings → General` / `Settings → TUI`). Both
   directory prefs are validated (empty or absolute path without control chars/NUL, never filesystem root) and normalized
   in `ValidateUIPrefs` / `normalizeUIPrefs`. `midnight-black` renders strictly monochrome black-and-white UI chrome with
   color confined to client-side syntax highlighting (`syntax.ts` / `HighlightedCode.svelte`).

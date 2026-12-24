@@ -2122,6 +2122,30 @@
                             </div>
 
                             <div class="pref-row">
+                              <div class="pref-label-stack">
+                                <span class="pref-label">Mid-Run Enter</span>
+                                <span class="pref-desc">
+                                  {(cfg.midRunDelivery ?? 'queue') === 'steer'
+                                    ? 'Steer: wait for active tool, nudge/feed all pending messages at once (Ctrl+Enter interrupts & clears backlog)'
+                                    : 'Queue: send follow-ups one by one after each reply (Ctrl+Enter interrupts & clears backlog)'}
+                                </span>
+                              </div>
+                              <ApexSelect
+                                ariaLabel={`${agent.name} mid-run Enter behavior`}
+                                compact={true}
+                                value={cfg.midRunDelivery ?? 'queue'}
+                                options={[
+                                  { value: 'queue', label: 'Queue (1-by-1)' },
+                                  { value: 'steer', label: 'Steer (nudge all)' },
+                                ]}
+                                onChange={(val) =>
+                                  updateAcpPref(agent.id, {
+                                    midRunDelivery: val === 'steer' ? 'steer' : 'queue',
+                                  })}
+                              />
+                            </div>
+
+                            <div class="pref-row">
                               <span class="pref-label">Thought Blocks</span>
                               <button
                                 type="button"

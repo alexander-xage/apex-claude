@@ -215,10 +215,31 @@ func (c *Client) Prompt(ctx context.Context, sessionID string, prompt []ContentB
 }
 
 // Steer injects a user steering message into an active turn without cancelling it. Only call when
-// InitializeResponse.SupportsSteer() is true.
-func (c *Client) Steer(ctx context.Context, sessionID string, prompt []ContentBlock) error {
-	if err := c.conn.Call(ctx, MethodSessionSteer, PromptRequest{SessionID: sessionID, Prompt: prompt}, nil); err != nil {
-		return fmt.Errorf("session/steer: %w", c.explain(err))
+// InitializeResponse.SteerMethod() is non-empty (`_session/steering` for Codex-ACP / Claude-SDK-ACP,
+// or `session/steer`).
+func (c *Client) Steer(ctx context.Context, sessionID, method string, prompt []ContentBlock) error {
+	if method == "" {
+		method = MethodSessionSteer
+	}
+	if method == MethodSessionSteering {
+		var resp SteerResponse
+		req := SteerRequest{
+			SessionID: sessionID,
+			Prompt:    prompt,
+			Meta: &SteerMeta{
+				Steering: &SteerOptions{IdleBehavior: "promptRequired"},
+			},
+		}
+		if err := c.conn.Call(ctx, method, req, &resp); err != nil {
+			return fmt.Errorf("%s: %w", method, c.explain(err))
+		}
+		if resp.Outcome == "promptRequired" || resp.Reason == "noRunningTurn" {
+			return fmt.Errorf("%s: no running turn (%s)", method, resp.Reason)
+		}
+		return nil
+	}
+	if err := c.conn.Call(ctx, method, PromptRequest{SessionID: sessionID, Prompt: prompt}, nil); err != nil {
+		return fmt.Errorf("%s: %w", method, c.explain(err))
 	}
 	return nil
 }

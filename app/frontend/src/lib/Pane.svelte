@@ -912,6 +912,7 @@
         {showSystemLogs}
         showThoughts={harnessPref?.showThoughts ?? true}
         autoExpandTools={Boolean(harnessPref?.autoExpandTools)}
+        midRunDelivery={harnessPref?.midRunDelivery ?? 'queue'}
         {onUpdateSession}
         {onResumeThread}
         {onRestartThread}

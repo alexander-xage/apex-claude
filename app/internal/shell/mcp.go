@@ -97,6 +97,17 @@ func (m *SessionManager) revokeMCPToken(threadID string) {
 	}
 }
 
+// DrainSteerNudge implements mcpbroker.SteerNudgeDrainer: when an apexcode MCP tool call completes for a running
+// thread that has pending Steer prompt(s), all pending Steer messages are drained at once and appended to the tool
+// response as a <user_steer_nudge> block without cancelling the active turn.
+func (m *SessionManager) DrainSteerNudge(threadID string) []string {
+	t, err := m.get(threadID)
+	if err != nil {
+		return nil
+	}
+	return t.drainSteerNudge()
+}
+
 // ListSessions implements mcpbroker.Backend.
 func (m *SessionManager) ListSessions(_ context.Context, callerThreadID string, args mcpbroker.ListSessionsArgs) (mcpbroker.ListSessionsResult, error) {
 	if _, err := m.get(callerThreadID); err != nil {

@@ -1058,6 +1058,7 @@ export interface ACPUIPrefs {
   showThoughts?: boolean;
   autoExpandTools?: boolean;
   ultracode?: boolean;
+  midRunDelivery?: 'queue' | 'steer';
 }
 
 export interface UIPrefs {
