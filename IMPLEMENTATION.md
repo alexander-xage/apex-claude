@@ -143,7 +143,7 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
 - **Per-Repo Thread Defaults (`SessionManager.CreateThread`):** For workspace threads, loads static config from the
   workspace's primary root and applies `defaults.{harness,model,effort}` whenever the corresponding request field is
   empty.
-- **File Browser, Rich Chat Media, Dedicated Settings Window & Projectless Threads:** Supports native OS folder selection
+- **File Browser, Rich GFM Chat Markdown & Media, Dedicated Settings Window & Projectless Threads:** Supports native OS folder selection
   (`WorkspaceService.PickFolder`), `CloneWorkspace`, `ListDirectory` / `ReadFilePreview` (`FilesPane.svelte`) with
   bounded text/code, image, audio (`25 MiB`), video (`50 MiB`), and PDF (`25 MiB`) previews, responsive `@container`
   minified hover-unwrap file rail on narrow panes, `#L...` line-range highlighting, XSS-safe inline chat file links and

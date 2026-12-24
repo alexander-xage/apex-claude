@@ -402,4 +402,115 @@ describe('parseProseLines', () => {
       ],
     });
   });
+
+  it('parses GFM tables with alignments, inline code pipes, escaped pipes, <br>, and inline formatting', () => {
+    const md = [
+      '| Feature | Status | Details |',
+      '| :--- | :---: | ---: |',
+      '| **Tables** | `a | b` | Line 1<br>Line 2 |',
+      '| Pipes \\| Escaped | ~~old~~ | [doc](https://example.com) |',
+    ].join('\n');
+    const lines = parseProseLines(md);
+    expect(lines).toHaveLength(1);
+    const tbl = lines[0];
+    expect(tbl.kind).toBe('table');
+    if (tbl.kind === 'table') {
+      expect(tbl.alignments).toEqual(['left', 'center', 'right']);
+      expect(tbl.headers).toHaveLength(3);
+      expect(tbl.rows).toHaveLength(2);
+      expect(tbl.rows[0][0]).toEqual([{ kind: 'strong', text: 'Tables' }]);
+      expect(tbl.rows[0][1]).toEqual([{ kind: 'code', text: 'a | b' }]);
+      expect(tbl.rows[0][2]).toEqual([
+        { kind: 'text', text: 'Line 1' },
+        { kind: 'br' },
+        { kind: 'text', text: 'Line 2' },
+      ]);
+      expect(tbl.rows[1][0]).toEqual([{ kind: 'text', text: 'Pipes | Escaped' }]);
+      expect(tbl.rows[1][1]).toEqual([{ kind: 'del', text: 'old' }]);
+      expect(tbl.rows[1][2]).toEqual([
+        { kind: 'link', label: 'doc', href: 'https://example.com', external: true },
+      ]);
+    }
+  });
+
+  it('parses H1-H6, horizontal rules, ordered lists, task lists, and GitHub/Gemini callout alerts', () => {
+    const md = [
+      '#### Fourth Heading ##',
+      '---',
+      '1. First step',
+      '  2) Nested step',
+      '- [ ] Pending task',
+      '- [x] Completed task',
+      '> [!WARNING] Watch out',
+      '> Second line with `flag`',
+    ].join('\n');
+    const lines = parseProseLines(md);
+    expect(lines[0]).toEqual({
+      kind: 'heading',
+      level: 4,
+      tokens: [{ kind: 'text', text: 'Fourth Heading' }],
+    });
+    expect(lines[1]).toEqual({ kind: 'hr' });
+    expect(lines[2]).toEqual({
+      kind: 'ordered',
+      indent: 0,
+      marker: '1.',
+      tokens: [{ kind: 'text', text: 'First step' }],
+    });
+    expect(lines[3]).toEqual({
+      kind: 'ordered',
+      indent: 1,
+      marker: '2.',
+      tokens: [{ kind: 'text', text: 'Nested step' }],
+    });
+    expect(lines[4]).toEqual({
+      kind: 'task',
+      indent: 0,
+      checked: false,
+      tokens: [{ kind: 'text', text: 'Pending task' }],
+    });
+    expect(lines[5]).toEqual({
+      kind: 'task',
+      indent: 0,
+      checked: true,
+      tokens: [{ kind: 'text', text: 'Completed task' }],
+    });
+    expect(lines[6]).toEqual({
+      kind: 'callout',
+      callout: 'warning',
+      lines: [
+        [{ kind: 'text', text: 'Watch out' }],
+        [
+          { kind: 'text', text: 'Second line with ' },
+          { kind: 'code', text: 'flag' },
+        ],
+      ],
+    });
+  });
+
+  it('supports nested inline formatting, bold-italic, underscore emphasis without breaking snake_case, and multi-backtick code', () => {
+    const tokens = parseInlineTokens(
+      'Use foo_bar_baz with _italics_, __strong__, ***both***, **bold `code`**, and ``a `b` c``.',
+    );
+    expect(tokens).toEqual([
+      { kind: 'text', text: 'Use foo_bar_baz with ' },
+      { kind: 'em', text: 'italics' },
+      { kind: 'text', text: ', ' },
+      { kind: 'strong', text: 'strong' },
+      { kind: 'text', text: ', ' },
+      { kind: 'strong', text: 'both', children: [{ kind: 'em', text: 'both' }] },
+      { kind: 'text', text: ', ' },
+      {
+        kind: 'strong',
+        text: 'bold `code`',
+        children: [
+          { kind: 'text', text: 'bold ' },
+          { kind: 'code', text: 'code' },
+        ],
+      },
+      { kind: 'text', text: ', and ' },
+      { kind: 'code', text: 'a `b` c' },
+      { kind: 'text', text: '.' },
+    ]);
+  });
 });

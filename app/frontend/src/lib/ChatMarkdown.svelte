@@ -95,6 +95,7 @@
     parseInlineTokens,
     parseProseLines,
     resolveLocalFilePath,
+    type CalloutKind,
     type InlineToken,
     type MediaKind,
   } from './markdown';
@@ -124,12 +125,22 @@
         if (tok.kind === 'media' && !tok.external && tok.file) {
           const resolved = resolveLocalFilePath(tok.file.path, cwd);
           if (resolved) paths.add(resolved);
+        } else if ((tok.kind === 'strong' || tok.kind === 'em' || tok.kind === 'del') && tok.children) {
+          collect(tok.children);
         }
       }
     };
     if (mode === 'prose') {
       for (const line of proseLines) {
-        if (line.kind !== 'blank') {
+        if (line.kind === 'blank' || line.kind === 'hr') continue;
+        if (line.kind === 'table') {
+          for (const cell of line.headers) collect(cell);
+          for (const row of line.rows) {
+            for (const cell of row) collect(cell);
+          }
+        } else if (line.kind === 'callout') {
+          for (const cl of line.lines) collect(cl);
+        } else {
           collect(line.tokens);
         }
       }
@@ -236,18 +247,37 @@
         return 'File';
     }
   }
+
+  function calloutTitle(kind: CalloutKind): string {
+    switch (kind) {
+      case 'note':
+        return 'Note';
+      case 'tip':
+        return 'Tip';
+      case 'important':
+        return 'Important';
+      case 'warning':
+        return 'Warning';
+      case 'caution':
+        return 'Caution';
+    }
+  }
 </script>
 
 {#snippet renderTokens(tokens: InlineToken[])}
   {#each tokens as tok, tIdx (tIdx)}
     {#if tok.kind === 'text'}
       {tok.text}
+    {:else if tok.kind === 'br'}
+      <br />
     {:else if tok.kind === 'code'}
       <code class="inline-code" translate="no">{tok.text}</code>
     {:else if tok.kind === 'strong'}
-      <strong>{tok.text}</strong>
+      <strong>{#if tok.children}{@render renderTokens(tok.children)}{:else}{tok.text}{/if}</strong>
     {:else if tok.kind === 'em'}
-      <em>{tok.text}</em>
+      <em>{#if tok.children}{@render renderTokens(tok.children)}{:else}{tok.text}{/if}</em>
+    {:else if tok.kind === 'del'}
+      <del>{#if tok.children}{@render renderTokens(tok.children)}{:else}{tok.text}{/if}</del>
     {:else if tok.kind === 'link'}
       {#if tok.external && isExternalHttpUrl(tok.href)}
         <a
@@ -500,16 +530,80 @@
     {#each proseLines as line, lIdx (lIdx)}
       {#if line.kind === 'blank'}
         <div class="prose-gap" aria-hidden="true"></div>
+      {:else if line.kind === 'hr'}
+        <hr class="prose-hr" />
+      {:else if line.kind === 'table'}
+        <div class="prose-table-wrap">
+          <table class="prose-table">
+            <thead>
+              <tr>
+                {#each line.headers as headerCell, cIdx (cIdx)}
+                  <th style:text-align={line.alignments[cIdx] ?? undefined}>
+                    {@render renderTokens(headerCell)}
+                  </th>
+                {/each}
+              </tr>
+            </thead>
+            {#if line.rows.length > 0}
+              <tbody>
+                {#each line.rows as row, rIdx (rIdx)}
+                  <tr>
+                    {#each row as cell, cIdx (cIdx)}
+                      <td style:text-align={line.alignments[cIdx] ?? undefined}>
+                        {@render renderTokens(cell)}
+                      </td>
+                    {/each}
+                  </tr>
+                {/each}
+              </tbody>
+            {/if}
+          </table>
+        </div>
       {:else if line.kind === 'heading'}
-        <div class="prose-heading level-{line.level}">
+        <div class="prose-heading level-{line.level}" role="heading" aria-level={line.level}>
           {@render renderTokens(line.tokens)}
+        </div>
+      {:else if line.kind === 'callout'}
+        <div class="prose-callout callout-{line.callout}" role="note">
+          <div class="prose-callout-title">{calloutTitle(line.callout)}</div>
+          {#if line.lines.length > 0}
+            <div class="prose-callout-body">
+              {#each line.lines as cTokens, cIdx (cIdx)}
+                {#if cTokens.length === 0}
+                  <div class="prose-callout-gap" aria-hidden="true"></div>
+                {:else}
+                  <p class="prose-para">{@render renderTokens(cTokens)}</p>
+                {/if}
+              {/each}
+            </div>
+          {/if}
         </div>
       {:else if line.kind === 'quote'}
-        <div class="prose-quote">
+        <div class="prose-quote" style:margin-left="{((line.depth ?? 1) - 1) * 12}px">
           {@render renderTokens(line.tokens)}
         </div>
+      {:else if line.kind === 'task'}
+        <div class="prose-task" class:is-checked={line.checked} style:padding-left="{line.indent * 16}px">
+          <span class="task-box" class:checked={line.checked} aria-hidden="true">
+            {#if line.checked}
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="20 6 9 17 4 12"></polyline>
+              </svg>
+            {/if}
+          </span>
+          <span class="bullet-body">
+            {@render renderTokens(line.tokens)}
+          </span>
+        </div>
+      {:else if line.kind === 'ordered'}
+        <div class="prose-ordered" style:padding-left="{line.indent * 16}px">
+          <span class="ordered-marker" aria-hidden="true">{line.marker}</span>
+          <span class="bullet-body">
+            {@render renderTokens(line.tokens)}
+          </span>
+        </div>
       {:else if line.kind === 'bullet'}
-        <div class="prose-bullet" style:padding-left="{line.indent * 16}px">
+        <div class="prose-bullet indent-{Math.min(2, line.indent)}" style:padding-left="{line.indent * 16}px">
           <span class="bullet-dot" aria-hidden="true"></span>
           <span class="bullet-body">
             {@render renderTokens(line.tokens)}
@@ -566,29 +660,190 @@
   }
 
   .prose-heading.level-1 {
-    font-size: 1.2em;
-    line-height: 1.35;
+    font-size: 1.24em;
+    line-height: 1.32;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 60%, transparent));
   }
 
   .prose-heading.level-2 {
-    font-size: 1.1em;
-    line-height: 1.4;
+    font-size: 1.13em;
+    line-height: 1.38;
   }
 
   .prose-heading.level-3 {
-    font-size: 1.02em;
-    line-height: 1.45;
+    font-size: 1.04em;
+    line-height: 1.44;
+  }
+
+  .prose-heading.level-4 {
+    font-size: 0.98em;
+    line-height: 1.48;
+  }
+
+  .prose-heading.level-5 {
+    font-size: 0.92em;
+    line-height: 1.48;
+    color: var(--fg-muted);
+  }
+
+  .prose-heading.level-6 {
+    font-size: 0.88em;
+    line-height: 1.48;
+    color: var(--fg-dim);
+  }
+
+  .prose-hr {
+    width: 100%;
+    height: 1px;
+    margin: 8px 0;
+    border: 0;
+    background: var(--border, color-mix(in srgb, var(--fg) 14%, transparent));
+  }
+
+  /* GFM Tables */
+  .prose-table-wrap {
+    width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
+    margin: 6px 0;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 70%, transparent));
+    border-radius: var(--radius-md, 8px);
+    background: color-mix(in srgb, var(--bg-elevated) 55%, var(--bg));
+  }
+
+  .prose-table {
+    width: max-content;
+    min-width: 100%;
+    border-collapse: collapse;
+    font-size: 0.94em;
+    line-height: 1.48;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .prose-table th,
+  .prose-table td {
+    padding: 7px 12px;
+    text-align: left;
+    vertical-align: top;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    border-right: 1px solid color-mix(in srgb, var(--border-subtle, var(--border)) 45%, transparent);
+    word-break: normal;
+    overflow-wrap: break-word;
+  }
+
+  .prose-table th:last-child,
+  .prose-table td:last-child {
+    border-right: 0;
+  }
+
+  .prose-table thead th {
+    background: var(--bg-elevated, var(--bg-surface));
+    color: var(--fg);
+    font-weight: 600;
+    border-bottom: 1px solid var(--border, color-mix(in srgb, var(--fg) 16%, transparent));
+  }
+
+  .prose-table tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .prose-table tbody tr:hover td {
+    background: var(--bg-hover, color-mix(in srgb, var(--fg) 4%, transparent));
+  }
+
+  /* GitHub / Gemini callout alerts */
+  .prose-callout {
+    margin: 6px 0;
+    padding: 8px 12px;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border-subtle, var(--border));
+    border-left-width: 3px;
+    background: color-mix(in srgb, var(--bg-elevated) 70%, var(--bg));
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .prose-callout.callout-note {
+    border-left-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 7%, var(--bg-elevated));
+  }
+
+  .prose-callout.callout-tip {
+    border-left-color: var(--ok);
+    background: color-mix(in srgb, var(--ok) 7%, var(--bg-elevated));
+  }
+
+  .prose-callout.callout-important {
+    border-left-color: var(--syn-function, var(--accent));
+    background: color-mix(in srgb, var(--syn-function, var(--accent)) 7%, var(--bg-elevated));
+  }
+
+  .prose-callout.callout-warning {
+    border-left-color: var(--warn);
+    background: color-mix(in srgb, var(--warn) 8%, var(--bg-elevated));
+  }
+
+  .prose-callout.callout-caution {
+    border-left-color: var(--syn-del, var(--err));
+    background: color-mix(in srgb, var(--syn-del, var(--err)) 8%, var(--bg-elevated));
+  }
+
+  .prose-callout-title {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--fg);
+  }
+
+  .prose-callout.callout-note .prose-callout-title {
+    color: var(--accent);
+  }
+
+  .prose-callout.callout-tip .prose-callout-title {
+    color: var(--ok);
+  }
+
+  .prose-callout.callout-important .prose-callout-title {
+    color: var(--syn-function, var(--accent));
+  }
+
+  .prose-callout.callout-warning .prose-callout-title {
+    color: var(--warn);
+  }
+
+  .prose-callout.callout-caution .prose-callout-title {
+    color: var(--syn-del, var(--err));
+  }
+
+  .prose-callout-body {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .prose-callout-gap {
+    height: 4px;
   }
 
   .prose-quote {
     margin: 2px 0;
-    padding: 4px 12px;
+    padding: 3px 12px;
     border-left: 2px solid var(--border-strong);
     color: var(--fg-muted);
     white-space: pre-wrap;
   }
 
-  .prose-bullet {
+  .prose-quote + .prose-quote {
+    margin-top: -4px;
+    padding-top: 2px;
+  }
+
+  .prose-bullet,
+  .prose-ordered,
+  .prose-task {
     display: flex;
     align-items: flex-start;
     gap: 9px;
@@ -601,6 +856,50 @@
     background: var(--fg-dim);
     margin-top: 0.62em;
     flex-shrink: 0;
+  }
+
+  .prose-bullet.indent-1 .bullet-dot {
+    background: transparent;
+    border: 1.25px solid var(--fg-dim);
+  }
+
+  .prose-bullet.indent-2 .bullet-dot {
+    border-radius: 1px;
+    background: var(--fg-dim);
+  }
+
+  .ordered-marker {
+    min-width: 18px;
+    font-family: var(--font-mono);
+    font-size: 0.9em;
+    font-variant-numeric: tabular-nums;
+    color: var(--fg-dim);
+    text-align: right;
+    flex-shrink: 0;
+  }
+
+  .task-box {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 14px;
+    height: 14px;
+    margin-top: 0.25em;
+    border-radius: 3px;
+    border: 1px solid var(--border-strong, var(--border));
+    background: transparent;
+    color: var(--accent-fg, #fff);
+    flex-shrink: 0;
+  }
+
+  .task-box.checked {
+    border-color: var(--ok);
+    background: var(--ok);
+    color: var(--bg, #0b0c0f);
+  }
+
+  .prose-task.is-checked .bullet-body {
+    color: var(--fg-muted);
   }
 
   .bullet-body {
@@ -618,6 +917,12 @@
   .prose-block em,
   .inline-markdown em {
     font-style: italic;
+  }
+
+  .prose-block del,
+  .inline-markdown del {
+    text-decoration: line-through;
+    color: var(--fg-muted);
   }
 
   .inline-code {

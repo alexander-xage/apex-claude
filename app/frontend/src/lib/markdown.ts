@@ -28,8 +28,10 @@ export interface ParsedFileReference {
 export type InlineToken =
   | { kind: 'text'; text: string }
   | { kind: 'code'; text: string }
-  | { kind: 'strong'; text: string }
-  | { kind: 'em'; text: string }
+  | { kind: 'strong'; text: string; children?: InlineToken[] }
+  | { kind: 'em'; text: string; children?: InlineToken[] }
+  | { kind: 'del'; text: string; children?: InlineToken[] }
+  | { kind: 'br' }
   | {
       kind: 'link';
       label: string;
@@ -46,11 +48,20 @@ export type InlineToken =
       file?: ParsedFileReference;
     };
 
+export type TableAlign = 'left' | 'center' | 'right' | null;
+
+export type CalloutKind = 'note' | 'tip' | 'important' | 'warning' | 'caution';
+
 export type ProseLine =
   | { kind: 'blank' }
-  | { kind: 'heading'; level: 1 | 2 | 3; tokens: InlineToken[] }
-  | { kind: 'quote'; tokens: InlineToken[] }
+  | { kind: 'hr' }
+  | { kind: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; tokens: InlineToken[] }
+  | { kind: 'quote'; depth?: number; tokens: InlineToken[] }
+  | { kind: 'callout'; callout: CalloutKind; lines: InlineToken[][] }
   | { kind: 'bullet'; indent: number; tokens: InlineToken[] }
+  | { kind: 'ordered'; indent: number; marker: string; tokens: InlineToken[] }
+  | { kind: 'task'; indent: number; checked: boolean; tokens: InlineToken[] }
+  | { kind: 'table'; headers: InlineToken[][]; alignments: TableAlign[]; rows: InlineToken[][][] }
   | { kind: 'paragraph'; tokens: InlineToken[] };
 
 interface FenceOpen {
@@ -648,17 +659,97 @@ function consumeBareUrl(input: string, start: number): { url: string; nextIndex:
   return { url, nextIndex: start + url.length };
 }
 
+const MAX_INLINE_DEPTH = 4;
+
+function isWordChar(ch: string | undefined): boolean {
+  return Boolean(ch && /[A-Za-z0-9_]/.test(ch));
+}
+
+function makeNestedFormattedToken(
+  kind: 'strong' | 'em' | 'del',
+  inner: string,
+  depth: number,
+): InlineToken {
+  if (depth < MAX_INLINE_DEPTH) {
+    const children = parseInlineTokens(inner, depth + 1);
+    if (!(children.length === 1 && children[0].kind === 'text' && children[0].text === inner)) {
+      return { kind, text: inner, children };
+    }
+  }
+  return { kind, text: inner };
+}
+
+function findMatchingDelimOnLine(
+  input: string,
+  from: number,
+  delim: string,
+  requireWordBoundaryAfter: boolean,
+): number {
+  const len = delim.length;
+  for (let j = from; j + len <= input.length; j++) {
+    const ch = input[j];
+    if (ch === '\n' || ch === '\r') return -1;
+    if (ch === '\\' && j + 1 < input.length) {
+      j++;
+      continue;
+    }
+    if (ch === '`') {
+      // Skip inline code spans so delimiters inside code don't prematurely close formatting.
+      let ticks = 1;
+      while (input[j + ticks] === '`') ticks++;
+      const closeTick = findClosingBackticksOnLine(input, j + ticks, ticks);
+      if (closeTick !== -1) {
+        j = closeTick + ticks - 1;
+        continue;
+      }
+    }
+    if (input.slice(j, j + len) === delim) {
+      // For single-char * or _, don't match doubled ** or __ inside.
+      if (len === 1 && input[j + 1] === delim) {
+        j++;
+        continue;
+      }
+      if (j > from && !/\s/.test(input[j - 1])) {
+        if (!requireWordBoundaryAfter || !isWordChar(input[j + len])) {
+          return j;
+        }
+      }
+    }
+  }
+  return -1;
+}
+
+function findClosingBackticksOnLine(input: string, from: number, count: number): number {
+  let j = from;
+  while (j < input.length) {
+    if (input[j] === '\n' || input[j] === '\r') return -1;
+    if (input[j] === '`') {
+      let run = 1;
+      while (input[j + run] === '`') run++;
+      if (run === count) {
+        return j;
+      }
+      j += run;
+      continue;
+    }
+    j++;
+  }
+  return -1;
+}
+
 /**
  * Parses a text string into pure, XSS-safe inline tokens:
  * - inline media: `![alt](src)`
  * - markdown links: `[label](href)` (local file links with optional line ranges, or safe external `https?://` links)
  * - bare `file:///...` and `https?://...` URLs
- * - inline code `` `code` ``, bold `**text**`, italic `*text*`, and plain text.
+ * - inline code `` `code` `` / `` ``code`` ``, bold+italic `***text***`/`___text___`,
+ *   bold `**text**`/`__text__`, italic `*text*`/`_text_`, strikethrough `~~text~~`,
+ *   escaped markdown punctuation, explicit `<br>` breaks, and plain text.
  *
  * Produces zero HTML. Unrecognized or unsafe link schemes (e.g. `javascript:`, `data:`)
  * remain inert plain text.
  */
-export function parseInlineTokens(input: string): InlineToken[] {
+export function parseInlineTokens(input: string, depth = 0): InlineToken[] {
   if (!input) {
     return [];
   }
@@ -682,17 +773,44 @@ export function parseInlineTokens(input: string): InlineToken[] {
   while (i < input.length) {
     const ch = input[i];
 
-    // 1. Inline code: `code`
+    // 0. Backslash escape for markdown punctuation
+    if (ch === '\\' && i + 1 < input.length && /[*_`~|[\]\\]/.test(input[i + 1])) {
+      textBuf += input[i + 1];
+      i += 2;
+      continue;
+    }
+
+    // 1. Inline code: `code` or ``code with `tick` ``
     if (ch === '`') {
-      const end = input.indexOf('`', i + 1);
-      if (end > i + 1) {
-        const inner = input.slice(i + 1, end);
-        if (!inner.includes('\n') && !inner.includes('\r')) {
-          flushText();
-          tokens.push({ kind: 'code', text: inner });
-          i = end + 1;
-          continue;
+      let ticks = 1;
+      while (input[i + ticks] === '`') ticks++;
+      const end = findClosingBackticksOnLine(input, i + ticks, ticks);
+      if (end > i + ticks) {
+        let inner = input.slice(i + ticks, end);
+        // CommonMark: strip one leading and one trailing space when symmetric and not all spaces.
+        if (
+          inner.length >= 2 &&
+          inner.startsWith(' ') &&
+          inner.endsWith(' ') &&
+          inner.trim().length > 0
+        ) {
+          inner = inner.slice(1, -1);
         }
+        flushText();
+        tokens.push({ kind: 'code', text: inner });
+        i = end + ticks;
+        continue;
+      }
+    }
+
+    // 1b. Safe literal line break tag `<br>`, `<br/>`, `<br />` (commonly used in GFM tables)
+    if (ch === '<') {
+      const brMatch = /^<br\s*\/?>/i.exec(input.slice(i));
+      if (brMatch) {
+        flushText();
+        tokens.push({ kind: 'br' });
+        i += brMatch[0].length;
+        continue;
       }
     }
 
@@ -805,40 +923,80 @@ export function parseInlineTokens(input: string): InlineToken[] {
       }
     }
 
-    // 6. Bold: **text**
-    if (ch === '*' && input[i + 1] === '*') {
-      const end = input.indexOf('**', i + 2);
+    // 6a. Bold + Italic: ***text*** or word-bounded ___text___
+    if (
+      (ch === '*' && input[i + 1] === '*' && input[i + 2] === '*') ||
+      (ch === '_' && input[i + 1] === '_' && input[i + 2] === '_' && !isWordChar(input[i - 1]))
+    ) {
+      const delim = ch === '*' ? '***' : '___';
+      const nextCh = input[i + 3];
+      if (nextCh && !/\s/.test(nextCh)) {
+        const end = findMatchingDelimOnLine(input, i + 3, delim, ch === '_');
+        if (end > i + 3) {
+          const inner = input.slice(i + 3, end);
+          if (inner.trim().length > 0) {
+            flushText();
+            tokens.push({
+              kind: 'strong',
+              text: inner,
+              children: [makeNestedFormattedToken('em', inner, depth + 1)],
+            });
+            i = end + 3;
+            continue;
+          }
+        }
+      }
+    }
+
+    // 6b. Bold: **text** or word-bounded __text__
+    if (
+      (ch === '*' && input[i + 1] === '*') ||
+      (ch === '_' && input[i + 1] === '_' && !isWordChar(input[i - 1]))
+    ) {
+      const delim = ch === '*' ? '**' : '__';
+      const nextCh = input[i + 2];
+      if (nextCh && !/\s/.test(nextCh)) {
+        const end = findMatchingDelimOnLine(input, i + 2, delim, ch === '_');
+        if (end > i + 2) {
+          const inner = input.slice(i + 2, end);
+          if (inner.trim().length > 0) {
+            flushText();
+            tokens.push(makeNestedFormattedToken('strong', inner, depth));
+            i = end + 2;
+            continue;
+          }
+        }
+      }
+    }
+
+    // 6c. Strikethrough: ~~text~~
+    if (ch === '~' && input[i + 1] === '~' && input[i + 2] && !/\s/.test(input[i + 2])) {
+      const end = findMatchingDelimOnLine(input, i + 2, '~~', false);
       if (end > i + 2) {
         const inner = input.slice(i + 2, end);
-        if (!inner.includes('\n') && !inner.includes('\r') && inner.trim().length > 0) {
+        if (inner.trim().length > 0) {
           flushText();
-          tokens.push({ kind: 'strong', text: inner });
+          tokens.push(makeNestedFormattedToken('del', inner, depth));
           i = end + 2;
           continue;
         }
       }
     }
 
-    // 7. Italic: *text* (single asterisk, non-whitespace boundaries)
-    if (ch === '*' && input[i + 1] !== '*' && input[i + 1] && !/\s/.test(input[i + 1])) {
-      let end = -1;
-      for (let j = i + 1; j < input.length; j++) {
-        if (input[j] === '\n' || input[j] === '\r') break;
-        if (input[j] === '*') {
-          if (input[j + 1] === '*') {
-            // Skip '**' inside italic scan
-            j++;
-            continue;
-          }
-          if (j > i + 1 && !/\s/.test(input[j - 1])) {
-            end = j;
-            break;
-          }
-        }
-      }
+    // 7. Italic: *text* or word-bounded _text_ (never splitting snake_case identifiers)
+    if (
+      (ch === '*' && input[i + 1] !== '*' && input[i + 1] && !/\s/.test(input[i + 1])) ||
+      (ch === '_' &&
+        input[i + 1] !== '_' &&
+        input[i + 1] &&
+        !/\s/.test(input[i + 1]) &&
+        !isWordChar(input[i - 1]))
+    ) {
+      const end = findMatchingDelimOnLine(input, i + 1, ch, ch === '_');
       if (end > i + 1) {
+        const inner = input.slice(i + 1, end);
         flushText();
-        tokens.push({ kind: 'em', text: input.slice(i + 1, end) });
+        tokens.push(makeNestedFormattedToken('em', inner, depth));
         i = end + 1;
         continue;
       }
@@ -853,8 +1011,110 @@ export function parseInlineTokens(input: string): InlineToken[] {
 }
 
 /**
- * Parses a prose text segment into structured editorial lines (headings, quotes,
- * bullets, paragraphs, blank gaps) with inline tokens for each line.
+ * Splits a GFM pipe-table row into trimmed raw cell strings.
+ * Respects escaped pipes (`\|`) and pipes inside inline backtick code spans (`` `a | b` ``).
+ * Returns `null` if the line does not contain at least one unescaped pipe outside code spans.
+ */
+function splitTableRow(line: string): string[] | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+
+  const cells: string[] = [];
+  let current = '';
+  let hasPipe = false;
+  let i = 0;
+
+  // Strip optional leading pipe.
+  let start = 0;
+  let end = trimmed.length;
+  if (trimmed[0] === '|') {
+    hasPipe = true;
+    start = 1;
+  }
+  // Strip optional trailing unescaped pipe.
+  if (end > start && trimmed[end - 1] === '|') {
+    let slashes = 0;
+    for (let k = end - 2; k >= start && trimmed[k] === '\\'; k--) {
+      slashes++;
+    }
+    if (slashes % 2 === 0) {
+      hasPipe = true;
+      end--;
+    }
+  }
+
+  i = start;
+  while (i < end) {
+    const ch = trimmed[i];
+    if (ch === '\\' && i + 1 < end && trimmed[i + 1] === '|') {
+      current += '|';
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let ticks = 1;
+      while (i + ticks < end && trimmed[i + ticks] === '`') ticks++;
+      const closeTick = findClosingBackticksOnLine(trimmed.slice(0, end), i + ticks, ticks);
+      if (closeTick !== -1) {
+        current += trimmed.slice(i, closeTick + ticks);
+        i = closeTick + ticks;
+        continue;
+      }
+      current += trimmed.slice(i, i + ticks);
+      i += ticks;
+      continue;
+    }
+    if (ch === '|') {
+      hasPipe = true;
+      cells.push(current.trim());
+      current = '';
+      i++;
+      continue;
+    }
+    current += ch;
+    i++;
+  }
+  if (!hasPipe) return null;
+  cells.push(current.trim());
+  return cells;
+}
+
+function parseTableAlignments(line: string): TableAlign[] | null {
+  const raw = splitTableRow(line);
+  if (!raw || raw.length === 0) return null;
+  const aligns: TableAlign[] = [];
+  for (const cell of raw) {
+    if (!/^:?-{1,}:?$/.test(cell)) {
+      return null;
+    }
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    if (left && right) aligns.push('center');
+    else if (right) aligns.push('right');
+    else if (left) aligns.push('left');
+    else aligns.push(null);
+  }
+  return aligns;
+}
+
+function isHorizontalRule(line: string): boolean {
+  return /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
+}
+
+function isNonTableBlockStarter(line: string): boolean {
+  return (
+    /^ {0,3}#{1,6}\s+/.test(line) ||
+    /^ {0,3}>/.test(line) ||
+    isHorizontalRule(line) ||
+    /^\s*[-*+•]\s+/.test(line) ||
+    /^\s*\d{1,9}[.)]\s+/.test(line)
+  );
+}
+
+/**
+ * Parses a prose text segment into structured GFM editorial blocks (headings H1–H6,
+ * tables, callout alerts, quotes, task lists, ordered/unordered lists, horizontal rules,
+ * paragraphs, blank gaps) with inline tokens for each text run.
  */
 export function parseProseLines(text: string): ProseLine[] {
   const rawLines = text.replace(/\r\n/g, '\n').split('\n');
@@ -872,29 +1132,128 @@ export function parseProseLines(text: string): ProseLine[] {
       }
       continue;
     }
-    const heading = /^(#{1,3})\s+(.+)$/.exec(line);
+
+    // 1. GFM pipe table: header row + delimiter row + 0..N body rows
+    if (i + 1 < end && !isNonTableBlockStarter(line)) {
+      const alignments = parseTableAlignments(rawLines[i + 1]);
+      if (alignments) {
+        const headerRaw = splitTableRow(line);
+        if (headerRaw && headerRaw.length === alignments.length) {
+          const headers = headerRaw.map((cell) => parseInlineTokens(cell));
+          const rows: InlineToken[][][] = [];
+          let j = i + 2;
+          while (j < end) {
+            const rowLine = rawLines[j];
+            if (rowLine.trim() === '' || isNonTableBlockStarter(rowLine)) {
+              break;
+            }
+            const rawCells = splitTableRow(rowLine);
+            if (!rawCells) {
+              break;
+            }
+            const normalized: InlineToken[][] = [];
+            for (let c = 0; c < alignments.length; c++) {
+              const cellText = c < rawCells.length ? rawCells[c] : '';
+              normalized.push(parseInlineTokens(cellText));
+            }
+            rows.push(normalized);
+            j++;
+          }
+          out.push({ kind: 'table', headers, alignments, rows });
+          i = j - 1;
+          continue;
+        }
+      }
+    }
+
+    // 2. Headings H1–H6 (with optional CommonMark closing hashes)
+    const heading = /^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+\s*)?$/.exec(line);
     if (heading) {
       out.push({
         kind: 'heading',
-        level: heading[1].length as 1 | 2 | 3,
+        level: heading[1].length as 1 | 2 | 3 | 4 | 5 | 6,
         tokens: parseInlineTokens(heading[2]),
       });
       continue;
     }
-    const quote = /^>\s?(.*)$/.exec(line);
-    if (quote) {
-      out.push({ kind: 'quote', tokens: parseInlineTokens(quote[1]) });
+
+    // 3. Horizontal rule (---, ***, ___)
+    if (isHorizontalRule(line)) {
+      out.push({ kind: 'hr' });
       continue;
     }
-    const bullet = /^(\s*)[-*•]\s+(.+)$/.exec(line);
+
+    // 4. GitHub / Gemini callout alert: > [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]
+    const calloutMatch = /^ {0,3}>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i.exec(line);
+    if (calloutMatch) {
+      const callout = calloutMatch[1].toLowerCase() as CalloutKind;
+      const bodyLines: InlineToken[][] = [];
+      const firstInline = calloutMatch[2].trim();
+      if (firstInline) {
+        bodyLines.push(parseInlineTokens(firstInline));
+      }
+      let j = i + 1;
+      while (j < end) {
+        const qLine = /^ {0,3}>\s?(.*)$/.exec(rawLines[j]);
+        if (!qLine) break;
+        const body = qLine[1];
+        if (body.trim() !== '' || bodyLines.length > 0) {
+          bodyLines.push(parseInlineTokens(body));
+        }
+        j++;
+      }
+      out.push({ kind: 'callout', callout, lines: bodyLines });
+      i = j - 1;
+      continue;
+    }
+
+    // 5. Blockquotes (> or nested >>)
+    const quote = /^ {0,3}((?:>\s*)+)(.*)$/.exec(line);
+    if (quote) {
+      const depth = (quote[1].match(/>/g) ?? []).length;
+      out.push({
+        kind: 'quote',
+        ...(depth > 1 ? { depth: Math.min(4, depth) } : {}),
+        tokens: parseInlineTokens(quote[2]),
+      });
+      continue;
+    }
+
+    // 6. GFM Task list (- [ ] / - [x])
+    const task = /^(\s*)[-*+•]\s+\[([ xX])\]\s+(.*)$/.exec(line);
+    if (task) {
+      out.push({
+        kind: 'task',
+        indent: Math.min(5, Math.floor(task[1].length / 2)),
+        checked: task[2].toLowerCase() === 'x',
+        tokens: parseInlineTokens(task[3]),
+      });
+      continue;
+    }
+
+    // 7. Ordered list (1. item / 2) item)
+    const ordered = /^(\s*)(\d{1,9})[.)]\s+(.+)$/.exec(line);
+    if (ordered) {
+      out.push({
+        kind: 'ordered',
+        indent: Math.min(5, Math.floor(ordered[1].length / 2)),
+        marker: `${ordered[2]}.`,
+        tokens: parseInlineTokens(ordered[3]),
+      });
+      continue;
+    }
+
+    // 8. Unordered bullet list (- / * / + / •)
+    const bullet = /^(\s*)[-*+•]\s+(.+)$/.exec(line);
     if (bullet) {
       out.push({
         kind: 'bullet',
-        indent: Math.min(3, Math.floor(bullet[1].length / 2)),
+        indent: Math.min(5, Math.floor(bullet[1].length / 2)),
         tokens: parseInlineTokens(bullet[2]),
       });
       continue;
     }
+
     out.push({ kind: 'paragraph', tokens: parseInlineTokens(line) });
   }
   return out;
