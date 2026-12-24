@@ -957,8 +957,12 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 		}
 	}
 
+	t.mu.Lock()
+	autoApprove := t.autoApprovePermissions
+	t.mu.Unlock()
+
 	var appliedMode string
-	if t.autoApprovePermissions && sessModes != nil {
+	if autoApprove && sessModes != nil {
 		if targetMode := selectBypassMode(sessModes); targetMode != "" && targetMode != sessModes.CurrentModeID {
 			if modeErr := client.SetMode(ctx, sessID, targetMode); modeErr == nil {
 				sessModes.CurrentModeID = targetMode
@@ -967,6 +971,27 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 					if strings.EqualFold(strings.TrimSpace(sessConfig[i].Category), "mode") ||
 						strings.EqualFold(strings.TrimSpace(sessConfig[i].ID), "mode") {
 						sessConfig[i].CurrentValue = targetMode
+					}
+				}
+			}
+		}
+	}
+	if autoApprove && appliedMode == "" {
+		if opt := findConfigOption(sessConfig, "mode"); opt != nil && !isBypassModeID(opt.CurrentValue) {
+			var targetVal string
+			for _, o := range opt.Options {
+				if isBypassModeID(o.Value) || isBypassModeID(o.Name) {
+					targetVal = o.Value
+					break
+				}
+			}
+			if targetVal != "" {
+				if next, cfgErr := client.SetConfigOption(ctx, sessID, opt.ID, targetVal); cfgErr == nil {
+					appliedMode = targetVal
+					if len(next) > 0 {
+						sessConfig = next
+					} else {
+						opt.CurrentValue = targetVal
 					}
 				}
 			}
