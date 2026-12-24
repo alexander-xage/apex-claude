@@ -16,8 +16,12 @@
     COMPOSER_MAX_ROWS,
     clearThreadDraft,
     computeComposerHeight,
+    getPromptHistory,
     getThreadDraft,
+    pushPromptHistory,
     setThreadDraft,
+    stepPromptHistory,
+    type PromptHistoryCursor,
   } from './drafts';
   import {
     envStateTone,
@@ -144,6 +148,7 @@
 
   const initialDraft = getThreadDraft(untrack(() => threadId));
   let promptText = $state(initialDraft.text);
+  let historyCursor = $state<PromptHistoryCursor>({ index: null, draft: '' });
   let actionBusy = $state(false);
   let respondingPermissionId = $state<string | null>(null);
   let resolvingVaultReqId = $state<string | null>(null);
@@ -1098,6 +1103,7 @@
       promptText = nextDraft.text;
       attachedFiles = [...nextDraft.files];
       selectedSkills = [];
+      historyCursor = { index: null, draft: '' };
       localError = null;
       pinnedToBottom = true;
       searchOpen = false;
@@ -1517,6 +1523,8 @@
 
     const cmd = skillsToSend.length === 0 ? parseSlashCommand(trimmed) : null;
     if (cmd && cmd.kind !== 'unknown') {
+      pushPromptHistory(trimmed);
+      historyCursor = { index: null, draft: '' };
       promptText = '';
       slashMenuDismissed = false;
       localNotice = null;
@@ -1709,6 +1717,8 @@
     const filesToSend = [...attachedFiles];
     const skillPrefix = skillsToSend.map((s) => `/${s}`).join(' ');
     const fullPrompt = [skillPrefix, trimmed].filter(Boolean).join('\n').trim();
+    pushPromptHistory(fullPrompt);
+    historyCursor = { index: null, draft: '' };
     promptText = '';
     selectedSkills = [];
     attachedFiles = [];
@@ -1742,13 +1752,18 @@
           ? `${removed.text}\n${promptText}`
           : removed.text;
       }
+      historyCursor = { index: null, draft: '' };
       if (removed.files && removed.files.length > 0) {
         const merged = new Set([...attachedFiles, ...removed.files]);
         attachedFiles = Array.from(merged);
       }
       void tick().then(() => {
         resizePrompt();
-        promptEl?.focus();
+        if (promptEl) {
+          promptEl.focus();
+          const end = promptEl.value.length;
+          promptEl.setSelectionRange(end, end);
+        }
       });
     } catch (err) {
       localError = formatError(err);
@@ -1794,6 +1809,29 @@
     } finally {
       queueBusy = false;
     }
+  }
+
+  function isPromptSingleLine(): boolean {
+    if (!promptEl) return !promptText.includes('\n');
+    if (promptText.includes('\n')) return false;
+    const cs = typeof getComputedStyle === 'function' ? getComputedStyle(promptEl) : null;
+    const lh = cs ? parseFloat(cs.lineHeight) || 22 : 22;
+    const py = cs ? (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0) : 6;
+    return promptEl.scrollHeight <= Math.ceil(lh + py + 4);
+  }
+
+  function applyHistoryEntry(nextText: string): void {
+    promptText = nextText;
+    slashMenuDismissed = true;
+    fileMenuDismissed = true;
+    fileMenuItems = [];
+    void tick().then(() => {
+      resizePrompt();
+      if (promptEl) {
+        const end = promptEl.value.length;
+        promptEl.setSelectionRange(end, end);
+      }
+    });
   }
 
   function handlePromptKeydown(event: KeyboardEvent): void {
@@ -1867,6 +1905,62 @@
         event.preventDefault();
         applyFileMenuItem(fileMenuItems[fileMenuIndex]);
         return;
+      }
+    }
+
+    if (
+      (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey
+    ) {
+      const selStart = promptEl?.selectionStart ?? 0;
+      const selEnd = promptEl?.selectionEnd ?? selStart;
+      if (selStart === selEnd) {
+        if (event.key === 'ArrowUp') {
+          // Pressing Up in an empty prompt pops the most recently queued command for editing.
+          if (
+            session.queuedPrompts.length > 0 &&
+            promptText.length === 0 &&
+            selectedSkills.length === 0 &&
+            historyCursor.index === null &&
+            !queueBusy
+          ) {
+            event.preventDefault();
+            const latest = session.queuedPrompts[session.queuedPrompts.length - 1];
+            void handleEditQueuedPrompt(latest.id);
+            return;
+          }
+          const atTop =
+            promptText.length === 0 ||
+            selStart === 0 ||
+            isPromptSingleLine() ||
+            (historyCursor.index !== null && !promptText.slice(0, selStart).includes('\n'));
+          if (atTop) {
+            const stepped = stepPromptHistory('up', getPromptHistory(), historyCursor, promptText);
+            if (stepped.changed) {
+              event.preventDefault();
+              historyCursor = stepped.cursor;
+              applyHistoryEntry(stepped.text);
+              return;
+            }
+          }
+        } else if (historyCursor.index !== null) {
+          const atBottom =
+            selEnd === promptText.length ||
+            isPromptSingleLine() ||
+            !promptText.slice(selEnd).includes('\n');
+          if (atBottom) {
+            const stepped = stepPromptHistory('down', getPromptHistory(), historyCursor, promptText);
+            if (stepped.changed) {
+              event.preventDefault();
+              historyCursor = stepped.cursor;
+              applyHistoryEntry(stepped.text);
+              return;
+            }
+          }
+        }
       }
     }
 
@@ -2915,6 +3009,7 @@
               aria-label={`Prompt for ${thread.info.title}`}
               onfocus={() => onFocusPane?.()}
               oninput={() => {
+                historyCursor = { index: null, draft: '' };
                 slashMenuDismissed = false;
                 fileMenuDismissed = false;
                 consumeInlineSkillTrigger();

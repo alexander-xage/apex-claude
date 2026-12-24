@@ -3,8 +3,21 @@
  */
 
 export const COMPOSER_MAX_ROWS = 4;
+export const MAX_PROMPT_HISTORY = 100;
 const DRAFT_STORAGE_KEY = 'apexcode:thread-drafts:v1';
+const HISTORY_STORAGE_KEY = 'apexcode:prompt-history:v1';
 const MAX_STORED_DRAFTS = 200;
+
+export interface PromptHistoryCursor {
+  index: number | null;
+  draft: string;
+}
+
+export interface PromptHistoryStepResult {
+  changed: boolean;
+  text: string;
+  cursor: PromptHistoryCursor;
+}
 
 export interface ThreadDraft {
   text: string;
@@ -50,6 +63,7 @@ export function computeComposerHeight(input: ComposerHeightInput): ComposerHeigh
 }
 
 let draftCache: Map<string, ThreadDraft> | null = null;
+let historyCache: string[] | null = null;
 
 function readStorage(): Storage | null {
   try {
@@ -185,10 +199,127 @@ export function clearThreadDraft(threadId: string): void {
  */
 export function resetDraftStoreForTests(): void {
   draftCache = null;
+  historyCache = null;
   const storage = readStorage();
   try {
     storage?.removeItem(DRAFT_STORAGE_KEY);
+    storage?.removeItem(HISTORY_STORAGE_KEY);
   } catch {
     // ignore
   }
+}
+
+function ensureHistoryLoaded(): string[] {
+  if (historyCache) {
+    return historyCache;
+  }
+  historyCache = [];
+  const storage = readStorage();
+  if (!storage) {
+    return historyCache;
+  }
+  try {
+    const raw = storage.getItem(HISTORY_STORAGE_KEY);
+    if (!raw) return historyCache;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return historyCache;
+    const entries = parsed.filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+    historyCache = entries.slice(-MAX_PROMPT_HISTORY);
+  } catch {
+    // Ignore corrupt localStorage history payload.
+  }
+  return historyCache;
+}
+
+function persistHistory(entries: readonly string[]): void {
+  const storage = readStorage();
+  if (!storage) return;
+  try {
+    if (entries.length === 0) {
+      storage.removeItem(HISTORY_STORAGE_KEY);
+      return;
+    }
+    storage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(entries));
+  } catch {
+    // Ignore quota/storage errors.
+  }
+}
+
+/**
+ * Returns a defensive copy of stored prompt/command history (oldest -> newest, capped at 100).
+ */
+export function getPromptHistory(): string[] {
+  return [...ensureHistoryLoaded()];
+}
+
+/**
+ * Appends a submitted prompt/slash/shell command to persistent history, deduping consecutive
+ * identical entries and enforcing the 100-command cap.
+ */
+export function pushPromptHistory(command: string): string[] {
+  const clean = command.trim();
+  const entries = ensureHistoryLoaded();
+  if (!clean) {
+    return [...entries];
+  }
+  if (entries.length === 0 || entries[entries.length - 1] !== clean) {
+    entries.push(clean);
+    if (entries.length > MAX_PROMPT_HISTORY) {
+      entries.splice(0, entries.length - MAX_PROMPT_HISTORY);
+    }
+    persistHistory(entries);
+  }
+  return [...entries];
+}
+
+/**
+ * Pure readline-style Up/Down history stepper that preserves the live unsent composer draft
+ * ("current box") at the tip of history and restores it when stepping back down.
+ */
+export function stepPromptHistory(
+  direction: 'up' | 'down',
+  history: readonly string[],
+  cursor: PromptHistoryCursor,
+  currentText: string,
+): PromptHistoryStepResult {
+  if (direction === 'up') {
+    if (history.length === 0) {
+      return { changed: false, text: currentText, cursor };
+    }
+    if (cursor.index === null) {
+      const nextIdx = history.length - 1;
+      return {
+        changed: true,
+        text: history[nextIdx],
+        cursor: { index: nextIdx, draft: currentText },
+      };
+    }
+    if (cursor.index <= 0) {
+      return { changed: false, text: currentText, cursor };
+    }
+    const nextIdx = cursor.index - 1;
+    return {
+      changed: true,
+      text: history[nextIdx],
+      cursor: { index: nextIdx, draft: cursor.draft },
+    };
+  }
+
+  // direction === 'down'
+  if (cursor.index === null) {
+    return { changed: false, text: currentText, cursor };
+  }
+  if (cursor.index < history.length - 1) {
+    const nextIdx = cursor.index + 1;
+    return {
+      changed: true,
+      text: history[nextIdx],
+      cursor: { index: nextIdx, draft: cursor.draft },
+    };
+  }
+  return {
+    changed: true,
+    text: cursor.draft,
+    cursor: { index: null, draft: '' },
+  };
 }
