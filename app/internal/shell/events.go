@@ -323,7 +323,7 @@ type StartSessionRequest struct {
 
 // CreateThreadRequest launches a new top-level thread in a workspace. Harness is a registry id (empty is agy); Cwd
 // (empty is the workspace's first root) must be one of the workspace's roots or inside one; Title empty becomes the
-// workspace name (or "Scratch" for scratch threads).
+// workspace name (or "Projectless" for projectless threads).
 type CreateThreadRequest struct {
 	WorkspaceID string `json:"workspaceId"`
 	Scratch     bool   `json:"scratch,omitempty"`

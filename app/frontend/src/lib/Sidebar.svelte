@@ -414,13 +414,13 @@
       });
     }
 
-    // 3. Scratch / unbound threads at the bottom.
+    // 3. Projectless / unbound threads at the bottom.
     const scratchRecs = buckets.get(SCRATCH_GROUP_KEY);
     if (scratchRecs && scratchRecs.length > 0) {
       const tree = buildGroupedTree(scratchRecs);
       groups.push({
         key: SCRATCH_GROUP_KEY,
-        label: 'Scratch',
+        label: 'Projectless',
         workspaceId: null,
         isScratch: true,
         ...tree,
@@ -542,7 +542,7 @@
     const isScratch = launchMode === 'scratch';
     const wsId = isScratch ? '' : launchWorkspaceId || activeWorkspaceId || workspaces[0]?.id || '';
     if (!isScratch && !wsId) {
-      launchError = 'Select a workspace or choose Scratch.';
+      launchError = 'Select a workspace or choose Projectless.';
       return;
     }
     launching = true;
@@ -686,6 +686,7 @@
     isDetached: boolean,
     workerId: string | undefined,
     workerRepoRoot: string | null,
+    cwd?: string,
   ): void {
     const items: ContextMenuItem[] = [
       {
@@ -724,6 +725,14 @@
     }
     items.push(
       { kind: 'separator' },
+      ...(cwd
+        ? [
+            {
+              label: 'Copy Folder Path',
+              action: () => copyText(cwd),
+            },
+          ]
+        : []),
       {
         label: 'Copy Thread ID',
         action: () => copyText(tid),
@@ -1251,15 +1260,15 @@
           aria-selected={launchMode === 'scratch'}
           onclick={() => (launchMode = 'scratch')}
         >
-          Scratch
+          Projectless
         </button>
       </div>
 
       <div class="launch-scope-slot" data-slot="launch-workspace-slot" data-state={launchMode}>
         <ApexSelect
           value={launchMode === 'workspace' ? launchWorkspaceId : ''}
-          placeholder={launchMode === 'scratch' ? 'No workspace (scratch)' : 'No workspaces'}
-          ariaLabel={launchMode === 'scratch' ? 'No workspace (scratch mode)' : 'Target workspace'}
+          placeholder={launchMode === 'scratch' ? 'No workspace (projectless)' : 'No workspaces'}
+          ariaLabel={launchMode === 'scratch' ? 'No workspace (projectless mode)' : 'Target workspace'}
           compact={true}
           fullWidth={true}
           disabled={launchMode === 'scratch' || launching || workspaces.length === 0}
@@ -1427,7 +1436,15 @@
                       if (!isDetached) handleThreadDragStart(e, tid);
                     }}
                     oncontextmenu={(e) =>
-                      handleThreadContextMenu(e, tid, rec.info.title, isDetached, workerId, workerRepoRoot)}
+                      handleThreadContextMenu(
+                        e,
+                        tid,
+                        rec.info.title,
+                        isDetached,
+                        workerId,
+                        workerRepoRoot,
+                        rec.session.cwd || rec.info.cwd,
+                      )}
                   >
                     <button
                       type="button"
@@ -1800,7 +1817,7 @@
                     {#if rec.info.scratch || archivedWsName}
                       <span class="thread-sub-row">
                         {#if rec.info.scratch}
-                          <span class="scratch-chip">scratch</span>
+                          <span class="scratch-chip">projectless</span>
                         {:else if archivedWsName}
                           <span class="thread-sub truncate">{archivedWsName}</span>
                         {/if}

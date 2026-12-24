@@ -518,7 +518,7 @@
       groups.push({
         key: 'scratch',
         workspaceId: '',
-        label: 'Scratch',
+        label: 'Projectless',
         scratch: true,
         threads: scratchList,
       });
@@ -813,10 +813,10 @@
         },
       },
       {
-        id: 'cmd:scratch',
-        label: '/scratch',
-        detail: 'Switch to scratch session mode',
-        completion: '/scratch',
+        id: 'cmd:projectless',
+        label: '/projectless',
+        detail: 'Switch to projectless session mode',
+        completion: '/projectless',
         execute: () => {
           launchMode = 'scratch';
           promptText = '';
@@ -954,7 +954,7 @@
       onOpenFilesInPane?.(paneId, arg || ws?.roots[0] || '');
       return true;
     }
-    if (cmd === '/scratch') {
+    if (cmd === '/projectless' || cmd === '/scratch') {
       launchMode = 'scratch';
       promptText = '';
       launchError = null;
@@ -1515,8 +1515,8 @@
           </svg>
         </span>
         <span class="mode-card-copy">
-          <span class="mode-card-title">Scratch Thread</span>
-          <span class="mode-card-sub">Ephemeral session, no repo bound</span>
+          <span class="mode-card-title">Projectless</span>
+          <span class="mode-card-sub">Persistent session folder, no repo bound</span>
         </span>
       </button>
 
@@ -1686,7 +1686,7 @@
           <span class="section-count">{workspaces.length}</span>
         </div>
         {#if launchMode === 'scratch'}
-          <span class="ws-picker-status truncate">Scratch mode · click a workspace to switch</span>
+          <span class="ws-picker-status truncate">Projectless mode · click a workspace to switch</span>
         {:else if selectedRepoRoot}
           <span class="ws-picker-status mono truncate" title={selectedRepoRoot} translate="no">
             {selectedRepoRoot}

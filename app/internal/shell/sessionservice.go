@@ -44,7 +44,7 @@ func (s *SessionService) ResumeThread(threadID string) (ThreadInfo, error) {
 func (s *SessionService) StopThread(threadID string) error { return s.m.StopThread(threadID) }
 
 // ArchiveThread stops a thread's agent process and dismisses it from the active sidebar roster while keeping its
-// transcript and scratch directory for later restoration.
+// transcript and projectless session directory for later restoration.
 func (s *SessionService) ArchiveThread(threadID string) error { return s.m.ArchiveThread(threadID) }
 
 // UnarchiveThread restores an archived thread back into the active roster in stopped state.
@@ -52,7 +52,8 @@ func (s *SessionService) UnarchiveThread(threadID string) (ThreadInfo, error) {
 	return s.m.UnarchiveThread(threadID)
 }
 
-// CloseThread stops a thread and permanently removes it from the roster, deleting its transcript and scratch dir.
+// CloseThread stops a thread and permanently removes it from the roster, deleting its transcript while preserving
+// any persisted projectless session directory on disk.
 func (s *SessionService) CloseThread(threadID string) error { return s.m.CloseThread(threadID) }
 
 // RenameThread retitles a thread.

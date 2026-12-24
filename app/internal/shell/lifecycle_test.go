@@ -26,13 +26,16 @@ func TestThreadIdentityScratchAndMetadataPersistence(t *testing.T) {
 	stateDir := filepath.Join(t.TempDir(), "ApexCode")
 	wsRoot := t.TempDir()
 
-	// Seed an orphan scratch dir (t42) before startup to verify nextID advancement + orphan GC.
-	orphanDir := filepath.Join(stateDir, "scratch", "t42")
-	if err := os.MkdirAll(orphanDir, 0o700); err != nil {
-		t.Fatalf("mkdir orphan scratch: %v", err)
+	// Seed a persisted projectless dir (t42) before startup to verify nextID advancement + preservation (never GC'd).
+	persistedDir := filepath.Join(stateDir, "projectless", "t42")
+	if err := os.MkdirAll(persistedDir, 0o700); err != nil {
+		t.Fatalf("mkdir persisted projectless: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(persistedDir, "notes.md"), []byte("# keep me\n"), 0o600); err != nil {
+		t.Fatalf("write persisted projectless note: %v", err)
 	}
 
-	var scratchPath string
+	var projectlessPath string
 	{
 		st := newStateStore(stateDir, t.Logf)
 		rec := &recorder{}
@@ -49,9 +52,9 @@ func TestThreadIdentityScratchAndMetadataPersistence(t *testing.T) {
 		sm.branch = func(string) string { return "main" }
 		sm.AttachStore(st)
 
-		// Orphan t42 should have been GC'd on AttachStore, while nextID advanced past 42.
-		if _, err := os.Stat(orphanDir); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("expected orphan scratch dir %s to be removed, err=%v", orphanDir, err)
+		// Persisted t42 directory MUST stay intact on AttachStore, while nextID advances past 42.
+		if _, err := os.Stat(filepath.Join(persistedDir, "notes.md")); err != nil {
+			t.Fatalf("expected persisted projectless dir %s to remain intact, err=%v", persistedDir, err)
 		}
 
 		// Create a workspace thread with explicit account, model/effort, and rename it.
@@ -76,24 +79,31 @@ func TestThreadIdentityScratchAndMetadataPersistence(t *testing.T) {
 			t.Fatalf("RenameThread: %v", err)
 		}
 
-		// Create a scratch thread.
+		// Create a projectless thread (stored in <stateDir>/projectless/<threadId>).
 		scThread, err := sm.CreateThread(CreateThreadRequest{
 			Scratch:   true,
 			Harness:   "fake",
 			AccountID: "acc-personal",
 			Model:     "o3",
 			Effort:    "xhigh",
-			Title:     "Quick Scratch",
+			Title:     "Knowledge Work",
 		})
 		if err != nil {
-			t.Fatalf("CreateThread scratch: %v", err)
+			t.Fatalf("CreateThread projectless: %v", err)
 		}
 		if !scThread.Scratch || scThread.WorkspaceID != "" || scThread.TitleSource != TitleSourceUser {
-			t.Fatalf("unexpected scratch thread info: %+v", scThread)
+			t.Fatalf("unexpected projectless thread info: %+v", scThread)
 		}
-		scratchPath = scThread.Cwd
-		if _, err := os.Stat(scratchPath); err != nil {
-			t.Fatalf("scratch dir missing: %v", err)
+		projectlessPath = scThread.Cwd
+		wantProjectlessPath := filepath.Join(stateDir, "projectless", scThread.ThreadID)
+		if filepath.Clean(projectlessPath) != filepath.Clean(wantProjectlessPath) {
+			t.Fatalf("projectless cwd = %q, want %q", projectlessPath, wantProjectlessPath)
+		}
+		if _, err := os.Stat(projectlessPath); err != nil {
+			t.Fatalf("projectless dir missing: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(projectlessPath, "research.md"), []byte("findings\n"), 0o600); err != nil {
+			t.Fatalf("write research.md: %v", err)
 		}
 		waitThreadState(t, sm, scThread.ThreadID, StateIdle)
 
@@ -152,19 +162,19 @@ func TestThreadIdentityScratchAndMetadataPersistence(t *testing.T) {
 			t.Fatalf("user-renamed title was overwritten after restart: got %q", title)
 		}
 
-		if gotScratch.Title != "Quick Scratch" || gotScratch.AccountID != "acc-personal" || gotScratch.Effort != "xhigh" || gotScratch.Model != "o3" {
-			t.Fatalf("scratch metadata mismatch: %+v", gotScratch)
+		if gotScratch.Title != "Knowledge Work" || gotScratch.AccountID != "acc-personal" || gotScratch.Effort != "xhigh" || gotScratch.Model != "o3" {
+			t.Fatalf("projectless metadata mismatch: %+v", gotScratch)
 		}
-		if _, err := os.Stat(scratchPath); err != nil {
-			t.Fatalf("scratch dir should survive restart: %v", err)
+		if _, err := os.Stat(filepath.Join(projectlessPath, "research.md")); err != nil {
+			t.Fatalf("projectless dir should survive restart: %v", err)
 		}
 
-		// CloseThread on scratch thread should delete its managed scratch directory.
+		// CloseThread on a projectless thread MUST preserve its per-session folder on disk.
 		if err := sm.CloseThread(gotScratch.ThreadID); err != nil {
-			t.Fatalf("CloseThread scratch: %v", err)
+			t.Fatalf("CloseThread projectless: %v", err)
 		}
-		if _, err := os.Stat(scratchPath); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("expected scratch dir %s removed on CloseThread, err=%v", scratchPath, err)
+		if _, err := os.Stat(filepath.Join(projectlessPath, "research.md")); err != nil {
+			t.Fatalf("expected projectless dir %s to persist after CloseThread, err=%v", projectlessPath, err)
 		}
 	}
 }

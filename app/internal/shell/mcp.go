@@ -632,7 +632,7 @@ func (m *SessionManager) resolveSessionCwd(workspaceID, callerCwd, reqCwd string
 			return callerCwd, nil
 		}
 		if strings.TrimSpace(callerCwd) == "" {
-			return "", apexErr(CodeOutsideWorkspace, "scratch thread cannot specify cwd %q without a caller root", c)
+			return "", apexErr(CodeOutsideWorkspace, "projectless thread cannot specify cwd %q without a caller root", c)
 		}
 		canonCaller, err := canonicalDir(callerCwd)
 		if err != nil {
@@ -646,7 +646,7 @@ func (m *SessionManager) resolveSessionCwd(workspaceID, callerCwd, reqCwd string
 			return "", &ApexError{Code: CodeNotFound, Err: err}
 		}
 		if _, err := withinRoots(dir, []string{canonCaller}); err != nil {
-			return "", apexErr(CodeOutsideWorkspace, "%s is outside scratch thread root %s", c, canonCaller)
+			return "", apexErr(CodeOutsideWorkspace, "%s is outside projectless thread root %s", c, canonCaller)
 		}
 		return dir, nil
 	}

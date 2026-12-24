@@ -531,15 +531,14 @@ func (s *StateStore) LoadWorkspaces() (workspacesFile, bool) {
 }
 
 // LoadThreads reads persisted thread metadata from threads.json, pairs each entry with transcripts/<threadId>.json,
-// and scans transcripts/t*.json and scratch/t* filenames so nextID advances past every artifact on disk (even after an
-// unclean crash inside the debounce window).
+// and scans transcripts/t*.json and projectless/t* (plus legacy scratch/t*) folders so nextID advances past every
+// artifact on disk (even after an unclean crash inside the debounce window).
 func (s *StateStore) LoadThreads() (nextID int, threads []loadedThreadState, loaded bool) {
 	if s == nil || s.dir == "" {
 		return 0, nil, false
 	}
 	transcriptsDir := filepath.Join(s.dir, "transcripts")
-	scratchDir := filepath.Join(s.dir, "scratch")
-	diskMaxID := max(scanMaxTranscriptID(transcriptsDir), scanMaxScratchID(scratchDir))
+	diskMaxID := max(scanMaxTranscriptID(transcriptsDir), scanMaxProjectlessID(s.dir))
 
 	path := filepath.Join(s.dir, "threads.json")
 	f, err := readVersionedJSON[threadsFile](path, maxThreadsFileBytes, func(v threadsFile) int { return v.Version })
@@ -682,63 +681,23 @@ func (s *StateStore) CompressTranscript(threadID string) error {
 	return compressTranscriptArchive(filepath.Join(s.dir, "transcripts"), threadID)
 }
 
-func scanMaxScratchID(scratchDir string) int {
-	entries, err := os.ReadDir(scratchDir)
-	if err != nil {
-		return 0
-	}
+func scanMaxProjectlessID(stateDir string) int {
 	maxID := 0
-	for _, e := range entries {
-		if !e.IsDir() {
+	for _, sub := range []string{"projectless", "scratch"} {
+		entries, err := os.ReadDir(filepath.Join(stateDir, sub))
+		if err != nil {
 			continue
 		}
-		if n := parsePrefixedID(e.Name(), "t"); n > maxID {
-			maxID = n
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			if n := parsePrefixedID(e.Name(), "t"); n > maxID {
+				maxID = n
+			}
 		}
 	}
 	return maxID
-}
-
-// RemoveScratchDir deletes <stateDir>/scratch/<threadId> when threadID is a valid persisted thread id.
-func (s *StateStore) RemoveScratchDir(threadID string) error {
-	if s == nil || s.dir == "" || !validPersistedThreadID(threadID) {
-		return nil
-	}
-	path := filepath.Join(s.dir, "scratch", threadID)
-	if err := os.RemoveAll(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		s.logOnce("del-scratch-"+threadID, "apexcode: removing scratch dir %s: %v", path, err)
-		return err
-	}
-	return nil
-}
-
-// CleanupOrphanScratchDirs deletes any <stateDir>/scratch/t<N> directory whose thread ID is not in liveIDs and
-// returns the number of directories removed.
-func (s *StateStore) CleanupOrphanScratchDirs(liveIDs map[string]bool) int {
-	if s == nil || s.dir == "" {
-		return 0
-	}
-	scratchDir := filepath.Join(s.dir, "scratch")
-	entries, err := os.ReadDir(scratchDir)
-	if err != nil {
-		return 0
-	}
-	removed := 0
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		name := e.Name()
-		if !validPersistedThreadID(name) || liveIDs[name] {
-			continue
-		}
-		if err := os.RemoveAll(filepath.Join(scratchDir, name)); err == nil {
-			removed++
-		} else if !errors.Is(err, os.ErrNotExist) {
-			s.logOnce("gc-scratch-"+name, "apexcode: gc orphan scratch dir %s: %v", name, err)
-		}
-	}
-	return removed
 }
 
 // UIState returns the current persisted layout JSON, UI preferences, and supplied activeWorkspaceID.

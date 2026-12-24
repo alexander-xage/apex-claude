@@ -75,7 +75,7 @@ Wails) for running multiple coding agents side by side over the Agent Client Pro
   provider/model/effort selectors and `/onboard` guided project onboarding wizard (existing/clone/new repos with static
   per-repo config, local vs offloaded state, and workflow/environment defaults), configurable default project and offload
   directories (**Settings → General**), project/state offloading and workspace relocation (move/copy/relink with active
-  thread safety), native folder picker + git clone workspaces, workspaceless scratch threads, and full
+  thread safety), native folder picker + git clone workspaces, persistent per-session projectless threads (hosted under the global ApexCode store), and full
   thread lifecycle controls (stop, compressed 6-month self-pruning archive/restore with full append-only transcript history & on-demand scroll-back rendering, permanent delete, and idle subprocess reaping).
 - **macOS (Apple Silicon `darwin/arm64` only):**
   ```sh
