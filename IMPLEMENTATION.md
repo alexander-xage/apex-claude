@@ -134,10 +134,16 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
 - **Per-Repo Thread Defaults (`SessionManager.CreateThread`):** For non-scratch threads, loads static config from the
   workspace's primary root and applies `defaults.{harness,model,effort}` whenever the corresponding request field is
   empty.
-- **File Browser & Scratch Threads:** Supports native OS folder selection (`WorkspaceService.PickFolder`),
-  `CloneWorkspace`, `ListDirectory` / `ReadFilePreview` (`FilesPane.svelte`) with bounded text/code, image, and PDF
-  previews, the built-in `open_file` MCP tool (`ui:open-file`), workspaceless scratch threads
-  (`CreateThreadRequest.Scratch`), and macOS `.app` `os.Getwd() == "/"` workspace pruning on `AttachStore`.
+- **File Browser, Rich Chat Media, Dedicated Settings Window & Scratch Threads:** Supports native OS folder selection
+  (`WorkspaceService.PickFolder`), `CloneWorkspace`, `ListDirectory` / `ReadFilePreview` (`FilesPane.svelte`) with
+  bounded text/code, image, audio (`25 MiB`), video (`50 MiB`), and PDF (`25 MiB`) previews, responsive `@container`
+  minified hover-unwrap file rail on narrow panes, `#L...` line-range highlighting, XSS-safe inline chat file links and
+  media (`ChatMarkdown.svelte` + `markdown.ts`, opening clicked links in a companion right-side pane via
+  `openFileInRightPane`), the built-in `open_file` MCP tool (`ui:open-file`), `Cmd+Space` / `Ctrl+Space` local voice PTT
+  (`voice.ts`), dedicated singleton native Settings window (`KindSettings`, `AppService.OpenSettingsWindow`,
+  `settings:navigate`, `SettingsShell.svelte`) alongside the Screen / Pane / Subtab model (`layout.ts`, `tabs.ts`),
+  workspaceless scratch threads (`CreateThreadRequest.Scratch`), and macOS `.app` `os.Getwd() == "/"` workspace pruning
+  on `AttachStore`.
 
 ### 4. Thread Identity, Persistence, Dismissal, and Lifespan (`session.go`, `thread.go`, `state_store.go`, `windows.go`)
 - **Identity & metadata:** Stable monotonic thread IDs (`t1`, `t2`, ...) advance past `threads.json`, `transcripts/`,

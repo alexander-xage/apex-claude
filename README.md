@@ -33,13 +33,18 @@ Wails) for running multiple coding agents side by side over the Agent Client Pro
   managed under **Settings → Models** with user-approved installs, isolated multi-account profiles, per-account live ACP
   model discovery (`models.json` from `availableModels` and `configOptions` with drift tracking), and per-ACP TUI
   defaults (**Settings → TUI → Per-ACP Settings**).
-- **Workspace & pane UX:** Ghostty-style topbar tab strip (`Cmd+1`–`9`), per-tab pane splitting (`Cmd+D` /
-  `Cmd+Shift+D`), fluid collapsible sidebars with movable sections, arrow-key-navigable Settings (**General**, **TUI**
-  Basic/Per-ACP, **Sidebars**, **Models**, **Vault**, **MCP**, **Shortcuts & /**), 9 built-in themes (including **Midnight Black**
+- **Screen, pane & media UX:** Ghostty-style topbar **Screen** strip (`Cmd+1`–`9`), per-screen **Pane** splitting (`Cmd+D` /
+  `Cmd+Shift+D`) where each Pane hosts a TUI thread and its child **subtabs** (Files, Browser, Swarm, Subagent, Diff,
+  Ledger), a dedicated singleton native **Settings** window (`Cmd+,`, with arrow-key-navigable **General**, **TUI**
+  Basic/Per-ACP, **Sidebars**, **Models**, **Vault**, **MCP**, **Shortcuts & /**), fluid collapsible sidebars with movable
+  sections, 9 built-in themes (including **Midnight Black**
   monochrome UI with color reserved for syntax highlighting, plus Dark TUI, High Contrast, Tokyo Night, Gruvbox Dark,
-  Nord, Catppuccin, Light TUI, and Solarized Light), client-side code syntax highlighting, built-in **File Browser** tab
-  (selectable from New Tab or `/files`, or opened programmatically by running agents via the built-in `open_file` MCP
-  tool, with directory navigation and text/code, image, and PDF previews), native Google Antigravity **`/swarm`**
+  Nord, Catppuccin, Light TUI, and Solarized Light), client-side code syntax highlighting, native **chat file links &
+  inline media** (clickable `file://` / path / `#L10-L20` links opening in a companion right-side pane, plus inline
+  images, audio, video, and PDF previews), `Cmd+Space` / `Ctrl+Space` local `whisper.cpp` Push-to-Talk Voice Mode,
+  built-in **File Browser** subtab (selectable from New Tab or `/files`, or opened by clicking chat links or via the
+  built-in `open_file` MCP tool, with a responsive minified hover-unwrap file rail on narrow panes, line-range
+  highlighting, and text/code, image, audio, video, and PDF previews), native Google Antigravity **`/swarm`**
   in-TUI tab (`SwarmPane` auto-opens alongside the thread tab whenever the `agy` ACP session detects a swarm, with
   **Overview**, **Board**, **Members** + worker transcript viewer, and **Graph** + replay backed by Antigravity's
   `.system_generated/swarm/` files and instant ACP tool-call nudge + `swarm:changed` watcher), `agy`-scoped

@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { listLeaves, openThreadInPane, splitPane } from './layout';
 import {
+  addScreen,
   addWorkspaceTab,
+  closeActiveInScreenStrip,
   closeActiveInTabStrip,
+  closeScreen,
+  createInitialScreenStrip,
   createInitialTabStrip,
+  cycleScreen,
   cycleWorkspaceTab,
   deserializeTabStrip,
+  getActiveScreen,
   getActiveWorkspaceTab,
+  selectScreen,
   selectWorkspaceTab,
   serializeTabStrip,
   updateActiveTabLayout,
@@ -59,5 +66,44 @@ describe('per-tab pane layouts (TabStripState)', () => {
     expect(strip.tabs).toHaveLength(2);
     strip = closeActiveInTabStrip(strip);
     expect(strip.tabs).toHaveLength(1);
+  });
+
+  it('supports Screen aliases and strips legacy persisted settings tabs on deserializeTabStrip', () => {
+    let strip = createInitialScreenStrip();
+    strip = addScreen(strip);
+    expect(strip.tabs).toHaveLength(2);
+    const firstId = strip.tabs[0].id;
+    strip = selectScreen(strip, firstId);
+    expect(getActiveScreen(strip).id).toBe(firstId);
+    strip = cycleScreen(strip, 1);
+    expect(getActiveScreen(strip).id).toBe(strip.tabs[1].id);
+    strip = closeScreen(strip, strip.tabs[1].id);
+    expect(strip.tabs).toHaveLength(1);
+    strip = closeActiveInScreenStrip(strip);
+    expect(strip.tabs).toHaveLength(1);
+
+    const legacyWithSettings = JSON.stringify({
+      version: 2,
+      activeTabId: 'tab-1',
+      nextTabId: 2,
+      tabs: [
+        {
+          id: 'tab-1',
+          layout: {
+            root: { kind: 'leaf', id: 'p1', tabs: ['t1', 'settings'], activeTabId: 'settings' },
+            activePaneId: 'p1',
+            zoomedPaneId: null,
+            nextId: 2,
+            tabsById: { settings: { kind: 'settings', id: 'settings', label: 'Settings' } },
+          },
+        },
+      ],
+    });
+    const restored = deserializeTabStrip(legacyWithSettings, new Set(['t1']));
+    expect(restored).not.toBeNull();
+    const leaf = listLeaves(restored!.tabs[0].layout.root)[0];
+    expect(leaf.tabs).toEqual(['t1']);
+    expect(leaf.activeTabId).toBe('t1');
+    expect(restored!.tabs[0].layout.tabsById?.settings).toBeUndefined();
   });
 });

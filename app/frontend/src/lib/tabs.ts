@@ -9,11 +9,22 @@ import {
   type LayoutState,
 } from './layout';
 
+/**
+ * Top-level Screen strip state.
+ *
+ * Terminology:
+ * - **Screen** (`ScreenTab` / `WorkspaceTab`) = a top-level item in the window's top bar.
+ *   Each Screen owns an independent split-pane `LayoutState`.
+ * - **Pane** (`LeafNode`) = a split pane inside a Screen, anchored to its TUI thread tab
+ *   plus any child **Subtabs** (`files`, `browser`, `swarm`, `subagent`, `ledger`, `worker-diff`).
+ */
 export interface WorkspaceTab {
   id: string;
   title?: string;
   layout: LayoutState;
 }
+
+export type ScreenTab = WorkspaceTab;
 
 export interface TabStripState {
   version: 2;
@@ -21,6 +32,8 @@ export interface TabStripState {
   activeTabId: string;
   nextTabId: number;
 }
+
+export type ScreenStripState = TabStripState;
 
 export function createInitialTabStrip(initialLayout?: LayoutState): TabStripState {
   const layout = initialLayout ?? createInitialLayout();
@@ -120,8 +133,8 @@ export function updateAllTabLayouts(
 }
 
 /**
- * Handles Cmd/Ctrl+W: closes the active pane tab inside the current workspace tab,
- * or closes the pane if split, or closes the workspace tab itself when empty.
+ * Handles Cmd/Ctrl+W: closes the active subtab/tab inside the current Pane,
+ * or closes the Pane if split, or closes the Screen itself when empty.
  */
 export function closeActiveInTabStrip(state: TabStripState): TabStripState {
   const active = getActiveWorkspaceTab(state);
@@ -206,7 +219,7 @@ export function deserializeTabStrip(
       return { version: 2, tabs, activeTabId: activeId, nextTabId };
     }
 
-    // Legacy v1 single LayoutState upgrade: wrap into Tab 1.
+    // Legacy v1 single LayoutState upgrade: wrap into Screen 1.
     const legacy = hydrateLayout(trimmed, validThreadIds, validWorkspaceRoots);
     if (legacy.restored) {
       return createInitialTabStrip(legacy.layout);
@@ -216,3 +229,17 @@ export function deserializeTabStrip(
     return null;
   }
 }
+
+// Screen-oriented terminology aliases (backwards-compatible with WorkspaceTab/TabStrip names).
+export const createInitialScreenStrip = createInitialTabStrip;
+export const getActiveScreen = getActiveWorkspaceTab;
+export const addScreen = addWorkspaceTab;
+export const selectScreen = selectWorkspaceTab;
+export const cycleScreen = cycleWorkspaceTab;
+export const closeScreen = closeWorkspaceTab;
+export const updateActiveScreenLayout = updateActiveTabLayout;
+export const updateAllScreenLayouts = updateAllTabLayouts;
+export const closeActiveInScreenStrip = closeActiveInTabStrip;
+export const findScreenWithThread = findTabWithThread;
+export const serializeScreenStrip = serializeTabStrip;
+export const deserializeScreenStrip = deserializeTabStrip;

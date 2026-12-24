@@ -26,6 +26,7 @@
     formatThreadEnvBadge,
     sandboxModeLabel,
   } from './env';
+  import ChatMarkdown from './ChatMarkdown.svelte';
   import HighlightedCode from './HighlightedCode.svelte';
   import HighlightedText from './HighlightedText.svelte';
   import { parseMessageSegments, type MessageSegment } from './markdown';
@@ -102,6 +103,7 @@
     onOpenSwarm?: (rootThreadId?: string) => void;
     onOpenVault?: () => void;
     onOpenBrowser?: (url?: string) => void;
+    onOpenFileLink?: (filePath: string, lineStart?: number, lineEnd?: number) => void;
     onFocusPane?: () => void;
   }
 
@@ -134,8 +136,14 @@
     onOpenSwarm,
     onOpenVault,
     onOpenBrowser,
+    onOpenFileLink,
     onFocusPane,
   }: Props = $props();
+
+  const isMacPlatform =
+    typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
+  const voiceShortcutLabel = isMacPlatform ? '⌘Space' : 'Ctrl+Space';
+  const voiceAltShortcutLabel = isMacPlatform ? '⌘⇧Space' : 'Ctrl+Shift+Space';
 
   const initialDraft = getThreadDraft(untrack(() => threadId));
   let promptText = $state(initialDraft.text);
@@ -220,29 +228,6 @@
           voiceError = null;
         }
       },
-      onClearTriggerSpace: () => {
-        if (promptText.trim() === '') {
-          promptText = '';
-          void tick().then(resizePrompt);
-          return;
-        }
-        if (promptEl && typeof promptEl.selectionStart === 'number') {
-          const pos = promptEl.selectionStart;
-          if (pos > 0 && promptText[pos - 1] === ' ') {
-            promptText = promptText.slice(0, pos - 1) + promptText.slice(pos);
-            const nextPos = pos - 1;
-            void tick().then(() => {
-              resizePrompt();
-              promptEl?.setSelectionRange(nextPos, nextPos);
-            });
-            return;
-          }
-        }
-        if (promptText.endsWith(' ')) {
-          promptText = promptText.slice(0, -1);
-          void tick().then(resizePrompt);
-        }
-      },
       onFinalTranscript: (text) => {
         insertVoiceTranscript(text);
       },
@@ -283,7 +268,13 @@
 
   function handleMicKeydown(event: KeyboardEvent): void {
     if (!pttController) return;
-    if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) {
+    if (
+      event.key === 'Enter' &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.repeat
+    ) {
       event.preventDefault();
       event.stopPropagation();
       if (pttSnapshot.state === 'recording') {
@@ -640,6 +631,7 @@
   const measuredHeights = new Map<string, number>();
 
   let session = $derived(thread.session);
+  let effectiveCwd = $derived((session.cwd || thread.info.cwd || '').trim());
   let activePermission = $derived(session.pendingPermissions[0] ?? null);
   let isRecovering = $derived(session.recovering);
   let isRecoveryExhausted = $derived(
@@ -1120,100 +1112,6 @@
       if (copiedCodeKey === key) copiedCodeKey = null;
       copyTimer = null;
     }, 1500);
-  }
-
-  interface InlineRun {
-    kind: 'text' | 'code' | 'strong';
-    text: string;
-  }
-
-  type ProseLine =
-    | { kind: 'blank' }
-    | { kind: 'heading'; level: 1 | 2 | 3; runs: InlineRun[] }
-    | { kind: 'quote'; runs: InlineRun[] }
-    | { kind: 'bullet'; indent: number; runs: InlineRun[] }
-    | { kind: 'paragraph'; runs: InlineRun[] };
-
-  function parseInlineRuns(line: string): InlineRun[] {
-    const runs: InlineRun[] = [];
-    let buf = '';
-    let i = 0;
-
-    const flush = (): void => {
-      if (buf.length > 0) {
-        runs.push({ kind: 'text', text: buf });
-        buf = '';
-      }
-    };
-
-    while (i < line.length) {
-      const ch = line[i];
-      if (ch === '`') {
-        const end = line.indexOf('`', i + 1);
-        if (end > i + 1 && !line.slice(i + 1, end).includes('\n')) {
-          flush();
-          runs.push({ kind: 'code', text: line.slice(i + 1, end) });
-          i = end + 1;
-          continue;
-        }
-      }
-      if (ch === '*' && line[i + 1] === '*') {
-        const end = line.indexOf('**', i + 2);
-        if (end > i + 2 && !line.slice(i + 2, end).includes('\n')) {
-          flush();
-          runs.push({ kind: 'strong', text: line.slice(i + 2, end) });
-          i = end + 2;
-          continue;
-        }
-      }
-      buf += ch;
-      i++;
-    }
-    flush();
-    return runs;
-  }
-
-  function parseProseLines(text: string): ProseLine[] {
-    const rawLines = text.replace(/\r\n/g, '\n').split('\n');
-    let start = 0;
-    let end = rawLines.length;
-    while (start < end && rawLines[start].trim() === '') start++;
-    while (end > start && rawLines[end - 1].trim() === '') end--;
-    const out: ProseLine[] = [];
-    for (let i = start; i < end; i++) {
-      const line = rawLines[i];
-      if (line.trim() === '') {
-        if (out.length > 0 && out[out.length - 1].kind !== 'blank') {
-          out.push({ kind: 'blank' });
-        }
-        continue;
-      }
-      const heading = /^(#{1,3})\s+(.+)$/.exec(line);
-      if (heading) {
-        out.push({
-          kind: 'heading',
-          level: heading[1].length as 1 | 2 | 3,
-          runs: parseInlineRuns(heading[2]),
-        });
-        continue;
-      }
-      const quote = /^>\s?(.*)$/.exec(line);
-      if (quote) {
-        out.push({ kind: 'quote', runs: parseInlineRuns(quote[1]) });
-        continue;
-      }
-      const bullet = /^(\s*)[-*•]\s+(.+)$/.exec(line);
-      if (bullet) {
-        out.push({
-          kind: 'bullet',
-          indent: Math.min(3, Math.floor(bullet[1].length / 2)),
-          runs: parseInlineRuns(bullet[2]),
-        });
-        continue;
-      }
-      out.push({ kind: 'paragraph', runs: parseInlineRuns(line) });
-    }
-    return out;
   }
 
   function segmentOffsets(
@@ -1933,6 +1831,13 @@
     pttController?.handleKeyUp(event);
   }
 
+  function handleGlobalBlur(): void {
+    manualMicHeld = false;
+    if (pttSnapshot.state === 'recording' || pttSnapshot.state === 'holding') {
+      pttController?.cancel();
+    }
+  }
+
   function handleToggleBlock(id: string): void {
     const group = displayBlocks.find((b) => b.kind === 'tool_group' && b.id === id);
     if (group && group.kind === 'tool_group') {
@@ -1948,7 +1853,7 @@
   }
 </script>
 
-<svelte:window onkeydown={handleGlobalKeydown} onkeyup={handleGlobalKeyup} />
+<svelte:window onkeydown={handleGlobalKeydown} onkeyup={handleGlobalKeyup} onblur={handleGlobalBlur} />
 
 <section
   class="canvas"
@@ -2252,17 +2157,14 @@
                           activeMatchIndex={activeMatchIdx}
                         /></div>
                     {:else}
-                      {@const userRuns = parseInlineRuns(block.text)}
-                      <div class="text-body user-text">
-                        {#each userRuns as run, rIdx (rIdx)}
-                          {#if run.kind === 'code'}
-                            <code class="inline-code" translate="no">{run.text}</code>
-                          {:else if run.kind === 'strong'}
-                            <strong>{run.text}</strong>
-                          {:else}
-                            {run.text}
-                          {/if}
-                        {/each}
+                      <div class="user-text">
+                        <ChatMarkdown
+                          text={block.text}
+                          {client}
+                          cwd={effectiveCwd}
+                          mode="inline"
+                          {onOpenFileLink}
+                        />
                       </div>
                     {/if}
                   </div>
@@ -2313,67 +2215,13 @@
                             activeMatchIndex={activeMatchIdx}
                           /></div>
                       {:else}
-                        {@const proseLines = parseProseLines(seg.text)}
-                        {#if proseLines.length > 0}
-                          <div class="prose-block">
-                            {#each proseLines as line, lIdx (lIdx)}
-                              {#if line.kind === 'blank'}
-                                <div class="prose-gap" aria-hidden="true"></div>
-                              {:else if line.kind === 'heading'}
-                                <div class="prose-heading level-{line.level}">
-                                  {#each line.runs as run, rIdx (rIdx)}
-                                    {#if run.kind === 'code'}
-                                      <code class="inline-code" translate="no">{run.text}</code>
-                                    {:else if run.kind === 'strong'}
-                                      <strong>{run.text}</strong>
-                                    {:else}
-                                      {run.text}
-                                    {/if}
-                                  {/each}
-                                </div>
-                              {:else if line.kind === 'quote'}
-                                <div class="prose-quote">
-                                  {#each line.runs as run, rIdx (rIdx)}
-                                    {#if run.kind === 'code'}
-                                      <code class="inline-code" translate="no">{run.text}</code>
-                                    {:else if run.kind === 'strong'}
-                                      <strong>{run.text}</strong>
-                                    {:else}
-                                      {run.text}
-                                    {/if}
-                                  {/each}
-                                </div>
-                              {:else if line.kind === 'bullet'}
-                                <div class="prose-bullet" style:padding-left="{line.indent * 16}px">
-                                  <span class="bullet-dot" aria-hidden="true"></span>
-                                  <span class="bullet-body">
-                                    {#each line.runs as run, rIdx (rIdx)}
-                                      {#if run.kind === 'code'}
-                                        <code class="inline-code" translate="no">{run.text}</code>
-                                      {:else if run.kind === 'strong'}
-                                        <strong>{run.text}</strong>
-                                      {:else}
-                                        {run.text}
-                                      {/if}
-                                    {/each}
-                                  </span>
-                                </div>
-                              {:else}
-                                <p class="prose-para">
-                                  {#each line.runs as run, rIdx (rIdx)}
-                                    {#if run.kind === 'code'}
-                                      <code class="inline-code" translate="no">{run.text}</code>
-                                    {:else if run.kind === 'strong'}
-                                      <strong>{run.text}</strong>
-                                    {:else}
-                                      {run.text}
-                                    {/if}
-                                  {/each}
-                                </p>
-                              {/if}
-                            {/each}
-                          </div>
-                        {/if}
+                        <ChatMarkdown
+                          text={seg.text}
+                          {client}
+                          cwd={effectiveCwd}
+                          mode="prose"
+                          {onOpenFileLink}
+                        />
                       {/if}
                     {/each}
                   </div>
@@ -2717,7 +2565,7 @@
             <span class="voice-preview truncate">
               {pttSnapshot.previewText || 'Listening locally (whisper.cpp)…'}
             </span>
-            <span class="voice-hint">Release Space · Esc cancel</span>
+            <span class="voice-hint">Release {voiceShortcutLabel} · Esc cancel</span>
             <button
               type="button"
               class="pill-btn"
@@ -2728,7 +2576,7 @@
             </button>
           {:else if pttSnapshot.state === 'holding'}
             <span class="voice-tag">Voice</span>
-            <span class="voice-preview">Hold Spacebar to start dictation…</span>
+            <span class="voice-preview">Hold {voiceShortcutLabel} to start dictation…</span>
           {:else if pttSnapshot.state === 'transcribing'}
             <span class="voice-tag">Transcribing</span>
             <span class="voice-preview truncate">
@@ -2820,11 +2668,11 @@
             placeholder={selectedSkills.length > 0
               ? 'Describe the task…'
               : isRecovering
-                ? 'Recovering agent… type or hold Space to queue…'
+                ? `Recovering agent… type or hold ${voiceShortcutLabel} to queue…`
                 : session.runState === 'idle'
-                  ? 'Ask anything, @file, / commands, or hold Space for voice…'
+                  ? `Ask anything, @file, / commands, or ${voiceShortcutLabel} for voice…`
                   : session.runState === 'starting'
-                    ? 'Starting agent… type or hold Space to queue…'
+                    ? `Starting agent… type or hold ${voiceShortcutLabel} to queue…`
                     : session.runState === 'running'
                       ? 'Type to queue · ↵ queue · Alt+↵ steer · Ctrl+↵ interrupt…'
                       : session.runState === 'waiting-permission'
@@ -2937,7 +2785,7 @@
                 class:recording={pttSnapshot.state === 'recording'}
                 class:transcribing={pttSnapshot.state === 'transcribing'}
                 aria-label="Hold to dictate (local whisper.cpp)"
-                title="Hold to dictate (or hold Spacebar / Ctrl+Shift+Space)"
+                title={`Hold to dictate (${voiceShortcutLabel} or ${voiceAltShortcutLabel})`}
                 onpointerdown={handleMicPointerDown}
                 onpointerup={handleMicPointerUp}
                 onpointerleave={handleMicPointerUp}
@@ -3681,94 +3529,6 @@
     color: var(--fg);
   }
 
-  /* Editorial markdown prose */
-  .prose-block {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
-    font-size: calc(var(--tui-font-size, 13px) * 1.05);
-    line-height: 1.62;
-    color: var(--fg);
-    word-break: break-word;
-  }
-
-  .prose-gap {
-    height: 6px;
-    flex-shrink: 0;
-  }
-
-  .prose-para {
-    margin: 0;
-    white-space: pre-wrap;
-  }
-
-  .prose-heading {
-    margin: 4px 0 2px;
-    font-weight: 600;
-    letter-spacing: -0.015em;
-    color: var(--fg);
-    text-wrap: balance;
-  }
-
-  .prose-heading.level-1 {
-    font-size: 1.2em;
-    line-height: 1.35;
-  }
-
-  .prose-heading.level-2 {
-    font-size: 1.1em;
-    line-height: 1.4;
-  }
-
-  .prose-heading.level-3 {
-    font-size: 1.02em;
-    line-height: 1.45;
-  }
-
-  .prose-quote {
-    margin: 2px 0;
-    padding: 4px 12px;
-    border-left: 2px solid var(--border-strong);
-    color: var(--fg-muted);
-    white-space: pre-wrap;
-  }
-
-  .prose-bullet {
-    display: flex;
-    align-items: flex-start;
-    gap: 9px;
-  }
-
-  .bullet-dot {
-    width: 4.5px;
-    height: 4.5px;
-    border-radius: 50%;
-    background: var(--fg-dim);
-    margin-top: 0.62em;
-    flex-shrink: 0;
-  }
-
-  .bullet-body {
-    flex: 1;
-    min-width: 0;
-    white-space: pre-wrap;
-  }
-
-  .prose-block strong {
-    font-weight: 600;
-    color: var(--fg);
-  }
-
-  .inline-code {
-    font-family: var(--font-mono);
-    font-size: 0.89em;
-    padding: 1px 5px;
-    border-radius: var(--radius-xs, 4px);
-    background: var(--bg-active, color-mix(in srgb, var(--fg) 8%, transparent));
-    color: var(--fg);
-  }
-
   /* Code blocks */
   .code-block {
     border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
@@ -4005,7 +3765,7 @@
 
   /* ── Floating modern composer dock ──────────────────────────────────── */
   .composer-dock {
-    padding: 4px clamp(10px, 2.5%, 20px) 12px;
+    padding: 8px clamp(12px, 3%, 24px) 14px;
     background: var(--bg);
     flex-shrink: 0;
   }
@@ -4479,7 +4239,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 9px 12px 2px;
+    padding: 10px 14px 0;
     flex-wrap: wrap;
   }
 
@@ -4527,7 +4287,7 @@
     flex-wrap: wrap;
     align-items: flex-start;
     gap: 6px;
-    padding: 10px 14px 4px;
+    padding: 12px 14px 10px;
   }
 
   /* Custom-shaped inline Agent-Caller boxed badge */
@@ -4595,12 +4355,13 @@
     flex: 1 1 160px;
     min-width: 120px;
     resize: none;
-    min-height: 22px;
+    min-height: 24px;
     overflow-y: hidden;
     border: 0;
     background: transparent;
     color: var(--fg);
-    padding: 0;
+    padding: 1px 0;
+    margin: 0;
     font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
     font-size: calc(var(--tui-font-size, 13px) * 1.03);
     line-height: 22px;
@@ -4634,7 +4395,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 6px 8px 8px 10px;
+    padding: 8px 12px 10px;
+    border-top: 1px solid color-mix(in srgb, var(--border-subtle, var(--border)) 45%, transparent);
     flex-wrap: wrap;
   }
 

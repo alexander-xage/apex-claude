@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { detachedWindowUrl, parseWindowRoute, secondaryWindowUrl } from './route';
+import {
+  detachedWindowUrl,
+  parseWindowRoute,
+  secondaryWindowUrl,
+  settingsWindowUrl,
+} from './route';
 
 describe('parseWindowRoute', () => {
   it('defaults to main window on empty search string', () => {
@@ -60,6 +65,53 @@ describe('parseWindowRoute', () => {
       kind: 'main',
       id: 'main',
     });
+  });
+
+  it('parses settings window route with default id and optional tab', () => {
+    expect(parseWindowRoute('?window=settings')).toEqual({
+      kind: 'settings',
+      id: 'settings',
+    });
+    expect(parseWindowRoute('?window=settings&id=settings')).toEqual({
+      kind: 'settings',
+      id: 'settings',
+    });
+    expect(parseWindowRoute('?window=settings&id=%20%20&tab=%20voice%20')).toEqual({
+      kind: 'settings',
+      id: 'settings',
+      tab: 'voice',
+    });
+    expect(parseWindowRoute('?id=custom-settings&tab=vault&window=settings')).toEqual({
+      kind: 'settings',
+      id: 'custom-settings',
+      tab: 'vault',
+    });
+    expect(parseWindowRoute('?window=settings&id=settings&tab=%20%20')).toEqual({
+      kind: 'settings',
+      id: 'settings',
+    });
+  });
+});
+
+describe('settingsWindowUrl', () => {
+  it('formats settings window URL and round-trips through parseWindowRoute', () => {
+    const base = settingsWindowUrl();
+    expect(base).toBe('/?window=settings&id=settings');
+    expect(parseWindowRoute(base.slice(1))).toEqual({
+      kind: 'settings',
+      id: 'settings',
+    });
+
+    const withTab = settingsWindowUrl('voice');
+    expect(withTab).toBe('/?window=settings&id=settings&tab=voice');
+    expect(parseWindowRoute(withTab.slice(1))).toEqual({
+      kind: 'settings',
+      id: 'settings',
+      tab: 'voice',
+    });
+
+    expect(settingsWindowUrl('  ')).toBe('/?window=settings&id=settings');
+    expect(settingsWindowUrl('a b')).toBe('/?window=settings&id=settings&tab=a%20b');
   });
 });
 

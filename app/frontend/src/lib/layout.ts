@@ -6,7 +6,6 @@ export type PaneTabKind =
   | 'thread'
   | 'ledger'
   | 'worker-diff'
-  | 'settings'
   | 'files'
   | 'swarm'
   | 'subagent'
@@ -35,17 +34,13 @@ export interface WorkerDiffPaneTab {
   label?: string;
 }
 
-export interface SettingsPaneTab {
-  kind: 'settings';
-  id: string;
-  label?: string;
-}
-
 export interface FilesPaneTab {
   kind: 'files';
   id: string;
   rootPath: string;
   filePath?: string;
+  lineStart?: number;
+  lineEnd?: number;
   label?: string;
 }
 
@@ -75,7 +70,6 @@ export type PaneTab =
   | ThreadPaneTab
   | LedgerPaneTab
   | WorkerDiffPaneTab
-  | SettingsPaneTab
   | FilesPaneTab
   | SwarmPaneTab
   | SubagentPaneTab
@@ -181,16 +175,6 @@ export function workerDiffTab(
   return tab;
 }
 
-export const SETTINGS_TAB_ID = 'settings';
-
-export function settingsTab(label = 'Settings'): SettingsPaneTab {
-  return {
-    kind: 'settings',
-    id: SETTINGS_TAB_ID,
-    label,
-  };
-}
-
 export const SWARM_TAB_ID = 'swarm';
 
 export function swarmTabId(threadId: string): string {
@@ -245,7 +229,13 @@ export function browserTab(tabId: string, label?: string): BrowserPaneTab {
 
 let filesTabSeq = 0;
 
-export function filesTab(rootPath = '', label?: string, filePath?: string): FilesPaneTab {
+export function filesTab(
+  rootPath = '',
+  label?: string,
+  filePath?: string,
+  lineStart?: number,
+  lineEnd?: number,
+): FilesPaneTab {
   filesTabSeq += 1;
   const id = `files:${Date.now().toString(36)}-${filesTabSeq}`;
   const baseName = rootPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
@@ -257,6 +247,17 @@ export function filesTab(rootPath = '', label?: string, filePath?: string): File
   };
   if (filePath) {
     tab.filePath = filePath;
+  }
+  if (typeof lineStart === 'number' && Number.isInteger(lineStart) && lineStart > 0) {
+    tab.lineStart = lineStart;
+  }
+  if (
+    typeof lineEnd === 'number' &&
+    Number.isInteger(lineEnd) &&
+    lineEnd > 0 &&
+    (!tab.lineStart || lineEnd >= tab.lineStart)
+  ) {
+    tab.lineEnd = lineEnd;
   }
   return tab;
 }
@@ -678,6 +679,72 @@ export function focusOrOpenTab(state: LayoutState, tab: PaneTab): LayoutState {
     return openTabInPane(state, existing.id, tab);
   }
   return openTabInPane(state, state.activePaneId, tab);
+}
+
+/**
+ * Opens a `files` tab on the right side of `sourcePaneId`:
+ * - If an adjacent right-side pane already holds a `files` tab in the current Screen,
+ *   adds (or updates an existing matching `filePath`) as a subtab in that right-side pane
+ *   so multiple file links tab cleanly on the right without infinitely subdividing.
+ * - Otherwise splits `sourcePaneId` horizontally and opens the file in the new right-hand pane.
+ */
+export function openFileInRightPane(
+  state: LayoutState,
+  sourcePaneId: string,
+  tab: FilesPaneTab,
+): LayoutState {
+  const sourceLeaf = findLeaf(state.root, sourcePaneId) ?? getActivePane(state);
+  if (!sourceLeaf) {
+    return state;
+  }
+
+  const rects = computeLeafRects(state.root);
+  const sourceRect = rects.get(sourceLeaf.id);
+  if (sourceRect) {
+    const sourceCy = sourceRect.y + sourceRect.h / 2;
+    let bestPane: LeafNode | null = null;
+    let bestGap = Number.POSITIVE_INFINITY;
+    let bestPerp = Number.POSITIVE_INFINITY;
+
+    for (const leaf of listLeaves(state.root)) {
+      if (leaf.id === sourceLeaf.id) continue;
+      const hasFiles = leaf.tabs.some((id) => resolveTab(state, id).kind === 'files');
+      if (!hasFiles) continue;
+      const rect = rects.get(leaf.id);
+      if (!rect) continue;
+      if (rect.x < sourceRect.x + sourceRect.w - EPS) continue;
+      const overlap =
+        Math.min(sourceRect.y + sourceRect.h, rect.y + rect.h) -
+        Math.max(sourceRect.y, rect.y);
+      if (overlap <= EPS) continue;
+
+      const gap = Math.max(0, rect.x - (sourceRect.x + sourceRect.w));
+      const perp = Math.abs(rect.y + rect.h / 2 - sourceCy);
+      if (
+        !bestPane ||
+        gap < bestGap - EPS ||
+        (Math.abs(gap - bestGap) <= EPS && perp < bestPerp)
+      ) {
+        bestPane = leaf;
+        bestGap = gap;
+        bestPerp = perp;
+      }
+    }
+
+    if (bestPane) {
+      if (tab.filePath) {
+        for (const existingId of bestPane.tabs) {
+          const existing = resolveTab(state, existingId);
+          if (existing.kind === 'files' && existing.filePath === tab.filePath) {
+            return openTabInPane(state, bestPane.id, { ...tab, id: existing.id });
+          }
+        }
+      }
+      return openTabInPane(state, bestPane.id, tab);
+    }
+  }
+
+  return splitPane(state, sourceLeaf.id, 'horizontal', { tab, place: 'second' });
 }
 
 export function openThreadInPane(
@@ -1116,12 +1183,8 @@ function sanitizeTabsById(raw: unknown): Record<string, PaneTab> {
         out[key] = tab;
       }
     } else if (value.kind === 'settings') {
-      const tab: SettingsPaneTab = {
-        kind: 'settings',
-        id: key,
-        label: typeof value.label === 'string' && value.label.length > 0 ? value.label : 'Settings',
-      };
-      out[key] = tab;
+      // Legacy persisted Settings pane tabs are migrated out now that Settings lives in its own native window.
+      continue;
     } else if (value.kind === 'files') {
       const tab: FilesPaneTab = {
         kind: 'files',
@@ -1131,6 +1194,21 @@ function sanitizeTabsById(raw: unknown): Record<string, PaneTab> {
       };
       if (typeof value.filePath === 'string' && value.filePath.length > 0) {
         tab.filePath = value.filePath;
+      }
+      if (
+        typeof value.lineStart === 'number' &&
+        Number.isInteger(value.lineStart) &&
+        value.lineStart > 0
+      ) {
+        tab.lineStart = value.lineStart;
+      }
+      if (
+        typeof value.lineEnd === 'number' &&
+        Number.isInteger(value.lineEnd) &&
+        value.lineEnd > 0 &&
+        (!tab.lineStart || value.lineEnd >= tab.lineStart)
+      ) {
+        tab.lineEnd = value.lineEnd;
       }
       out[key] = tab;
     } else if (value.kind === 'swarm') {
@@ -1192,7 +1270,7 @@ function isValidPersistedTab(
   if (!tabId) return false;
   const meta = ctx.tabsById[tabId];
   if (meta) {
-    if (meta.kind === 'settings' || meta.kind === 'files' || meta.kind === 'browser') {
+    if (meta.kind === 'files' || meta.kind === 'browser') {
       return true;
     }
     if (meta.kind === 'swarm') {

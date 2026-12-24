@@ -17,10 +17,14 @@ const (
 	KindMain      Kind = "main"
 	KindSecondary Kind = "secondary"
 	KindDetached  Kind = "detached" // hosts one thread; WindowInfo.ThreadID names it
+	KindSettings  Kind = "settings" // singleton native Settings window
 )
 
 // MainID is the id (and Wails window name) of the main window.
 const MainID = "main"
+
+// SettingsWindowID is the singleton id (and native window name) of the Settings window.
+const SettingsWindowID = "settings"
 
 const (
 	// EventWindowsChanged carries the full []WindowInfo roster whenever a window opens, closes or is retitled. It is
@@ -29,6 +33,8 @@ const (
 	// EventWindowRedocked carries a RedockEvent when a detached window goes away, after the EventWindowsChanged that
 	// drops it.
 	EventWindowRedocked = "window:redocked"
+	// EventSettingsNavigate asks the already-open Settings window to switch to a specific tab (payload {"tab": ...}).
+	EventSettingsNavigate = "settings:navigate"
 )
 
 // Detached window geometry, in DIP.
@@ -37,6 +43,15 @@ const (
 	detachedHeight    = 600
 	detachedMinWidth  = 480
 	detachedMinHeight = 320
+)
+
+// Settings window geometry, in DIP.
+const (
+	settingsWidth     = 960
+	settingsHeight    = 680
+	settingsMinWidth  = 640
+	settingsMinHeight = 460
+	settingsTitle     = "Settings — ApexCode"
 )
 
 var (
@@ -110,6 +125,15 @@ func SecondaryURL(id string) string {
 // DetachedURL is the frontend route of a detached thread window.
 func DetachedURL(id, threadID string) string {
 	return "/?" + url.Values{"window": {string(KindDetached)}, "id": {id}, "threadId": {threadID}}.Encode()
+}
+
+// SettingsURL is the frontend route of the dedicated singleton Settings window.
+func SettingsURL(tab string) string {
+	base := "/?window=" + string(KindSettings) + "&id=" + SettingsWindowID
+	if tab != "" {
+		base += "&tab=" + url.QueryEscape(tab)
+	}
+	return base
 }
 
 // DetachedTitle is a detached window's native title.
@@ -206,7 +230,7 @@ func (m *WindowManager) openWindowsSnapshotLocked() []SavedWindow {
 			continue
 		}
 		w := m.windows[id]
-		if w == nil || w.opening {
+		if w == nil || w.opening || w.info.Kind == KindSettings {
 			continue
 		}
 		sw := SavedWindow{
@@ -419,6 +443,66 @@ func (m *WindowManager) Spawn(title string) (WindowInfo, error) {
 	m.persistOpenWindows()
 	m.emit()
 	return w.info, nil
+}
+
+// OpenSettingsWindow opens the dedicated singleton Settings window. If it is already open (and not opening), it
+// focuses the existing window and emits EventSettingsNavigate when tab is non-empty. Focus is only requested here
+// because opening Settings is an explicit user action.
+func (m *WindowManager) OpenSettingsWindow(tab string) (WindowInfo, error) {
+	m.mu.Lock()
+	if m.shuttingDown {
+		m.mu.Unlock()
+		return WindowInfo{}, ErrShuttingDown
+	}
+	if w, ok := m.windows[SettingsWindowID]; ok {
+		info, opening := w.info, w.opening
+		m.mu.Unlock()
+		if opening {
+			return info, nil
+		}
+		if err := m.host.FocusWindow(SettingsWindowID); err != nil {
+			return info, fmt.Errorf("focus window %s: %w", SettingsWindowID, err)
+		}
+		if tab != "" {
+			m.emitSettingsNavigate(tab)
+		}
+		return info, nil
+	}
+	w := &window{
+		info:    WindowInfo{ID: SettingsWindowID, Kind: KindSettings, Title: settingsTitle},
+		opening: true,
+	}
+	m.addLocked(w)
+	m.mu.Unlock()
+
+	spec := WindowSpec{
+		ID:        SettingsWindowID,
+		Title:     settingsTitle,
+		URL:       SettingsURL(tab),
+		Width:     settingsWidth,
+		Height:    settingsHeight,
+		MinWidth:  settingsMinWidth,
+		MinHeight: settingsMinHeight,
+	}
+	if err := m.host.OpenWindow(spec); err != nil {
+		m.forgetEntry(SettingsWindowID, w)
+		return WindowInfo{}, fmt.Errorf("open window %s: %w", SettingsWindowID, err)
+	}
+
+	m.mu.Lock()
+	still := m.windows[SettingsWindowID] == w && !m.shuttingDown
+	if still {
+		w.opening = false
+	}
+	info := w.info
+	m.mu.Unlock()
+	if !still {
+		m.forgetEntry(SettingsWindowID, w)
+		_ = m.host.CloseWindow(SettingsWindowID)
+		return WindowInfo{}, ErrShuttingDown
+	}
+	m.emit()
+	return info, nil
 }
 
 // DetachThread opens a window bound to a thread and returns it. It is idempotent: when the thread already has a
@@ -815,4 +899,10 @@ func (m *WindowManager) emitRedock(w *window, reason RedockReason) {
 	m.emitMu.Lock()
 	defer m.emitMu.Unlock()
 	m.host.Emit(EventWindowRedocked, RedockEvent{ThreadID: w.info.ThreadID, WindowID: w.info.ID, Reason: reason})
+}
+
+func (m *WindowManager) emitSettingsNavigate(tab string) {
+	m.emitMu.Lock()
+	defer m.emitMu.Unlock()
+	m.host.Emit(EventSettingsNavigate, map[string]string{"tab": tab})
 }

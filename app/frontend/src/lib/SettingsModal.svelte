@@ -2634,7 +2634,7 @@
                     </span>
                   </div>
                   <p class="hint">
-                    100% local open-source transcription powered by MIT-licensed <code>whisper.cpp</code> and OpenAI Whisper GGML weights. Zero cloud APIs or OS ASR services are used. Hold <strong>Spacebar</strong> (when composer is empty or unfocused), hold the <strong>Mic</strong> button, or press <strong>Ctrl+Shift+Space</strong> mid-sentence.
+                    100% local open-source transcription powered by MIT-licensed <code>whisper.cpp</code> and OpenAI Whisper GGML weights. Zero cloud APIs or OS ASR services are used. Hold <strong>Cmd+Space</strong> (macOS) or <strong>Ctrl+Space</strong> (Windows/Linux), hold the <strong>Mic</strong> button, or press <strong>Cmd/Ctrl+Shift+Space</strong> anytime. Plain Spacebar never triggers voice recording.
                   </p>
 
                   {#if voiceError || voiceStatus.lastError}
@@ -2660,7 +2660,7 @@
                     <div class="pref-row">
                       <div class="pref-meta">
                         <span class="pref-label">Push-to-Talk Voice Mode</span>
-                        <span class="pref-desc">Hold Spacebar (~{voiceStatus.config.holdDelayMs}ms) to dictate into the active prompt</span>
+                        <span class="pref-desc">Hold Cmd+Space / Ctrl+Space (~{voiceStatus.config.holdDelayMs}ms) to dictate into the active prompt</span>
                       </div>
                       <button
                         type="button"
@@ -2677,7 +2677,7 @@
                     <div class="pref-row">
                       <div class="pref-meta">
                         <span class="pref-label">Live Streaming Preview</span>
-                        <span class="pref-desc">Show rolling local transcript while holding Spacebar; refine on release</span>
+                        <span class="pref-desc">Show rolling local transcript while holding Cmd+Space / Ctrl+Space; refine on release</span>
                       </div>
                       <button
                         type="button"
@@ -2711,7 +2711,7 @@
 
                     <div class="pref-row">
                       <div class="pref-meta">
-                        <span class="pref-label">Spacebar Hold Delay (ms)</span>
+                        <span class="pref-label">PTT Hold Delay (ms)</span>
                         <span class="pref-desc">Minimum hold duration (100–2000ms) before recording engages</span>
                       </div>
                       <div class="builtin-row-controls">
@@ -2723,7 +2723,7 @@
                           step="50"
                           bind:value={voiceHoldDelayDraft}
                           disabled={voiceBusy}
-                          aria-label="Spacebar hold delay in milliseconds"
+                          aria-label="Push-to-talk hold delay in milliseconds"
                           onkeydown={(e) => {
                             if (e.key === 'Enter') {
                               e.preventDefault();
@@ -3573,19 +3573,19 @@
                   </div>
 
                   <div class="settings-card shortcut-card">
-                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + T</kbd><span>New tab (launcher)</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + T</kbd><span>New Screen (launcher)</span></div>
                     <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + Shift + T</kbd><span>New external window</span></div>
-                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + W</kbd><span>Close pane or tab</span></div>
-                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + D / ⇧D</kbd><span>Split pane right / down inside current tab</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + W</kbd><span>Close active subtab, pane, or Screen</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + D / ⇧D</kbd><span>Split pane right / down inside current Screen</span></div>
                     <div class="shortcut-row"><kbd class="kbd-key">Shift + Tab</kbd><span>Cycle split panes in order (1 → 2 → 3)</span></div>
-                    <div class="shortcut-row"><kbd class="kbd-key">Ctrl + Tab / ⇧Tab</kbd><span>Next / previous tab</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">Ctrl + Tab / ⇧Tab</kbd><span>Next / previous Screen</span></div>
                     <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + [ / ]</kbd><span>Pin/unpin left / right sidebar</span></div>
                     <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + B / ⇧B</kbd><span>Pin/unpin left / right sidebar</span></div>
-                    <div class="shortcut-row"><kbd class="kbd-key">Ctrl + ~ / `</kbd><span>Open Quick Jump Console (windows, tabs, settings, threads)</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">Ctrl + ~ / `</kbd><span>Open Quick Jump Console (windows, screens, panes, settings, threads)</span></div>
                     <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + K</kbd><span>Open Quick Jump Console</span></div>
-                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + ,</kbd><span>Open Settings</span></div>
-                    <div class="shortcut-row"><kbd class="kbd-key">Hold Spacebar</kbd><span>Push-to-talk local Voice Mode (empty composer or unfocused)</span></div>
-                    <div class="shortcut-row"><kbd class="kbd-key">Ctrl + Shift + Space</kbd><span>Push-to-talk local Voice Mode mid-sentence</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + ,</kbd><span>Open Settings window</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + Space</kbd><span>Push-to-talk local Voice Mode (hold to speak, release to transcribe)</span></div>
+                    <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + Shift + Space</kbd><span>Push-to-talk local Voice Mode (alternate shortcut)</span></div>
                     <div class="shortcut-row"><kbd class="kbd-key">Arrow keys / Tab</kbd><span>Spatial TUI element focus navigation across the shell</span></div>
                     <div class="shortcut-row"><kbd class="kbd-key">Alt + ← / →</kbd><span>Files browser Back / Forward history</span></div>
                     <div class="shortcut-row"><kbd class="kbd-key">⌘/Ctrl + Shift + O</kbd><span>Pop out / re-dock thread window</span></div>
@@ -3606,11 +3606,11 @@
                     <div class="shortcut-row"><code class="slash-key">/resume · /restart</code><span>Resume or start fresh ACP session</span></div>
                     <div class="shortcut-row"><code class="slash-key">/stop · /cancel</code><span>Stop session or cancel active turn</span></div>
                     <div class="shortcut-row"><code class="slash-key">/clear</code><span>Clear local chat scrollback</span></div>
-                    <div class="shortcut-row"><code class="slash-key">/browser [url]</code><span>Open Chromium Agentic Browser tab</span></div>
-                    <div class="shortcut-row"><code class="slash-key">/vault</code><span>Open Credential Vault (Settings → Vault)</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/browser [url]</code><span>Open Chromium Agentic Browser subtab</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/vault</code><span>Open Credential Vault (Settings window → Vault)</span></div>
                     <div class="shortcut-row"><code class="slash-key">/env</code><span>Open Project Environment &amp; Sandbox controls</span></div>
                     <div class="shortcut-row"><code class="slash-key">/onboard</code><span>Open Guided Project Onboarding wizard</span></div>
-                    <div class="shortcut-row"><code class="slash-key">/settings</code><span>Open Settings</span></div>
+                    <div class="shortcut-row"><code class="slash-key">/settings</code><span>Open Settings window</span></div>
                   </div>
                 </section>
               </div>

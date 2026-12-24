@@ -11,7 +11,6 @@
   } from './layout';
   import Pane from './Pane.svelte';
   import PaneTree from './PaneTree.svelte';
-  import type { SettingsTab } from './settingsCommands';
   import type { SessionState } from './stream';
   import type { ThreadsState } from './threads';
   import type {
@@ -53,7 +52,6 @@
     modelRepo?: import('./types').ModelRepositorySnapshot | null;
     voiceStatus?: VoiceStatus | null;
     pendingVaultRequests?: VaultEntryRequest[];
-    onUpdatePrefs?: (next: UIPrefs) => void;
     onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
     onOpenOnboarding?: () => void;
     onFocusPane: (paneId: string) => void;
@@ -76,8 +74,8 @@
     onOpenSettings: () => void;
     onOpenVoiceSettings?: () => void;
     onOpenEnv?: (workspaceId?: string) => void;
-    settingsTabRequest?: { tab: SettingsTab; seq: number } | null;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
+    onOpenFileLink?: (paneId: string, filePath: string, lineStart?: number, lineEnd?: number) => void;
     onOpenSwarm?: (paneId?: string, rootThreadId?: string) => void;
     onOpenVault?: (paneId?: string) => void;
     onOpenBrowser?: (paneId?: string, url?: string) => void;
@@ -119,7 +117,6 @@
     modelRepo = null,
     voiceStatus = null,
     pendingVaultRequests = [],
-    onUpdatePrefs,
     onAddWorkspace,
     onOpenOnboarding,
     onFocusPane,
@@ -142,8 +139,8 @@
     onOpenSettings,
     onOpenVoiceSettings,
     onOpenEnv,
-    settingsTabRequest = null,
     onOpenFilesInPane,
+    onOpenFileLink,
     onOpenSwarm,
     onOpenVault,
     onOpenBrowser,
@@ -253,7 +250,6 @@
     {modelRepo}
     {voiceStatus}
     {pendingVaultRequests}
-    {onUpdatePrefs}
     {onAddWorkspace}
     {onOpenOnboarding}
     onFocus={onFocusPane}
@@ -275,8 +271,8 @@
     {onOpenSettings}
     {onOpenVoiceSettings}
     {onOpenEnv}
-    {settingsTabRequest}
     {onOpenFilesInPane}
+    {onOpenFileLink}
     {onOpenSwarm}
     {onOpenVault}
     {onOpenBrowser}
@@ -315,7 +311,6 @@
     {modelRepo}
     {voiceStatus}
     {pendingVaultRequests}
-    {onUpdatePrefs}
     {onAddWorkspace}
     {onOpenOnboarding}
     onFocus={onFocusPane}
@@ -337,8 +332,8 @@
     {onOpenSettings}
     {onOpenVoiceSettings}
     {onOpenEnv}
-    {settingsTabRequest}
     {onOpenFilesInPane}
+    {onOpenFileLink}
     {onOpenSwarm}
     {onOpenVault}
     {onOpenBrowser}
@@ -385,7 +380,6 @@
         {modelRepo}
         {voiceStatus}
         {pendingVaultRequests}
-        {onUpdatePrefs}
         {onAddWorkspace}
         {onOpenOnboarding}
         {onFocusPane}
@@ -408,8 +402,8 @@
         {onOpenSettings}
         {onOpenVoiceSettings}
         {onOpenEnv}
-        {settingsTabRequest}
         {onOpenFilesInPane}
+        {onOpenFileLink}
         {onOpenSwarm}
         {onOpenVault}
         {onOpenBrowser}
@@ -468,7 +462,6 @@
         {modelRepo}
         {voiceStatus}
         {pendingVaultRequests}
-        {onUpdatePrefs}
         {onAddWorkspace}
         {onOpenOnboarding}
         {onFocusPane}
@@ -491,8 +484,8 @@
         {onOpenSettings}
         {onOpenVoiceSettings}
         {onOpenEnv}
-        {settingsTabRequest}
         {onOpenFilesInPane}
+        {onOpenFileLink}
         {onOpenSwarm}
         {onOpenVault}
         {onOpenBrowser}

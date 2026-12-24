@@ -116,6 +116,178 @@ func TestBuildFilePreviewFromBytesTruncationAndOversize(t *testing.T) {
 	if bigPDF.Kind != "binary" || !bigPDF.Truncated || bigPDF.DataBase64 != "" {
 		t.Fatalf("oversized pdf preview = %+v", bigPDF)
 	}
+	bigAudio := buildFilePreviewFromBytes("/srv/app/huge.mp3", "huge.mp3", maxAudioPreviewBytes+1, "", []byte("ID3"), false)
+	if bigAudio.Kind != "binary" || !bigAudio.Truncated || bigAudio.DataBase64 != "" || !strings.Contains(bigAudio.Message, "Audio exceeds") {
+		t.Fatalf("oversized audio preview = %+v", bigAudio)
+	}
+	truncAudio := buildFilePreviewFromBytes("/srv/app/cut.wav", "cut.wav", 1024, "", []byte("RIFF"), true)
+	if truncAudio.Kind != "binary" || !truncAudio.Truncated || truncAudio.DataBase64 != "" {
+		t.Fatalf("truncated audio preview = %+v", truncAudio)
+	}
+	bigVideo := buildFilePreviewFromBytes("/srv/app/huge.mp4", "huge.mp4", maxVideoPreviewBytes+1, "", []byte{0, 0, 0, 0x18}, false)
+	if bigVideo.Kind != "binary" || !bigVideo.Truncated || bigVideo.DataBase64 != "" || !strings.Contains(bigVideo.Message, "Video exceeds") {
+		t.Fatalf("oversized video preview = %+v", bigVideo)
+	}
+	truncVideo := buildFilePreviewFromBytes("/srv/app/cut.webm", "cut.webm", 1024, "", []byte{0x1a, 0x45}, true)
+	if truncVideo.Kind != "binary" || !truncVideo.Truncated || truncVideo.DataBase64 != "" {
+		t.Fatalf("truncated video preview = %+v", truncVideo)
+	}
+}
+
+func TestAudioAndVideoClassificationAndPreview(t *testing.T) {
+	audioExts := map[string]string{
+		"mp3":  "audio/mpeg",
+		"wav":  "audio/wav",
+		"m4a":  "audio/mp4",
+		"aac":  "audio/aac",
+		"ogg":  "audio/ogg",
+		"opus": "audio/opus",
+		"flac": "audio/flac",
+		"weba": "audio/webm",
+	}
+	videoExts := map[string]string{
+		"mp4":  "video/mp4",
+		"webm": "video/webm",
+		"mov":  "video/quicktime",
+		"m4v":  "video/mp4",
+		"ogv":  "video/ogg",
+	}
+
+	dir := t.TempDir()
+	svc := NewWorkspaceService(nil, nil)
+
+	for ext, wantMime := range audioExts {
+		name := "clip." + ext
+		if got := classifyFileExt(name, ext); got != "audio" {
+			t.Errorf("classifyFileExt(%q) = %q, want audio", name, got)
+		}
+		p := filepath.Join(dir, name)
+		payload := []byte("fake-audio-" + ext)
+		if err := os.WriteFile(p, payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		prev, err := svc.ReadFilePreview(p)
+		if err != nil {
+			t.Fatalf("ReadFilePreview(%s): %v", name, err)
+		}
+		if prev.Kind != "audio" || prev.Mime != wantMime || prev.DataBase64 != base64.StdEncoding.EncodeToString(payload) {
+			t.Errorf("audio preview %s = %+v, want mime %q", name, prev, wantMime)
+		}
+	}
+
+	for ext, wantMime := range videoExts {
+		name := "vid." + ext
+		if got := classifyFileExt(name, ext); got != "video" {
+			t.Errorf("classifyFileExt(%q) = %q, want video", name, got)
+		}
+		p := filepath.Join(dir, name)
+		payload := []byte("fake-video-" + ext)
+		if err := os.WriteFile(p, payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		prev, err := svc.ReadFilePreview(p)
+		if err != nil {
+			t.Fatalf("ReadFilePreview(%s): %v", name, err)
+		}
+		if prev.Kind != "video" || prev.Mime != wantMime || prev.DataBase64 != base64.StdEncoding.EncodeToString(payload) {
+			t.Errorf("video preview %s = %+v, want mime %q", name, prev, wantMime)
+		}
+	}
+
+	// Unsupported containers remain binary.
+	for _, name := range []string{"movie.mkv", "legacy.avi"} {
+		ext := strings.TrimPrefix(filepath.Ext(name), ".")
+		if got := classifyFileExt(name, ext); got != "binary" {
+			t.Errorf("classifyFileExt(%q) = %q, want binary", name, got)
+		}
+	}
+
+	// ListDirectory reports audio and video kinds.
+	listing, err := svc.ListDirectory(dir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kindByName := make(map[string]string, len(listing.Entries))
+	for _, e := range listing.Entries {
+		kindByName[e.Name] = e.Kind
+	}
+	if kindByName["clip.mp3"] != "audio" || kindByName["vid.mp4"] != "video" {
+		t.Fatalf("ListDirectory kinds = %+v", kindByName)
+	}
+
+	// Extensionless MIME sniffing for audio/ and video/.
+	wavHeader := []byte("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00")
+	wavNoExt := filepath.Join(dir, "mystery_audio")
+	if err := os.WriteFile(wavNoExt, wavHeader, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wavPrev, err := svc.ReadFilePreview(wavNoExt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wavPrev.Kind != "audio" || !strings.HasPrefix(wavPrev.Mime, "audio/") || wavPrev.DataBase64 == "" {
+		t.Fatalf("sniffed audio preview = %+v", wavPrev)
+	}
+
+	mp4Header := []byte{0x00, 0x00, 0x00, 0x18, 'f', 't', 'y', 'p', 'm', 'p', '4', '2', 0, 0, 0, 0, 'm', 'p', '4', '2', 'i', 's', 'o', 'm'}
+	mp4NoExt := filepath.Join(dir, "mystery_video")
+	if err := os.WriteFile(mp4NoExt, mp4Header, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mp4Prev, err := svc.ReadFilePreview(mp4NoExt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mp4Prev.Kind != "video" || !strings.HasPrefix(mp4Prev.Mime, "video/") || mp4Prev.DataBase64 == "" {
+		t.Fatalf("sniffed video preview = %+v", mp4Prev)
+	}
+
+	// buildFilePreviewFromBytes also sniffs extensionless audio/video.
+	bWav := buildFilePreviewFromBytes("/srv/audio_raw", "audio_raw", int64(len(wavHeader)), "", wavHeader, false)
+	if bWav.Kind != "audio" || !strings.HasPrefix(bWav.Mime, "audio/") || bWav.DataBase64 == "" {
+		t.Fatalf("buildFilePreviewFromBytes sniffed audio = %+v", bWav)
+	}
+	bMP4 := buildFilePreviewFromBytes("/srv/video_raw", "video_raw", int64(len(mp4Header)), "", mp4Header, false)
+	if bMP4.Kind != "video" || !strings.HasPrefix(bMP4.Mime, "video/") || bMP4.DataBase64 == "" {
+		t.Fatalf("buildFilePreviewFromBytes sniffed video = %+v", bMP4)
+	}
+
+	// Oversize ReadFilePreview using sparse files avoids allocating 50 MiB on disk.
+	oversizeAudio := filepath.Join(dir, "big.mp3")
+	fa, err := os.Create(oversizeAudio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fa.Truncate(maxAudioPreviewBytes + 1); err != nil {
+		fa.Close()
+		t.Fatal(err)
+	}
+	fa.Close()
+	bigAPrev, err := svc.ReadFilePreview(oversizeAudio)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bigAPrev.Kind != "binary" || !bigAPrev.Truncated || bigAPrev.DataBase64 != "" || !strings.Contains(bigAPrev.Message, "Audio exceeds") {
+		t.Fatalf("oversized ReadFilePreview audio = %+v", bigAPrev)
+	}
+
+	oversizeVideo := filepath.Join(dir, "big.mp4")
+	fv, err := os.Create(oversizeVideo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fv.Truncate(maxVideoPreviewBytes + 1); err != nil {
+		fv.Close()
+		t.Fatal(err)
+	}
+	fv.Close()
+	bigVPrev, err := svc.ReadFilePreview(oversizeVideo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bigVPrev.Kind != "binary" || !bigVPrev.Truncated || bigVPrev.DataBase64 != "" || !strings.Contains(bigVPrev.Message, "Video exceeds") {
+		t.Fatalf("oversized ReadFilePreview video = %+v", bigVPrev)
+	}
 }
 
 func TestWorkspaceServiceHelperEnabledAndLocalSandboxedBrowse(t *testing.T) {

@@ -23,6 +23,8 @@ const (
 	maxTextPreviewBytes   = 2 << 20  // 2 MiB for text/code previews
 	maxImagePreviewBytes  = 20 << 20 // 20 MiB for image previews
 	maxPDFPreviewBytes    = 25 << 20 // 25 MiB for PDF previews
+	maxAudioPreviewBytes  = 25 << 20 // 25 MiB for audio previews
+	maxVideoPreviewBytes  = 50 << 20 // 50 MiB for video previews
 	maxDirectoryEntries   = 2000
 	binarySniffSampleSize = 8192
 )
@@ -35,7 +37,7 @@ type DirEntry struct {
 	Size    int64  `json:"size"`
 	ModTime string `json:"modTime,omitempty"`
 	Ext     string `json:"ext,omitempty"`
-	Kind    string `json:"kind"` // "dir" | "text" | "image" | "pdf" | "binary"
+	Kind    string `json:"kind"` // "dir" | "text" | "image" | "pdf" | "audio" | "video" | "binary"
 }
 
 // DirListing is the response returned by WorkspaceService.ListDirectory and ListWorkspaceDirectory.
@@ -52,7 +54,7 @@ type DirListing struct {
 type FilePreview struct {
 	Path       string `json:"path"`
 	Name       string `json:"name"`
-	Kind       string `json:"kind"` // "text" | "image" | "pdf" | "binary"
+	Kind       string `json:"kind"` // "text" | "image" | "pdf" | "audio" | "video" | "binary"
 	Mime       string `json:"mime"`
 	Lang       string `json:"lang,omitempty"`
 	Size       int64  `json:"size"`
@@ -147,7 +149,7 @@ func (s *WorkspaceService) ListDirectory(dirPath string, showHidden bool) (DirLi
 	}, nil
 }
 
-// ReadFilePreview reads a bounded preview of filePath for text/code, image, or PDF viewing.
+// ReadFilePreview reads a bounded preview of filePath for text/code, image, PDF, audio, or video viewing.
 func (s *WorkspaceService) ReadFilePreview(filePath string) (FilePreview, error) {
 	resolved, err := expandCleanPath(filePath)
 	if err != nil {
@@ -214,7 +216,49 @@ func (s *WorkspaceService) ReadFilePreview(filePath string) (FilePreview, error)
 		return preview, nil
 	}
 
-	// Sniff file header to distinguish text vs binary (and catch extensionless PDFs/images).
+	// Audio preview
+	if extKind == "audio" {
+		preview.Kind = "audio"
+		preview.Mime = audioMimeForExt(ext)
+		if size > maxAudioPreviewBytes {
+			preview.Kind = "binary"
+			preview.Truncated = true
+			preview.Message = fmt.Sprintf("Audio exceeds %d MB preview limit", maxAudioPreviewBytes>>20)
+			return preview, nil
+		}
+		data, err := os.ReadFile(resolved)
+		if err != nil {
+			return FilePreview{}, fmt.Errorf("read audio: %w", err)
+		}
+		if preview.Mime == "" {
+			preview.Mime = http.DetectContentType(data)
+		}
+		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
+		return preview, nil
+	}
+
+	// Video preview
+	if extKind == "video" {
+		preview.Kind = "video"
+		preview.Mime = videoMimeForExt(ext)
+		if size > maxVideoPreviewBytes {
+			preview.Kind = "binary"
+			preview.Truncated = true
+			preview.Message = fmt.Sprintf("Video exceeds %d MB preview limit", maxVideoPreviewBytes>>20)
+			return preview, nil
+		}
+		data, err := os.ReadFile(resolved)
+		if err != nil {
+			return FilePreview{}, fmt.Errorf("read video: %w", err)
+		}
+		if preview.Mime == "" {
+			preview.Mime = http.DetectContentType(data)
+		}
+		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
+		return preview, nil
+	}
+
+	// Sniff file header to distinguish text vs binary (and catch extensionless PDFs/images/audio/video).
 	f, err := os.Open(resolved)
 	if err != nil {
 		return FilePreview{}, fmt.Errorf("open file: %w", err)
@@ -258,6 +302,40 @@ func (s *WorkspaceService) ReadFilePreview(filePath string) (FilePreview, error)
 		data, err := os.ReadFile(resolved)
 		if err != nil {
 			return FilePreview{}, fmt.Errorf("read image: %w", err)
+		}
+		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
+		return preview, nil
+	}
+
+	if strings.HasPrefix(detectedMime, "audio/") {
+		preview.Kind = "audio"
+		preview.Mime = detectedMime
+		if size > maxAudioPreviewBytes {
+			preview.Kind = "binary"
+			preview.Truncated = true
+			preview.Message = fmt.Sprintf("Audio exceeds %d MB preview limit", maxAudioPreviewBytes>>20)
+			return preview, nil
+		}
+		data, err := os.ReadFile(resolved)
+		if err != nil {
+			return FilePreview{}, fmt.Errorf("read audio: %w", err)
+		}
+		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
+		return preview, nil
+	}
+
+	if strings.HasPrefix(detectedMime, "video/") {
+		preview.Kind = "video"
+		preview.Mime = detectedMime
+		if size > maxVideoPreviewBytes {
+			preview.Kind = "binary"
+			preview.Truncated = true
+			preview.Message = fmt.Sprintf("Video exceeds %d MB preview limit", maxVideoPreviewBytes>>20)
+			return preview, nil
+		}
+		data, err := os.ReadFile(resolved)
+		if err != nil {
+			return FilePreview{}, fmt.Errorf("read video: %w", err)
 		}
 		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
 		return preview, nil
@@ -358,9 +436,13 @@ func classifyFileExt(name, ext string) string {
 	switch ext {
 	case "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif":
 		return "image"
+	case "mp3", "wav", "m4a", "aac", "ogg", "opus", "flac", "weba":
+		return "audio"
+	case "mp4", "webm", "mov", "m4v", "ogv":
+		return "video"
 	case "zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar",
 		"dmg", "pkg", "exe", "dll", "so", "dylib", "wasm", "o", "a",
-		"mp3", "wav", "ogg", "flac", "mp4", "mov", "webm", "mkv", "avi",
+		"mkv", "avi",
 		"ttf", "otf", "woff", "woff2", "eot", "sqlite", "db", "icns":
 		return "binary"
 	case "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs",
@@ -397,6 +479,44 @@ func imageMimeForExt(ext string) string {
 		return "image/x-icon"
 	case "avif":
 		return "image/avif"
+	default:
+		return ""
+	}
+}
+
+func audioMimeForExt(ext string) string {
+	switch ext {
+	case "mp3":
+		return "audio/mpeg"
+	case "wav":
+		return "audio/wav"
+	case "m4a":
+		return "audio/mp4"
+	case "aac":
+		return "audio/aac"
+	case "ogg":
+		return "audio/ogg"
+	case "opus":
+		return "audio/opus"
+	case "flac":
+		return "audio/flac"
+	case "weba":
+		return "audio/webm"
+	default:
+		return ""
+	}
+}
+
+func videoMimeForExt(ext string) string {
+	switch ext {
+	case "mp4", "m4v":
+		return "video/mp4"
+	case "webm":
+		return "video/webm"
+	case "mov":
+		return "video/quicktime"
+	case "ogv":
+		return "video/ogg"
 	default:
 		return ""
 	}
@@ -619,6 +739,10 @@ func (s *WorkspaceService) ReadWorkspaceFilePreview(workspaceID, filePath, scope
 			limit = maxPDFPreviewBytes
 		case "image":
 			limit = maxImagePreviewBytes
+		case "audio":
+			limit = maxAudioPreviewBytes
+		case "video":
+			limit = maxVideoPreviewBytes
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), remoteBrowseTimeout)
 		defer cancel()
@@ -733,6 +857,36 @@ func buildFilePreviewFromBytes(filePath, name string, size int64, modTime string
 		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
 		return preview
 	}
+	if extKind == "audio" {
+		preview.Kind = "audio"
+		preview.Mime = audioMimeForExt(ext)
+		if size > maxAudioPreviewBytes || truncated {
+			preview.Kind = "binary"
+			preview.Truncated = true
+			preview.Message = fmt.Sprintf("Audio exceeds %d MB preview limit", maxAudioPreviewBytes>>20)
+			return preview
+		}
+		if preview.Mime == "" {
+			preview.Mime = http.DetectContentType(data)
+		}
+		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
+		return preview
+	}
+	if extKind == "video" {
+		preview.Kind = "video"
+		preview.Mime = videoMimeForExt(ext)
+		if size > maxVideoPreviewBytes || truncated {
+			preview.Kind = "binary"
+			preview.Truncated = true
+			preview.Message = fmt.Sprintf("Video exceeds %d MB preview limit", maxVideoPreviewBytes>>20)
+			return preview
+		}
+		if preview.Mime == "" {
+			preview.Mime = http.DetectContentType(data)
+		}
+		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
+		return preview
+	}
 
 	sample := data
 	if len(sample) > binarySniffSampleSize {
@@ -763,6 +917,32 @@ func buildFilePreviewFromBytes(filePath, name string, size int64, modTime string
 			preview.Kind = "binary"
 			preview.Truncated = true
 			preview.Message = fmt.Sprintf("Image exceeds %d MB preview limit", maxImagePreviewBytes>>20)
+			return preview
+		}
+		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
+		return preview
+	}
+
+	if strings.HasPrefix(detectedMime, "audio/") {
+		preview.Kind = "audio"
+		preview.Mime = detectedMime
+		if size > maxAudioPreviewBytes || truncated {
+			preview.Kind = "binary"
+			preview.Truncated = true
+			preview.Message = fmt.Sprintf("Audio exceeds %d MB preview limit", maxAudioPreviewBytes>>20)
+			return preview
+		}
+		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)
+		return preview
+	}
+
+	if strings.HasPrefix(detectedMime, "video/") {
+		preview.Kind = "video"
+		preview.Mime = detectedMime
+		if size > maxVideoPreviewBytes || truncated {
+			preview.Kind = "binary"
+			preview.Truncated = true
+			preview.Message = fmt.Sprintf("Video exceeds %d MB preview limit", maxVideoPreviewBytes>>20)
 			return preview
 		}
 		preview.DataBase64 = base64.StdEncoding.EncodeToString(data)

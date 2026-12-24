@@ -63,14 +63,13 @@
     getVisibleThreadIds,
     ledgerTab,
     listLeaves,
+    openFileInRightPane,
     openTabInPane,
     openTabInPaneBackground,
     openThreadInPane,
     pruneThread,
-    SETTINGS_TAB_ID,
     setActivePane,
     setSplitRatio,
-    settingsTab,
     splitPane,
     subagentTab,
     swarmTab,
@@ -87,6 +86,7 @@
   import ProjectOnboardingModal from './ProjectOnboardingModal.svelte';
   import type { ProjectModalMode, ProjectModalTab } from './onboarding';
   import { SETTINGS_TABS, type SettingsTab } from './settingsCommands';
+  import SettingsModal from './SettingsModal.svelte';
   import {
     applyUIPrefsToDocument,
     clampFontSize,
@@ -198,8 +198,9 @@
   // Persistence state
   let uiPrefs = $state<UIPrefs>(defaultUIPrefs());
   let layoutHydrated = $state(false);
-  let settingsTabSeq = 0;
-  let settingsTabRequest = $state<{ tab: SettingsTab; seq: number } | null>(null);
+  let fallbackSettingsOpen = $state(false);
+  let fallbackSettingsSeq = 0;
+  let fallbackSettingsTabRequest = $state<{ tab: SettingsTab; seq: number } | null>(null);
 
   // Project onboarding / static config / offload / relocation modal state
   let projectModalOpen = $state(false);
@@ -214,6 +215,7 @@
   let browserOverlaySuppressed = $derived(
     paletteOpen ||
       projectModalOpen ||
+      fallbackSettingsOpen ||
       contextMenuOpen ||
       domOverlayOpen ||
       dragOverlayActive ||
@@ -484,34 +486,60 @@
     };
   });
 
-  function handleOpenSettings(): void {
-    const active = getActiveTab(layout);
-    if (active?.kind === 'settings') {
-      settingsTabRequest = null;
-      updateLayout((l) => closeTab(l, l.activePaneId, active.id));
-      return;
+  async function openSettingsWindow(tab?: SettingsTab): Promise<void> {
+    const targetTab = tab ?? '';
+    try {
+      await client.openSettingsWindow(targetTab);
+      fallbackSettingsOpen = false;
+    } catch {
+      // Fallback modal overlay only when running in browser-only preview without native window RPC.
+      if (tab) {
+        fallbackSettingsTabRequest = { tab, seq: ++fallbackSettingsSeq };
+      }
+      fallbackSettingsOpen = true;
     }
-    settingsTabRequest = null;
-    updateLayout((l) => focusOrOpenTab(l, settingsTab()));
   }
 
-  function handleOpenSettingsTab(tab: SettingsTab, paneId?: string): void {
-    settingsTabRequest = { tab, seq: ++settingsTabSeq };
-    updateLayout((l) => {
-      const existing = findPaneContainingTab(l.root, SETTINGS_TAB_ID);
-      if (existing) {
-        return openTabInPane(l, existing.id, settingsTab());
-      }
-      return openTabInPane(l, paneId ?? l.activePaneId, settingsTab());
-    });
+  function handleOpenSettings(): void {
+    void openSettingsWindow();
+  }
+
+  function handleOpenSettingsTab(tab: SettingsTab): void {
+    void openSettingsWindow(tab);
   }
 
   function handleOpenVoiceSettings(): void {
-    handleOpenSettingsTab('voice');
+    void openSettingsWindow('voice');
+  }
+
+  function splitFilePath(filePath: string): { dir: string; baseName: string } {
+    const normalized = filePath.replace(/[\\/]+$/, '');
+    const lastSep = Math.max(normalized.lastIndexOf('/'), normalized.lastIndexOf('\\'));
+    if (lastSep <= 0) {
+      return { dir: lastSep === 0 ? '/' : '', baseName: normalized || 'Files' };
+    }
+    return {
+      dir: normalized.slice(0, lastSep),
+      baseName: normalized.slice(lastSep + 1) || 'Files',
+    };
   }
 
   function handleOpenFilesInPane(paneId: string, rootPath: string): void {
     updateLayout((l) => openTabInPane(l, paneId, filesTab(rootPath)));
+  }
+
+  function handleOpenFileLink(
+    sourcePaneId: string,
+    filePath: string,
+    lineStart?: number,
+    lineEnd?: number,
+  ): void {
+    const cleanPath = filePath.trim();
+    if (!cleanPath) return;
+    const { dir, baseName } = splitFilePath(cleanPath);
+    const fallbackRoot = activeWorkspace?.repos[0]?.path ?? activeWorkspace?.roots[0] ?? '';
+    const tab = filesTab(dir || fallbackRoot, baseName, cleanPath, lineStart, lineEnd);
+    updateLayout((l) => openFileInRightPane(l, sourcePaneId, tab));
   }
 
   const autoOpenedSwarms = new Set<string>();
@@ -604,8 +632,8 @@
     });
   }
 
-  function handleOpenVault(paneId?: string): void {
-    handleOpenSettingsTab('vault', paneId);
+  function handleOpenVault(): void {
+    handleOpenSettingsTab('vault');
   }
 
   async function handleOpenBrowser(paneId?: string, url?: string): Promise<void> {
@@ -674,7 +702,7 @@
 
   function leafTabLabel(tabLayout: LayoutState, leaf: LeafNode): string {
     const activeId = leaf.activeTabId;
-    if (!activeId) return 'New Tab';
+    if (!activeId) return 'New Screen';
     const meta = tabLayout.tabsById?.[activeId];
     if (!meta || meta.kind === 'thread') {
       const tid = meta?.kind === 'thread' ? meta.threadId : activeId;
@@ -682,9 +710,6 @@
     }
     if (meta.kind === 'ledger') {
       return meta.label ?? `#${formatLedgerId(meta.itemId)}`;
-    }
-    if (meta.kind === 'settings') {
-      return meta.label ?? 'Settings';
     }
     if (meta.kind === 'files') {
       return meta.label ?? 'Files';
@@ -1084,13 +1109,17 @@
     });
     const offOpenFile = client.onOpenFile((ev) => {
       if (isPopout) return;
-      const tab = filesTab(ev.rootPath, ev.title, ev.filePath);
+      const derived = ev.filePath ? splitFilePath(ev.filePath) : null;
+      const rootPath = ev.rootPath || derived?.dir || '';
+      const label = ev.title || derived?.baseName;
+      const tab = filesTab(rootPath, label, ev.filePath, ev.lineStart, ev.lineEnd);
       updateLayout((l) => {
-        if (ev.mode === 'split') {
-          const split = splitPane(l, l.activePaneId, 'horizontal');
-          return openTabInPane(split, split.activePaneId, tab);
+        const sourcePaneId =
+          (ev.threadId && findPaneContainingTab(l.root, ev.threadId)?.id) || l.activePaneId;
+        if (ev.filePath || ev.mode === 'split') {
+          return openFileInRightPane(l, sourcePaneId, tab);
         }
-        return openTabInPane(l, l.activePaneId, tab);
+        return openTabInPane(l, sourcePaneId, tab);
       });
     });
     const offHarnesses = client.onHarnessesChanged(() => {
@@ -1665,10 +1694,10 @@
     const _innerTabId = activeTab?.id ?? '';
     void _wsTabId;
     void _innerTabId;
-    if (paletteOpen || projectModalOpen || !shellEl) return;
+    if (paletteOpen || projectModalOpen || fallbackSettingsOpen || !shellEl) return;
     const targetPaneId = _paneId;
     void tick().then(() => {
-      if (paletteOpen || projectModalOpen || !shellEl) return;
+      if (paletteOpen || projectModalOpen || fallbackSettingsOpen || !shellEl) return;
       const activePaneEl = shellEl.querySelector<HTMLElement>(`[data-pane-id="${targetPaneId}"]`);
       const scope = activePaneEl ?? shellEl;
       const activeEl = document.activeElement;
@@ -1739,7 +1768,7 @@
           entries.push({
             id: key,
             paneId: leaf.id,
-            title: 'New Tab',
+            title: 'New Screen',
             kind: 'launcher',
             active: wsTab.id === tabStrip.activeTabId && leaf.id === wsTab.layout.activePaneId,
           });
@@ -1815,6 +1844,15 @@
       case 'new-tab':
         tabStrip = addWorkspaceTab(tabStrip);
         return;
+      case 'next-screen':
+        tabStrip = cycleWorkspaceTab(tabStrip, 1);
+        return;
+      case 'prev-screen':
+        tabStrip = cycleWorkspaceTab(tabStrip, -1);
+        return;
+      case 'close-screen':
+        applyTabStripMutation(closeWorkspaceTab(tabStrip, tabStrip.activeTabId));
+        return;
       case 'focus-tab': {
         const target = paletteTabTargets.lookup.get(action.tabId);
         if (target) {
@@ -1846,7 +1884,7 @@
         void handleOpenBrowser(layout.activePaneId);
         return;
       case 'open-vault':
-        handleOpenVault(layout.activePaneId);
+        handleOpenVault();
         return;
       case 'open-onboarding':
         handleOpenOnboarding();
@@ -2029,7 +2067,7 @@
     const mod = isMac ? '⌘' : 'Ctrl+';
     const items: ContextMenuItem[] = [
       {
-        label: 'New Tab',
+        label: 'New Screen',
         shortcut: `${mod}T`,
         action: () => {
           tabStrip = addWorkspaceTab(tabStrip);
@@ -2044,7 +2082,7 @@
       },
       { kind: 'separator' },
       {
-        label: 'Split Right',
+        label: 'Split Pane Right',
         shortcut: `${mod}D`,
         action: () => {
           tabStrip = selectWorkspaceTab(tabStrip, tabId);
@@ -2052,7 +2090,7 @@
         },
       },
       {
-        label: 'Split Down',
+        label: 'Split Pane Down',
         shortcut: `⇧${mod}D`,
         action: () => {
           tabStrip = selectWorkspaceTab(tabStrip, tabId);
@@ -2073,7 +2111,7 @@
     items.push(
       { kind: 'separator' },
       {
-        label: 'Close Tab',
+        label: 'Close Screen',
         shortcut: `${mod}W`,
         danger: true,
         action: () => {
@@ -2083,7 +2121,7 @@
     );
     if (tabStrip.tabs.length > 1) {
       items.push({
-        label: 'Close Other Tabs',
+        label: 'Close Other Screens',
         danger: true,
         action: () => {
           const keep = tabStrip.tabs.find((t) => t.id === tabId);
@@ -2100,7 +2138,7 @@
     const mod = isMac ? '⌘' : 'Ctrl+';
     openContextMenu(event, [
       {
-        label: 'New Tab',
+        label: 'New Screen',
         shortcut: `${mod}T`,
         action: () => {
           tabStrip = addWorkspaceTab(tabStrip);
@@ -2190,7 +2228,7 @@
       <ApexLogo variant="mark" accentCore={true} size={15} />
     </span>
 
-    <div class="ghostty-tab-track" data-slot="tab-track" role="tablist" aria-label="Open tabs">
+    <div class="ghostty-tab-track" data-slot="tab-track" role="tablist" aria-label="Open screens">
       {#each tabStrip.tabs as tab, idx (tab.id)}
         {@const pageSelected = tab.id === tabStrip.activeTabId}
         {@const nextTabSelected =
@@ -2198,7 +2236,7 @@
         {@const showDivider = idx < tabStrip.tabs.length - 1 && !pageSelected && !nextTabSelected}
         {@const leaves = listLeaves(tab.layout.root)}
         {@const singleLeaf = leaves[0]}
-        {@const singleLabel = singleLeaf ? leafTabLabel(tab.layout, singleLeaf) : 'New Tab'}
+        {@const singleLabel = singleLeaf ? leafTabLabel(tab.layout, singleLeaf) : 'New Screen'}
         <div
           class="ghostty-tab"
           class:selected={pageSelected}
@@ -2226,8 +2264,8 @@
           <button
             type="button"
             class="ghostty-tab-close"
-            title={isMac ? 'Close tab (⌘W)' : 'Close tab (Ctrl+W)'}
-            aria-label={`Close ${singleLabel}`}
+            title={isMac ? 'Close Screen (⌘W)' : 'Close Screen (Ctrl+W)'}
+            aria-label={`Close Screen ${singleLabel}`}
             onclick={(e) => {
               e.stopPropagation();
               applyTabStripMutation(closeWorkspaceTab(tabStrip, tab.id));
@@ -2296,8 +2334,8 @@
       <button
         type="button"
         class="ghostty-add-btn"
-        title={isMac ? 'New Tab (⌘T)' : 'New Tab (Ctrl+T)'}
-        aria-label="New Tab"
+        title={isMac ? 'New Screen (⌘T)' : 'New Screen (Ctrl+T)'}
+        aria-label="New Screen"
         onclick={() => (tabStrip = addWorkspaceTab(tabStrip))}
       >
         <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">
@@ -2421,7 +2459,7 @@
           node={layout.root}
           tabsById={layout.tabsById ?? {}}
           activePaneId={layout.activePaneId}
-          hotkeysEnabled={!paletteOpen && !projectModalOpen}
+          hotkeysEnabled={!paletteOpen && !projectModalOpen && !fallbackSettingsOpen}
           zoomedPaneId={layout.zoomedPaneId}
           {threads}
           agySwarms={agySwarmsByThread}
@@ -2444,7 +2482,6 @@
           {modelRepo}
           {voiceStatus}
           {pendingVaultRequests}
-          onUpdatePrefs={handleUpdateUIPrefs}
           onAddWorkspace={handleAddWorkspace}
           onOpenOnboarding={handleOpenOnboarding}
           onFocusPane={handleFocusPane}
@@ -2467,8 +2504,8 @@
           onOpenSettings={handleOpenSettings}
           onOpenVoiceSettings={handleOpenVoiceSettings}
           onOpenEnv={handleOpenEnv}
-          {settingsTabRequest}
           onOpenFilesInPane={handleOpenFilesInPane}
+          onOpenFileLink={handleOpenFileLink}
           onOpenSwarm={handleOpenSwarm}
           onOpenVault={handleOpenVault}
           onOpenBrowser={(pId, url) => void handleOpenBrowser(pId, url)}
@@ -2622,8 +2659,6 @@
         <span class="status-mono">worker {activeTab.workerId}</span>
         <span class="status-sep" aria-hidden="true">·</span>
         <span class="status-path truncate" title={activeTab.repoPath}>{activeTab.repoPath}</span>
-      {:else if activeTab?.kind === 'settings'}
-        <span class="status-harness">Settings</span>
       {:else if activeTab?.kind === 'swarm'}
         <span class="status-harness">Swarm</span>
       {:else if activeTab?.kind === 'subagent'}
@@ -2663,7 +2698,7 @@
           type="button"
           class="status-pill-btn warn"
           title="Pending agent Vault credential request"
-          onclick={() => handleOpenVault(layout.activePaneId)}
+          onclick={() => handleOpenVault()}
         >
           Vault ({pendingVaultRequests.length})
         </button>
@@ -2721,6 +2756,22 @@
   onCompleteOnboarding={(res, opts) => void handleCompleteOnboarding(res, opts)}
   onProjectUpdated={handleProjectUpdated}
 />
+
+{#if fallbackSettingsOpen}
+  <SettingsModal
+    open={fallbackSettingsOpen}
+    embedded={false}
+    focused={true}
+    {client}
+    prefs={uiPrefs}
+    {agents}
+    {workspaces}
+    {activeWorkspaceId}
+    tabRequest={fallbackSettingsTabRequest}
+    onUpdatePrefs={handleUpdateUIPrefs}
+    onClose={() => (fallbackSettingsOpen = false)}
+  />
+{/if}
 
 <ContextMenu />
 

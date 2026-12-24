@@ -30,6 +30,7 @@ import {
   ledgerTab,
   ledgerTabId,
   listLeaves,
+  openFileInRightPane,
   openTabInPane,
   openTabInPaneBackground,
   openThreadInPane,
@@ -41,7 +42,6 @@ import {
   serializeLayout,
   setActivePane,
   setSplitRatio,
-  settingsTab,
   splitPane,
   swapActiveWithNext,
   swapPanes,
@@ -490,24 +490,61 @@ describe('layout binary split-pane tree', () => {
     expect(sanitized!.nextId).toBeGreaterThan(10);
   });
 
-  it('persists and restores settings tab in layout', () => {
-    let state = createInitialLayout();
-    state = focusOrOpenTab(state, settingsTab());
-    const serialized = serializeLayout(state);
-    const restored = sanitizeLayout(serialized, new Set(), new Set());
-    expect(restored).not.toBeNull();
-    const leaves = listLeaves(restored!.root);
-    expect(leaves[0].tabs).toEqual(['settings']);
-    expect(restored!.tabsById?.settings).toEqual({
-      kind: 'settings',
-      id: 'settings',
-      label: 'Settings',
+  it('gracefully drops legacy persisted settings tabs on sanitizeLayout & hydrateLayout', () => {
+    const legacyWithThread = JSON.stringify({
+      root: {
+        kind: 'leaf',
+        id: 'p1',
+        tabs: ['t1', 'settings'],
+        activeTabId: 'settings',
+      },
+      activePaneId: 'p1',
+      zoomedPaneId: null,
+      nextId: 2,
+      tabsById: {
+        settings: {
+          kind: 'settings',
+          id: 'settings',
+          label: 'Settings',
+        },
+      },
     });
+    const restoredWithThread = hydrateLayout(legacyWithThread, new Set(['t1']), new Set());
+    expect(restoredWithThread.restored).toBe(true);
+    assertTreeInvariants(restoredWithThread.layout);
+    expect(listLeaves(restoredWithThread.layout.root)[0].tabs).toEqual(['t1']);
+    expect(listLeaves(restoredWithThread.layout.root)[0].activeTabId).toBe('t1');
+    expect(restoredWithThread.layout.tabsById?.settings).toBeUndefined();
+
+    const legacySettingsSplit = JSON.stringify({
+      root: {
+        kind: 'split',
+        id: 's2',
+        direction: 'horizontal',
+        ratio: 0.5,
+        first: { kind: 'leaf', id: 'p1', tabs: ['t1'], activeTabId: 't1' },
+        second: { kind: 'leaf', id: 'p2', tabs: ['settings'], activeTabId: 'settings' },
+      },
+      activePaneId: 'p2',
+      zoomedPaneId: null,
+      nextId: 3,
+      tabsById: {
+        settings: { kind: 'settings', id: 'settings', label: 'Settings' },
+      },
+    });
+    const collapsed = sanitizeLayout(legacySettingsSplit, new Set(['t1']), new Set());
+    expect(collapsed).not.toBeNull();
+    assertTreeInvariants(collapsed!);
+    expect(listLeaves(collapsed!.root)).toHaveLength(1);
+    expect(listLeaves(collapsed!.root)[0].tabs).toEqual(['t1']);
+    expect(collapsed!.tabsById?.settings).toBeUndefined();
   });
 
-  it('persists and restores files tab in layout', () => {
+  it('persists and restores files tab with line range in layout', () => {
     let state = createInitialLayout();
-    const tab = filesTab('/tmp/repo', 'Files: repo', '/tmp/repo/README.md');
+    const tab = filesTab('/tmp/repo', 'README.md', '/tmp/repo/README.md', 12, 24);
+    expect(tab.lineStart).toBe(12);
+    expect(tab.lineEnd).toBe(24);
     state = focusOrOpenTab(state, tab);
     const serialized = serializeLayout(state);
     const restored = sanitizeLayout(serialized, new Set(), new Set());
@@ -515,6 +552,55 @@ describe('layout binary split-pane tree', () => {
     const leaves = listLeaves(restored!.root);
     expect(leaves[0].tabs).toEqual([tab.id]);
     expect(restored!.tabsById?.[tab.id]).toEqual(tab);
+  });
+
+  it('openFileInRightPane opens file in a right-hand split and tabs subsequent files cleanly on the right', () => {
+    let state = createInitialLayout('t1');
+    const fileA = filesTab('/repo/src', 'a.ts', '/repo/src/a.ts', 10, 20);
+
+    // 1. First click from TUI pane splits horizontally with files pane on the right.
+    state = openFileInRightPane(state, 'p1', fileA);
+    assertTreeInvariants(state);
+    expect(listLeaves(state.root)).toHaveLength(2);
+    const [leftLeaf, rightLeaf] = listLeaves(state.root);
+    expect(leftLeaf.id).toBe('p1');
+    expect(leftLeaf.tabs).toEqual(['t1']);
+    expect(rightLeaf.tabs).toEqual([fileA.id]);
+    expect(state.activePaneId).toBe(rightLeaf.id);
+
+    // 2. Second click from p1 adds fileB as a tab in the existing right-side files pane (no new split).
+    const fileB = filesTab('/repo/src', 'b.ts', '/repo/src/b.ts', 5);
+    state = openFileInRightPane(state, 'p1', fileB);
+    assertTreeInvariants(state);
+    expect(listLeaves(state.root)).toHaveLength(2);
+    const rightAfterB = findLeaf(state.root, rightLeaf.id)!;
+    expect(rightAfterB.tabs).toEqual([fileA.id, fileB.id]);
+    expect(rightAfterB.activeTabId).toBe(fileB.id);
+
+    // 3. Clicking a new line range on already-open a.ts reuses its tab and updates lineStart/lineEnd.
+    const fileAUpdated = filesTab('/repo/src', 'a.ts', '/repo/src/a.ts', 42, 50);
+    state = openFileInRightPane(state, 'p1', fileAUpdated);
+    assertTreeInvariants(state);
+    expect(listLeaves(state.root)).toHaveLength(2);
+    const rightAfterUpdate = findLeaf(state.root, rightLeaf.id)!;
+    expect(rightAfterUpdate.tabs).toEqual([fileA.id, fileB.id]);
+    expect(rightAfterUpdate.activeTabId).toBe(fileA.id);
+    expect(state.tabsById?.[fileA.id]).toMatchObject({
+      kind: 'files',
+      filePath: '/repo/src/a.ts',
+      lineStart: 42,
+      lineEnd: 50,
+    });
+
+    // 4. Does not hijack an adjacent chat pane that has no files tabs.
+    let twoChats = createInitialLayout('t1');
+    twoChats = splitPane(twoChats, 'p1', 'horizontal', { threadId: 't2' });
+    const chatRightId = twoChats.activePaneId;
+    const fileC = filesTab('/repo/src', 'c.ts', '/repo/src/c.ts');
+    twoChats = openFileInRightPane(twoChats, 'p1', fileC);
+    assertTreeInvariants(twoChats);
+    expect(listLeaves(twoChats.root)).toHaveLength(3);
+    expect(findLeaf(twoChats.root, chatRightId)?.tabs).toEqual(['t2']);
   });
 
   it('generates per-thread swarm tab IDs with backwards-compatible fallback', () => {

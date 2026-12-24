@@ -1,10 +1,14 @@
-export type WindowKind = 'main' | 'secondary' | 'detached';
+export type WindowKind = 'main' | 'secondary' | 'detached' | 'settings';
 
 export interface WindowInfo {
   id: string;
   kind: WindowKind;
   title: string;
   threadId?: string;
+}
+
+export interface SettingsNavigateEvent {
+  tab: string;
 }
 
 export type RedockReason = 'redock' | 'closed' | 'terminated' | 'archived';
@@ -37,7 +41,8 @@ export interface WorkspaceInfo {
 export type WindowRoute =
   | { kind: 'main'; id: 'main' }
   | { kind: 'secondary'; id: string }
-  | { kind: 'detached'; id: string; threadId: string };
+  | { kind: 'detached'; id: string; threadId: string }
+  | { kind: 'settings'; id: string; tab?: string };
 
 // --- CP2: Workspaces ---
 
@@ -1170,7 +1175,7 @@ export interface ModelRepositorySnapshot {
   accounts?: ProviderModelCatalog[];
 }
 
-export type FileEntryKind = 'dir' | 'text' | 'image' | 'pdf' | 'binary';
+export type FileEntryKind = 'dir' | 'text' | 'image' | 'pdf' | 'audio' | 'video' | 'binary';
 
 export interface DirEntry {
   name: string;
@@ -1213,6 +1218,8 @@ export interface OpenFileEvent {
   title?: string;
   mode: 'tab' | 'split';
   threadId?: string;
+  lineStart?: number;
+  lineEnd?: number;
 }
 
 // --- Native Google Antigravity /swarm protocol ---

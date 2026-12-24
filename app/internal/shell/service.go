@@ -43,6 +43,11 @@ func (s *AppService) SpawnSecondaryWindow(title string) (WindowInfo, error) {
 	return s.windows.Spawn(title)
 }
 
+// OpenSettingsWindow opens the singleton Settings window, or focuses it and navigates to tab when already open.
+func (s *AppService) OpenSettingsWindow(tab string) (WindowInfo, error) {
+	return s.windows.OpenSettingsWindow(tab)
+}
+
 // FocusWindow brings a window to the front.
 func (s *AppService) FocusWindow(id string) error { return s.windows.Focus(id) }
 

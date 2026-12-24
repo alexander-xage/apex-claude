@@ -21,8 +21,8 @@ ApexCode stores persistent app state under `<stateDir>` (`~/Library/Application 
 | File | Purpose |
 |---|---|
 | `workspaces.json` | Registered workspaces, root directories, pinned state, and `activeWorkspaceId`. |
-| `ui_state.json` | Main window tabs/splits (`layout`), per-window popout layouts (`windowLayouts`), and `prefs` (theme, font size, UI scale, sidebars, per-ACP defaults). |
-| `windows.json` | Saved main window bounds (`mainBounds`), per-screen detached bounds, and open secondary/detached windows restored on restart. |
+| `ui_state.json` | Main window **Screens**/**Panes**/**Subtabs** (`layout`), per-window popout layouts (`windowLayouts`), and `prefs` (theme, font size, UI scale, sidebars, per-ACP defaults). |
+| `windows.json` | Saved main window bounds (`mainBounds`), per-screen detached bounds, and open secondary/detached windows restored on restart (the singleton **Settings** window is never persisted). |
 | `threads.json` + `transcripts/` | Active/archived thread metadata and bounded event transcripts for `session/load` resume. |
 | `mcp_servers.json` | Global MCP server definitions (`stdio`, `http`, `sse`) injected into every ACP session. |
 | `vault.enc` | AES-256-GCM encrypted credential vault (master key stored in the OS keychain, isolated per app channel). |
@@ -53,7 +53,14 @@ Inspect live settings with `get_app_state` and update any subset with `configure
 | `sidebarPlacement` | `{ workspaces, threads, apex, windows }` → `"left"` \| `"right"` | Moves sidebar sections between left and right rails. |
 | `acpPrefs` | Map of harnessId → `{ defaultModel, defaultEffort, showThoughts, autoExpandTools }` | Merged per harness; omitted harnesses stay unchanged. |
 
-In the UI, Settings also has a command bar (`/` outside inputs) with autocomplete supporting `/tab`, `/theme`, `/scale`, `/font`, `/harness`, `/discover`, `/refresh`, `/install`, and `/close`.
+In the UI, **Settings** opens in its own dedicated singleton native window (never as a pane subtab) and has a command bar (`/` outside inputs) with autocomplete supporting `/tab`, `/theme`, `/scale`, `/font`, `/harness`, `/discover`, `/refresh`, `/install`, and `/close`.
+
+### Screens, Panes & Subtabs
+
+- **Screen** — a top-level item in the main window tab strip.
+- **Pane** — a split region anchored to a TUI window and its child subtabs.
+- **Subtab** — a tool tab (`files`, `browser`, `swarm`, `subagent`, `ledger`, `worker-diff`) opened inside a Pane alongside its TUI tab. Clicking a file link in chat opens or tabs the file in a right-side Files pane.
+- **Settings window** — a separate singleton native window (`kind: "settings"`, `id: "settings"`, route `/?window=settings&id=settings&tab=<tab>`). Re-opening Settings focuses the existing window and emits `settings:navigate`.
 
 ---
 
@@ -70,7 +77,7 @@ Control windows and workspace focus with `manage_app_window`:
 | `redock_thread` | `threadId` | Re-docks a detached thread back into the main window. |
 | `set_active_workspace` | `workspaceId` | Switches the active workspace in the sidebar. |
 
-Open a local file (text/code, image, PDF) or directory directly in a File Browser tab for the user with `open_file`:
+Open a local file (text/code, image, PDF, audio, video) or directory directly in a Files pane/subtab for the user with `open_file`:
 
 - `path` (required) — absolute path, `~`, or path relative to your thread's working directory.
 - `mode` (optional) — `"tab"` (default, active pane) or `"split"` (side-by-side split pane).
@@ -178,14 +185,15 @@ Never ask the user to paste API keys, passwords, or 2FA seeds into chat. Direct 
 
 ## Keyboard Shortcuts
 
-- `Cmd/Ctrl + T` — New tab (launcher) (`Cmd`-only on macOS)
+- `Cmd/Ctrl + T` — New Screen (launcher) (`Cmd`-only on macOS)
 - `Cmd/Ctrl + Shift + T` — New external window (`Cmd`-only on macOS)
-- `Cmd/Ctrl + W` — Close pane or tab (`Cmd`-only on macOS)
+- `Cmd/Ctrl + W` — Close pane or Screen (`Cmd`-only on macOS)
 - `Cmd/Ctrl + D` / `Shift+D` — Split pane right / down
 - `Shift + Tab` — Cycle split panes in order
-- `Ctrl + Tab` / `Ctrl + Shift + Tab` — Next / previous tab
+- `Ctrl + Tab` / `Ctrl + Shift + Tab` — Next / previous Screen
 - `Cmd/Ctrl + [` — Pin/unpin left sidebar (`Cmd/Ctrl + B` also works)
 - `Cmd/Ctrl + ]` — Pin/unpin right sidebar (`Cmd/Ctrl + Shift + B` also works)
-- `Cmd/Ctrl + K` or `Cmd/Ctrl + ,` — Open Settings
+- `Cmd/Ctrl + K` or `Cmd/Ctrl + ,` — Open dedicated Settings window
 - `Cmd/Ctrl + Shift + O` — Pop out / re-dock active thread
 - `Cmd/Ctrl + =` / `-` / `0` — UI scale in / out / reset
+- `Cmd + Space` (macOS) / `Ctrl + Space` (other platforms) — Push-to-talk voice recording (plain Spacebar never triggers voice recording)

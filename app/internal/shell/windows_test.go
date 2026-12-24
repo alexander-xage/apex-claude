@@ -18,9 +18,10 @@ type fakeHost struct {
 	closed   []string
 	focused  []string
 	titles   []string // "id=title" per SetWindowTitle
-	events   [][]WindowInfo
-	redocks  []RedockEvent
-	openErr  error
+	events    [][]WindowInfo
+	redocks   []RedockEvent
+	navEvents []map[string]string
+	openErr   error
 	reenter  *WindowManager
 	openHook func(spec WindowSpec)
 }
@@ -74,6 +75,8 @@ func (h *fakeHost) Emit(event string, data any) {
 		h.events = append(h.events, data.([]WindowInfo))
 	case EventWindowRedocked:
 		h.redocks = append(h.redocks, data.(RedockEvent))
+	case EventSettingsNavigate:
+		h.navEvents = append(h.navEvents, data.(map[string]string))
 	default:
 		panic("unexpected event " + event)
 	}
@@ -361,5 +364,209 @@ func TestWindowManagerRestoreAcrossRestart(t *testing.T) {
 	}
 	if !slices.Equal(userClosed, []string{sec.ID}) {
 		t.Fatalf("userClosed = %v, want [%s]", userClosed, sec.ID)
+	}
+}
+
+func TestSettingsURL(t *testing.T) {
+	if got := SettingsURL(""); got != "/?window=settings&id=settings" {
+		t.Errorf("SettingsURL(\"\") = %q, want %q", got, "/?window=settings&id=settings")
+	}
+	if got := SettingsURL("vault"); got != "/?window=settings&id=settings&tab=vault" {
+		t.Errorf("SettingsURL(\"vault\") = %q, want %q", got, "/?window=settings&id=settings&tab=vault")
+	}
+	if got := SettingsURL("a b&c"); got != "/?window=settings&id=settings&tab=a+b%26c" {
+		t.Errorf("SettingsURL(\"a b&c\") = %q, want %q", got, "/?window=settings&id=settings&tab=a+b%26c")
+	}
+}
+
+func TestOpenSettingsWindowSingletonAndReopen(t *testing.T) {
+	h := &fakeHost{}
+	m := NewWindowManager(h, "ApexCode")
+
+	// Open for the first time with a tab.
+	info1, err := m.OpenSettingsWindow("vault")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantInfo := WindowInfo{ID: SettingsWindowID, Kind: KindSettings, Title: "Settings — ApexCode"}
+	if info1 != wantInfo {
+		t.Fatalf("OpenSettingsWindow = %+v, want %+v", info1, wantInfo)
+	}
+	if len(h.opened) != 1 {
+		t.Fatalf("opened count = %d, want 1", len(h.opened))
+	}
+	wantSpec := WindowSpec{
+		ID:        SettingsWindowID,
+		Title:     "Settings — ApexCode",
+		URL:       "/?window=settings&id=settings&tab=vault",
+		Width:     960,
+		Height:    680,
+		MinWidth:  640,
+		MinHeight: 460,
+	}
+	if h.opened[0] != wantSpec {
+		t.Fatalf("opened spec = %+v, want %+v", h.opened[0], wantSpec)
+	}
+	if got := ids(h.lastEvent()); !slices.Equal(got, []string{MainID, SettingsWindowID}) {
+		t.Fatalf("roster event = %v", got)
+	}
+	if len(h.navEvents) != 0 {
+		t.Fatalf("unexpected nav events on initial open: %v", h.navEvents)
+	}
+
+	// Second call while open focuses and emits settings:navigate when tab != "".
+	info2, err := m.OpenSettingsWindow("mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info2 != wantInfo {
+		t.Fatalf("second OpenSettingsWindow = %+v, want %+v", info2, wantInfo)
+	}
+	if len(h.opened) != 1 {
+		t.Fatalf("singleton opened a second window: %+v", h.opened)
+	}
+	if !slices.Equal(h.focused, []string{SettingsWindowID}) {
+		t.Fatalf("focused = %v, want [%s]", h.focused, SettingsWindowID)
+	}
+	if len(h.navEvents) != 1 || h.navEvents[0]["tab"] != "mcp" {
+		t.Fatalf("navEvents = %v, want [{tab:mcp}]", h.navEvents)
+	}
+
+	// Call with empty tab focuses without emitting settings:navigate.
+	if _, err := m.OpenSettingsWindow(""); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.focused) != 2 || h.focused[1] != SettingsWindowID {
+		t.Fatalf("focused = %v, want two focuses on %s", h.focused, SettingsWindowID)
+	}
+	if len(h.navEvents) != 1 {
+		t.Fatalf("empty tab should not emit settings:navigate, got %v", h.navEvents)
+	}
+
+	// Close from app side, then reopen without a tab.
+	if err := m.Close(SettingsWindowID); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(m.List()); !slices.Equal(got, []string{MainID}) {
+		t.Fatalf("roster after close = %v", got)
+	}
+	if _, err := m.OpenSettingsWindow(""); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.opened) != 2 || h.opened[1].URL != "/?window=settings&id=settings" {
+		t.Fatalf("reopened spec = %+v", h.opened)
+	}
+
+	// Native OS close also allows clean reopen.
+	m.Closed(SettingsWindowID)
+	if got := ids(m.List()); !slices.Equal(got, []string{MainID}) {
+		t.Fatalf("roster after native close = %v", got)
+	}
+	if _, err := m.OpenSettingsWindow("general"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.opened) != 3 || h.opened[2].URL != "/?window=settings&id=settings&tab=general" {
+		t.Fatalf("reopened after native close spec = %+v", h.opened)
+	}
+}
+
+func TestOpenSettingsWindowNotPersistedAcrossRestart(t *testing.T) {
+	boundsPath := filepath.Join(t.TempDir(), "windows.json")
+
+	h1 := &fakeHost{}
+	m1 := NewWindowManager(h1, "ApexCode")
+	m1.SetBoundsStore(NewBoundsStore(boundsPath))
+
+	sec, err := m1.Spawn("Extra")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m1.OpenSettingsWindow("voice"); err != nil {
+		t.Fatal(err)
+	}
+	m1.BoundsChanged(SettingsWindowID, Bounds{X: 10, Y: 20, Width: 1000, Height: 700, ScreenID: "P"})
+	m1.Shutdown()
+
+	h2 := &fakeHost{}
+	m2 := NewWindowManager(h2, "ApexCode")
+	m2.SetBoundsStore(NewBoundsStore(boundsPath))
+	t.Cleanup(m2.Shutdown)
+
+	m2.RestoreOpenWindows()
+	if got := ids(m2.List()); !slices.Equal(got, []string{MainID, sec.ID}) {
+		t.Fatalf("restored roster = %v, want [%s %s] (settings must not persist)", got, MainID, sec.ID)
+	}
+	if len(h2.opened) != 1 || h2.opened[0].ID != sec.ID {
+		t.Fatalf("restored opened = %+v, want only %s", h2.opened, sec.ID)
+	}
+}
+
+func TestOpenSettingsWindowFailureAndShutdown(t *testing.T) {
+	h := &fakeHost{openErr: errors.New("no display")}
+	m := NewWindowManager(h, "ApexCode")
+	if _, err := m.OpenSettingsWindow("general"); err == nil {
+		t.Fatal("expected error when host.OpenWindow fails")
+	}
+	if got := ids(m.List()); !slices.Equal(got, []string{MainID}) {
+		t.Fatalf("roster after failed settings open = %v", got)
+	}
+	if len(h.events) != 0 {
+		t.Fatalf("failed open emitted %d events", len(h.events))
+	}
+
+	m.Shutdown()
+	if _, err := m.OpenSettingsWindow("general"); !errors.Is(err, ErrShuttingDown) {
+		t.Fatalf("OpenSettingsWindow after Shutdown = %v, want ErrShuttingDown", err)
+	}
+}
+
+func TestOpenSettingsWindowConcurrentWhileOpening(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	h := &fakeHost{
+		openHook: func(spec WindowSpec) {
+			close(entered)
+			<-release
+		},
+	}
+	m := NewWindowManager(h, "ApexCode")
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		if _, err := m.OpenSettingsWindow("general"); err != nil {
+			t.Errorf("first OpenSettingsWindow: %v", err)
+		}
+	}()
+
+	<-entered
+	info, err := m.OpenSettingsWindow("mcp")
+	if err != nil {
+		t.Fatalf("concurrent OpenSettingsWindow: %v", err)
+	}
+	if info.ID != SettingsWindowID || info.Kind != KindSettings {
+		t.Fatalf("concurrent info = %+v", info)
+	}
+	close(release)
+	wg.Wait()
+
+	if len(h.opened) != 1 {
+		t.Fatalf("expected 1 OpenWindow call, got %d", len(h.opened))
+	}
+}
+
+func TestAppServiceOpenSettingsWindowDelegate(t *testing.T) {
+	h := &fakeHost{}
+	s := NewAppService(NewWindowManager(h, "ApexCode"), t.TempDir())
+	w, err := s.OpenSettingsWindow("appearance")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.ID != SettingsWindowID || w.Kind != KindSettings {
+		t.Fatalf("OpenSettingsWindow delegate = %+v", w)
+	}
+	if len(h.opened) != 1 || h.opened[0].URL != "/?window=settings&id=settings&tab=appearance" {
+		t.Fatalf("opened = %+v", h.opened)
 	}
 }

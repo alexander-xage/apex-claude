@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import { formatError, type BackendClient } from './backend';
   import { copyTextToClipboard } from './clipboard';
   import { isNonLocalTarget } from './env';
-  import HighlightedCode from './HighlightedCode.svelte';
+  import { highlightCode, type SyntaxToken } from './syntax';
   import { isTextEntryElement } from './tuiNav';
   import type { DirEntry, DirListing, FilePreview, Workspace } from './types';
 
@@ -11,6 +11,8 @@
     client: BackendClient;
     rootPath: string;
     initialFilePath?: string;
+    initialLine?: number;
+    initialEndLine?: number;
     workspaceId?: string;
     initialScope?: 'host' | 'guest';
     workspaces?: Workspace[];
@@ -22,6 +24,8 @@
     client,
     rootPath,
     initialFilePath = '',
+    initialLine,
+    initialEndLine,
     workspaceId = '',
     initialScope,
     workspaces = [],
@@ -34,6 +38,7 @@
   let pathInputEl = $state<HTMLInputElement | null>(null);
   let filterInputEl = $state<HTMLInputElement | null>(null);
   let viewerHeadEl = $state<HTMLElement | null>(null);
+  let viewerColEl = $state<HTMLElement | null>(null);
   let viewerStageEl = $state<HTMLDivElement | null>(null);
 
   let currentDir = $state('');
@@ -63,6 +68,80 @@
   let imageZoom = $state<number | 'fit'>('fit');
   let copiedFeedback = $state<'path' | 'content' | null>(null);
   let focusedIdx = $state(-1);
+  let railPinned = $state(false);
+  let mediaError = $state<string | null>(null);
+
+  interface LineRange {
+    start: number;
+    end: number;
+  }
+
+  let highlightRange = $state<LineRange | null>(null);
+
+  function normalizeLineRange(startLine?: number, endLine?: number): LineRange | null {
+    if (typeof startLine !== 'number' || !Number.isFinite(startLine) || startLine < 1) {
+      return null;
+    }
+    const s = Math.floor(startLine);
+    const e =
+      typeof endLine === 'number' && Number.isFinite(endLine) && endLine >= 1
+        ? Math.floor(endLine)
+        : s;
+    return s <= e ? { start: s, end: e } : { start: e, end: s };
+  }
+
+  function decodeBase64ToMediaUrl(
+    dataBase64: string,
+    mime: string,
+  ): { url: string; revoke: boolean } | null {
+    if (!dataBase64) return null;
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      try {
+        const bin = atob(dataBase64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: mime });
+        return { url: URL.createObjectURL(blob), revoke: true };
+      } catch {
+        return null;
+      }
+    }
+    return { url: `data:${mime};base64,${dataBase64}`, revoke: false };
+  }
+
+  function splitTokensIntoLines(tokens: SyntaxToken[]): SyntaxToken[][] {
+    const lines: SyntaxToken[][] = [[]];
+    for (const tok of tokens) {
+      if (!tok.text.includes('\n')) {
+        const cleaned = tok.text.endsWith('\r') ? tok.text.slice(0, -1) : tok.text;
+        if (cleaned) {
+          lines[lines.length - 1].push({ kind: tok.kind, text: cleaned });
+        }
+        continue;
+      }
+      const parts = tok.text.split('\n');
+      for (let i = 0; i < parts.length; i++) {
+        if (i > 0) {
+          lines.push([]);
+        }
+        const part = parts[i].endsWith('\r') ? parts[i].slice(0, -1) : parts[i];
+        if (part) {
+          lines[lines.length - 1].push({ kind: tok.kind, text: part });
+        }
+      }
+    }
+    return lines;
+  }
+
+  let currentDirLabel = $derived.by(() => {
+    const p = listing?.path ?? currentDir;
+    if (!p) return 'Files';
+    const trimmed = p.replace(/[\\/]+$/, '');
+    if (!trimmed) return '/';
+    return trimmed.split(/[\\/]/).pop() || trimmed;
+  });
 
   let filteredEntries = $derived.by(() => {
     const entries = listing?.entries ?? [];
@@ -104,46 +183,121 @@
     return crumbs;
   });
 
+  function safeMediaMime(
+    mime: string | undefined,
+    prefix: 'image/' | 'audio/' | 'video/',
+    fallback: string,
+  ): string {
+    const base = (mime ?? '').trim().toLowerCase().split(';')[0]?.trim() ?? '';
+    if (base.startsWith(prefix) && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(base)) {
+      return base;
+    }
+    return fallback;
+  }
+
   let pdfBlobUrl = $state<string | null>(null);
+  let audioDataUrl = $state<string | null>(null);
+  let videoDataUrl = $state<string | null>(null);
 
   $effect(() => {
     const p = preview;
+    mediaError = null;
     if (!p || p.kind !== 'pdf' || !p.dataBase64) {
       pdfBlobUrl = null;
       return;
     }
-    try {
-      const bin = atob(p.dataBase64);
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) {
-        bytes[i] = bin.charCodeAt(i);
-      }
-      const blob = new Blob([bytes], { type: 'application/pdf' });
-      const url = URL.createObjectURL(blob);
-      pdfBlobUrl = url;
-      return () => {
-        URL.revokeObjectURL(url);
-      };
-    } catch {
-      pdfBlobUrl = null;
+    const res = decodeBase64ToMediaUrl(p.dataBase64, 'application/pdf');
+    pdfBlobUrl = res?.url ?? null;
+    return () => {
+      if (res?.revoke) URL.revokeObjectURL(res.url);
+    };
+  });
+
+  $effect(() => {
+    const p = preview;
+    if (!p || p.kind !== 'audio' || !p.dataBase64) {
+      audioDataUrl = null;
       return;
     }
+    const res = decodeBase64ToMediaUrl(p.dataBase64, safeMediaMime(p.mime, 'audio/', 'audio/mpeg'));
+    audioDataUrl = res?.url ?? null;
+    return () => {
+      if (res?.revoke) URL.revokeObjectURL(res.url);
+    };
+  });
+
+  $effect(() => {
+    const p = preview;
+    if (!p || p.kind !== 'video' || !p.dataBase64) {
+      videoDataUrl = null;
+      return;
+    }
+    const res = decodeBase64ToMediaUrl(p.dataBase64, safeMediaMime(p.mime, 'video/', 'video/mp4'));
+    videoDataUrl = res?.url ?? null;
+    return () => {
+      if (res?.revoke) URL.revokeObjectURL(res.url);
+    };
   });
 
   let imageDataUrl = $derived.by(() => {
     if (!preview || preview.kind !== 'image' || !preview.dataBase64) return null;
-    return `data:${preview.mime || 'image/png'};base64,${preview.dataBase64}`;
+    const mime = safeMediaMime(preview.mime, 'image/', 'image/png');
+    return `data:${mime};base64,${preview.dataBase64}`;
   });
 
-  let textLineNumbers = $derived.by(() => {
-    if (!preview || preview.kind !== 'text' || preview.text === undefined) return '';
-    const count = preview.text === '' ? 1 : preview.text.split('\n').length;
-    const nums = new Array<string>(count);
-    for (let i = 0; i < count; i++) {
-      nums[i] = String(i + 1);
-    }
-    return nums.join('\n');
+  let highlightedLines = $derived.by<SyntaxToken[][]>(() => {
+    if (!preview || preview.kind !== 'text' || preview.text === undefined) return [];
+    const tokens = highlightCode(preview.text, preview.lang ?? '');
+    return splitTokensIntoLines(tokens);
   });
+
+  let lineGutterChars = $derived(Math.max(2, String(highlightedLines.length || 1).length));
+
+  let effectiveHighlightRange = $derived.by<LineRange | null>(() => {
+    if (!highlightRange || !preview || preview.kind !== 'text') return null;
+    const total = highlightedLines.length;
+    if (total <= 0) return null;
+    const start = Math.max(1, Math.min(total, highlightRange.start));
+    const end = Math.max(start, Math.min(total, highlightRange.end));
+    return { start, end };
+  });
+
+  let highlightRangeLabel = $derived.by(() => {
+    const r = effectiveHighlightRange;
+    if (!r) return '';
+    return r.start === r.end ? `L${r.start}` : `L${r.start}–${r.end}`;
+  });
+
+  function isLineHighlighted(lineNum: number): boolean {
+    const r = effectiveHighlightRange;
+    return Boolean(r && lineNum >= r.start && lineNum <= r.end);
+  }
+
+  async function scrollToHighlightLine(lineNum: number): Promise<void> {
+    await tick();
+    if (!viewerStageEl) return;
+    const target = viewerStageEl.querySelector<HTMLElement>(`[data-line="${lineNum}"]`);
+    if (!target) return;
+    const stageRect = viewerStageEl.getBoundingClientRect();
+    const targetRect = target.getBoundingClientRect();
+    const relativeTop = targetRect.top - stageRect.top + viewerStageEl.scrollTop;
+    const desiredTop = Math.max(0, relativeTop - viewerStageEl.clientHeight * 0.3);
+    viewerStageEl.scrollTop = desiredTop;
+  }
+
+  function handleLineNumberClick(event: MouseEvent, lineNum: number): void {
+    if (event.shiftKey && effectiveHighlightRange) {
+      highlightRange = normalizeLineRange(effectiveHighlightRange.start, lineNum);
+    } else if (
+      effectiveHighlightRange &&
+      effectiveHighlightRange.start === lineNum &&
+      effectiveHighlightRange.end === lineNum
+    ) {
+      highlightRange = null;
+    } else {
+      highlightRange = { start: lineNum, end: lineNum };
+    }
+  }
 
   function matchWorkspaceByPath(targetPath: string): Workspace | null {
     const norm = targetPath.trim().replace(/[\\/]+$/, '');
@@ -194,22 +348,26 @@
     }
   }
 
-  function focusPreviewPanel(): void {
-    if (viewerStageEl) {
-      try {
-        viewerStageEl.focus({ preventScroll: true });
-      } catch {
-        viewerStageEl.focus();
-      }
-      return;
+  function focusViewerContainer(): void {
+    const target = viewerStageEl ?? viewerColEl;
+    if (!target) return;
+    try {
+      target.focus({ preventScroll: true });
+    } catch {
+      target.focus();
     }
-    const headBtn = viewerHeadEl?.querySelector<HTMLButtonElement>('button:not(:disabled)');
-    if (headBtn) {
-      try {
-        headBtn.focus({ preventScroll: true });
-      } catch {
-        headBtn.focus();
-      }
+  }
+
+  function focusPreviewPanel(): void {
+    const target =
+      viewerStageEl ??
+      viewerHeadEl?.querySelector<HTMLButtonElement>('button:not(:disabled)') ??
+      viewerColEl;
+    if (!target) return;
+    try {
+      target.focus({ preventScroll: true });
+    } catch {
+      target.focus();
     }
   }
 
@@ -298,10 +456,12 @@
 
   async function openFile(
     filePath: string,
-    opts: { focusPreview?: boolean } = {},
+    opts: { focusPreview?: boolean; highlightRange?: LineRange | null } = {},
   ): Promise<void> {
     const seq = ++previewReqSeq;
     selectedFilePath = filePath;
+    highlightRange = opts.highlightRange ?? null;
+    mediaError = null;
     previewLoading = true;
     previewError = null;
     imageZoom = 'fit';
@@ -314,7 +474,14 @@
           : await client.readFilePreview(filePath);
       if (seq !== previewReqSeq) return;
       preview = res;
+      previewLoading = false;
       onLabelChange?.(res.name || filePath.split(/[\\/]/).pop() || 'Files');
+      if (res.kind === 'text' && opts.highlightRange) {
+        const lineCount = res.text ? res.text.split('\n').length : 1;
+        const targetLine = Math.max(1, Math.min(lineCount, opts.highlightRange.start));
+        await scrollToHighlightLine(targetLine);
+        if (seq !== previewReqSeq) return;
+      }
       if (opts.focusPreview) {
         await tick();
         if (seq === previewReqSeq) {
@@ -391,6 +558,8 @@
     focusedIdx = -1;
     filterText = '';
     selectedFilePath = '';
+    highlightRange = null;
+    mediaError = null;
     preview = null;
     previewError = null;
     backHistory = [];
@@ -418,30 +587,126 @@
   }
 
   let initialized = false;
+  let lastPropRoot = '';
+  let lastPropFile = '';
+  let lastPropScope: 'host' | 'guest' | undefined = undefined;
+  let lastPropWorkspaceId = '';
+  let lastPropLine: number | undefined = undefined;
+  let lastPropEndLine: number | undefined = undefined;
+
   $effect(() => {
     const startDir = rootPath;
     const startFile = initialFilePath;
-    if (initialized) return;
-    initialized = true;
-    if (workspaceId) {
-      selectedWorkspaceId = workspaceId;
-    }
-    const startScope: 'host' | 'guest' = initialScope === 'guest' ? 'guest' : 'host';
-    fileScope = startScope;
-    const effectiveStartDir = startScope === 'guest' ? '' : startDir;
-    void loadDir(effectiveStartDir, {
-      scopeOverride: startScope,
-      historyMode: 'reset',
-      focusRow: true,
-      selectChildPath: startFile,
-    }).then(() => {
-      if (startFile) {
-        void openFile(startFile);
+    const startScopeProp = initialScope;
+    const startWsId = workspaceId;
+    const startLine = initialLine;
+    const startEndLine = initialEndLine;
+
+    untrack(() => {
+      const nextRange = normalizeLineRange(startLine, startEndLine);
+
+      if (!initialized) {
+        initialized = true;
+        lastPropRoot = startDir;
+        lastPropFile = startFile;
+        lastPropScope = startScopeProp;
+        lastPropWorkspaceId = startWsId;
+        lastPropLine = startLine;
+        lastPropEndLine = startEndLine;
+
+        if (startWsId) {
+          selectedWorkspaceId = startWsId;
+        }
+        const startScope: 'host' | 'guest' = startScopeProp === 'guest' ? 'guest' : 'host';
+        fileScope = startScope;
+        const effectiveStartDir = startScope === 'guest' ? '' : startDir;
+        highlightRange = startFile ? nextRange : null;
+
+        void loadDir(effectiveStartDir, {
+          scopeOverride: startScope,
+          historyMode: 'reset',
+          focusRow: !startFile,
+          selectChildPath: startFile,
+        }).then(() => {
+          if (startFile) {
+            void openFile(startFile, {
+              highlightRange: nextRange,
+              focusPreview: false,
+            });
+          }
+        });
+        return;
+      }
+
+      const rootChanged =
+        startDir !== lastPropRoot ||
+        startScopeProp !== lastPropScope ||
+        startWsId !== lastPropWorkspaceId;
+      const fileChanged = startFile !== lastPropFile;
+      const lineChanged = startLine !== lastPropLine || startEndLine !== lastPropEndLine;
+
+      if (!rootChanged && !fileChanged && !lineChanged) return;
+
+      lastPropRoot = startDir;
+      lastPropFile = startFile;
+      lastPropScope = startScopeProp;
+      lastPropWorkspaceId = startWsId;
+      lastPropLine = startLine;
+      lastPropEndLine = startEndLine;
+
+      if (rootChanged || fileChanged) {
+        if (startWsId) {
+          selectedWorkspaceId = startWsId;
+        }
+        const nextScope: 'host' | 'guest' = startScopeProp === 'guest' ? 'guest' : 'host';
+        fileScope = nextScope;
+        const effectiveDir = nextScope === 'guest' ? '' : startDir;
+        highlightRange = startFile ? nextRange : null;
+
+        if (rootChanged) {
+          void loadDir(effectiveDir, {
+            scopeOverride: nextScope,
+            historyMode: 'reset',
+            focusRow: !startFile,
+            selectChildPath: startFile,
+          }).then(() => {
+            if (startFile) {
+              void openFile(startFile, { highlightRange: nextRange });
+            } else {
+              selectedFilePath = '';
+              preview = null;
+              previewError = null;
+            }
+          });
+        } else if (startFile) {
+          void openFile(startFile, { highlightRange: nextRange });
+        } else {
+          selectedFilePath = '';
+          highlightRange = null;
+          mediaError = null;
+          preview = null;
+          previewError = null;
+        }
+      } else if (lineChanged && startFile) {
+        if (selectedFilePath === startFile) {
+          highlightRange = nextRange;
+          if (nextRange && preview?.kind === 'text') {
+            const total = highlightedLines.length;
+            const clampedStart = Math.max(1, Math.min(Math.max(1, total), nextRange.start));
+            void scrollToHighlightLine(clampedStart);
+          }
+        } else {
+          void openFile(startFile, { highlightRange: nextRange });
+        }
       }
     });
   });
 
-  // Auto-focus active file row when the pane becomes focused.
+  function isNarrowPane(): boolean {
+    return Boolean(paneRootEl && paneRootEl.clientWidth > 0 && paneRootEl.clientWidth <= 680);
+  }
+
+  // Auto-focus active file row when the pane becomes focused (avoid expanding narrow rail over an open file).
   let wasFocused = false;
   $effect(() => {
     const nowFocused = focused;
@@ -449,9 +714,13 @@
       const active = typeof document !== 'undefined' ? document.activeElement : null;
       const alreadyInside = Boolean(paneRootEl && active && paneRootEl.contains(active));
       if (!alreadyInside) {
-        const targetIdx = focusedIdx >= 0 ? focusedIdx : 0;
-        focusedIdx = targetIdx;
-        void tick().then(() => focusEntryRow(targetIdx));
+        if (isNarrowPane() && selectedFilePath && preview) {
+          void tick().then(() => focusPreviewPanel());
+        } else {
+          const targetIdx = focusedIdx >= 0 ? focusedIdx : 0;
+          focusedIdx = targetIdx;
+          void tick().then(() => focusEntryRow(targetIdx));
+        }
       }
     }
     wasFocused = nowFocused;
@@ -467,7 +736,24 @@
       filterText = '';
       void loadDir(entry.path, { historyMode: 'push', focusRow: true });
     } else {
-      void openFile(entry.path, { focusPreview: opts.focusPreview });
+      void openFile(entry.path, { focusPreview: opts.focusPreview, highlightRange: null });
+    }
+  }
+
+  function handleEntryClick(_event: MouseEvent, entry: DirEntry, idx: number): void {
+    const collapseNarrowOverlay = !entry.isDir && !railPinned && isNarrowPane();
+    handleSelectEntry(entry, idx, { focusPreview: collapseNarrowOverlay });
+    if (collapseNarrowOverlay) {
+      focusViewerContainer();
+    }
+  }
+
+  function handleToggleRailPin(event: MouseEvent): void {
+    event.stopPropagation();
+    const nextPinned = !railPinned;
+    railPinned = nextPinned;
+    if (!nextPinned) {
+      focusViewerContainer();
     }
   }
 
@@ -632,6 +918,13 @@
       return;
     }
 
+    if (event.key === 'Escape' && isNarrowPane()) {
+      event.preventDefault();
+      railPinned = false;
+      focusViewerContainer();
+      return;
+    }
+
     if (event.key === 'ArrowLeft' || event.key === 'Backspace' || event.key === 'h') {
       if (canGoUp) {
         event.preventDefault();
@@ -696,6 +989,8 @@
     if (entry.isDir) return '';
     if (entry.ext) return entry.ext.slice(0, 5).toLowerCase();
     if (entry.kind === 'image') return 'img';
+    if (entry.kind === 'audio') return 'aud';
+    if (entry.kind === 'video') return 'vid';
     if (entry.kind === 'pdf') return 'pdf';
     if (entry.kind === 'binary') return 'bin';
     return '';
@@ -896,8 +1191,56 @@
   </header>
 
   <div class="explorer-body">
-    <!-- Left: Recessed File-Tree Sidebar -->
-    <aside class="browser-col" data-slot="files-sidebar" aria-label="Directory browser">
+    <!-- Left: Recessed File-Tree Sidebar (minifies to hover/focus rail on narrow panes) -->
+    <aside
+      class="browser-col"
+      class:rail-pinned={railPinned}
+      data-slot="files-sidebar"
+      aria-label="Directory browser"
+    >
+      <!-- Minified rail strip (visible only in narrow container widths when collapsed) -->
+      <div class="rail-strip" data-slot="files-rail-strip" title={`Files: ${currentDirLabel} — Hover or click to expand`}>
+        <button
+          type="button"
+          class="rail-toggle-btn"
+          title="Expand and pin file tree"
+          aria-label="Expand and pin file tree"
+          aria-expanded={railPinned}
+          onclick={handleToggleRailPin}
+        >
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 4.25A1.25 1.25 0 0 1 3.25 3h3l1.25 1.5h5.25A1.25 1.25 0 0 1 14 5.75v6A1.25 1.25 0 0 1 12.75 13h-9.5A1.25 1.25 0 0 1 2 11.75v-7.5Z" />
+          </svg>
+        </button>
+        <span class="rail-indicator" aria-hidden="true"></span>
+        {#if filteredEntries.length > 0}
+          <span class="rail-count" aria-hidden="true">
+            {filteredEntries.length > 99 ? '99+' : filteredEntries.length}
+          </span>
+        {/if}
+      </div>
+
+      <div class="sidebar-inner">
+        <div class="rail-overlay-header">
+          <span class="rail-overlay-title" title={currentDir || currentDirLabel} translate="no">
+            <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 4.25A1.25 1.25 0 0 1 3.25 3h3l1.25 1.5h5.25A1.25 1.25 0 0 1 14 5.75v6A1.25 1.25 0 0 1 12.75 13h-9.5A1.25 1.25 0 0 1 2 11.75v-7.5Z" />
+            </svg>
+            <span class="rail-overlay-name">{currentDirLabel}</span>
+          </span>
+          <button
+            type="button"
+            class="tool-btn rail-pin-btn"
+            class:active={railPinned}
+            title={railPinned ? 'Unpin file tree overlay' : 'Pin file tree overlay open'}
+            aria-label={railPinned ? 'Unpin file tree overlay' : 'Pin file tree overlay open'}
+            aria-pressed={railPinned}
+            onclick={handleToggleRailPin}
+          >
+            {railPinned ? 'Pinned' : 'Pin'}
+          </button>
+        </div>
+
       {#if workspaces.length > 0}
         <div class="ws-strip" aria-label="Workspace shortcuts">
           {#each workspaces as ws (ws.id)}
@@ -1013,7 +1356,7 @@
               class:selected={isSelected}
               class:focused={isFocused}
               onfocus={() => (focusedIdx = idx)}
-              onclick={() => handleSelectEntry(entry, idx)}
+              onclick={(e) => handleEntryClick(e, entry, idx)}
             >
               <span class="entry-icon kind-{entry.kind}" aria-hidden="true">
                 {#if entry.isDir}
@@ -1025,6 +1368,17 @@
                     <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="1.75" />
                     <circle cx="6" cy="6.25" r="1" />
                     <path d="m2.75 11.5 3.25-3 2.5 2.25 2-1.75 3 2.5" />
+                  </svg>
+                {:else if entry.kind === 'audio'}
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M6.5 11.75V4.25L13 3v7.5" />
+                    <circle cx="4.75" cy="11.75" r="1.75" />
+                    <circle cx="11.25" cy="10.5" r="1.75" />
+                  </svg>
+                {:else if entry.kind === 'video'}
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="3" width="12" height="10" rx="1.75" />
+                    <path d="m6.75 5.75 3.75 2.25-3.75 2.25V5.75Z" />
                   </svg>
                 {:else if entry.kind === 'pdf'}
                   <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -1067,10 +1421,17 @@
         <span><kbd>⌫</kbd> up</span>
         <span><kbd>Alt+←/→</kbd> hist</span>
       </footer>
+      </div>
     </aside>
 
     <!-- Right: File Viewer -->
-    <section class="viewer-col" data-slot="files-viewer" aria-label="File preview">
+    <section
+      class="viewer-col"
+      bind:this={viewerColEl}
+      tabindex="-1"
+      data-slot="files-viewer"
+      aria-label="File preview"
+    >
       {#if previewLoading}
         <div class="viewer-empty" role="status" aria-live="polite">Loading preview…</div>
       {:else if previewError}
@@ -1084,7 +1445,7 @@
           </div>
           <div class="empty-title">File Explorer</div>
           <div class="empty-hint">
-            Select a file to preview code, images, or PDFs with syntax highlighting and line numbers.
+            Select a file to preview code, images, audio, video, or PDFs with syntax highlighting and line numbers.
           </div>
           <div class="empty-meta">
             <kbd>↑</kbd>/<kbd>↓</kbd> browse · <kbd>→</kbd>/<kbd>↵</kbd> open · <kbd>⌫</kbd> parent · <kbd>Alt+←/→</kbd> history
@@ -1094,7 +1455,18 @@
         <header class="viewer-head" bind:this={viewerHeadEl}>
           <div class="viewer-meta">
             <span class="viewer-name" translate="no">{preview.name}</span>
-            <span class="viewer-badge">{preview.kind}</span>
+            <span class="viewer-badge kind-{preview.kind}">{preview.kind}</span>
+            {#if highlightRangeLabel && effectiveHighlightRange}
+              <button
+                type="button"
+                class="viewer-badge line-range-badge"
+                title="Scroll to highlighted line range"
+                onclick={() =>
+                  effectiveHighlightRange && void scrollToHighlightLine(effectiveHighlightRange.start)}
+              >
+                {highlightRangeLabel}
+              </button>
+            {/if}
             {#if preview.envScope === 'guest'}
               <span class="viewer-badge scope-guest">
                 Guest{preview.envTarget ? ` · ${preview.envTarget.toUpperCase()}` : ''}
@@ -1149,7 +1521,7 @@
                   +
                 </button>
               </div>
-            {:else if preview.kind === 'pdf'}
+            {:else if preview.kind === 'pdf' || preview.kind === 'audio' || preview.kind === 'video'}
               <button
                 type="button"
                 class="tool-btn"
@@ -1184,11 +1556,34 @@
             aria-label={`Preview of ${preview.name}`}
             onkeydown={handleViewerStageKeydown}
           >
-            <pre class="line-gutter" aria-hidden="true">{textLineNumbers}</pre>
-            <pre class="code-content"><code><HighlightedCode
-                  code={preview.text ?? ''}
-                  lang={preview.lang ?? ''}
-                /></code></pre>
+            <div
+              class="code-lines"
+              style={`--line-gutter-width: ${lineGutterChars + 2}ch;`}
+            >
+              {#each highlightedLines as lineTokens, idx (idx)}
+                {@const lineNum = idx + 1}
+                {@const isHighlighted = isLineHighlighted(lineNum)}
+                <div
+                  class="code-line"
+                  class:highlighted={isHighlighted}
+                  class:hl-start={isHighlighted && lineNum === effectiveHighlightRange?.start}
+                  class:hl-end={isHighlighted && lineNum === effectiveHighlightRange?.end}
+                  data-line={lineNum}
+                  data-highlighted={isHighlighted ? 'true' : undefined}
+                >
+                  <button
+                    type="button"
+                    class="line-num"
+                    tabindex="-1"
+                    aria-label={`Line ${lineNum}`}
+                    onclick={(e) => handleLineNumberClick(e, lineNum)}
+                  >
+                    {lineNum}
+                  </button>
+                  <span class="line-code">{#each lineTokens as tok, ti (ti)}{#if tok.kind === 'plain'}{tok.text}{:else}<span class="syn-{tok.kind}">{tok.text}</span>{/if}{/each}</span>
+                </div>
+              {/each}
+            </div>
           </div>
         {:else if preview.kind === 'image' && imageDataUrl}
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
@@ -1213,6 +1608,75 @@
               />
             </div>
           </div>
+        {:else if preview.kind === 'audio' && audioDataUrl}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+          <div
+            class="audio-stage"
+            bind:this={viewerStageEl}
+            tabindex="0"
+            role="region"
+            aria-label={`Audio preview of ${preview.name}`}
+            onkeydown={handleViewerStageKeydown}
+          >
+            <div class="audio-card">
+              <div class="audio-card-head">
+                <div class="audio-art" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M9 18V5l12-2v13" />
+                    <circle cx="6" cy="18" r="3" />
+                    <circle cx="18" cy="16" r="3" />
+                  </svg>
+                </div>
+                <div class="audio-info">
+                  <div class="audio-title" title={preview.name} translate="no">{preview.name}</div>
+                  <div class="audio-meta">
+                    <span>{preview.mime || 'audio'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{formatSize(preview.size)}</span>
+                  </div>
+                </div>
+              </div>
+              <audio
+                class="audio-player"
+                controls
+                preload="metadata"
+                src={audioDataUrl}
+                onerror={() =>
+                  (mediaError = 'Audio playback failed — this format or codec may not be supported.')}
+              ></audio>
+              {#if mediaError}
+                <div class="media-fallback-err" role="alert">{mediaError}</div>
+              {/if}
+            </div>
+          </div>
+        {:else if preview.kind === 'video' && videoDataUrl}
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+          <div
+            class="video-stage"
+            bind:this={viewerStageEl}
+            tabindex="0"
+            role="region"
+            aria-label={`Video preview of ${preview.name}`}
+            onkeydown={handleViewerStageKeydown}
+          >
+            <div class="video-frame">
+              <!-- svelte-ignore a11y_media_has_caption -->
+              <video
+                class="preview-video"
+                controls
+                playsinline
+                preload="metadata"
+                src={videoDataUrl}
+                onerror={() =>
+                  (mediaError = 'Video playback failed — this format or codec may not be supported.')}
+              ></video>
+            </div>
+            {#if mediaError}
+              <div class="media-fallback-err" role="alert">{mediaError}</div>
+            {/if}
+          </div>
         {:else if preview.kind === 'pdf' && pdfBlobUrl}
           <div class="pdf-stage" bind:this={viewerStageEl}>
             <div class="pdf-frame-wrap">
@@ -1227,12 +1691,15 @@
             bind:this={viewerStageEl}
             tabindex="0"
             role="region"
-            aria-label={`Binary file info for ${preview.name}`}
+            aria-label={`File info for ${preview.name}`}
             onkeydown={handleViewerStageKeydown}
           >
             <div class="empty-title" translate="no">{preview.name}</div>
             <div class="empty-hint">
-              {preview.message || 'Binary file preview is not supported.'}
+              {preview.message ||
+                (preview.kind === 'binary'
+                  ? 'Binary file preview is not supported.'
+                  : 'Preview is not available for this file.')}
             </div>
             <div class="empty-meta">{preview.mime} · {formatSize(preview.size)}</div>
           </div>
@@ -1244,9 +1711,12 @@
 
 <style>
   .files-pane {
+    container-type: inline-size;
+    container-name: files-pane;
     display: flex;
     flex-direction: column;
     flex: 1;
+    width: 100%;
     min-width: 0;
     min-height: 0;
     overflow: hidden;
@@ -1470,8 +1940,12 @@
   .ws-chip:focus-visible,
   .filter-clear-btn:focus-visible,
   .entry-row:focus-visible,
+  .rail-toggle-btn:focus-visible,
+  .line-range-badge:focus-visible,
   .code-viewer:focus-visible,
   .image-stage:focus-visible,
+  .audio-stage:focus-visible,
+  .video-stage:focus-visible,
   .viewer-empty:focus-visible {
     outline: 2px solid var(--accent);
     outline-offset: -1px;
@@ -1525,6 +1999,7 @@
   }
 
   .explorer-body {
+    position: relative;
     flex: 1;
     min-height: 0;
     min-width: 0;
@@ -1534,6 +2009,7 @@
 
   /* Recessed File-Tree Sidebar */
   .browser-col {
+    position: relative;
     width: 296px;
     min-width: 220px;
     max-width: 44%;
@@ -1543,6 +2019,101 @@
     border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     min-height: 0;
+  }
+
+  .rail-strip {
+    display: none;
+  }
+
+  .rail-toggle-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--accent);
+    cursor: pointer;
+    flex-shrink: 0;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .rail-toggle-btn:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+
+  .rail-indicator {
+    width: 3px;
+    height: 28px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--fg-dim) 32%, transparent);
+    flex-shrink: 0;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .rail-strip:hover .rail-indicator {
+    background: color-mix(in srgb, var(--accent) 65%, transparent);
+  }
+
+  .rail-count {
+    font-family: var(--font-mono);
+    font-size: 9.5px;
+    line-height: 1;
+    color: var(--fg-dim);
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+  }
+
+  .sidebar-inner {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+  }
+
+  .rail-overlay-header {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    flex-shrink: 0;
+  }
+
+  .rail-overlay-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--fg);
+  }
+
+  .rail-overlay-title svg {
+    color: var(--accent);
+    flex-shrink: 0;
+  }
+
+  .rail-overlay-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .rail-pin-btn {
+    padding: 2px 7px;
+    font-size: 10.5px;
+    flex-shrink: 0;
   }
 
   .ws-strip {
@@ -1752,6 +2323,14 @@
     color: var(--warn);
   }
 
+  .entry-icon.kind-audio {
+    color: var(--ok, #4ade80);
+  }
+
+  .entry-icon.kind-video {
+    color: var(--accent);
+  }
+
   .entry-name {
     flex: 1;
     min-width: 0;
@@ -1829,6 +2408,10 @@
     background: var(--bg);
   }
 
+  .viewer-col:focus {
+    outline: none;
+  }
+
   .viewer-head {
     display: flex;
     align-items: center;
@@ -1876,6 +2459,36 @@
   .viewer-badge.scope-guest {
     color: var(--accent);
     background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+  }
+
+  .viewer-badge.kind-audio {
+    color: var(--ok, #4ade80);
+    background: color-mix(in srgb, var(--ok, #4ade80) 14%, transparent);
+  }
+
+  .viewer-badge.kind-video {
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 14%, transparent));
+  }
+
+  .line-range-badge {
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 14%, transparent));
+    color: var(--accent);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    text-transform: none;
+    letter-spacing: 0;
+    cursor: pointer;
+    touch-action: manipulation;
+    transition:
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .line-range-badge:hover {
+    background: color-mix(in srgb, var(--accent) 22%, transparent);
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
   }
 
   .viewer-size {
@@ -1936,41 +2549,266 @@
     min-width: 0;
     overflow: auto;
     overscroll-behavior: contain;
-    display: flex;
-    align-items: flex-start;
     background: var(--bg-code);
   }
 
-  .line-gutter {
+  .code-lines {
+    display: flex;
+    flex-direction: column;
+    min-width: 100%;
+    width: max-content;
+    padding: 12px 0;
+    font-family: var(--font-mono);
+    line-height: 1.6;
+    font-size: var(--tui-font-size);
+  }
+
+  .code-viewer.wrap .code-lines {
+    width: 100%;
+  }
+
+  .code-line {
+    display: flex;
+    align-items: stretch;
+    min-width: 100%;
+  }
+
+  .code-line.highlighted {
+    background: color-mix(in srgb, var(--accent) 13%, transparent);
+  }
+
+  .code-line.hl-start {
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+
+  .code-line.hl-end {
+    box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+
+  .code-line.hl-start.hl-end {
+    box-shadow:
+      inset 0 1px 0 color-mix(in srgb, var(--accent) 28%, transparent),
+      inset 0 -1px 0 color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+
+  .line-num {
+    box-sizing: content-box;
+    width: var(--line-gutter-width, 4ch);
+    flex-shrink: 0;
     margin: 0;
-    padding: 14px 12px 14px 14px;
+    padding: 0 12px 0 10px;
+    border: none;
+    border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: transparent;
     text-align: right;
     color: var(--fg-dim);
     opacity: 0.72;
-    border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
-    user-select: none;
-    flex-shrink: 0;
-    font-family: var(--font-mono);
+    font-family: inherit;
+    font-size: inherit;
+    line-height: inherit;
     font-variant-numeric: tabular-nums;
-    line-height: 1.6;
-    font-size: var(--tui-font-size);
+    user-select: none;
+    cursor: pointer;
   }
 
-  .code-content {
-    margin: 0;
-    padding: 14px 18px;
+  .line-num:hover {
+    color: var(--fg);
+    opacity: 1;
+  }
+
+  .code-line.highlighted .line-num {
+    box-shadow: inset 3px 0 0 var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+    opacity: 1;
+    border-right-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  }
+
+  .line-code {
     flex: 1;
     min-width: 0;
-    font-family: var(--font-mono);
-    line-height: 1.6;
-    font-size: var(--tui-font-size);
+    min-height: 1.6em;
+    padding: 0 18px 0 16px;
     white-space: pre;
-    overflow-x: visible;
+    tab-size: 4;
   }
 
-  .code-viewer.wrap .code-content {
+  .code-viewer.wrap .line-code {
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
     word-break: break-word;
+  }
+
+  .syn-keyword {
+    color: var(--syn-keyword);
+  }
+
+  .syn-string {
+    color: var(--syn-string);
+  }
+
+  .syn-number {
+    color: var(--syn-number);
+  }
+
+  .syn-comment {
+    color: var(--syn-comment);
+    font-style: italic;
+  }
+
+  .syn-function {
+    color: var(--syn-function);
+  }
+
+  .syn-type {
+    color: var(--syn-type);
+  }
+
+  .syn-operator {
+    color: var(--syn-operator);
+  }
+
+  .syn-property {
+    color: var(--syn-property);
+  }
+
+  .syn-punct {
+    color: var(--syn-punct);
+  }
+
+  .syn-add {
+    color: var(--syn-add);
+  }
+
+  .syn-del {
+    color: var(--syn-del);
+  }
+
+  .audio-stage {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: var(--bg-code);
+  }
+
+  .audio-card {
+    width: 100%;
+    max-width: 460px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 20px 22px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+  }
+
+  .audio-card-head {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-width: 0;
+  }
+
+  .audio-art {
+    width: 46px;
+    height: 46px;
+    border-radius: var(--radius-md, 10px);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--ok, #4ade80);
+    background: color-mix(in srgb, var(--ok, #4ade80) 12%, transparent);
+    border: 1px solid color-mix(in srgb, var(--ok, #4ade80) 28%, transparent);
+  }
+
+  .audio-info {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .audio-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--fg);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .audio-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--fg-dim);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .audio-player {
+    width: 100%;
+    height: 40px;
+    border-radius: var(--radius-sm, 6px);
+  }
+
+  .video-stage {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 20px;
+    background: var(--bg-code);
+  }
+
+  .video-frame {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    max-width: 100%;
+    max-height: 100%;
+    padding: 6px;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+  }
+
+  .preview-video {
+    display: block;
+    max-width: 100%;
+    max-height: calc(100vh - 200px);
+    width: auto;
+    height: auto;
+    border-radius: var(--radius-md, 8px);
+    background: #000;
+  }
+
+  .media-fallback-err {
+    padding: 8px 12px;
+    border-radius: var(--radius-sm, 6px);
+    font-size: 12px;
+    color: var(--err);
+    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
+    border: 1px solid color-mix(in srgb, var(--err) 30%, transparent);
+    text-align: center;
   }
 
   .image-stage {
@@ -2090,6 +2928,106 @@
     color: var(--err);
   }
 
+  /* Narrow / Split Pane Responsive Minified Hover File Rail */
+  @container files-pane (max-width: 680px) {
+    .explorer-topbar {
+      gap: 6px;
+      padding: 6px 8px;
+    }
+
+    .entry-count {
+      display: none;
+    }
+
+    .explorer-body {
+      padding-left: 40px;
+    }
+
+    .browser-col {
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      z-index: 20;
+      width: 40px;
+      min-width: 40px;
+      max-width: 40px;
+      overflow: hidden;
+      background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+      border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+      box-shadow: none;
+      transition:
+        width 170ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+        max-width 170ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+        background-color 150ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+        border-color 150ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+        box-shadow 170ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+    }
+
+    .browser-col:hover,
+    .browser-col:focus-within,
+    .browser-col.rail-pinned {
+      width: min(256px, calc(100% - 16px));
+      max-width: 256px;
+      background: var(--bg-elevated);
+      border-right-color: var(--border);
+      box-shadow:
+        0 12px 32px rgba(0, 0, 0, 0.34),
+        2px 0 12px rgba(0, 0, 0, 0.16);
+    }
+
+    .rail-strip {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      position: absolute;
+      inset: 0;
+      width: 40px;
+      padding: 10px 0;
+      z-index: 2;
+      opacity: 1;
+      pointer-events: auto;
+      transition: opacity 110ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+    }
+
+    .browser-col:hover .rail-strip,
+    .browser-col:focus-within .rail-strip,
+    .browser-col.rail-pinned .rail-strip {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .sidebar-inner {
+      width: 256px;
+      max-width: calc(100cqi - 16px);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 130ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+    }
+
+    .browser-col:hover .sidebar-inner,
+    .browser-col:focus-within .sidebar-inner,
+    .browser-col.rail-pinned .sidebar-inner {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .rail-overlay-header {
+      display: flex;
+    }
+
+    .viewer-head {
+      padding: 7px 10px;
+    }
+  }
+
+  @container files-pane (max-width: 480px) {
+    .viewer-path {
+      display: none;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .spinning {
       animation: none;
@@ -2102,7 +3040,13 @@
     .scope-btn,
     .ws-chip,
     .filter-input-wrap,
-    .entry-row {
+    .entry-row,
+    .browser-col,
+    .rail-strip,
+    .rail-toggle-btn,
+    .rail-indicator,
+    .sidebar-inner,
+    .line-range-badge {
       transition: none;
     }
   }

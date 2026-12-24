@@ -22,8 +22,6 @@
     type SplitDirection,
   } from './layout';
   import LedgerPane from './LedgerPane.svelte';
-  import SettingsModal from './SettingsModal.svelte';
-  import type { SettingsTab } from './settingsCommands';
   import SubagentPane from './SubagentPane.svelte';
   import { extractNativeSubagents } from './subagents';
   import SwarmPane from './SwarmPane.svelte';
@@ -77,7 +75,6 @@
     modelRepo?: import('./types').ModelRepositorySnapshot | null;
     voiceStatus?: VoiceStatus | null;
     pendingVaultRequests?: VaultEntryRequest[];
-    onUpdatePrefs?: (next: UIPrefs) => void;
     onAddWorkspace?: (req: AddWorkspaceRequest) => Promise<boolean>;
     onOpenOnboarding?: () => void;
     onFocus: (paneId: string) => void;
@@ -99,8 +96,8 @@
     onOpenSettings: () => void;
     onOpenVoiceSettings?: () => void;
     onOpenEnv?: (workspaceId?: string) => void;
-    settingsTabRequest?: { tab: SettingsTab; seq: number } | null;
     onOpenFilesInPane?: (paneId: string, rootPath: string) => void;
+    onOpenFileLink?: (paneId: string, filePath: string, lineStart?: number, lineEnd?: number) => void;
     onOpenSwarm?: (paneId?: string, rootThreadId?: string) => void;
     onOpenVault?: (paneId?: string) => void;
     onOpenBrowser?: (paneId?: string, url?: string) => void;
@@ -146,7 +143,6 @@
     modelRepo = null,
     voiceStatus = null,
     pendingVaultRequests = [],
-    onUpdatePrefs,
     onAddWorkspace,
     onOpenOnboarding,
     onFocus,
@@ -168,8 +164,8 @@
     onOpenSettings,
     onOpenVoiceSettings,
     onOpenEnv,
-    settingsTabRequest = null,
     onOpenFilesInPane,
+    onOpenFileLink,
     onOpenSwarm,
     onOpenVault,
     onOpenBrowser,
@@ -405,8 +401,9 @@
     );
     if (pane.activeTabId) {
       const tabId = pane.activeTabId;
+      const isSubtab = tabForId(tabId).kind !== 'thread';
       items.push({
-        label: 'Close Tab',
+        label: isSubtab ? 'Close Subtab' : 'Close Tab',
         shortcut: `${mod}W`,
         danger: true,
         action: () => onCloseTab(pane.id, tabId),
@@ -473,7 +470,7 @@
     items.push(
       { kind: 'separator' },
       {
-        label: 'Close Tab',
+        label: tab.kind === 'thread' ? 'Close Tab' : 'Close Subtab',
         shortcut: `${mod}W`,
         danger: true,
         action: () => onCloseTab(pane.id, tabId),
@@ -525,9 +522,9 @@
   ondrop={handleDrop}
 >
   <header class="pane-bar" data-slot="pane-bar">
-    <div class="tabs" role="tablist" aria-label={`Tabs in ${pane.id}`} data-slot="pane-tabs">
+    <div class="tabs" role="tablist" aria-label={`Subtabs in pane ${pane.id}`} data-slot="pane-tabs">
       {#if pane.tabs.length === 0}
-        <span class="pane-plain-title">New Tab</span>
+        <span class="pane-plain-title">New Pane</span>
       {:else}
         {#each pane.tabs as tabId (tabId)}
           {@const tab = tabForId(tabId)}
@@ -581,29 +578,21 @@
               aria-selected={isSelected}
               tabindex={isSelected ? 0 : -1}
               onclick={() => onActivateTab(pane.id, tabId)}
+              oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
               onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
               <span class="tab-badge badge-ledger">Ledger</span>
               <span class="tab-title" {title}>{title}</span>
-            </div>
-          {:else if tab.kind === 'settings'}
-            <div
-              class="tab tab-inspector"
-              class:selected={isSelected}
-              data-slot="pane-tab"
-              data-state={isSelected ? 'active' : 'inactive'}
-              role="tab"
-              aria-selected={isSelected}
-              tabindex={isSelected ? 0 : -1}
-              onclick={() => onActivateTab(pane.id, tabId)}
-              oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
-              onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
-            >
-              <svg class="tab-icon" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="8" cy="8" r="2.2" />
-                <path d="M13.2 8a5.2 5.2 0 0 0-.08-.9l1.38-1.08-1.3-2.25-1.64.54a5.2 5.2 0 0 0-1.56-.9L9.65 1.7h-2.6l-.35 1.71a5.2 5.2 0 0 0-1.56.9l-1.64-.54-1.3 2.25L3.58 7.1a5.2 5.2 0 0 0 0 1.8L2.2 9.98l1.3 2.25 1.64-.54c.47.38 1 .69 1.56.9l.35 1.71h2.6l.35-1.71c.56-.21 1.09-.52 1.56-.9l1.64.54 1.3-2.25-1.38-1.08c.05-.3.08-.6.08-.9Z" />
-              </svg>
-              <span class="tab-title" title={tab.label ?? 'Settings'}>{tab.label ?? 'Settings'}</span>
+              <button
+                type="button"
+                class="tab-close"
+                title="Close subtab"
+                aria-label={`Close ${title}`}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(pane.id, tabId);
+                }}
+              >×</button>
             </div>
           {:else if tab.kind === 'files'}
             {@const filesLabel = tab.label ?? 'Files'}
@@ -627,8 +616,19 @@
                 </svg>
               {/if}
               <span class="tab-title" title={filesLabel}>{filesLabel}</span>
+              <button
+                type="button"
+                class="tab-close"
+                title="Close subtab"
+                aria-label={`Close ${filesLabel}`}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(pane.id, tabId);
+                }}
+              >×</button>
             </div>
           {:else if tab.kind === 'browser'}
+            {@const browserLabel = tab.label ?? 'Browser'}
             <div
               class="tab tab-inspector"
               class:selected={isSelected}
@@ -642,7 +642,17 @@
               onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
               <span class="tab-badge badge-browser">Web</span>
-              <span class="tab-title" title={tab.label ?? 'Browser'}>{tab.label ?? 'Browser'}</span>
+              <span class="tab-title" title={browserLabel}>{browserLabel}</span>
+              <button
+                type="button"
+                class="tab-close"
+                title="Close subtab"
+                aria-label={`Close ${browserLabel}`}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(pane.id, tabId);
+                }}
+              >×</button>
             </div>
           {:else if tab.kind === 'swarm'}
             {@const swarmLabel = tab.label ?? 'Swarm'}
@@ -671,6 +681,16 @@
                   {tabWorkingCount}
                 </span>
               {/if}
+              <button
+                type="button"
+                class="tab-close"
+                title="Close subtab"
+                aria-label={`Close ${swarmLabel}`}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(pane.id, tabId);
+                }}
+              >×</button>
             </div>
           {:else if tab.kind === 'subagent'}
             {@const parentRec = threads.byId[tab.parentThreadId] ?? null}
@@ -701,6 +721,16 @@
               ></span>
               <span class="tab-badge badge-subagent">Sub</span>
               <span class="tab-title" title={subTitle}>{subTitle}</span>
+              <button
+                type="button"
+                class="tab-close"
+                title="Close subtab"
+                aria-label={`Close ${subTitle}`}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(pane.id, tabId);
+                }}
+              >×</button>
             </div>
           {:else}
             {@const title = tab.label ?? `w${tab.workerId}`}
@@ -713,10 +743,21 @@
               aria-selected={isSelected}
               tabindex={isSelected ? 0 : -1}
               onclick={() => onActivateTab(pane.id, tabId)}
+              oncontextmenu={(e) => handleInnerTabContextMenu(e, tabId)}
               onkeydown={(e) => handleInnerTabKeydown(e, tabId)}
             >
               <span class="tab-badge badge-diff">Diff</span>
               <span class="tab-title" {title}>{title}</span>
+              <button
+                type="button"
+                class="tab-close"
+                title="Close subtab"
+                aria-label={`Close ${title}`}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  onCloseTab(pane.id, tabId);
+                }}
+              >×</button>
             </div>
           {/if}
         {/each}
@@ -883,6 +924,9 @@
         onOpenSwarm={onOpenSwarm ? (rootId) => onOpenSwarm(pane.id, rootId) : undefined}
         onOpenVault={onOpenVault ? () => onOpenVault(pane.id) : undefined}
         onOpenBrowser={onOpenBrowser ? (url) => onOpenBrowser(pane.id, url) : undefined}
+        onOpenFileLink={onOpenFileLink
+          ? (filePath, lineStart, lineEnd) => onOpenFileLink(pane.id, filePath, lineStart, lineEnd)
+          : undefined}
         onFocusPane={() => onFocus(pane.id)}
       />
     {:else if activeTab?.kind === 'ledger'}
@@ -905,26 +949,14 @@
         {onOpenLedgerItem}
         onLabelChange={(label) => onUpdateTabLabel(activeTab.id, label)}
       />
-    {:else if activeTab?.kind === 'settings' && uiPrefs && onUpdatePrefs}
-      <SettingsModal
-        open={true}
-        embedded={true}
-        focused={isActive && hotkeysEnabled}
-        {client}
-        prefs={uiPrefs}
-        {agents}
-        {workspaces}
-        {activeWorkspaceId}
-        tabRequest={settingsTabRequest}
-        {onUpdatePrefs}
-        onClose={() => onCloseTab(pane.id, activeTab.id)}
-      />
     {:else if activeTab?.kind === 'files'}
       {@const fPref = filesTabPrefs[activeTab.id]}
       <FilesPane
         {client}
         rootPath={activeTab.rootPath}
         initialFilePath={activeTab.filePath}
+        initialLine={activeTab.lineStart}
+        initialEndLine={activeTab.lineEnd}
         workspaceId={fPref?.workspaceId}
         initialScope={fPref?.initialScope}
         {workspaces}
@@ -1185,6 +1217,41 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .tab-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    padding: 0;
+    margin-left: 1px;
+    border: none;
+    border-radius: var(--radius-xs, 4px);
+    background: transparent;
+    color: var(--fg-dim);
+    font-size: 12px;
+    line-height: 1;
+    flex-shrink: 0;
+    opacity: 0;
+    cursor: pointer;
+    transition:
+      opacity var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      color var(--dur-fast, 120ms) var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
+
+  .tab:hover .tab-close,
+  .tab.selected .tab-close,
+  .tab-close:focus-visible {
+    opacity: 0.72;
+  }
+
+  .tab-close:hover {
+    opacity: 1;
+    background: var(--bg-active, color-mix(in srgb, var(--fg) 10%, transparent));
+    color: var(--fg);
   }
 
   .pane-actions {

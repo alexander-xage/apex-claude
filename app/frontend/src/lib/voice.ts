@@ -1,5 +1,5 @@
 /**
- * Pure TypeScript Web Audio capture, 16 kHz PCM16 WAV encoding, hold-Spacebar
+ * Pure TypeScript Web Audio capture, 16 kHz PCM16 WAV encoding, Cmd+Space / Ctrl+Space
  * Push-to-Talk policy, and single-flight live-preview controller for ApexCode's
  * 100% local open-source whisper.cpp Voice Mode.
  *
@@ -618,17 +618,28 @@ function isSpaceKey(event: SpacePTTKeyEvent): boolean {
   return event.code === 'Space' || event.key === ' ';
 }
 
+function isMetaKey(event: SpacePTTKeyEvent): boolean {
+  return event.key === 'Meta' || event.code === 'MetaLeft' || event.code === 'MetaRight';
+}
+
+function isCtrlKey(event: SpacePTTKeyEvent): boolean {
+  return event.key === 'Control' || event.code === 'ControlLeft' || event.code === 'ControlRight';
+}
+
 /**
- * Matches `Ctrl+Shift+Space` (or `Cmd+Shift+Space`) for instant, zero-delay Push-to-Talk
- * from anywhere in the focused pane (including inside a non-empty composer).
+ * Matches `Cmd+Space` / `Ctrl+Space` (and `Cmd+Shift+Space` / `Ctrl+Shift+Space`)
+ * for Push-to-Talk. Plain Spacebar without Cmd/Ctrl NEVER matches.
+ */
+export function isPTTShortcut(event: SpacePTTKeyEvent): boolean {
+  return isSpaceKey(event) && Boolean(event.metaKey || event.ctrlKey) && !event.altKey;
+}
+
+/**
+ * Matches Push-to-Talk keyboard shortcuts (`Cmd+Space`, `Ctrl+Space`,
+ * `Cmd+Shift+Space`, `Ctrl+Shift+Space`) for zero-delay Push-to-Talk.
  */
 export function isInstantPTTShortcut(event: SpacePTTKeyEvent): boolean {
-  return (
-    isSpaceKey(event) &&
-    Boolean(event.shiftKey) &&
-    Boolean(event.ctrlKey || event.metaKey) &&
-    !event.altKey
-  );
+  return isPTTShortcut(event);
 }
 
 /**
@@ -666,53 +677,17 @@ export function isEditableTarget(target: EventTarget | null | undefined): boolea
   return false;
 }
 
-function isTargetActiveComposer(event: SpacePTTKeyEvent, ctx: SpacePTTContext): boolean {
-  if (typeof ctx.isTargetComposer === 'boolean') {
-    return ctx.isTargetComposer;
-  }
-  const target = event.target;
-  if (!target) {
-    return false;
-  }
-  if (ctx.composerElement && target === ctx.composerElement) {
-    return true;
-  }
-  const el = target as { tagName?: string; dataset?: Record<string, string | undefined> };
-  if (typeof el.tagName === 'string' && el.tagName.toUpperCase() === 'TEXTAREA') {
-    return el.dataset?.voiceComposer === 'true';
-  }
-  return false;
-}
-
-function readComposerValue(event: SpacePTTKeyEvent, ctx: SpacePTTContext): string {
-  if (typeof ctx.composerValue === 'string') {
-    return ctx.composerValue;
-  }
-  const target = event.target as { value?: unknown } | null | undefined;
-  if (target && typeof target.value === 'string') {
-    return target.value;
-  }
-  const comp = ctx.composerElement as ({ value?: unknown } | null | undefined);
-  if (comp && typeof comp.value === 'string') {
-    return comp.value;
-  }
-  return '';
-}
-
 /**
  * Evaluates ApexCode's Push-to-Talk trigger policy:
+ * - Plain Spacebar (`!metaKey && !ctrlKey`) NEVER triggers voice recording anywhere
+ *   (neither inside the composer, other inputs, nor non-editable areas).
+ * - Triggers ONLY on `Cmd+Space` / `Ctrl+Space` (and `Cmd+Shift+Space` / `Ctrl+Shift+Space`)
+ *   without `Alt`.
  * - Ignored when voice is disabled, a modal/palette is open, IME composition is active,
  *   or the event is a key-repeat.
- * - `Ctrl+Shift+Space` / `Cmd+Shift+Space` triggers instant PTT from anywhere (including a
- *   non-empty composer).
- * - Plain hold-Spacebar (no Ctrl/Alt/Meta) is allowed when focus is NOT in an editable element
- *   OR when focus IS in the active chat composer `<textarea>` (whether empty or non-empty;
- *   quick taps and fast key-rollover typing are left untouched, and only the single trigger
- *   space is stripped once the hold delay elapses).
- * - Denied in all other `<input>`/`<textarea>`/`<select>`/`contenteditable` elements.
  */
 export function shouldTriggerSpacePTT(event: SpacePTTKeyEvent, ctx: SpacePTTContext): boolean {
-  if (!isSpaceKey(event)) {
+  if (!isPTTShortcut(event)) {
     return false;
   }
   if (event.repeat || event.isComposing) {
@@ -721,31 +696,13 @@ export function shouldTriggerSpacePTT(event: SpacePTTKeyEvent, ctx: SpacePTTCont
   if (!ctx.voiceEnabled || ctx.modalOpen || ctx.paletteOpen) {
     return false;
   }
-
-  if (isInstantPTTShortcut(event)) {
-    return true;
-  }
-
-  if (event.ctrlKey || event.altKey || event.metaKey) {
-    return false;
-  }
-
-  const isComposer = isTargetActiveComposer(event, ctx);
-  const isEditable =
-    typeof ctx.isTargetEditable === 'boolean'
-      ? ctx.isTargetEditable
-      : isComposer || isEditableTarget(event.target);
-
-  if (!isEditable) {
-    return true;
-  }
-  return isComposer;
+  return true;
 }
 
 /**
- * Creates the Push-to-Talk state machine (`idle` -> `holding` -> `recording` -> `transcribing` -> `idle`)
- * with configurable hold delay, periodic single-flight live preview (~1200ms), live mic level
- * updates, and `Escape` cancel.
+ * Creates the Push-to-Talk state machine (`idle` -> `recording` -> `transcribing` -> `idle`)
+ * triggered by `Cmd+Space` / `Ctrl+Space` (and Shift variants), with periodic single-flight
+ * live preview (~1200ms), live mic level updates, and `Escape` cancel.
  */
 export function createPTTController(options: PTTControllerOptions): PTTController {
   const previewIntervalMs = options.previewIntervalMs ?? DEFAULT_PREVIEW_INTERVAL_MS;
@@ -763,8 +720,9 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
   let levelTimer: ReturnType<typeof setInterval> | null = null;
 
   let activeCapture: VoiceAudioCaptureLike | null = null;
-  let startedFromComposer = false;
-  let startedFromEmptyComposer = false;
+  let keyboardPTTActive = false;
+  let pttUsedMeta = false;
+  let pttUsedCtrl = false;
   let previewInFlight = false;
   let sessionGen = 0;
 
@@ -798,8 +756,9 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
     durationMs = 0;
     previewText = '';
     error = nextError;
-    startedFromComposer = false;
-    startedFromEmptyComposer = false;
+    keyboardPTTActive = false;
+    pttUsedMeta = false;
+    pttUsedCtrl = false;
     previewInFlight = false;
     emitState();
   }
@@ -980,8 +939,6 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
     }
 
     if (!isSpaceKey(event)) {
-      // Fast-typist key rollover guard: any other key pressed while waiting for the Spacebar
-      // hold threshold immediately aborts the hold so normal typing is never hijacked.
       if (state === 'holding') {
         clearTimers();
         resetToIdle(null);
@@ -989,10 +946,13 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
       return false;
     }
 
-    // Swallow key-repeat while holding or recording so Space doesn't scroll or insert spaces.
+    // Swallow key-repeat while recording via keyboard PTT so Space doesn't scroll or insert spaces.
     if (state === 'holding' || state === 'recording') {
-      event.preventDefault?.();
-      return true;
+      if (keyboardPTTActive || isPTTShortcut(event)) {
+        event.preventDefault?.();
+        return true;
+      }
+      return false;
     }
 
     if (state !== 'idle') {
@@ -1004,56 +964,31 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
       return false;
     }
 
-    if (isInstantPTTShortcut(event)) {
-      event.preventDefault?.();
-      startedFromComposer = false;
-      startedFromEmptyComposer = false;
-      void beginRecording(false, false);
-      return true;
-    }
-
-    const fromComposer = isTargetActiveComposer(event, ctx);
-    startedFromComposer = fromComposer;
-    startedFromEmptyComposer = fromComposer && readComposerValue(event, ctx).trim() === '';
-    state = 'holding';
-    error = null;
-    previewText = '';
-    emitState();
-
-    // Outside editable inputs, prevent default page scroll on Spacebar hold.
-    // Inside the composer textarea, allow a quick tap (< holdDelayMs) to type a normal space.
-    if (!fromComposer && !isEditableTarget(event.target) && !ctx.isTargetEditable) {
-      const tag = (event.target as { tagName?: string } | null)?.tagName?.toUpperCase();
-      if (tag !== 'BUTTON' && tag !== 'A') {
-        event.preventDefault?.();
-      }
-    }
-
-    const holdDelayMs = Math.max(0, options.getHoldDelayMs?.() ?? DEFAULT_HOLD_DELAY_MS);
-    const holdGen = sessionGen;
-    holdTimer = setTimeout(() => {
-      holdTimer = null;
-      if (holdGen !== sessionGen || state !== 'holding') {
-        return;
-      }
-      void beginRecording(startedFromComposer, startedFromEmptyComposer);
-    }, holdDelayMs);
-
+    event.preventDefault?.();
+    keyboardPTTActive = true;
+    pttUsedMeta = Boolean(event.metaKey);
+    pttUsedCtrl = Boolean(event.ctrlKey);
+    void beginRecording(false, false);
     return true;
   }
 
   function handleKeyUp(event: SpacePTTKeyEvent): boolean {
-    if (!isSpaceKey(event)) {
-      return false;
-    }
-    if (state === 'holding') {
-      // Quick tap released before holdDelayMs: cancel cleanly without opening the mic.
+    if (state === 'holding' && isSpaceKey(event)) {
       clearTimers();
       resetToIdle(null);
       return false;
     }
-    if (state === 'recording') {
+    if (state !== 'recording' || !keyboardPTTActive) {
+      return false;
+    }
+    const releasedSpace = isSpaceKey(event);
+    const releasedTriggerModifier =
+      (pttUsedMeta && isMetaKey(event)) || (pttUsedCtrl && isCtrlKey(event));
+    if (releasedSpace || releasedTriggerModifier) {
       event.preventDefault?.();
+      keyboardPTTActive = false;
+      pttUsedMeta = false;
+      pttUsedCtrl = false;
       void stopAndTranscribe();
       return true;
     }
@@ -1064,8 +999,9 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
     if (state !== 'idle') {
       return;
     }
-    startedFromComposer = false;
-    startedFromEmptyComposer = false;
+    keyboardPTTActive = false;
+    pttUsedMeta = false;
+    pttUsedCtrl = false;
     await beginRecording(false, false);
   }
 

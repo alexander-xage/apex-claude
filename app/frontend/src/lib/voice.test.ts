@@ -218,67 +218,64 @@ describe('VoiceAudioCapture', () => {
 describe('shouldTriggerSpacePTT', () => {
   const spaceEvent = { key: ' ', code: 'Space' };
 
-  it('triggers on non-editable targets when voice is enabled', () => {
-    const ctx: SpacePTTContext = { voiceEnabled: true, isTargetEditable: false };
-    expect(shouldTriggerSpacePTT(spaceEvent, ctx)).toBe(true);
-  });
-
-  it('triggers in the active composer textarea whether empty or non-empty, and on Ctrl+Shift+Space', () => {
+  it('NEVER triggers on plain Spacebar anywhere (composer, other inputs, or non-editable areas)', () => {
     const composer = { tagName: 'TEXTAREA', value: '' } as unknown as HTMLElement;
+    const otherInput = { tagName: 'INPUT', value: '' } as unknown as HTMLElement;
+    const selectEl = { tagName: 'SELECT' } as unknown as HTMLElement;
+    const editableDiv = { tagName: 'DIV', isContentEditable: true } as unknown as HTMLElement;
+
+    expect(shouldTriggerSpacePTT(spaceEvent, { voiceEnabled: true, isTargetEditable: false })).toBe(false);
     expect(
       shouldTriggerSpacePTT(
         { ...spaceEvent, target: composer },
-        { voiceEnabled: true, composerElement: composer },
+        { voiceEnabled: true, composerElement: composer, composerValue: '' },
       ),
-    ).toBe(true);
-
-    // Whitespace-only composer triggers PTT.
+    ).toBe(false);
     expect(
       shouldTriggerSpacePTT(
         { ...spaceEvent, target: composer },
         { voiceEnabled: true, composerElement: composer, composerValue: '   ' },
       ),
-    ).toBe(true);
-
-    // Non-empty active composer also allows hold-Spacebar PTT so dictation can re-engage after typing.
+    ).toBe(false);
     expect(
       shouldTriggerSpacePTT(
         { ...spaceEvent, target: composer },
         { voiceEnabled: true, composerElement: composer, composerValue: 'hello' },
       ),
-    ).toBe(true);
-
-    // Ctrl+Shift+Space triggers instant PTT even inside non-empty composer or other inputs.
-    expect(
-      shouldTriggerSpacePTT(
-        { ...spaceEvent, ctrlKey: true, shiftKey: true, target: composer },
-        { voiceEnabled: true, composerElement: composer, composerValue: 'hello' },
-      ),
-    ).toBe(true);
-  });
-
-  it('ignores other inputs, modifiers, repeats, IME composition, modals, palettes, and disabled voice', () => {
-    const otherInput = { tagName: 'INPUT', value: '' } as unknown as HTMLElement;
-    const otherTextarea = { tagName: 'TEXTAREA', value: '' } as unknown as HTMLElement;
-    const selectEl = { tagName: 'SELECT' } as unknown as HTMLElement;
-    const editableDiv = { tagName: 'DIV', isContentEditable: true } as unknown as HTMLElement;
-
+    ).toBe(false);
     expect(shouldTriggerSpacePTT({ ...spaceEvent, target: otherInput }, { voiceEnabled: true })).toBe(false);
-    expect(shouldTriggerSpacePTT({ ...spaceEvent, target: otherTextarea }, { voiceEnabled: true })).toBe(false);
     expect(shouldTriggerSpacePTT({ ...spaceEvent, target: selectEl }, { voiceEnabled: true })).toBe(false);
     expect(shouldTriggerSpacePTT({ ...spaceEvent, target: editableDiv }, { voiceEnabled: true })).toBe(false);
+    expect(
+      shouldTriggerSpacePTT({ ...spaceEvent, shiftKey: true }, { voiceEnabled: true, isTargetEditable: false }),
+    ).toBe(false);
+  });
 
+  it('triggers on Cmd+Space, Ctrl+Space, Cmd+Shift+Space, and Ctrl+Shift+Space', () => {
+    const composer = { tagName: 'TEXTAREA', value: 'hello' } as unknown as HTMLElement;
+    const composerCtx: SpacePTTContext = { voiceEnabled: true, composerElement: composer, composerValue: 'hello' };
+    const nonEditableCtx: SpacePTTContext = { voiceEnabled: true, isTargetEditable: false };
+
+    expect(shouldTriggerSpacePTT({ ...spaceEvent, metaKey: true, target: composer }, composerCtx)).toBe(true);
+    expect(shouldTriggerSpacePTT({ ...spaceEvent, ctrlKey: true, target: composer }, composerCtx)).toBe(true);
+    expect(shouldTriggerSpacePTT({ ...spaceEvent, metaKey: true, shiftKey: true, target: composer }, composerCtx)).toBe(true);
+    expect(shouldTriggerSpacePTT({ ...spaceEvent, ctrlKey: true, shiftKey: true, target: composer }, composerCtx)).toBe(true);
+    expect(shouldTriggerSpacePTT({ ...spaceEvent, metaKey: true }, nonEditableCtx)).toBe(true);
+    expect(shouldTriggerSpacePTT({ ...spaceEvent, ctrlKey: true }, nonEditableCtx)).toBe(true);
+  });
+
+  it('ignores Alt combinations, repeats, IME composition, modals, palettes, non-Space keys, and disabled voice', () => {
     const okCtx: SpacePTTContext = { voiceEnabled: true, isTargetEditable: false };
-    expect(shouldTriggerSpacePTT({ ...spaceEvent, ctrlKey: true }, okCtx)).toBe(false);
     expect(shouldTriggerSpacePTT({ ...spaceEvent, altKey: true }, okCtx)).toBe(false);
-    expect(shouldTriggerSpacePTT({ ...spaceEvent, metaKey: true }, okCtx)).toBe(false);
-    expect(shouldTriggerSpacePTT({ ...spaceEvent, repeat: true }, okCtx)).toBe(false);
-    expect(shouldTriggerSpacePTT({ ...spaceEvent, isComposing: true }, okCtx)).toBe(false);
-    expect(shouldTriggerSpacePTT({ key: 'a', code: 'KeyA' }, okCtx)).toBe(false);
+    expect(shouldTriggerSpacePTT({ ...spaceEvent, metaKey: true, altKey: true }, okCtx)).toBe(false);
+    expect(shouldTriggerSpacePTT({ ...spaceEvent, ctrlKey: true, altKey: true }, okCtx)).toBe(false);
+    expect(shouldTriggerSpacePTT({ ...spaceEvent, metaKey: true, repeat: true }, okCtx)).toBe(false);
+    expect(shouldTriggerSpacePTT({ ...spaceEvent, ctrlKey: true, isComposing: true }, okCtx)).toBe(false);
+    expect(shouldTriggerSpacePTT({ key: 'a', code: 'KeyA', metaKey: true }, okCtx)).toBe(false);
 
-    expect(shouldTriggerSpacePTT(spaceEvent, { voiceEnabled: false, isTargetEditable: false })).toBe(false);
-    expect(shouldTriggerSpacePTT(spaceEvent, { voiceEnabled: true, modalOpen: true, isTargetEditable: false })).toBe(false);
-    expect(shouldTriggerSpacePTT(spaceEvent, { voiceEnabled: true, paletteOpen: true, isTargetEditable: false })).toBe(false);
+    expect(shouldTriggerSpacePTT({ ...spaceEvent, metaKey: true }, { voiceEnabled: false, isTargetEditable: false })).toBe(false);
+    expect(shouldTriggerSpacePTT({ ...spaceEvent, metaKey: true }, { voiceEnabled: true, modalOpen: true, isTargetEditable: false })).toBe(false);
+    expect(shouldTriggerSpacePTT({ ...spaceEvent, ctrlKey: true }, { voiceEnabled: true, paletteOpen: true, isTargetEditable: false })).toBe(false);
   });
 });
 
@@ -291,92 +288,122 @@ describe('createPTTController', () => {
     vi.useRealTimers();
   });
 
-  it('treats quick Spacebar tap (< holdDelayMs) as a normal tap without recording', async () => {
+  it('NEVER triggers recording when pressing or holding plain Spacebar (in composer or outside)', async () => {
     const cap = makeMockCapture();
     const transcribe = vi.fn<(_: PTTTranscribeRequest) => Promise<PTTTranscribeResponse>>();
-    const onClearEmptySpace = vi.fn();
 
-    const ctrl = createPTTController({
-      getHoldDelayMs: () => 300,
-      getContext: () => ({ voiceEnabled: true, isTargetComposer: true, composerValue: '' }),
-      createCapture: () => cap,
-      transcribe,
-      onClearEmptySpace,
-    });
+    for (const ctx of [
+      { voiceEnabled: true, isTargetComposer: true, composerValue: '' },
+      { voiceEnabled: true, isTargetComposer: true, composerValue: 'typing words ' },
+      { voiceEnabled: true, isTargetEditable: false },
+    ]) {
+      const ctrl = createPTTController({
+        getHoldDelayMs: () => 200,
+        getContext: () => ctx,
+        createCapture: () => cap,
+        transcribe,
+      });
 
-    ctrl.handleKeyDown({ key: ' ', code: 'Space' });
-    expect(ctrl.getState().state).toBe('holding');
+      const prevent = vi.fn();
+      expect(ctrl.handleKeyDown({ key: ' ', code: 'Space', preventDefault: prevent })).toBe(false);
+      expect(prevent).not.toHaveBeenCalled();
+      expect(ctrl.getState().state).toBe('idle');
 
-    await vi.advanceTimersByTimeAsync(150);
-    ctrl.handleKeyUp({ key: ' ', code: 'Space' });
+      // Holding Spacebar with key-repeat events for 1000ms still never triggers recording.
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ctrl.handleKeyDown({ key: ' ', code: 'Space', repeat: true, preventDefault: prevent })).toBe(false);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(ctrl.getState().state).toBe('idle');
+      expect(cap.started).toBe(false);
+      expect(transcribe).not.toHaveBeenCalled();
 
-    expect(ctrl.getState().state).toBe('idle');
-    expect(cap.started).toBe(false);
-    expect(onClearEmptySpace).not.toHaveBeenCalled();
-    expect(transcribe).not.toHaveBeenCalled();
+      ctrl.handleKeyUp({ key: ' ', code: 'Space' });
+      expect(ctrl.getState().state).toBe('idle');
+    }
   });
 
-  it('aborts Spacebar hold immediately on fast-typist key rollover and supports non-empty re-engage + Ctrl+Shift+Space', async () => {
-    const cap = makeMockCapture();
+  it('starts recording immediately on Cmd+Space / Ctrl+Space with preventDefault and stops on releasing Space or modifier', async () => {
+    const cap1 = makeMockCapture();
     const transcribe = vi.fn<(_: PTTTranscribeRequest) => Promise<PTTTranscribeResponse>>(
-      async () => ({ text: 'appended dictation' }),
+      async () => ({ text: 'dictated text' }),
     );
-    const onClearTriggerSpace = vi.fn();
     const onFinalTranscript = vi.fn();
 
     const ctrl = createPTTController({
-      getHoldDelayMs: () => 300,
-      getContext: () => ({ voiceEnabled: true, isTargetComposer: true, composerValue: 'already typed ' }),
-      createCapture: () => cap,
+      getHoldDelayMs: () => 500,
+      getContext: () => ({ voiceEnabled: true, isTargetComposer: true, composerValue: 'existing' }),
+      createCapture: () => cap1,
       transcribe,
-      onClearTriggerSpace,
       onFinalTranscript,
     });
 
-    // 1. Key rollover: press Space then press 'a' 50ms later -> hold aborts cleanly, no recording.
-    ctrl.handleKeyDown({ key: ' ', code: 'Space' });
-    expect(ctrl.getState().state).toBe('holding');
-    await vi.advanceTimersByTimeAsync(50);
-    expect(ctrl.handleKeyDown({ key: 'a', code: 'KeyA' })).toBe(false);
-    expect(ctrl.getState().state).toBe('idle');
-    await vi.advanceTimersByTimeAsync(400);
-    expect(cap.started).toBe(false);
-    expect(onClearTriggerSpace).not.toHaveBeenCalled();
-
-    // 2. Deliberate Spacebar hold in non-empty composer -> strips single trigger space and records.
-    ctrl.handleKeyDown({ key: ' ', code: 'Space' });
-    expect(ctrl.getState().state).toBe('holding');
-    await vi.advanceTimersByTimeAsync(300);
+    // 1. Cmd+Space starts immediately, prevents default, and stops on releasing Meta.
+    const prevent1 = vi.fn();
+    expect(
+      ctrl.handleKeyDown({ key: ' ', code: 'Space', metaKey: true, preventDefault: prevent1 }),
+    ).toBe(true);
+    expect(prevent1).toHaveBeenCalledTimes(1);
     expect(ctrl.getState().state).toBe('recording');
-    expect(onClearTriggerSpace).toHaveBeenCalledTimes(1);
+    await Promise.resolve();
+    expect(cap1.started).toBe(true);
 
-    ctrl.handleKeyUp({ key: ' ', code: 'Space' });
+    // Repeat Space while holding Cmd+Space is swallowed.
+    const repeatPrevent = vi.fn();
+    expect(
+      ctrl.handleKeyDown({ key: ' ', code: 'Space', metaKey: true, repeat: true, preventDefault: repeatPrevent }),
+    ).toBe(true);
+    expect(repeatPrevent).toHaveBeenCalledTimes(1);
+
+    // Releasing Meta stops and transcribes cleanly.
+    const metaUpPrevent = vi.fn();
+    expect(ctrl.handleKeyUp({ key: 'Meta', code: 'MetaLeft', preventDefault: metaUpPrevent })).toBe(true);
+    expect(metaUpPrevent).toHaveBeenCalledTimes(1);
     await vi.runAllTimersAsync();
     await Promise.resolve();
-    expect(onFinalTranscript).toHaveBeenCalledWith('appended dictation');
+    expect(cap1.stopped).toBe(true);
+    expect(onFinalTranscript).toHaveBeenCalledWith('dictated text');
     expect(ctrl.getState().state).toBe('idle');
 
-    // 3. Ctrl+Shift+Space starts recording immediately with 0ms hold delay and prevents default.
+    // 2. Ctrl+Space starts immediately and stops on releasing Control.
     const cap2 = makeMockCapture();
-    const instantCtrl = createPTTController({
-      getHoldDelayMs: () => 500,
-      getContext: () => ({ voiceEnabled: true, isTargetComposer: true, composerValue: 'existing' }),
+    const ctrl2 = createPTTController({
+      getContext: () => ({ voiceEnabled: true, isTargetComposer: true, composerValue: '' }),
       createCapture: () => cap2,
       transcribe,
-      onClearTriggerSpace,
+      onFinalTranscript,
     });
-    const prevent = vi.fn();
+    const prevent2 = vi.fn();
     expect(
-      instantCtrl.handleKeyDown({ key: ' ', code: 'Space', ctrlKey: true, shiftKey: true, preventDefault: prevent }),
+      ctrl2.handleKeyDown({ key: ' ', code: 'Space', ctrlKey: true, preventDefault: prevent2 }),
     ).toBe(true);
-    expect(prevent).toHaveBeenCalledTimes(1);
-    expect(instantCtrl.getState().state).toBe('recording');
+    expect(prevent2).toHaveBeenCalledTimes(1);
+    expect(ctrl2.getState().state).toBe('recording');
     await Promise.resolve();
     expect(cap2.started).toBe(true);
-    instantCtrl.cancel();
+
+    expect(ctrl2.handleKeyUp({ key: 'Control', code: 'ControlLeft' })).toBe(true);
+    await vi.runAllTimersAsync();
+    await Promise.resolve();
+    expect(cap2.stopped).toBe(true);
+    expect(ctrl2.getState().state).toBe('idle');
+
+    // 3. Ctrl+Shift+Space also continues working cleanly.
+    const cap3 = makeMockCapture();
+    const ctrl3 = createPTTController({
+      getContext: () => ({ voiceEnabled: true, isTargetComposer: true, composerValue: 'existing' }),
+      createCapture: () => cap3,
+      transcribe,
+    });
+    const prevent3 = vi.fn();
+    expect(
+      ctrl3.handleKeyDown({ key: ' ', code: 'Space', ctrlKey: true, shiftKey: true, preventDefault: prevent3 }),
+    ).toBe(true);
+    expect(prevent3).toHaveBeenCalledTimes(1);
+    expect(ctrl3.getState().state).toBe('recording');
+    ctrl3.cancel();
   });
 
-  it('transitions holding -> recording -> live preview (single-flight) -> transcribing -> idle', async () => {
+  it('transitions recording -> live preview (single-flight) -> transcribing -> idle on Cmd+Space', async () => {
     const cap = makeMockCapture({ snapshot: 'cHJldmlldw==', finalWav: 'ZmluYWw=' });
     let resolvePreview1!: (v: PTTTranscribeResponse) => void;
     const preview1Promise = new Promise<PTTTranscribeResponse>((r) => {
@@ -392,19 +419,16 @@ describe('createPTTController', () => {
       return Promise.resolve({ text: req.isPreview ? 'second preview' : 'final command text' });
     });
 
-    const onClearEmptySpace = vi.fn();
     const onPreviewText = vi.fn();
     const onFinalTranscript = vi.fn();
     const states: string[] = [];
 
     const ctrl = createPTTController({
-      getHoldDelayMs: () => 300,
       previewIntervalMs: 1200,
       levelPollIntervalMs: 100,
       getContext: () => ({ voiceEnabled: true, isTargetComposer: true, composerValue: '' }),
       createCapture: () => cap,
       transcribe,
-      onClearEmptySpace,
       onPreviewText,
       onFinalTranscript,
       onStateChange: (s) => {
@@ -415,21 +439,11 @@ describe('createPTTController', () => {
     });
 
     const preventDefault = vi.fn();
-    ctrl.handleKeyDown({ key: ' ', code: 'Space', preventDefault });
-    expect(ctrl.getState().state).toBe('holding');
-    // Empty composer keydown allows quick tap (does not preventDefault on initial press).
-    expect(preventDefault).not.toHaveBeenCalled();
-
-    // Repeat while holding IS prevented.
-    const repeatPrevent = vi.fn();
-    ctrl.handleKeyDown({ key: ' ', code: 'Space', repeat: true, preventDefault: repeatPrevent });
-    expect(repeatPrevent).toHaveBeenCalledTimes(1);
-
-    // Hold reaches 300ms -> starts recording and clears empty composer space.
-    await vi.advanceTimersByTimeAsync(300);
+    expect(ctrl.handleKeyDown({ key: ' ', code: 'Space', metaKey: true, preventDefault })).toBe(true);
+    expect(preventDefault).toHaveBeenCalledTimes(1);
     expect(ctrl.getState().state).toBe('recording');
+    await Promise.resolve();
     expect(cap.started).toBe(true);
-    expect(onClearEmptySpace).toHaveBeenCalledTimes(1);
 
     // First preview fires at 1200ms.
     await vi.advanceTimersByTimeAsync(1200);
@@ -449,7 +463,7 @@ describe('createPTTController', () => {
 
     // Spacebar released -> transitions to transcribing -> delivers final transcript -> idle.
     const upPrevent = vi.fn();
-    ctrl.handleKeyUp({ key: ' ', code: 'Space', preventDefault: upPrevent });
+    expect(ctrl.handleKeyUp({ key: ' ', code: 'Space', preventDefault: upPrevent })).toBe(true);
     expect(upPrevent).toHaveBeenCalledTimes(1);
     await vi.runAllTimersAsync();
     await Promise.resolve();
@@ -457,7 +471,7 @@ describe('createPTTController', () => {
     expect(cap.stopped).toBe(true);
     expect(onFinalTranscript).toHaveBeenCalledWith('final command text');
     expect(ctrl.getState().state).toBe('idle');
-    expect(states).toEqual(['holding', 'recording', 'transcribing', 'idle']);
+    expect(states).toEqual(['recording', 'transcribing', 'idle']);
   });
 
   it('cancels recording or transcribing on Escape and releases microphone cleanly', async () => {
@@ -472,15 +486,14 @@ describe('createPTTController', () => {
     const onFinalTranscript = vi.fn();
 
     const ctrl = createPTTController({
-      getHoldDelayMs: () => 200,
       getContext: () => ({ voiceEnabled: true, isTargetEditable: false }),
       createCapture: () => cap,
       transcribe,
       onFinalTranscript,
     });
 
-    ctrl.handleKeyDown({ key: ' ', code: 'Space' });
-    await vi.advanceTimersByTimeAsync(200);
+    ctrl.handleKeyDown({ key: ' ', code: 'Space', metaKey: true });
+    await Promise.resolve();
     expect(ctrl.getState().state).toBe('recording');
 
     // Escape during recording cancels and calls capture.cancel().

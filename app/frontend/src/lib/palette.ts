@@ -30,6 +30,9 @@ export type PaletteAction =
   | { kind: 'focus-window'; windowId: string }
   | { kind: 'new-window' }
   | { kind: 'new-tab' }
+  | { kind: 'next-screen' }
+  | { kind: 'prev-screen' }
+  | { kind: 'close-screen' }
   | { kind: 'focus-tab'; paneId: string; tabId: string }
   | { kind: 'open-settings'; tab?: string }
   | { kind: 'open-files' }
@@ -125,8 +128,8 @@ const SETTINGS_SUBTABS: ReadonlyArray<{
   {
     tab: 'voice',
     label: 'Settings: Voice',
-    subtitle: 'Voice dictation, push-to-talk hotkey & microphone setup',
-    keywords: 'settings voice audio mic microphone dictation speech spacebar',
+    subtitle: 'Voice dictation, Cmd+Space / Ctrl+Space push-to-talk & microphone setup',
+    keywords: 'settings voice audio mic microphone dictation speech cmd space ctrl space',
   },
   {
     tab: 'vault',
@@ -317,15 +320,15 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     });
   }
 
-  // 2. Open Tabs (jump directly by tab title)
+  // 2. Open Pane Subtabs & Threads (jump directly by title)
   for (const tab of ctx.tabs ?? []) {
     items.push({
       id: `tab:${tab.paneId}:${tab.id}`,
       category: 'tab',
-      badge: 'TAB',
+      badge: tab.kind === 'thread' || tab.kind === 'launcher' ? 'PANE' : 'SUBTAB',
       title: tab.title,
-      subtitle: `Jump to ${tab.kind} tab · ${tab.paneId}${tab.active ? ' · active' : ''}`,
-      keywords: `tab jump focus switch ${tab.title} ${tab.kind} ${tab.paneId}`,
+      subtitle: `Jump to ${tab.kind} in ${tab.paneId}${tab.active ? ' · active' : ''}`,
+      keywords: `tab subtab pane screen jump focus switch ${tab.title} ${tab.kind} ${tab.paneId}`,
       active: tab.active,
       action: { kind: 'focus-tab', paneId: tab.paneId, tabId: tab.id },
     });
@@ -337,18 +340,45 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     category: 'nav',
     badge: 'SET',
     title: 'Settings',
-    subtitle: 'Open Settings (General, Voice, Vault, Harnesses, Models, MCP, Browser)',
-    keywords: 'open settings preferences config options',
+    subtitle: 'Open Settings window (General, Voice, Vault, Harnesses, Models, MCP, Browser)',
+    keywords: 'open settings preferences config options window',
     action: { kind: 'open-settings' },
   });
   items.push({
     id: 'nav:new-tab',
     category: 'nav',
-    badge: 'TAB',
-    title: 'New Tab',
-    subtitle: 'Open a new tab (Cmd/Ctrl+T)',
-    keywords: 'new tab open launcher create tab',
+    badge: 'SCR',
+    title: 'New Screen',
+    subtitle: 'Open a new Screen (Cmd/Ctrl+T)',
+    keywords: 'new screen new tab open launcher create screen tab',
     action: { kind: 'new-tab' },
+  });
+  items.push({
+    id: 'nav:next-screen',
+    category: 'nav',
+    badge: 'SCR',
+    title: 'Next Screen',
+    subtitle: 'Switch to the next Screen (Ctrl+Tab)',
+    keywords: 'next screen cycle switch screen tab',
+    action: { kind: 'next-screen' },
+  });
+  items.push({
+    id: 'nav:prev-screen',
+    category: 'nav',
+    badge: 'SCR',
+    title: 'Previous Screen',
+    subtitle: 'Switch to the previous Screen (Ctrl+Shift+Tab)',
+    keywords: 'previous prev screen cycle switch screen tab',
+    action: { kind: 'prev-screen' },
+  });
+  items.push({
+    id: 'nav:close-screen',
+    category: 'nav',
+    badge: 'SCR',
+    title: 'Close Screen',
+    subtitle: 'Close the active Screen',
+    keywords: 'close screen remove screen tab',
+    action: { kind: 'close-screen' },
   });
   items.push({
     id: 'nav:new-window',
@@ -364,8 +394,8 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     category: 'nav',
     badge: 'FILES',
     title: 'Files',
-    subtitle: 'Open File Browser in active pane',
-    keywords: 'files file browser explorer directory folder open files',
+    subtitle: 'Open File Browser subtab in active pane',
+    keywords: 'files file browser explorer directory folder open files subtab',
     action: { kind: 'open-files' },
   });
   items.push({
@@ -373,8 +403,8 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     category: 'nav',
     badge: 'WEB',
     title: 'Browser',
-    subtitle: 'Open built-in Browser tab',
-    keywords: 'browser web url open browser',
+    subtitle: 'Open built-in Browser subtab in active pane',
+    keywords: 'browser web url open browser subtab',
     action: { kind: 'open-browser' },
   });
   items.push({
@@ -382,7 +412,7 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     category: 'nav',
     badge: 'VAULT',
     title: 'Vault',
-    subtitle: 'Open Credential Vault (secrets, passwords, 2FA)',
+    subtitle: 'Open Credential Vault in Settings window (secrets, passwords, 2FA)',
     keywords: 'vault credentials secrets passwords 2fa totp open vault',
     action: { kind: 'open-vault' },
   });
@@ -391,8 +421,8 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     category: 'nav',
     badge: 'VOICE',
     title: 'Voice Mode',
-    subtitle: 'Toggle voice dictation (Hold Spacebar push-to-talk)',
-    keywords: 'voice mode mic microphone dictation speech push to talk spacebar toggle voice',
+    subtitle: 'Toggle voice dictation (Cmd+Space / Ctrl+Space push-to-talk)',
+    keywords: 'voice mode mic microphone dictation speech push to talk cmd space ctrl space toggle voice',
     action: { kind: 'toggle-voice' },
   });
   items.push({
