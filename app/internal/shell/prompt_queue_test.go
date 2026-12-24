@@ -54,18 +54,31 @@ func runQueueTestAgent() {
 	}
 
 	var (
-		cancelMu sync.Mutex
-		cancelCh chan struct{}
-		steerCh  chan string
+		cancelMu   sync.Mutex
+		cancelCh   chan struct{}
+		steerCh    chan string
+		turnActive bool
+		turnDoneCh chan struct{}
 	)
-	setCancel := func() (chan struct{}, chan string) {
+	setCancel := func() (chan struct{}, chan string, chan struct{}) {
 		cancelMu.Lock()
 		defer cancelMu.Unlock()
 		ch := make(chan struct{})
 		sch := make(chan string, 4)
+		dch := make(chan struct{})
 		cancelCh = ch
 		steerCh = sch
-		return ch, sch
+		turnActive = true
+		turnDoneCh = dch
+		return ch, sch, dch
+	}
+	clearTurn := func(dch chan struct{}) {
+		cancelMu.Lock()
+		if turnDoneCh == dch {
+			turnActive = false
+			close(dch)
+		}
+		cancelMu.Unlock()
 	}
 	triggerCancel := func() {
 		cancelMu.Lock()
@@ -78,18 +91,20 @@ func runQueueTestAgent() {
 		}
 		cancelMu.Unlock()
 	}
-	pushSteer := func(text string) bool {
+	pushSteer := func(text string) (bool, chan struct{}) {
 		cancelMu.Lock()
 		sch := steerCh
+		active := turnActive
+		dch := turnDoneCh
 		cancelMu.Unlock()
-		if sch == nil {
-			return false
+		if !active || sch == nil {
+			return false, nil
 		}
 		select {
 		case sch <- text:
-			return true
+			return true, dch
 		default:
-			return false
+			return false, nil
 		}
 	}
 
@@ -147,7 +162,7 @@ func runQueueTestAgent() {
 					parts = append(parts, strings.TrimSpace(b.Text))
 				}
 			}
-			if pushSteer(strings.Join(parts, " + ")) {
+			if ok, _ := pushSteer(strings.Join(parts, " + ")); ok {
 				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"accepted": true, "outcome": "injected"}})
 			} else if msg.Method == "_session/steering" {
 				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"outcome": "promptRequired", "reason": "noRunningTurn"}})
@@ -170,8 +185,38 @@ func runQueueTestAgent() {
 					text += b.Text
 				}
 			}
-			ch, sch := setCancel()
-			go func(reqID json.RawMessage, sid, prompt string, cancel <-chan struct{}, steers <-chan string) {
+			if agyMode := os.Getenv("APEXCODE_QUEUE_TEST_AGY_STEER"); agyMode != "" {
+				cancelMu.Lock()
+				alreadyActive := turnActive
+				cancelMu.Unlock()
+				if alreadyActive {
+					switch agyMode {
+					case "reject":
+						send(map[string]any{
+							"jsonrpc": "2.0",
+							"id":      idCopy,
+							"error":   map[string]any{"code": -32603, "message": "Can't add this prompt to session q-sess-1: waiting for permission"},
+						})
+						continue
+					case "ack":
+						_, _ = pushSteer(strings.TrimSpace(text))
+						send(map[string]any{"jsonrpc": "2.0", "id": idCopy, "result": map[string]any{"stopReason": "end_turn"}})
+						continue
+					case "block":
+						_, dch := pushSteer(strings.TrimSpace(text))
+						go func(reqID json.RawMessage, done <-chan struct{}) {
+							if done != nil {
+								<-done
+							}
+							send(map[string]any{"jsonrpc": "2.0", "id": reqID, "result": map[string]any{"stopReason": "end_turn"}})
+						}(idCopy, dch)
+						continue
+					}
+				}
+			}
+			ch, sch, dch := setCancel()
+			go func(reqID json.RawMessage, sid, prompt string, cancel <-chan struct{}, steers <-chan string, done chan struct{}) {
+				defer clearTurn(done)
 				switch strings.TrimSpace(prompt) {
 				case "slow-tool":
 					sendUpdate(sid, map[string]any{
@@ -181,17 +226,31 @@ func runQueueTestAgent() {
 						"kind":          "execute",
 						"status":        "in_progress",
 					})
-					select {
-					case <-time.After(200 * time.Millisecond):
-						sendUpdate(sid, map[string]any{
-							"sessionUpdate": "tool_call_update",
-							"toolCallId":    "tc-slow",
-							"status":        "completed",
-						})
-						sendChunk(sid, "tool-finished")
-					case <-cancel:
-						sendChunk(sid, "tool-aborted")
-						send(map[string]any{"jsonrpc": "2.0", "id": reqID, "result": map[string]any{"stopReason": "cancelled"}})
+					var midToolSteers []string
+					toolTimer := time.NewTimer(200 * time.Millisecond)
+				toolLoop:
+					for {
+						select {
+						case steered := <-steers:
+							midToolSteers = append(midToolSteers, steered)
+						case <-toolTimer.C:
+							break toolLoop
+						case <-cancel:
+							toolTimer.Stop()
+							sendChunk(sid, "tool-aborted")
+							send(map[string]any{"jsonrpc": "2.0", "id": reqID, "result": map[string]any{"stopReason": "cancelled"}})
+							return
+						}
+					}
+					sendUpdate(sid, map[string]any{
+						"sessionUpdate": "tool_call_update",
+						"toolCallId":    "tc-slow",
+						"status":        "completed",
+					})
+					sendChunk(sid, "tool-finished")
+					if len(midToolSteers) > 0 {
+						sendChunk(sid, " mid-tool-steer:"+strings.Join(midToolSteers, " + "))
+						send(map[string]any{"jsonrpc": "2.0", "id": reqID, "result": map[string]any{"stopReason": "end_turn"}})
 						return
 					}
 					// Simulate model thinking after tool finished before ending turn.
@@ -234,7 +293,7 @@ func runQueueTestAgent() {
 					sendChunk(sid, fmt.Sprintf("reply:%s", strings.TrimSpace(prompt)))
 					send(map[string]any{"jsonrpc": "2.0", "id": reqID, "result": map[string]any{"stopReason": "end_turn"}})
 				}
-			}(idCopy, p.SessionID, text, ch, sch)
+			}(idCopy, p.SessionID, text, ch, sch, dch)
 		}
 	}
 }
@@ -249,7 +308,7 @@ func newQueueTestThread(t *testing.T) (*thread, *fakeEmitter) {
 	th := newThread(em, t.TempDir())
 	th.lookup = func(string) (acp.AgentConfig, error) {
 		return acp.AgentConfig{
-			ID:      "agy",
+			ID:      "opencode",
 			Name:    "QueueTest",
 			Command: exe,
 			Args:    []string{"-test.run=^TestHelperQueueAgent$"},
@@ -257,7 +316,7 @@ func newQueueTestThread(t *testing.T) (*thread, *fakeEmitter) {
 		}, nil
 	}
 	th.branch = func(string) string { return "" }
-	if _, err := th.Start(StartSessionRequest{Harness: "agy"}); err != nil {
+	if _, err := th.Start(StartSessionRequest{Harness: "opencode"}); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	t.Cleanup(func() { th.Stop() })
@@ -397,7 +456,7 @@ func TestPromptQueue_SteerNudgeDrainsAllPendingWithoutCancellingOrDroppingQueue(
 	}
 }
 
-func TestPromptQueue_NativeSteerWaitsForToolThenInjectsBatchViaSessionSteering(t *testing.T) {
+func TestPromptQueue_NativeSteerInjectsImmediatelyDuringActiveTool(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
@@ -426,17 +485,24 @@ func TestPromptQueue_NativeSteerWaitsForToolThenInjectsBatchViaSessionSteering(t
 		return th.Snapshot().ActiveToolCount == 1
 	})
 
-	// Submit TWO steer prompts while tool is running -> both wait for tool completion, then inject together!
-	if _, err := th.SubmitPrompt("first steer", nil, PromptDeliveryHard); err != nil {
-		t.Fatalf("steer #1: %v", err)
+	// Submit TWO steer prompts while tool is active -> BOTH inject immediately via _session/steering
+	// without waiting in promptQueue for tool_call_update: completed!
+	res1, err := th.SubmitPrompt("first steer", nil, PromptDeliveryHard)
+	if err != nil || res1.Delivery != "steering" || res1.QueueID != "" {
+		t.Fatalf("steer #1 = (%+v, %v), want immediate native steering with empty QueueID", res1, err)
 	}
-	if _, err := th.SubmitPrompt("second steer", nil, PromptDeliveryHard); err != nil {
-		t.Fatalf("steer #2: %v", err)
+	res2, err := th.SubmitPrompt("second steer", nil, PromptDeliveryHard)
+	if err != nil || res2.Delivery != "steering" || res2.QueueID != "" {
+		t.Fatalf("steer #2 = (%+v, %v), want immediate native steering with empty QueueID", res2, err)
 	}
 
-	waitQueueCond(t, 5*time.Second, "post-tool native steer batch injected", func() bool {
+	if snap := th.Snapshot(); len(snap.QueuedPrompts) != 0 {
+		t.Fatalf("expected 0 queued prompts during immediate native steer, got %+v", snap.QueuedPrompts)
+	}
+
+	waitQueueCond(t, 5*time.Second, "mid-tool native steer injected", func() bool {
 		s := th.Snapshot()
-		return s.State == StateIdle && historyHasText(s, "post-tool-native-steer:first steer + second steer")
+		return s.State == StateIdle && historyHasText(s, "mid-tool-steer:first steer + second steer")
 	})
 
 	final := th.Snapshot()
@@ -444,7 +510,121 @@ func TestPromptQueue_NativeSteerWaitsForToolThenInjectsBatchViaSessionSteering(t
 		t.Fatalf("native steer must NEVER cancel active tool or turn")
 	}
 	if !historyHasText(final, "tool-finished") {
-		t.Fatalf("expected tool to finish cleanly before native steer batch injection")
+		t.Fatalf("expected tool to finish cleanly alongside native steer injection")
+	}
+}
+
+func TestPromptQueue_AgyConcurrentPromptSteerDuringActiveTool(t *testing.T) {
+	for _, agyMode := range []string{"ack", "block"} {
+		t.Run(agyMode, func(t *testing.T) {
+			exe, err := os.Executable()
+			if err != nil {
+				t.Fatalf("os.Executable: %v", err)
+			}
+			origWindow := promptSteerAckWindow
+			promptSteerAckWindow = 60 * time.Millisecond
+			t.Cleanup(func() { promptSteerAckWindow = origWindow })
+
+			em := &fakeEmitter{}
+			th := newThread(em, t.TempDir())
+			th.lookup = func(string) (acp.AgentConfig, error) {
+				return acp.AgentConfig{
+					ID:      "agy",
+					Name:    "AgySteerTest",
+					Command: exe,
+					Args:    []string{"-test.run=^TestHelperQueueAgent$"},
+					Env:     []string{"APEXCODE_QUEUE_TEST_AGENT=1", "APEXCODE_QUEUE_TEST_AGY_STEER=" + agyMode},
+				}, nil
+			}
+			th.branch = func(string) string { return "" }
+			if _, err := th.Start(StartSessionRequest{Harness: "agy"}); err != nil {
+				t.Fatalf("Start: %v", err)
+			}
+			t.Cleanup(func() { th.Stop() })
+
+			if _, err := th.SubmitPrompt("slow-tool", nil, PromptDeliverySoft); err != nil {
+				t.Fatalf("start slow-tool: %v", err)
+			}
+			waitQueueCond(t, 2*time.Second, "slow-tool active", func() bool {
+				return th.Snapshot().ActiveToolCount == 1
+			})
+
+			res, err := th.SubmitPrompt("pivot mid tool", nil, PromptDeliveryHard)
+			if err != nil || res.Delivery != "steering" || res.QueueID != "" {
+				t.Fatalf("agy steer = (%+v, %v), want immediate concurrent prompt steering", res, err)
+			}
+			// Must stay running while tool is still executing (never prematurely idle!).
+			if snap := th.Snapshot(); snap.State != StateRunning || len(snap.QueuedPrompts) != 0 {
+				t.Fatalf("expected StateRunning with 0 queued prompts, got state=%s queued=%+v", snap.State, snap.QueuedPrompts)
+			}
+
+			waitQueueCond(t, 5*time.Second, "agy steered turn completed", func() bool {
+				s := th.Snapshot()
+				return s.State == StateIdle && historyHasText(s, "mid-tool-steer:pivot mid tool")
+			})
+
+			final := th.Snapshot()
+			if historyHasText(final, "tool-aborted") {
+				t.Fatalf("agy steer must NOT cancel active tool")
+			}
+			userMsgCount := 0
+			for _, ev := range final.Events {
+				if ev.Kind == EvUserMessage && ev.Text == "pivot mid tool" {
+					userMsgCount++
+				}
+			}
+			if userMsgCount != 1 {
+				t.Fatalf("expected exactly 1 EvUserMessage for steered prompt, got %d", userMsgCount)
+			}
+		})
+	}
+}
+
+func TestPromptQueue_AgyConcurrentPromptSteerFallsBackOnRejection(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	em := &fakeEmitter{}
+	th := newThread(em, t.TempDir())
+	th.lookup = func(string) (acp.AgentConfig, error) {
+		return acp.AgentConfig{
+			ID:      "agy",
+			Name:    "AgyRejectTest",
+			Command: exe,
+			Args:    []string{"-test.run=^TestHelperQueueAgent$"},
+			Env:     []string{"APEXCODE_QUEUE_TEST_AGENT=1", "APEXCODE_QUEUE_TEST_AGY_STEER=reject"},
+		}, nil
+	}
+	th.branch = func(string) string { return "" }
+	if _, err := th.Start(StartSessionRequest{Harness: "agy"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { th.Stop() })
+
+	if _, err := th.SubmitPrompt("slow-tool", nil, PromptDeliverySoft); err != nil {
+		t.Fatalf("start slow-tool: %v", err)
+	}
+	waitQueueCond(t, 2*time.Second, "slow-tool active", func() bool {
+		return th.Snapshot().ActiveToolCount == 1
+	})
+
+	// Rejection must fall back smoothly to promptQueue (no error event, no wedge!).
+	res, err := th.SubmitPrompt("fallback steer", nil, PromptDeliveryHard)
+	if err != nil || res.Delivery != "steering" || res.QueueID == "" {
+		t.Fatalf("rejected agy steer = (%+v, %v), want fallback queued steering", res, err)
+	}
+
+	waitQueueCond(t, 5*time.Second, "fallback steer ran after turn", func() bool {
+		s := th.Snapshot()
+		return s.State == StateIdle && len(s.QueuedPrompts) == 0 && historyHasText(s, "reply:fallback steer")
+	})
+
+	final := th.Snapshot()
+	for _, ev := range final.Events {
+		if ev.Kind == EvError {
+			t.Fatalf("rejected concurrent steer must not emit EvError; got %+v", ev)
+		}
 	}
 }
 

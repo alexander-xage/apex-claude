@@ -58,13 +58,23 @@ type queuedTurn struct {
 }
 
 type queuedUserPrompt struct {
-	id       string
-	text     string
-	files    []string
-	blocks   []acp.ContentBlock
-	mode     PromptDeliveryMode
-	queuedAt string
+	id          string
+	text        string
+	files       []string
+	blocks      []acp.ContentBlock
+	mode        PromptDeliveryMode
+	queuedAt    string
+	userEmitted bool // true if EvUserMessage was already emitted (e.g. concurrent prompt steer fallback)
 }
+
+type promptSteerResult struct {
+	reason acp.StopReason
+	err    error
+}
+
+// promptSteerAckWindow bounds how long SubmitPrompt waits for a synchronous ack or rejection
+// from a concurrent agy session/prompt steer before returning and watching completion asynchronously.
+var promptSteerAckWindow = 250 * time.Millisecond
 
 type turnOutcome struct {
 	autoReport   bool
@@ -184,8 +194,9 @@ type thread struct {
 	promptQueue    []queuedUserPrompt // bounded delivery queue of user prompts submitted mid-run
 	promptQueueSeq int
 	queuePaused    bool            // paused after explicit user CancelTurn when prompts remain queued
-	activeTools    map[string]bool // toolCallIds currently pending/in_progress in the active turn
-	turnOutput     string
+	activeTools     map[string]bool // toolCallIds currently pending/in_progress in the active turn
+	inFlightPrompts int             // count of active session/prompt RPCs (1 normally, >1 during concurrent agy steer)
+	turnOutput      string
 	lastOutput   string
 	sentToParent           bool   // worker called send_message to parentThreadID during the active turn
 	commsPreamble          string // injected once on the first wire prompt of a session
@@ -341,13 +352,19 @@ func (t *thread) insertQueuedPromptLocked(qp queuedUserPrompt) {
 func combineSteerBatch(batch []queuedUserPrompt) (queuedTurn, []SessionEvent) {
 	if len(batch) == 1 {
 		qp := batch[0]
-		return queuedTurn{prompt: qp.text, blocks: qp.blocks}, []SessionEvent{{Kind: EvUserMessage, Text: qp.text}}
+		var evs []SessionEvent
+		if !qp.userEmitted {
+			evs = []SessionEvent{{Kind: EvUserMessage, Text: qp.text}}
+		}
+		return queuedTurn{prompt: qp.text, blocks: qp.blocks}, evs
 	}
 	evs := make([]SessionEvent, 0, len(batch))
 	texts := make([]string, 0, len(batch))
 	var blocks []acp.ContentBlock
 	for _, qp := range batch {
-		evs = append(evs, SessionEvent{Kind: EvUserMessage, Text: qp.text})
+		if !qp.userEmitted {
+			evs = append(evs, SessionEvent{Kind: EvUserMessage, Text: qp.text})
+		}
 		if trimmed := strings.TrimSpace(qp.text); trimmed != "" {
 			texts = append(texts, trimmed)
 		}
@@ -379,7 +396,11 @@ func (t *thread) popNextPromptTurnLocked() (queuedTurn, []SessionEvent, bool) {
 	}
 	qp := t.promptQueue[0]
 	t.promptQueue = t.promptQueue[1:]
-	return queuedTurn{prompt: qp.text, blocks: qp.blocks}, []SessionEvent{{Kind: EvUserMessage, Text: qp.text}}, true
+	var evs []SessionEvent
+	if !qp.userEmitted {
+		evs = []SessionEvent{{Kind: EvUserMessage, Text: qp.text}}
+	}
+	return queuedTurn{prompt: qp.text, blocks: qp.blocks}, evs, true
 }
 
 // drainPendingSteerLocked removes and returns all pending PromptDeliveryHard items (preserving soft Queue items).
@@ -418,7 +439,9 @@ func (t *thread) drainSteerNudge() []string {
 		evs := make([]SessionEvent, 0, len(batch)+1)
 		for _, qp := range batch {
 			texts = append(texts, qp.text)
-			evs = append(evs, SessionEvent{Kind: EvUserMessage, Text: qp.text})
+			if !qp.userEmitted {
+				evs = append(evs, SessionEvent{Kind: EvUserMessage, Text: qp.text})
+			}
 		}
 		return append(evs, t.stateEventLocked())
 	})
@@ -1399,7 +1422,7 @@ func (t *thread) onUnexpectedExitLocked(c *acp.Client, fallbackErr string, resol
 	default:
 	}
 	t.state, t.errMsg = StateError, errMsg
-	t.sessionID, t.model, t.mode, t.cancelling = "", "", "", false
+	t.sessionID, t.model, t.mode, t.cancelling, t.inFlightPrompts = "", "", "", false, 0
 	evs = append(evs, SessionEvent{Kind: EvError, Message: t.errMsg})
 
 	if !t.closed && (t.hadLiveSession || t.recovering) {
@@ -1493,6 +1516,7 @@ func (t *thread) stop(closing bool, notice string) {
 		t.state = StateStopped
 		t.sessionID, t.model, t.mode, t.errMsg, t.cancelling, t.cancelForQueue = "", "", "", "", false, false
 		t.activeTools = nil
+		t.inFlightPrompts = 0
 		t.queuePaused = false
 		t.availableModes, t.configOptions, t.availableCommands = nil, nil, nil
 		return append(evs, SessionEvent{Kind: EvSystem, Message: notice}, t.stateEventLocked())
@@ -1523,6 +1547,7 @@ func (t *thread) resetTurnTrackingLocked() {
 	t.sentToParent = false
 	t.activeTools = nil
 	t.cancelForQueue = false
+	t.inFlightPrompts = 1
 }
 
 // ListFiles searches workspace files rooted at this thread's cwd for @file autocomplete.
@@ -1678,18 +1703,21 @@ func (t *thread) SubmitPrompt(text string, files []string, mode PromptDeliveryMo
 	}
 
 	var (
-		err          error
-		res          SubmitPromptResult
-		startNow     bool
-		client       *acp.Client
-		sid          string
-		gen          uint64
-		cancelClient *acp.Client
-		cancelSID    string
-		steerClient  *acp.Client
-		steerSID     string
-		steerMethod  string
-		resolved     []*pendingPermission
+		err               error
+		res               SubmitPromptResult
+		startNow          bool
+		client            *acp.Client
+		sid               string
+		gen               uint64
+		cancelClient      *acp.Client
+		cancelSID         string
+		steerClient       *acp.Client
+		steerSID          string
+		steerMethod       string
+		promptSteerClient *acp.Client
+		promptSteerSID    string
+		promptSteerGen    uint64
+		resolved          []*pendingPermission
 	)
 	t.update(func() []SessionEvent {
 		if t.archived {
@@ -1714,12 +1742,24 @@ func (t *thread) SubmitPrompt(text string, files []string, mode PromptDeliveryMo
 				return nil
 			}
 			activeTurn := t.state == StateRunning || t.state == StateWaitingPermission
-			// Steer waits for any in-flight tool call(s) to finish before injecting; when no tool is active
-			// and the harness advertises native steering (_session/steering or session/steer), inject immediately.
-			if normMode == PromptDeliveryHard && activeTurn && t.steerMethod != "" && len(t.activeTools) == 0 && !t.cancelling && t.client != nil && t.sessionID != "" {
-				steerClient, steerSID, steerMethod = t.client, t.sessionID, t.steerMethod
-				res = SubmitPromptResult{Delivery: "steering", Depth: len(t.promptQueue)}
-				return nil
+			if normMode == PromptDeliveryHard && activeTurn && !t.cancelling && t.client != nil && t.sessionID != "" {
+				if t.steerMethod != "" {
+					// Inject immediately via native _session/steering or session/steer — even while
+					// tool calls are active. The harness buffers/injects at the earliest safe boundary
+					// without cancelling active tools or racing Go's tool_call_update notifications.
+					steerClient, steerSID, steerMethod = t.client, t.sessionID, t.steerMethod
+					res = SubmitPromptResult{Delivery: "steering", Depth: len(t.promptQueue)}
+					return nil
+				}
+				if strings.EqualFold(t.harness, "agy") && t.state == StateRunning && len(t.pending) == 0 {
+					// Antigravity (agy acp 1.5+) steers an active turn via a concurrent session/prompt
+					// RPC. Guard strictly on StateRunning + zero pending permissions to avoid agy's
+					// permission-wait rejection/wedge.
+					t.inFlightPrompts++
+					promptSteerClient, promptSteerSID, promptSteerGen = t.client, t.sessionID, t.gen
+					res = SubmitPromptResult{Delivery: "steering", Depth: len(t.promptQueue)}
+					return nil
+				}
 			}
 			if normMode != PromptDeliveryInterrupt && len(t.promptQueue) >= maxPromptQueue {
 				err = fmt.Errorf("%w (limit %d)", ErrPromptQueueFull, maxPromptQueue)
@@ -1768,6 +1808,119 @@ func (t *thread) SubmitPrompt(text string, files []string, mode PromptDeliveryMo
 	})
 	if err != nil {
 		return SubmitPromptResult{}, err
+	}
+	if promptSteerClient != nil {
+		doneCh := make(chan promptSteerResult, 1)
+		go func(c *acp.Client, s string, blks []acp.ContentBlock) {
+			reason, perr := c.Prompt(context.Background(), s, blks)
+			doneCh <- promptSteerResult{reason: reason, err: perr}
+		}(promptSteerClient, promptSteerSID, blocks)
+
+		timer := time.NewTimer(promptSteerAckWindow)
+		select {
+		case r := <-doneCh:
+			timer.Stop()
+			if r.err == nil {
+				// Concurrent steer accepted & returned immediately while the primary turn continues
+				// (or completed as the final prompt). Emit EvUserMessage and complete refcount.
+				nextTurn := t.completePromptTurn(
+					promptSteerGen, promptSteerClient, promptSteerSID,
+					queuedTurn{prompt: text, blocks: blocks}, r.reason, nil,
+					SessionEvent{Kind: EvUserMessage, Text: text},
+				)
+				if nextTurn != nil {
+					go t.runTurn(promptSteerGen, promptSteerClient, promptSteerSID, *nextTurn)
+				}
+				t.mu.Lock()
+				res.Depth = len(t.promptQueue)
+				t.mu.Unlock()
+				return res, nil
+			}
+			// Synchronous rejection (e.g. pending question/permission race or older agy):
+			// decrement inFlightPrompts and cleanly fall back without failing or wedging the turn.
+			t.update(func() []SessionEvent {
+				if t.gen == promptSteerGen && t.inFlightPrompts > 0 {
+					t.inFlightPrompts--
+				}
+				if t.archived || t.closed {
+					return nil
+				}
+				if t.state == StateIdle && t.client != nil && t.sessionID != "" {
+					t.state, t.cancelling, t.cancelForQueue = StateRunning, false, false
+					t.resetTurnTrackingLocked()
+					client, sid, gen = t.client, t.sessionID, t.gen
+					startNow = true
+					res = SubmitPromptResult{Delivery: "sent", Depth: len(t.promptQueue)}
+					return []SessionEvent{{Kind: EvUserMessage, Text: text}, t.stateEventLocked()}
+				}
+				if len(t.promptQueue) < maxPromptQueue {
+					t.queuePaused = false
+					t.promptQueueSeq++
+					qid := fmt.Sprintf("q%d", t.promptQueueSeq)
+					t.insertQueuedPromptLocked(queuedUserPrompt{
+						id:       qid,
+						text:     text,
+						files:    slices.Clone(files),
+						blocks:   blocks,
+						mode:     PromptDeliveryHard,
+						queuedAt: t.now().UTC().Format(time.RFC3339),
+					})
+					res = SubmitPromptResult{Delivery: "steering", QueueID: qid, Depth: len(t.promptQueue)}
+					return []SessionEvent{t.stateEventLocked()}
+				}
+				return nil
+			})
+		case <-timer.C:
+			// Concurrent steer accepted and blocking until steered turn completes: emit EvUserMessage
+			// immediately so the user sees their steered message in the stream, and await completion.
+			t.update(func() []SessionEvent {
+				if t.gen != promptSteerGen || t.closed {
+					return nil
+				}
+				res.Depth = len(t.promptQueue)
+				return []SessionEvent{{Kind: EvUserMessage, Text: text}, t.stateEventLocked()}
+			})
+			go func(g uint64, c *acp.Client, s, rawText string, rawFiles []string, blks []acp.ContentBlock) {
+				r := <-doneCh
+				if r.err != nil && !errors.Is(r.err, acp.ErrClosed) {
+					// If another prompt is still in flight, treat late error as fallback queue without
+					// failing the running turn; otherwise complete normally so state never wedges.
+					requeued := false
+					t.update(func() []SessionEvent {
+						if t.gen != g || t.closed {
+							requeued = true
+							return nil
+						}
+						if t.inFlightPrompts > 1 {
+							t.inFlightPrompts--
+							requeued = true
+							if !t.archived && len(t.promptQueue) < maxPromptQueue {
+								t.queuePaused = false
+								t.promptQueueSeq++
+								t.insertQueuedPromptLocked(queuedUserPrompt{
+									id:          fmt.Sprintf("q%d", t.promptQueueSeq),
+									text:        rawText,
+									files:       slices.Clone(rawFiles),
+									blocks:      blks,
+									mode:        PromptDeliveryHard,
+									queuedAt:    t.now().UTC().Format(time.RFC3339),
+									userEmitted: true,
+								})
+							}
+							return []SessionEvent{t.stateEventLocked()}
+						}
+						return nil
+					})
+					if requeued {
+						return
+					}
+				}
+				if nextTurn := t.completePromptTurn(g, c, s, queuedTurn{prompt: rawText, blocks: blks}, r.reason, r.err); nextTurn != nil {
+					go t.runTurn(g, c, s, *nextTurn)
+				}
+			}(promptSteerGen, promptSteerClient, promptSteerSID, text, files, blocks)
+			return res, nil
+		}
 	}
 	if steerClient != nil {
 		steerCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -2074,121 +2227,141 @@ func (t *thread) runTurn(gen uint64, client *acp.Client, sid string, current que
 		}
 		t.mu.Unlock()
 		reason, err := client.Prompt(context.Background(), sid, blocks)
-		dead := err != nil && errors.Is(err, acp.ErrClosed)
-		if dead {
-			// The agent is going away; give the exit watcher the chance to report why.
-			select {
-			case <-client.Done():
-			case <-time.After(3 * time.Second):
-			}
-		}
-		var (
-			resolved []*pendingPermission
-			abandon  bool
-			report   bool
-			outcome  turnOutcome
-			nextTurn *queuedTurn
-			recPlan  *recoveryPlan
-		)
-		t.update(func() []SessionEvent {
-			if t.gen != gen {
-				return nil
-			}
-			wasCancelForQueue := t.cancelForQueue
-			wasUserCancel := t.cancelling && !t.cancelForQueue
-			t.cancelling = false
-			t.cancelForQueue = false
-			t.activeTools = nil
-			outText := t.turnOutput
-			if outText != "" {
-				t.lastOutput = outText
-			}
-			outcome = turnOutcome{
-				autoReport:   current.autoReport,
-				sentToParent: t.sentToParent,
-				stopReason:   reason,
-				turnErr:      err,
-				dead:         dead,
-				output:       outText,
-			}
-			report = !t.closed && t.state != StateStopped
-			if dead {
-				abandon = true
-				var evs []SessionEvent
-				evs, recPlan = t.onUnexpectedExitLocked(client, err.Error(), &resolved)
-				return evs
-			}
-			evs := t.dropPendingLocked(&resolved)
-			popNextQueued := func() bool {
-				if len(t.promptQueue) > 0 && !t.queuePaused {
-					qt, qevs, ok := t.popNextPromptTurnLocked()
-					if ok {
-						evs = append(evs, qevs...)
-						nextTurn = &qt
-						t.state = StateRunning
-						t.resetTurnTrackingLocked()
-						return true
-					}
-				}
-				if len(t.inbox) > 0 {
-					qt := t.inbox[0]
-					t.inbox = t.inbox[1:]
-					nextTurn = &qt
-					t.state = StateRunning
-					t.resetTurnTrackingLocked()
-					return true
-				}
-				return false
-			}
-			switch {
-			case err != nil:
-				evs = append(evs, SessionEvent{Kind: EvError, Message: err.Error()})
-				if wasUserCancel && len(t.promptQueue) > 0 {
-					t.queuePaused = true
-					t.state = StateIdle
-				} else if !popNextQueued() {
-					t.state = StateIdle
-				}
-			case (reason == acp.StopCancelled || wasUserCancel) && !wasCancelForQueue:
-				// User manually cancelled (Esc / Ctrl+C): pause any remaining queued user prompts so
-				// they are preserved for review instead of firing immediately against the user's stop.
-				evs = append(evs, SessionEvent{Kind: EvTurnComplete, StopReason: string(reason)})
-				if len(t.promptQueue) > 0 {
-					t.queuePaused = true
-					t.state = StateIdle
-				} else if len(t.inbox) > 0 {
-					qt := t.inbox[0]
-					t.inbox = t.inbox[1:]
-					nextTurn = &qt
-					t.state = StateRunning
-					t.resetTurnTrackingLocked()
-				} else {
-					t.state = StateIdle
-				}
-			default:
-				evs = append(evs, SessionEvent{Kind: EvTurnComplete, StopReason: string(reason)})
-				if !popNextQueued() {
-					t.state = StateIdle
-				}
-			}
-			return append(evs, t.stateEventLocked())
-		})
-		replyCancelled(resolved)
-		if abandon {
-			t.revokeAllMCP()
-			client.Close()
-		}
-		if recPlan != nil {
-			go t.runRecovery(recPlan)
-		}
-		if report && t.onTurnDone != nil {
-			t.onTurnDone(t, outcome)
-		}
+		nextTurn := t.completePromptTurn(gen, client, sid, current, reason, err)
 		if nextTurn == nil {
 			return
 		}
 		current = *nextTurn
 	}
+}
+
+// completePromptTurn reconciles one returning session/prompt RPC against t.inFlightPrompts.
+// When another concurrent session/prompt (e.g. an agy mid-turn steer) is still in flight on the same
+// generation and the connection is alive, it keeps the thread in StateRunning without emitting a
+// premature turn_complete. Otherwise it finishes the turn and returns the next queued turn (if any).
+func (t *thread) completePromptTurn(gen uint64, client *acp.Client, sid string, current queuedTurn, reason acp.StopReason, err error, preEvs ...SessionEvent) *queuedTurn {
+	dead := err != nil && errors.Is(err, acp.ErrClosed)
+	if dead {
+		// The agent is going away; give the exit watcher the chance to report why.
+		select {
+		case <-client.Done():
+		case <-time.After(3 * time.Second):
+		}
+	}
+	var (
+		resolved []*pendingPermission
+		abandon  bool
+		report   bool
+		outcome  turnOutcome
+		nextTurn *queuedTurn
+		recPlan  *recoveryPlan
+	)
+	t.update(func() []SessionEvent {
+		if t.gen != gen {
+			return nil
+		}
+		if t.inFlightPrompts > 0 {
+			t.inFlightPrompts--
+		}
+		if !dead && t.inFlightPrompts > 0 {
+			if len(preEvs) == 0 {
+				return nil
+			}
+			return append(append([]SessionEvent(nil), preEvs...), t.stateEventLocked())
+		}
+		wasCancelForQueue := t.cancelForQueue
+		wasUserCancel := t.cancelling && !t.cancelForQueue
+		t.cancelling = false
+		t.cancelForQueue = false
+		t.activeTools = nil
+		t.inFlightPrompts = 0
+		outText := t.turnOutput
+		if outText != "" {
+			t.lastOutput = outText
+		}
+		outcome = turnOutcome{
+			autoReport:   current.autoReport,
+			sentToParent: t.sentToParent,
+			stopReason:   reason,
+			turnErr:      err,
+			dead:         dead,
+			output:       outText,
+		}
+		report = !t.closed && t.state != StateStopped
+		if dead {
+			abandon = true
+			var evs []SessionEvent
+			evs, recPlan = t.onUnexpectedExitLocked(client, err.Error(), &resolved)
+			return append(append([]SessionEvent(nil), preEvs...), evs...)
+		}
+		evs := append([]SessionEvent(nil), preEvs...)
+		evs = append(evs, t.dropPendingLocked(&resolved)...)
+		popNextQueued := func() bool {
+			if len(t.promptQueue) > 0 && !t.queuePaused {
+				qt, qevs, ok := t.popNextPromptTurnLocked()
+				if ok {
+					evs = append(evs, qevs...)
+					nextTurn = &qt
+					t.state = StateRunning
+					t.resetTurnTrackingLocked()
+					return true
+				}
+			}
+			if len(t.inbox) > 0 {
+				qt := t.inbox[0]
+				t.inbox = t.inbox[1:]
+				nextTurn = &qt
+				t.state = StateRunning
+				t.resetTurnTrackingLocked()
+				return true
+			}
+			return false
+		}
+		switch {
+		case err != nil:
+			evs = append(evs, SessionEvent{Kind: EvError, Message: err.Error()})
+			if wasUserCancel && len(t.promptQueue) > 0 {
+				t.queuePaused = true
+				t.state = StateIdle
+			} else if !popNextQueued() {
+				t.state = StateIdle
+			}
+		case (reason == acp.StopCancelled || wasUserCancel) && !wasCancelForQueue:
+			// User manually cancelled (Esc / Ctrl+C): pause any remaining queued user prompts so
+			// they are preserved for review instead of firing immediately against the user's stop.
+			evs = append(evs, SessionEvent{Kind: EvTurnComplete, StopReason: string(reason)})
+			if len(t.promptQueue) > 0 {
+				t.queuePaused = true
+				t.state = StateIdle
+			} else if len(t.inbox) > 0 {
+				qt := t.inbox[0]
+				t.inbox = t.inbox[1:]
+				nextTurn = &qt
+				t.state = StateRunning
+				t.resetTurnTrackingLocked()
+			} else {
+				t.state = StateIdle
+			}
+		default:
+			evs = append(evs, SessionEvent{Kind: EvTurnComplete, StopReason: string(reason)})
+			if !popNextQueued() {
+				t.state = StateIdle
+			}
+		}
+		return append(evs, t.stateEventLocked())
+	})
+	replyCancelled(resolved)
+	if abandon {
+		t.revokeAllMCP()
+		client.Close()
+	}
+	if recPlan != nil {
+		go t.runRecovery(recPlan)
+	}
+	if report && t.onTurnDone != nil {
+		t.onTurnDone(t, outcome)
+	}
+	return nextTurn
 }
 
 // CancelTurn cancels the running turn: it sends session/cancel and answers every pending permission as cancelled,
