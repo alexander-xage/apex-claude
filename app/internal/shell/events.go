@@ -210,6 +210,7 @@ type SessionEvent struct {
 	QueuedPrompts     []QueuedPromptItem `json:"queuedPrompts,omitempty"`
 	ActiveToolCount   int                `json:"activeToolCount,omitempty"`
 	QueuePaused       bool               `json:"queuePaused,omitempty"`
+	HasEarlierHistory bool               `json:"hasEarlierHistory,omitempty"`
 
 	// user_message, agent_chunk, thought_chunk
 	Text string `json:"text,omitempty"`
@@ -302,6 +303,7 @@ type SessionSnapshot struct {
 	Role               string              `json:"role,omitempty"`
 	LastSeq            int64               `json:"lastSeq"`
 	Truncated          bool                `json:"truncated"`
+	HasEarlierHistory  bool                `json:"hasEarlierHistory,omitempty"`
 	PendingPermissions []PermissionRequest `json:"pendingPermissions"`
 	QueuedPrompts      []QueuedPromptItem  `json:"queuedPrompts,omitempty"`
 	ActiveToolCount    int                 `json:"activeToolCount,omitempty"`

@@ -155,10 +155,16 @@ type thread struct {
 	workerSlug     string
 	role           string
 
-	closed       bool // CloseThread or shutdown ran; the thread never starts again
-	seq          int64
-	ring         *eventRing
-	gen          uint64
+	closed            bool // CloseThread or shutdown ran; the thread never starts again
+	seq               int64
+	ring              *eventRing
+	archiveEnabled    bool           // true when backed by disk StateStore append-only archive
+	lazyEvents        bool           // true for archived threads whose hot tail has not been hydrated from disk
+	hasEarlierHistory bool           // true when disk archive holds events older than ring.events[0]
+	legacyTruncated   bool           // true only when loaded from an already-truncated or corrupt legacy file
+	pendingArchive    []SessionEvent // unsaved events awaiting append to transcripts/<id>.jsonl
+	archiveReset      bool           // true after ClearEvents / fresh Restart so disk archive truncates cleanly
+	gen               uint64
 	state        RunState
 	harness      string
 	cwd          string
@@ -275,6 +281,9 @@ func (t *thread) update(fn func() []SessionEvent) {
 			evs[i].SessionID = t.sessionID
 		}
 		t.ring.add(evs[i])
+		if t.archiveEnabled && evs[i].Kind != EvState && evs[i].Kind != EvClear {
+			t.pendingArchive = appendCoalescedArchiveEvent(t.pendingArchive, evs[i])
+		}
 	}
 	t.mu.Unlock()
 	for _, ev := range evs {
@@ -302,7 +311,81 @@ func (t *thread) stateEventLocked() SessionEvent {
 		CostAmount: t.costAmount, CostCurrency: t.costCurrency,
 		Error: t.errMsg, Recovering: t.recovering, CrashCount: t.crashCount,
 		QueuedPrompts: t.queuedPromptItemsLocked(), ActiveToolCount: len(t.activeTools), QueuePaused: t.queuePaused,
+		HasEarlierHistory: t.hasEarlierHistoryLocked(),
 	}
+}
+
+func (t *thread) hasEarlierHistoryLocked() bool {
+	if !t.archiveEnabled {
+		return false
+	}
+	return t.hasEarlierHistory || t.ring.truncated
+}
+
+func (t *thread) truncatedLocked() bool {
+	if t.archiveEnabled {
+		return t.legacyTruncated
+	}
+	return t.ring.truncated
+}
+
+func (t *thread) takeArchiveDelta() archiveDelta {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	delta := archiveDelta{
+		Reset:  t.archiveReset,
+		Events: t.pendingArchive,
+	}
+	t.archiveReset = false
+	t.pendingArchive = nil
+	return delta
+}
+
+func (t *thread) isLazyEvents() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.lazyEvents
+}
+
+func (t *thread) evictHotRingForArchive() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.archived || len(t.pendingArchive) > 0 {
+		return
+	}
+	t.ring.reset()
+	t.lazyEvents = true
+}
+
+func (t *thread) hydrateFromArchive(events []SessionEvent, legacyTruncated bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if !t.lazyEvents {
+		return
+	}
+	tail, hasEarlier := splitHotTail(events, ringCap, ringByteCap)
+	t.ring.load(tail, false)
+	t.hasEarlierHistory = hasEarlier
+	t.legacyTruncated = legacyTruncated
+	t.lazyEvents = false
+	if len(events) > 0 && events[len(events)-1].Seq > t.seq {
+		t.seq = events[len(events)-1].Seq
+	}
+}
+
+func (t *thread) archiveRefTime() time.Time {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(t.archivedAt)); err == nil {
+		return ts.UTC()
+	}
+	if !t.lastActiveAt.IsZero() {
+		return t.lastActiveAt.UTC()
+	}
+	if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(t.createdAt)); err == nil {
+		return ts.UTC()
+	}
+	return time.Time{}
 }
 
 func (t *thread) queuedPromptItemsLocked() []QueuedPromptItem {
@@ -476,7 +559,7 @@ func (t *thread) Snapshot() SessionSnapshot {
 		Error: t.errMsg, Recovering: t.recovering, CrashCount: t.crashCount,
 		LastActiveAt: lastActive,
 		ParentThreadID: t.parentThreadID, WorkerID: t.workerID, WorkerRepoPath: t.workerRepoPath, Role: t.role,
-		LastSeq: t.seq, Truncated: t.ring.truncated, PendingPermissions: perms,
+		LastSeq: t.seq, Truncated: t.truncatedLocked(), HasEarlierHistory: t.hasEarlierHistoryLocked(), PendingPermissions: perms,
 		QueuedPrompts: t.queuedPromptItemsLocked(), ActiveToolCount: len(t.activeTools), QueuePaused: t.queuePaused,
 		Events: t.ring.snapshot(),
 	}
@@ -664,6 +747,8 @@ func (t *thread) begin(req StartSessionRequest) (*startPlan, error) {
 		p.gen = t.gen
 		dropEvs := t.dropInboxLocked("session restarted fresh")
 		t.ring.reset()
+		t.hasEarlierHistory, t.legacyTruncated, t.lazyEvents = false, false, false
+		t.pendingArchive, t.archiveReset = nil, true
 		t.suppressReplay = false
 		t.turnOutput, t.lastOutput, t.sentToParent = "", "", false
 		t.commsInjected = false
@@ -2452,6 +2537,8 @@ func (t *thread) RespondPermission(resp PermissionResponse) error {
 func (t *thread) ClearEvents() {
 	t.update(func() []SessionEvent {
 		t.ring.reset()
+		t.hasEarlierHistory, t.legacyTruncated, t.lazyEvents = false, false, false
+		t.pendingArchive, t.archiveReset = nil, true
 		return []SessionEvent{{Kind: EvClear}}
 	})
 }

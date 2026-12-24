@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"apex/app/internal/acp"
@@ -35,8 +36,8 @@ var (
 // maxThreads caps active (non-archived) threads in the roster, stopped threads included.
 const maxThreads = 32
 
-// maxArchivedThreads caps retained archived threads so history stays bounded.
-const maxArchivedThreads = 200
+// maxArchivedThreads caps retained archived threads alongside 6-month automatic age pruning.
+const maxArchivedThreads = 2000
 
 // maxWorkersPerParent caps concurrent live worker threads delegated by a single parent Orchestrator.
 const maxWorkersPerParent = 8
@@ -86,6 +87,7 @@ type SessionManager struct {
 	browser           *BrowserManager  // guarded by regMu; nil when browser unavailable
 	env               *envexec.Manager // guarded by regMu; nil when env manager unavailable
 	store             *StateStore      // guarded by regMu; nil for memory-only
+	archiveEnabled    atomic.Bool      // true when a disk-backed StateStore is attached (lock-free read in newThread)
 	mcpStore          *MCPStore       // guarded by regMu; global MCP servers injected into all ACP sessions
 	broker            *mcpbroker.Broker
 	apex              *ApexService
@@ -193,7 +195,14 @@ func (m *SessionManager) AttachStore(s *StateStore) {
 		return
 	}
 	s.SetSessionProviders(m.persistedThreads, m.persistedTranscript)
+	if s.Dir() != "" {
+		s.SetArchiveDeltaProvider(m.takeArchiveDelta)
+	}
 	nextID, loaded, ok := s.LoadThreads()
+	pruneCutoff := m.now().UTC().Add(-archiveRetentionDuration)
+	var expiredArchivedIDs []string
+	diskBacked := s.Dir() != ""
+	m.archiveEnabled.Store(diskBacked)
 
 	type readyThread struct {
 		t *thread
@@ -201,6 +210,13 @@ func (m *SessionManager) AttachStore(s *StateStore) {
 	var restored []readyThread
 	if ok {
 		for _, lt := range loaded {
+			// Self-prune archived threads older than 6 months (180 days) before restoring.
+			if lt.Meta.Archived {
+				if ref := persistedArchiveRefTime(lt.Meta); !ref.IsZero() && ref.Before(pruneCutoff) {
+					expiredArchivedIDs = append(expiredArchivedIDs, lt.Meta.ThreadID)
+					continue
+				}
+			}
 			isScratch := lt.Meta.Scratch || (strings.TrimSpace(lt.Meta.WorkspaceID) == "" && isManagedScratchPath(s.Dir(), lt.Meta.ThreadID, lt.Meta.Cwd))
 			wsID := strings.TrimSpace(lt.Meta.WorkspaceID)
 			if isScratch {
@@ -270,7 +286,14 @@ func (m *SessionManager) AttachStore(s *StateStore) {
 			t.workerSlug = lt.Meta.WorkerSlug
 			t.role = lt.Meta.Role
 			t.seq = lt.Meta.LastSeq
-			t.ring.load(lt.Events, lt.Truncated)
+			t.archiveEnabled = diskBacked
+			if lt.LazyOnDisk {
+				t.lazyEvents = true
+			} else {
+				t.ring.load(lt.Events, false)
+				t.hasEarlierHistory = lt.HasEarlierHistory
+				t.legacyTruncated = lt.Truncated
+			}
 			restored = append(restored, readyThread{t: t})
 		}
 	}
@@ -284,6 +307,11 @@ func (m *SessionManager) AttachStore(s *StateStore) {
 	archivedCount := len(m.order) - activeCount
 	liveIDs := make(map[string]bool, len(m.order)+len(restored))
 	for _, existing := range m.order {
+		if diskBacked {
+			existing.mu.Lock()
+			existing.archiveEnabled = true
+			existing.mu.Unlock()
+		}
 		liveIDs[existing.id] = true
 	}
 	for _, rt := range restored {
@@ -309,7 +337,29 @@ func (m *SessionManager) AttachStore(s *StateStore) {
 		liveIDs[rt.t.id] = true
 	}
 	m.regMu.Unlock()
+	for _, id := range expiredArchivedIDs {
+		s.MarkThreadClosed(id)
+		_ = s.RemoveScratchDir(id)
+	}
 	s.CleanupOrphanScratchDirs(liveIDs)
+	s.CleanupOrphanTranscripts(liveIDs)
+	if len(expiredArchivedIDs) > 0 {
+		s.MarkThreadsDirty()
+		_ = s.Flush()
+	}
+}
+
+func persistedArchiveRefTime(meta persistedThread) time.Time {
+	if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(meta.ArchivedAt)); err == nil {
+		return ts.UTC()
+	}
+	if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(meta.LastActiveAt)); err == nil {
+		return ts.UTC()
+	}
+	if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(meta.CreatedAt)); err == nil {
+		return ts.UTC()
+	}
+	return time.Time{}
 }
 
 func isManagedScratchPath(stateDir, threadID, cwd string) bool {
@@ -1092,6 +1142,8 @@ func (m *SessionManager) ArchiveThread(id string) error {
 	}
 	if changed {
 		if st != nil {
+			_ = st.CompressTranscript(id)
+			t.evictHotRingForArchive()
 			st.MarkThreadsDirty()
 		}
 		m.emitRoster()
@@ -1345,12 +1397,46 @@ func (m *SessionManager) ClearEvents(id string) error {
 }
 
 // Snapshot returns a thread's status, pending permissions and compacted history.
+// For archived threads kept lazy on disk, it hydrates the hot tail from the compressed archive on demand.
 func (m *SessionManager) Snapshot(id string) (SessionSnapshot, error) {
 	t, err := m.get(id)
 	if err != nil {
 		return SessionSnapshot{}, err
 	}
+	if t.isLazyEvents() {
+		m.regMu.RLock()
+		st := m.store
+		m.regMu.RUnlock()
+		if st != nil {
+			if evs, legacyTrunc, found, rerr := st.ReadTranscriptArchive(id); rerr == nil && found {
+				t.hydrateFromArchive(evs, legacyTrunc)
+			}
+		}
+	}
 	return t.Snapshot(), nil
+}
+
+// LoadThreadHistory returns one page of older archived events (seq < beforeSeq) for a thread directly from
+// its full on-disk archive (.jsonl, .jsonl.gz, or legacy .json), enabling full history rendering without truncation.
+func (m *SessionManager) LoadThreadHistory(id string, beforeSeq int64, limit int) (ThreadHistoryPage, error) {
+	t, err := m.get(id)
+	if err != nil {
+		return ThreadHistoryPage{}, err
+	}
+	m.regMu.RLock()
+	st := m.store
+	m.regMu.RUnlock()
+	if st == nil || st.Dir() == "" {
+		return sliceHistoryPage(id, t.Snapshot().Events, beforeSeq, limit), nil
+	}
+	evs, _, found, rerr := st.ReadTranscriptArchive(id)
+	if rerr != nil {
+		return ThreadHistoryPage{}, rerr
+	}
+	if !found {
+		return sliceHistoryPage(id, t.Snapshot().Events, beforeSeq, limit), nil
+	}
+	return sliceHistoryPage(id, evs, beforeSeq, limit), nil
 }
 
 // Roster returns every thread with the version of the last EventThreadsChanged.
@@ -1526,15 +1612,63 @@ func (m *SessionManager) StartIdleReaper(idleTimeout, checkInterval time.Duratio
 		defer close(done)
 		ticker := time.NewTicker(checkInterval)
 		defer ticker.Stop()
+		lastPrune := m.now().UTC()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				m.ReapIdle(idleTimeout)
+				if now := m.now().UTC(); now.Sub(lastPrune) >= archivePruneInterval {
+					lastPrune = now
+					m.PruneExpiredArchivedThreads()
+				}
 			}
 		}
 	}()
+}
+
+// PruneExpiredArchivedThreads permanently removes archived threads whose archive/activity timestamp is older
+// than archiveRetentionDuration (6 months = 180 days), along with their compressed transcript archives and
+// managed scratch directories. Active (non-archived) threads are never pruned.
+func (m *SessionManager) PruneExpiredArchivedThreads() int {
+	cutoff := m.now().UTC().Add(-archiveRetentionDuration)
+	var expired []*thread
+	m.regMu.Lock()
+	if m.closed {
+		m.regMu.Unlock()
+		return 0
+	}
+	for _, t := range m.order {
+		if !t.isArchived() {
+			continue
+		}
+		if ref := t.archiveRefTime(); !ref.IsZero() && ref.Before(cutoff) {
+			expired = append(expired, t)
+		}
+	}
+	for _, t := range expired {
+		m.removeLocked(t)
+	}
+	st := m.store
+	m.regMu.Unlock()
+
+	if len(expired) == 0 {
+		return 0
+	}
+	for _, t := range expired {
+		t.close()
+		m.cleanupScratchForThread(st, t)
+		if st != nil {
+			st.MarkThreadClosed(t.id)
+		}
+	}
+	if st != nil {
+		st.MarkThreadsDirty()
+		st.FlushSoon()
+	}
+	m.emitRoster()
+	return len(expired)
 }
 
 // ReapIdle stops every idle thread whose last activity is at or before now - idleTimeout, preserving its transcript
@@ -1624,6 +1758,7 @@ func (m *SessionManager) newThread(id, workspaceID, title string) *thread {
 	t.id, t.workspaceID, t.title = id, workspaceID, title
 	t.createdAt = now.Format(time.RFC3339)
 	t.lastActiveAt = now
+	t.archiveEnabled = m.archiveEnabled.Load()
 	t.lookup = func(harnessID string) (acp.AgentConfig, error) {
 		var (
 			cfg acp.AgentConfig
@@ -1841,6 +1976,14 @@ func (m *SessionManager) persistedTranscript(id string) (transcriptFile, bool) {
 		return transcriptFile{}, false
 	}
 	return t.persistedTranscript(), true
+}
+
+func (m *SessionManager) takeArchiveDelta(id string) (archiveDelta, bool) {
+	t, err := m.get(id)
+	if err != nil {
+		return archiveDelta{}, false
+	}
+	return t.takeArchiveDelta(), true
 }
 
 func (m *SessionManager) get(id string) (*thread, error) {

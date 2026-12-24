@@ -146,7 +146,9 @@ export interface SessionState {
   recovering: boolean;
   crashCount: number;
   lastSeq: number;
+  oldestSeq: number;
   truncated: boolean;
+  hasEarlierHistory: boolean;
   pendingPermissions: PermissionRequest[];
   queuedPrompts: QueuedPromptItem[];
   activeToolCount: number;
@@ -156,11 +158,11 @@ export interface SessionState {
 }
 
 /**
- * Frontend scrollback caps matching the Go backend's `ringCap` (4000 events)
- * and `ringByteCap` (4 MiB) so long-running panes stay strictly memory-bounded.
+ * Frontend live scrollback caps. Full history stays archived on disk (.jsonl / .jsonl.gz)
+ * and loads on demand via `loadThreadHistory`, while the virtualized list keeps DOM size small.
  */
-export const MAX_STREAM_BLOCKS = 4000;
-export const MAX_STREAM_CHARS = 4 * 1024 * 1024;
+export const MAX_STREAM_BLOCKS = 12000;
+export const MAX_STREAM_CHARS = 16 * 1024 * 1024;
 export const MAX_CRASH_RETRIES = 3;
 
 export interface DiffLine {
@@ -440,7 +442,9 @@ export function createInitialSessionState(): SessionState {
     recovering: false,
     crashCount: 0,
     lastSeq: 0,
+    oldestSeq: 0,
     truncated: false,
+    hasEarlierHistory: false,
     pendingPermissions: [],
     queuedPrompts: [],
     activeToolCount: 0,
@@ -884,6 +888,12 @@ export function applySessionEvent(
   let next: SessionState = {
     ...state,
     lastSeq: replay ? Math.max(state.lastSeq, ev.seq) : ev.seq,
+    oldestSeq:
+      ev.kind !== 'state' && ev.kind !== 'clear' && ev.seq > 0
+        ? state.oldestSeq > 0
+          ? Math.min(state.oldestSeq, ev.seq)
+          : ev.seq
+        : state.oldestSeq,
   };
 
   // Track sessionId updates without clearing scrollback (ResumeThread fallback to session/new
@@ -898,7 +908,9 @@ export function applySessionEvent(
       return {
         ...next,
         blocks: [],
+        oldestSeq: 0,
         truncated: false,
+        hasEarlierHistory: false,
         focusedBlockId: null,
       };
     }
@@ -955,6 +967,10 @@ export function applySessionEvent(
         queuedPrompts: ev.queuedPrompts ?? [],
         activeToolCount: normalizeTokenCount(ev.activeToolCount),
         queuePaused: Boolean(ev.queuePaused),
+        hasEarlierHistory:
+          ev.hasEarlierHistory !== undefined
+            ? Boolean(ev.hasEarlierHistory)
+            : next.hasEarlierHistory,
       };
     }
 
@@ -1218,7 +1234,9 @@ export function hydrateSnapshot(
     recovering: Boolean(snapshot.recovering),
     crashCount: normalizeCrashCount(snapshot.crashCount),
     lastSeq: 0,
+    oldestSeq: 0,
     truncated: snapshot.truncated,
+    hasEarlierHistory: Boolean(snapshot.hasEarlierHistory),
     pendingPermissions: [...snapshot.pendingPermissions],
     queuedPrompts: [...(snapshot.queuedPrompts ?? [])],
     activeToolCount: normalizeTokenCount(snapshot.activeToolCount),
@@ -1241,6 +1259,51 @@ export function hydrateSnapshot(
   }
 
   return state;
+}
+
+/**
+ * Prepends an older page of archived events (from `SessionService.LoadThreadHistory`) ahead of the
+ * currently loaded scrollback without re-evicting the live tail, deduplicating by block ID.
+ */
+export function prependHistoryPage(
+  state: SessionState,
+  events: readonly SessionEvent[],
+  hasMore: boolean,
+  oldestSeq: number,
+): SessionState {
+  if (events.length === 0) {
+    return {
+      ...state,
+      hasEarlierHistory: hasMore,
+    };
+  }
+  let pageState = createInitialSessionState();
+  for (const ev of events) {
+    pageState = applySessionEvent(pageState, ev, {
+      replay: true,
+      maxBlocks: Number.MAX_SAFE_INTEGER,
+      maxChars: Number.MAX_SAFE_INTEGER,
+    });
+  }
+  const existingIds = new Set(state.blocks.map((b) => b.id));
+  const prepended = pageState.blocks.filter((b) => !existingIds.has(b.id));
+  const nextOldest =
+    oldestSeq > 0
+      ? state.oldestSeq > 0
+        ? Math.min(state.oldestSeq, oldestSeq)
+        : oldestSeq
+      : pageState.oldestSeq > 0
+        ? state.oldestSeq > 0
+          ? Math.min(state.oldestSeq, pageState.oldestSeq)
+          : pageState.oldestSeq
+        : state.oldestSeq;
+  return {
+    ...state,
+    oldestSeq: nextOldest,
+    hasEarlierHistory: hasMore,
+    truncated: false,
+    blocks: [...prepended, ...state.blocks],
+  };
 }
 
 export function toggleBlock(state: SessionState, blockId: string): SessionState {

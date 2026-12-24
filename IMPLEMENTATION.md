@@ -158,13 +158,22 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   `Scratch`, `TitleSource` (`default` | `auto` | `user`), `AccountID`, `RequestedModel`/`Model`, `Effort`,
   `Archived`/`ArchivedAt`, and `LastActiveAt`. Persisting `TitleSource` prevents ACP `session_info_update`
   notifications from overwriting user-renamed threads across restarts.
-- **Persistence & hydration:** `AttachStore` restores both workspace and scratch threads with their transcripts,
-  `lastSessionID`, account, model/effort, and archive state intact, and garbage-collects orphan scratch directories
-  under `<stateDir>/scratch/`.
-- **Dismissal vs. termination:** `ArchiveThread` / `UnarchiveThread` stops the ACP subprocess and dismisses a thread
-  into the collapsible sidebar Archived drawer while preserving its transcript and scratch directory, freeing active
-  roster capacity (`maxThreads = 32`) and workspace removal without tombstoning detached windows (`RedockArchived`).
-  `CloseThread` permanently deletes the thread, its transcript, and its managed scratch directory.
+- **Persistence, full archives & lazy hydration (`transcript_archive.go`):** Active threads append full untruncated
+  transcript history (up to `64 MiB` per thread) into `<stateDir>/transcripts/<id>.jsonl` while keeping a bounded hot
+  in-memory ring (`4000` events / `4 MiB`) for fast startup and live streaming. When hot-ring eviction occurs on a
+  disk-backed thread, snapshots emit `hasEarlierHistory: true` (with `truncated: false`), and `ChatCanvas.svelte`
+  seamlessly loads older pages via `SessionService.LoadThreadHistory(threadId, beforeSeq, limit)` on scroll-to-top or
+  button click (`prependHistoryPage` in `stream.ts`). Legacy `<id>.json` files remain readable and migrate seamlessly.
+  `AttachStore` restores workspace/scratch threads with `lastSessionID`, account, model/effort, and archive state
+  intact, keeps archived threads lazy on disk (zero RAM until viewed/unarchived), and garbage-collects orphan scratch
+  directories and orphan transcript files.
+- **Dismissal, gzip compression & 6-month self-pruning:** `ArchiveThread` stops the ACP subprocess, compresses
+  `<id>.jsonl` -> `<id>.jsonl.gz` (atomic `0600`), frees its hot ring from RAM, and dismisses the thread into the
+  collapsible sidebar Archived drawer (`maxArchivedThreads = 2000`, freeing `maxThreads = 32` active capacity) without
+  tombstoning detached windows (`RedockArchived`). `PruneExpiredArchivedThreads` automatically deletes archived threads
+  older than **6 months (180 days)**—along with their `.jsonl.gz` archives and managed scratch directories—on startup
+  (`AttachStore`) and periodically in the background reaper (every `6h`); active threads are never auto-pruned.
+  `CloseThread` permanently deletes a thread, its transcript archive, and its managed scratch directory immediately.
 - **Idle subprocess reaping:** `SessionManager.StartIdleReaper` / `ReapIdle` stops idle ACP subprocesses after
   `$APEXCODE_IDLE_TIMEOUT` (default `30m`, `0` to disable) while retaining scrollback and `lastSessionID` for seamless
   resume.

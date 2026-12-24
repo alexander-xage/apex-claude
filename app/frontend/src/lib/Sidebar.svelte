@@ -1771,9 +1771,10 @@
           type="button"
           class="archived-toggle"
           aria-expanded={showArchived}
+          title="Archived threads are stored compressed for 6 months and self-pruned automatically"
           onclick={() => (showArchived = !showArchived)}
         >
-          <span>{showArchived ? '▾' : '▸'} Archived <span class="sa-count">({archivedThreads.length})</span></span>
+          <span>{showArchived ? '▾' : '▸'} Archived <span class="sa-count">({archivedThreads.length} · 6 mo)</span></span>
         </button>
         {#if showArchived}
           <ul class="item-list archived-list">

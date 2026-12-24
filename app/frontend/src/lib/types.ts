@@ -653,6 +653,14 @@ export interface ShellCommandResult {
   cwd: string;
 }
 
+export interface ThreadHistoryPage {
+  threadId: string;
+  events: SessionEvent[];
+  hasMore: boolean;
+  oldestSeq: number;
+  totalCount: number;
+}
+
 /**
  * Flat camelCase wire DTO emitted on Wails event `session:event`
  * and carried inside `SessionSnapshot.events`.
@@ -686,6 +694,7 @@ export interface SessionEvent {
   queuedPrompts?: QueuedPromptItem[];
   activeToolCount?: number;
   queuePaused?: boolean;
+  hasEarlierHistory?: boolean;
   envTarget?: string;
   envSummary?: string;
   guestCwd?: string;
@@ -758,6 +767,7 @@ export interface SessionSnapshot {
   lastActiveAt?: string;
   lastSeq: number;
   truncated: boolean;
+  hasEarlierHistory?: boolean;
   pendingPermissions: PermissionRequest[];
   queuedPrompts?: QueuedPromptItem[];
   activeToolCount?: number;

@@ -11,6 +11,7 @@ import {
   isCollapsibleBlock,
   moveBlockFocus,
   nextDisplayBlockFocus,
+  prependHistoryPage,
   setAllCollapsible,
   summarizeA2ABody,
   toggleBlock,
@@ -958,5 +959,51 @@ describe('groupToolBlocks and nextDisplayBlockFocus', () => {
     expect(grouped).toHaveLength(2);
     expect(grouped[0].kind).toBe('tool_call');
     expect(grouped[1].kind).toBe('tool_call');
+  });
+
+  it('prepends archived history pages in order without duplicates and updates oldestSeq/hasEarlierHistory', () => {
+    const snap: SessionSnapshot = {
+      threadId: 't1',
+      workspaceId: 'w1',
+      title: 'Long',
+      sessionId: 's1',
+      state: 'idle',
+      harness: 'agy',
+      model: '',
+      branch: '',
+      cwd: '/repo',
+      permissionMode: 'turbo',
+      error: '',
+      lastSeq: 12,
+      truncated: false,
+      hasEarlierHistory: true,
+      pendingPermissions: [],
+      events: [
+        ev({ seq: 11, kind: 'user_message', text: 'later question' }),
+        ev({ seq: 12, kind: 'agent_chunk', text: 'later answer' }),
+      ],
+    };
+    let state = hydrateSnapshot(snap);
+    expect(state.oldestSeq).toBe(11);
+    expect(state.hasEarlierHistory).toBe(true);
+
+    state = prependHistoryPage(
+      state,
+      [
+        ev({ seq: 1, kind: 'user_message', text: 'first question' }),
+        ev({ seq: 2, kind: 'agent_chunk', text: 'first answer' }),
+      ],
+      false,
+      1,
+    );
+    expect(state.oldestSeq).toBe(1);
+    expect(state.hasEarlierHistory).toBe(false);
+    expect(state.truncated).toBe(false);
+    expect(state.blocks.map((b) => (b.kind === 'user' || b.kind === 'assistant' ? b.text : ''))).toEqual([
+      'first question',
+      'first answer',
+      'later question',
+      'later answer',
+    ]);
   });
 });

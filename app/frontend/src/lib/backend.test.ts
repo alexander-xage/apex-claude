@@ -187,6 +187,9 @@ describe('createWailsBackend', () => {
     expect(SESSION_METHODS.getThreadSnapshot).toBe(
       'apex/app/internal/shell.SessionService.GetThreadSnapshot',
     );
+    expect(SESSION_METHODS.loadThreadHistory).toBe(
+      'apex/app/internal/shell.SessionService.LoadThreadHistory',
+    );
     expect(SESSION_METHODS.getAgySwarm).toBe(
       'apex/app/internal/shell.SessionService.GetAgySwarm',
     );

@@ -144,6 +144,11 @@ func (s *SessionService) GetThreadSnapshot(threadID string) (SessionSnapshot, er
 	return s.m.Snapshot(threadID)
 }
 
+// LoadThreadHistory returns one page of older archived events (seq < beforeSeq) from a thread's full archive.
+func (s *SessionService) LoadThreadHistory(threadID string, beforeSeq int64, limit int) (ThreadHistoryPage, error) {
+	return s.m.LoadThreadHistory(threadID, beforeSeq, limit)
+}
+
 // GetAgySwarm returns the parsed native Antigravity /swarm state for a thread.
 func (s *SessionService) GetAgySwarm(threadID string) (AgySwarmSnapshot, error) {
 	return s.m.GetAgySwarm(threadID)

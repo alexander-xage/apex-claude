@@ -125,6 +125,7 @@ import type {
   SpawnWorkerRequest,
   SubmitPromptResult,
   TartVMInfo,
+  ThreadHistoryPage,
   ThreadInfo,
   ThreadRoster,
   TiersDoc,
@@ -316,6 +317,7 @@ export const SESSION_METHODS = {
   setUltracode: `${SESSION_SERVICE_FQN}.SetUltracode`,
   clearEvents: `${SESSION_SERVICE_FQN}.ClearEvents`,
   getThreadSnapshot: `${SESSION_SERVICE_FQN}.GetThreadSnapshot`,
+  loadThreadHistory: `${SESSION_SERVICE_FQN}.LoadThreadHistory`,
   getAgySwarm: `${SESSION_SERVICE_FQN}.GetAgySwarm`,
   listAgySwarms: `${SESSION_SERVICE_FQN}.ListAgySwarms`,
   getAgySwarmMemberLog: `${SESSION_SERVICE_FQN}.GetAgySwarmMemberLog`,
@@ -553,6 +555,11 @@ export interface BackendClient {
   setUltracode(threadId: string, enabled: boolean): Promise<void>;
   clearEvents(threadId: string): Promise<void>;
   getThreadSnapshot(threadId: string): Promise<SessionSnapshot>;
+  loadThreadHistory(
+    threadId: string,
+    beforeSeq?: number,
+    limit?: number,
+  ): Promise<ThreadHistoryPage>;
   getAgySwarm(threadId: string): Promise<AgySwarmSnapshot>;
   listAgySwarms(): Promise<AgySwarmSnapshot[]>;
   getAgySwarmMemberLog(threadId: string, memberName: string): Promise<AgySwarmLogEntry[]>;
@@ -1097,6 +1104,11 @@ export function normalizeSessionEvent(raw: unknown): SessionEvent | null {
     } else {
       delete ev.queuePaused;
     }
+    if (candidate.hasEarlierHistory === true) {
+      ev.hasEarlierHistory = true;
+    } else {
+      delete ev.hasEarlierHistory;
+    }
     return ev;
   }
   return candidate as unknown as SessionEvent;
@@ -1235,6 +1247,9 @@ export function normalizeSessionSnapshot(raw: unknown): SessionSnapshot {
   }
   if (src.queuePaused === true) {
     snap.queuePaused = true;
+  }
+  if (src.hasEarlierHistory === true) {
+    snap.hasEarlierHistory = true;
   }
   return snap;
 }
@@ -4203,6 +4218,35 @@ export function createWailsBackend(input?: BackendAdapterInput): BackendClient {
     async getThreadSnapshot(threadId: string): Promise<SessionSnapshot> {
       const result = await adapter.callByName(SESSION_METHODS.getThreadSnapshot, threadId);
       return normalizeSessionSnapshot(result);
+    },
+
+    async loadThreadHistory(
+      threadId: string,
+      beforeSeq = 0,
+      limit = 500,
+    ): Promise<ThreadHistoryPage> {
+      const raw = (await adapter.callByName(
+        SESSION_METHODS.loadThreadHistory,
+        threadId,
+        beforeSeq,
+        limit,
+      )) as Partial<ThreadHistoryPage> | null | undefined;
+      const rawEvents = Array.isArray(raw?.events) ? raw.events : [];
+      return {
+        threadId: typeof raw?.threadId === 'string' ? raw.threadId : threadId,
+        events: rawEvents
+          .map((e) => normalizeSessionEvent(e))
+          .filter((e): e is SessionEvent => e !== null),
+        hasMore: Boolean(raw?.hasMore),
+        oldestSeq:
+          typeof raw?.oldestSeq === 'number' && Number.isFinite(raw.oldestSeq)
+            ? Math.floor(raw.oldestSeq)
+            : 0,
+        totalCount:
+          typeof raw?.totalCount === 'number' && Number.isFinite(raw.totalCount)
+            ? Math.floor(raw.totalCount)
+            : rawEvents.length,
+      };
     },
 
     async getAgySwarm(threadId: string): Promise<AgySwarmSnapshot> {

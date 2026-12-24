@@ -76,7 +76,7 @@ Wails) for running multiple coding agents side by side over the Agent Client Pro
   per-repo config, local vs offloaded state, and workflow/environment defaults), configurable default project and offload
   directories (**Settings → General**), project/state offloading and workspace relocation (move/copy/relink with active
   thread safety), native folder picker + git clone workspaces, workspaceless scratch threads, and full
-  thread lifecycle controls (stop, archive/restore with preserved history, permanent delete, and idle subprocess reaping).
+  thread lifecycle controls (stop, compressed 6-month self-pruning archive/restore with full append-only transcript history & on-demand scroll-back rendering, permanent delete, and idle subprocess reaping).
 - **macOS (Apple Silicon `darwin/arm64` only):**
   ```sh
   make app-package-darwin           # builds app/bin/ApexCode.app and app/bin/ApexCode-darwin-arm64.dmg

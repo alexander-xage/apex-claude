@@ -92,7 +92,7 @@ const (
 	maxWorkspacesFileBytes  = 256 << 10
 	maxUIStateFileBytes     = 512 << 10
 	maxLayoutJSONBytes      = 256 << 10
-	maxThreadsFileBytes     = 512 << 10
+	maxThreadsFileBytes     = 2 << 20
 	maxTranscriptReadBytes  = 8 << 20
 	maxTranscriptWriteBytes = 4 << 20
 )
@@ -376,9 +376,11 @@ type transcriptFile struct {
 }
 
 type loadedThreadState struct {
-	Meta      persistedThread
-	Events    []SessionEvent
-	Truncated bool
+	Meta              persistedThread
+	Events            []SessionEvent
+	Truncated         bool
+	HasEarlierHistory bool
+	LazyOnDisk        bool
 }
 
 // DefaultStateDir returns $APEXCODE_STATE_DIR when set, else <os.UserConfigDir()>/<AppDisplayName()>, or "" when unavailable.
@@ -413,6 +415,7 @@ type StateStore struct {
 	wsProvider         func() workspacesFile
 	threadsProvider    func() threadsFile
 	transcriptProvider func(threadID string) (transcriptFile, bool)
+	archiveProvider    func(threadID string) (archiveDelta, bool)
 
 	dirtyWS            bool
 	dirtyUI            bool
@@ -464,6 +467,15 @@ func (s *StateStore) SetSessionProviders(
 	s.mu.Lock()
 	s.threadsProvider = threadsFn
 	s.transcriptProvider = transcriptFn
+	s.mu.Unlock()
+}
+
+// SetArchiveDeltaProvider attaches an append-only per-thread archive delta callback. When set, Flush appends
+// full untruncated history to transcripts/<threadId>.jsonl (compressed to .jsonl.gz on archive) instead of
+// rewriting byte-capped legacy <threadId>.json files.
+func (s *StateStore) SetArchiveDeltaProvider(fn func(threadID string) (archiveDelta, bool)) {
+	s.mu.Lock()
+	s.archiveProvider = fn
 	s.mu.Unlock()
 }
 
@@ -565,21 +577,24 @@ func (s *StateStore) LoadThreads() (nextID int, threads []loadedThreadState, loa
 			activeCount++
 		}
 		item := loadedThreadState{Meta: meta}
-		tPath := filepath.Join(transcriptsDir, meta.ThreadID+".json")
-		tf, terr := readVersionedJSON[transcriptFile](tPath, maxTranscriptReadBytes, func(v transcriptFile) int { return v.Version })
-		switch {
-		case errors.Is(terr, os.ErrNotExist):
-		case terr != nil:
-			s.logOnce("read-tr-"+meta.ThreadID, "apexcode: ignoring corrupt transcript %s: %v", tPath, terr)
-			item.Truncated = true
-		case tf.ThreadID != "" && tf.ThreadID != meta.ThreadID:
-			s.logOnce("read-tr-mismatch-"+meta.ThreadID, "apexcode: ignoring mismatched transcript %s (threadId=%q)", tPath, tf.ThreadID)
-			item.Truncated = true
-		default:
-			item.Events = tf.Events
-			item.Truncated = tf.Truncated
-			if tf.LastSeq > item.Meta.LastSeq {
-				item.Meta.LastSeq = tf.LastSeq
+		if meta.Archived && hasTranscriptArchiveOnDisk(transcriptsDir, meta.ThreadID) {
+			// Keep archived threads out of RAM at startup; hydrate lazily on Snapshot / Unarchive / LoadThreadHistory.
+			item.LazyOnDisk = true
+		} else {
+			evs, legacyTrunc, found, rerr := readTranscriptArchive(transcriptsDir, meta.ThreadID)
+			switch {
+			case !found:
+			case rerr != nil:
+				s.logOnce("read-tr-"+meta.ThreadID, "apexcode: ignoring corrupt transcript for %s: %v", meta.ThreadID, rerr)
+				item.Truncated = true
+			default:
+				tail, hasEarlier := splitHotTail(evs, ringCap, ringByteCap)
+				item.Events = tail
+				item.HasEarlierHistory = hasEarlier
+				item.Truncated = legacyTrunc
+				if len(evs) > 0 && evs[len(evs)-1].Seq > item.Meta.LastSeq {
+					item.Meta.LastSeq = evs[len(evs)-1].Seq
+				}
 			}
 		}
 		for _, ev := range item.Events {
@@ -602,16 +617,69 @@ func scanMaxTranscriptID(transcriptsDir string) int {
 		if e.IsDir() {
 			continue
 		}
-		name := e.Name()
-		if !strings.HasSuffix(name, ".json") {
+		stem := parseTranscriptStem(e.Name())
+		if stem == "" {
 			continue
 		}
-		stem := strings.TrimSuffix(name, ".json")
 		if n := parsePrefixedID(stem, "t"); n > maxID {
 			maxID = n
 		}
 	}
 	return maxID
+}
+
+// CleanupOrphanTranscripts removes any transcripts/t*.{json,jsonl,jsonl.gz} file whose thread ID is not in liveIDs.
+func (s *StateStore) CleanupOrphanTranscripts(liveIDs map[string]bool) int {
+	if s == nil || s.dir == "" {
+		return 0
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	transcriptsDir := filepath.Join(s.dir, "transcripts")
+	entries, err := os.ReadDir(transcriptsDir)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		stem := parseTranscriptStem(e.Name())
+		if !validPersistedThreadID(stem) || liveIDs[stem] {
+			continue
+		}
+		if err := os.Remove(filepath.Join(transcriptsDir, e.Name())); err == nil {
+			removed++
+		} else if !errors.Is(err, os.ErrNotExist) {
+			s.logOnce("gc-tr-"+e.Name(), "apexcode: gc orphan transcript %s: %v", e.Name(), err)
+		}
+	}
+	return removed
+}
+
+// ReadTranscriptArchive flushes pending writes and returns the full compacted history for threadID from disk.
+func (s *StateStore) ReadTranscriptArchive(threadID string) ([]SessionEvent, bool, bool, error) {
+	if s == nil || s.dir == "" || !validPersistedThreadID(threadID) {
+		return nil, false, false, nil
+	}
+	_ = s.Flush()
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return readTranscriptArchive(filepath.Join(s.dir, "transcripts"), threadID)
+}
+
+// CompressTranscript flushes pending writes and gzips threadID's transcript into transcripts/<threadId>.jsonl.gz.
+func (s *StateStore) CompressTranscript(threadID string) error {
+	if s == nil || s.dir == "" || !validPersistedThreadID(threadID) {
+		return nil
+	}
+	if err := s.Flush(); err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return compressTranscriptArchive(filepath.Join(s.dir, "transcripts"), threadID)
 }
 
 func scanMaxScratchID(scratchDir string) int {
@@ -917,6 +985,7 @@ func (s *StateStore) Flush() error {
 	wsFn := s.wsProvider
 	threadsFn := s.threadsProvider
 	trFn := s.transcriptProvider
+	archFn := s.archiveProvider
 	s.mu.Unlock()
 
 	var errs []error
@@ -963,19 +1032,36 @@ func (s *StateStore) Flush() error {
 		if !validPersistedThreadID(id) {
 			continue
 		}
-		path := filepath.Join(transcriptsDir, id+".json")
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeTranscriptArchiveFiles(transcriptsDir, id); err != nil {
 			errs = append(errs, err)
 			s.mu.Lock()
 			if !s.dirtyTranscripts[id] {
 				s.deletedTranscripts[id] = true
 			}
 			s.mu.Unlock()
-			s.logOnce("del-tr-"+id, "apexcode: removing transcript %s: %v", path, err)
+			s.logOnce("del-tr-"+id, "apexcode: removing transcript %s: %v", id, err)
 		}
 	}
 
-	if trFn != nil {
+	if archFn != nil {
+		for id := range dirtyTr {
+			if !validPersistedThreadID(id) {
+				continue
+			}
+			delta, ok := archFn(id)
+			if !ok {
+				_ = removeTranscriptArchiveFiles(transcriptsDir, id)
+				continue
+			}
+			if !delta.Reset && len(delta.Events) == 0 {
+				continue
+			}
+			if err := appendTranscriptArchive(transcriptsDir, id, delta); err != nil {
+				errs = append(errs, err)
+				s.logOnce("write-tr-"+id, "apexcode: appending transcript archive %s: %v", id, err)
+			}
+		}
+	} else if trFn != nil {
 		for id := range dirtyTr {
 			if !validPersistedThreadID(id) {
 				continue
@@ -983,7 +1069,7 @@ func (s *StateStore) Flush() error {
 			tf, ok := trFn(id)
 			if !ok {
 				// Thread was closed concurrently; ensure its transcript does not linger.
-				_ = os.Remove(filepath.Join(transcriptsDir, id+".json"))
+				_ = removeTranscriptArchiveFiles(transcriptsDir, id)
 				continue
 			}
 			tf.Version = stateFileVersion

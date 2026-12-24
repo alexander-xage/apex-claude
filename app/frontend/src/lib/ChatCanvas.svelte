@@ -47,6 +47,7 @@
     isDisplayCollapsibleBlock,
     MAX_CRASH_RETRIES,
     nextDisplayBlockFocus,
+    prependHistoryPage,
     toggleBlock,
     type DisplayBlock,
     type SessionState,
@@ -150,6 +151,7 @@
   let promptText = $state(initialDraft.text);
   let shellMode = $state(false);
   let historyCursor = $state<PromptHistoryCursor>({ index: null, draft: '' });
+  let loadingHistory = $state(false);
   let actionBusy = $state(false);
   let respondingPermissionId = $state<string | null>(null);
   let resolvingVaultReqId = $state<string | null>(null);
@@ -1110,6 +1112,7 @@
       attachedFiles = [...nextDraft.files];
       selectedSkills = [];
       shellMode = false;
+      loadingHistory = false;
       historyCursor = { index: null, draft: '' };
       localError = null;
       pinnedToBottom = true;
@@ -1370,6 +1373,45 @@
     return offsets;
   }
 
+  async function handleLoadEarlierHistory(loadAll = false): Promise<void> {
+    if (loadingHistory || !session.hasEarlierHistory) return;
+    loadingHistory = true;
+    localError = null;
+    const tid = threadId;
+    try {
+      const maxPages = loadAll ? 40 : 1;
+      let cursor = session.oldestSeq;
+      for (let i = 0; i < maxPages; i += 1) {
+        if (tid !== threadId) break;
+        const prevHeight = streamEl?.scrollHeight ?? 0;
+        const prevTop = streamEl?.scrollTop ?? 0;
+        const page = await client.loadThreadHistory(tid, cursor, loadAll ? 1000 : 500);
+        if (tid !== threadId) break;
+        onUpdateSession(tid, (s) =>
+          prependHistoryPage(s, page.events, page.hasMore, page.oldestSeq),
+        );
+        await tick();
+        if (streamEl) {
+          const delta = streamEl.scrollHeight - prevHeight;
+          if (delta > 0) {
+            streamEl.scrollTop = prevTop + delta;
+            scrollTop = streamEl.scrollTop;
+          }
+        }
+        if (!page.hasMore || page.events.length === 0 || (page.oldestSeq > 0 && page.oldestSeq >= cursor && cursor > 0)) {
+          break;
+        }
+        cursor = page.oldestSeq;
+      }
+    } catch (err) {
+      localError = formatError(err);
+    } finally {
+      if (tid === threadId) {
+        loadingHistory = false;
+      }
+    }
+  }
+
   function handleStreamScroll(): void {
     if (!streamEl) return;
     scrollTop = streamEl.scrollTop;
@@ -1378,6 +1420,9 @@
     }
     const distanceFromBottom = streamEl.scrollHeight - streamEl.scrollTop - streamEl.clientHeight;
     pinnedToBottom = distanceFromBottom < 24;
+    if (streamEl.scrollTop <= 24 && !pinnedToBottom && session.hasEarlierHistory && !loadingHistory) {
+      void handleLoadEarlierHistory(false);
+    }
   }
 
   function scrollToBottom(): void {
@@ -2482,9 +2527,28 @@
           <div class="empty-sub"><code translate="no">{threadId}</code></div>
         </div>
       {:else}
-        {#if session.truncated}
+        {#if session.hasEarlierHistory}
+          <div class="history-load-bar">
+            <button
+              type="button"
+              class="history-load-btn"
+              disabled={loadingHistory}
+              onclick={() => void handleLoadEarlierHistory(false)}
+            >
+              {loadingHistory ? 'Loading earlier history…' : 'Load earlier history'}
+            </button>
+            <button
+              type="button"
+              class="history-load-btn subtle"
+              disabled={loadingHistory}
+              onclick={() => void handleLoadEarlierHistory(true)}
+            >
+              Load all
+            </button>
+          </div>
+        {:else if session.truncated}
           <div class="stream-cap-notice">
-            Earlier events were truncated because the ring buffer cap was reached.
+            Earlier events from this legacy session were truncated before full archiving was enabled.
           </div>
         {/if}
 
@@ -3817,6 +3881,48 @@
 
   .virtual-row[data-block-index='0'].is-user {
     padding-top: 0;
+  }
+
+  .history-load-bar {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 0 6px;
+  }
+
+  .history-load-btn {
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 500;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid var(--border);
+    background: var(--bg-elevated);
+    color: var(--fg);
+    cursor: pointer;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      border-color var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .history-load-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+
+  .history-load-btn.subtle {
+    background: transparent;
+    border-color: transparent;
+    color: var(--fg-muted);
+  }
+
+  .history-load-btn.subtle:hover:not(:disabled) {
+    color: var(--fg);
+    background: var(--bg-hover);
+  }
+
+  .history-load-btn:disabled {
+    opacity: 0.6;
+    cursor: default;
   }
 
   .stream-cap-notice {
