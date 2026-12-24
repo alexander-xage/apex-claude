@@ -568,7 +568,7 @@ textarea::placeholder {
   color: var(--fg-dim);
 }
 
-:is(
+:where(
     button,
     a,
     input,
@@ -587,7 +587,7 @@ textarea::placeholder {
   outline: none;
 }
 
-:is(
+:where(
     button,
     a,
     input[type='checkbox'],
@@ -602,8 +602,8 @@ textarea::placeholder {
     [role='separator'],
     [tabindex]
   ):focus-visible,
-:root[data-tui-focus='keyboard']
-  :is(
+:where(:root[data-tui-focus='keyboard'])
+  :where(
     button,
     a,
     input[type='checkbox'],
@@ -622,7 +622,7 @@ textarea::placeholder {
   outline-offset: -1px;
 }
 
-:is(input:not([type='checkbox']):not([type='radio']), select, textarea):focus-visible {
+:where(input:not([type='checkbox']):not([type='radio']), select, textarea):focus-visible {
   outline: none;
   border-color: var(--accent);
   box-shadow: var(--ring);

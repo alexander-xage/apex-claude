@@ -2474,7 +2474,7 @@
   /* ── Elevated hero prompt card ──────────────────────────────────────── */
   .prompt-card {
     position: relative;
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 65%, transparent));
     border-radius: var(--radius-xl, 14px);
     background: var(--bg-surface, var(--bg-elevated));
     box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
@@ -2482,14 +2482,11 @@
     display: flex;
     flex-direction: column;
     gap: 10px;
-    transition: border-color var(--dur-fast, 120ms) var(--ease-out, ease),
-      box-shadow var(--dur-fast, 120ms) var(--ease-out, ease);
+    transition: border-color var(--dur-fast, 120ms) var(--ease-out, ease);
   }
 
   .prompt-card:focus-within {
-    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent)),
-      var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.32));
+    border-color: var(--border);
   }
 
   .prompt-input-row {

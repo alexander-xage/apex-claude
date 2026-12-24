@@ -4551,6 +4551,14 @@
     color: var(--fg-dim);
   }
 
+  .cmd-picker-filter:focus,
+  .cmd-picker-filter:focus-visible {
+    outline: none;
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+
   .cmd-picker-close {
     display: inline-flex;
     align-items: center;

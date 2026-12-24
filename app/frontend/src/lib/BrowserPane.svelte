@@ -1963,9 +1963,12 @@
     padding: 2px 0;
   }
 
+  .url-input:focus,
   .url-input:focus-visible {
     outline: 2px solid transparent;
+    border-color: transparent;
     background: transparent;
+    box-shadow: none;
   }
 
   .url-go-btn {
