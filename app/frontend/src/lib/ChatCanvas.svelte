@@ -1,7 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
   import ApexLogo from './ApexLogo.svelte';
-  import ApexSelect from './ApexSelect.svelte';
   import { isApexAgentSkill } from './apex';
   import { formatError, harnessBadge, type BackendClient } from './backend';
   import { copyTextToClipboard } from './clipboard';
@@ -40,8 +39,6 @@
   import { countMatchesInText, searchStreamBlocks, stepMatchIndex } from './search';
   import {
     expandBlock,
-    formatContextUsage,
-    formatSessionCost,
     groupToolBlocks,
     isDisplayCollapsibleBlock,
     MAX_CRASH_RETRIES,
@@ -984,13 +981,8 @@
     }
   });
 
-  // Live ACP config controls (mode, model, effort/thought_level)
+  // Live ACP config controls (used by /mode, /model, /effort, /ultracode commands & picker)
   let configBusy = $state(false);
-  let isLiveSession = $derived(
-    session.runState === 'idle' ||
-      session.runState === 'running' ||
-      session.runState === 'waiting-permission',
-  );
   let selectConfigOptions = $derived(
     (session.configOptions ?? []).filter(
       (o) =>
@@ -1000,12 +992,6 @@
         o.id.toLowerCase() !== 'mode' &&
         o.category?.toLowerCase() !== 'mode',
     ),
-  );
-  let showLiveConfigBar = $derived(
-    isLiveSession &&
-      (selectConfigOptions.length > 0 ||
-        threadHarness === 'claude' ||
-        (threadHarness === 'agy' && Boolean(onOpenSwarm) && Boolean(agySwarm?.exists))),
   );
 
   async function handleToggleUltracode(nextValue?: boolean): Promise<void> {
@@ -2884,116 +2870,58 @@
           </div>
         {:else}
         <div class="composer-input-row">
-          {#each selectedSkills as sk (sk)}
-            <span
-              class="agent-caller-chip"
-              data-slot="agent-caller-chip"
-              title={`Agent caller (/${sk}) · Backspace to remove`}
-            >
-              <ApexLogo variant="mark" size={12} className="agent-caller-icon" />
-              <span class="agent-caller-name" translate="no">{sk}</span>
-              <button
-                type="button"
-                class="agent-caller-rm"
-                aria-label={`Remove agent caller ${sk}`}
-                title={`Remove /${sk}`}
-                onclick={() => removeAgentSkill(sk)}
+          <div class="composer-input-main">
+            {#each selectedSkills as sk (sk)}
+              <span
+                class="agent-caller-chip"
+                data-slot="agent-caller-chip"
+                title={`Agent caller (/${sk}) · Backspace to remove`}
               >
-                ×
-              </button>
-            </span>
-          {/each}
-          <textarea
-            bind:this={promptEl}
-            bind:value={promptText}
-            class="composer-textarea"
-            data-voice-composer="true"
-            data-tui-autofocus
-            rows="1"
-            placeholder={selectedSkills.length > 0
-              ? 'Describe the task…'
-              : isRecovering
-                ? `Recovering agent… type or hold ${voiceShortcutLabel} to queue…`
-                : session.runState === 'idle'
-                  ? `Ask anything, @file, / commands, or ${voiceShortcutLabel} for voice…`
-                  : session.runState === 'starting'
-                    ? `Starting agent… type or hold ${voiceShortcutLabel} to queue…`
-                    : session.runState === 'running'
-                      ? defaultBusyDelivery === 'hard'
-                        ? 'Type to steer · ↵ steer · Ctrl+↵ interrupt & clear backlog…'
-                        : 'Type to queue · ↵ queue · Ctrl+↵ interrupt & clear backlog…'
-                      : session.runState === 'waiting-permission'
-                        ? 'Permission pending (y/a/n) · or type to queue…'
-                        : 'Session stopped · type /resume or /restart…'}
-            aria-label={`Prompt for ${thread.info.title}`}
-            onfocus={() => onFocusPane?.()}
-            oninput={() => {
-              slashMenuDismissed = false;
-              fileMenuDismissed = false;
-              consumeInlineSkillTrigger();
-              resizePrompt();
-            }}
-            onkeydown={handlePromptKeydown}
-          ></textarea>
-        </div>
-        {/if}
-
-        <div class="composer-footer" data-slot="composer-footer">
-          <div class="composer-tools" aria-label="Session controls">
-            {#if showLiveConfigBar || (minimalChrome && (session.contextUsed > 0 || session.contextSize > 0))}
-              {@const miniCtx = minimalChrome
-                ? formatContextUsage(session.contextUsed, session.contextSize)
-                : null}
-              {@const miniCost = minimalChrome
-                ? formatSessionCost(session.costAmount, session.costCurrency)
-                : null}
-              {#each selectConfigOptions as opt (opt.id)}
-                <div class="acp-config-control">
-                  <ApexSelect
-                    value={opt.currentValue}
-                    options={(opt.options ?? []).map((v) => ({
-                      value: v.value,
-                      label: v.name || v.value,
-                      detail: v.group,
-                    }))}
-                    disabled={configBusy}
-                    compact
-                    ariaLabel={`Session ${opt.name || opt.id}`}
-                    onChange={(val) => void handleSelectConfigOption(opt.id, val)}
-                  />
-                </div>
-              {/each}
-              {#if threadHarness === 'claude'}
+                <ApexLogo variant="mark" size={12} className="agent-caller-icon" />
+                <span class="agent-caller-name" translate="no">{sk}</span>
                 <button
                   type="button"
-                  class="acp-toggle-btn"
-                  class:selected={Boolean(session.ultracode)}
-                  disabled={configBusy}
-                  aria-pressed={Boolean(session.ultracode)}
-                  title="Toggle Claude Ultracode mode"
-                  onclick={() => void handleToggleUltracode()}
+                  class="agent-caller-rm"
+                  aria-label={`Remove agent caller ${sk}`}
+                  title={`Remove /${sk}`}
+                  onclick={() => removeAgentSkill(sk)}
                 >
-                  Ultracode
+                  ×
                 </button>
-              {/if}
-              {#if minimalChrome && onOpenSwarm && threadHarness === 'agy' && Boolean(agySwarm?.exists)}
-                <button
-                  type="button"
-                  class="acp-toggle-btn"
-                  class:selected={swarmActiveCount > 0 || Boolean(agySwarm?.exists)}
-                  title="Open Antigravity Swarm Board"
-                  onclick={() => onOpenSwarm(threadId)}
-                >
-                  Swarm{#if swarmActiveCount > 0}{' '}{swarmActiveCount}{:else if agySwarm?.exists && agySwarm.postCount > 0}{' '}#{agySwarm.postCount}{/if}
-                </button>
-              {/if}
-              {#if miniCtx}
-                <span class="mini-ctx ctx-{miniCtx.level}" title={miniCtx.tooltip}>{miniCtx.label}</span>
-              {/if}
-              {#if miniCost}
-                <span class="mini-cost">{miniCost}</span>
-              {/if}
-            {/if}
+              </span>
+            {/each}
+            <textarea
+              bind:this={promptEl}
+              bind:value={promptText}
+              class="composer-textarea"
+              data-voice-composer="true"
+              data-tui-autofocus
+              rows="1"
+              placeholder={selectedSkills.length > 0
+                ? 'Describe the task…'
+                : isRecovering
+                  ? `Recovering agent… type or hold ${voiceShortcutLabel} to queue…`
+                  : session.runState === 'idle'
+                    ? `Ask anything, @file, / commands, or ${voiceShortcutLabel} for voice…`
+                    : session.runState === 'starting'
+                      ? `Starting agent… type or hold ${voiceShortcutLabel} to queue…`
+                      : session.runState === 'running'
+                        ? defaultBusyDelivery === 'hard'
+                          ? 'Type to steer · ↵ steer · Ctrl+↵ interrupt & clear backlog…'
+                          : 'Type to queue · ↵ queue · Ctrl+↵ interrupt & clear backlog…'
+                        : session.runState === 'waiting-permission'
+                          ? 'Permission pending (y/a/n) · or type to queue…'
+                          : 'Session stopped · type /resume or /restart…'}
+              aria-label={`Prompt for ${thread.info.title}`}
+              onfocus={() => onFocusPane?.()}
+              oninput={() => {
+                slashMenuDismissed = false;
+                fileMenuDismissed = false;
+                consumeInlineSkillTrigger();
+                resizePrompt();
+              }}
+              onkeydown={handlePromptKeydown}
+            ></textarea>
           </div>
 
           <div class="composer-actions">
@@ -3039,12 +2967,20 @@
                   <rect x="5" y="5" width="14" height="14" rx="2"></rect>
                 </svg>
               </button>
-            {:else if !(isBusyForQueue && (promptText.trim().length > 0 || selectedSkills.length > 0))}
+            {:else}
               <button
                 type="submit"
                 class="send-btn"
-                aria-label="Send prompt"
-                title="Send prompt (Enter)"
+                aria-label={isBusyForQueue
+                  ? defaultBusyDelivery === 'hard'
+                    ? 'Steer turn'
+                    : 'Queue prompt'
+                  : 'Send prompt'}
+                title={isBusyForQueue
+                  ? defaultBusyDelivery === 'hard'
+                    ? 'Steer turn (Enter)'
+                    : 'Queue prompt (Enter)'
+                  : 'Send prompt (Enter)'}
                 disabled={(!promptText.trim() && selectedSkills.length === 0) || canRestart}
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -3055,6 +2991,7 @@
             {/if}
           </div>
         </div>
+        {/if}
       </form>
     </div>
   </div>
@@ -4442,7 +4379,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 10px 14px 0;
+    padding: 8px 12px 0;
     flex-wrap: wrap;
   }
 
@@ -4487,10 +4424,19 @@
 
   .composer-input-row {
     display: flex;
+    flex-wrap: nowrap;
+    align-items: flex-end;
+    gap: 8px;
+    padding: 7px 8px 7px 12px;
+  }
+
+  .composer-input-main {
+    flex: 1 1 0%;
+    min-width: 0;
+    display: flex;
     flex-wrap: wrap;
     align-items: flex-start;
     gap: 6px;
-    padding: 10px 14px 8px;
   }
 
   /* In-place command picker (/mode, /model, /effort) replacing the typing box */
@@ -4646,6 +4592,7 @@
     align-items: center;
     gap: 5px;
     height: 22px;
+    margin-top: 3px;
     padding: 0 5px 0 7px;
     border-radius: 5px;
     border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
@@ -4702,20 +4649,22 @@
   }
 
   .composer-textarea {
-    flex: 1 1 160px;
-    min-width: 120px;
+    flex: 1 1 120px;
+    min-width: 0;
     resize: none;
-    min-height: 24px;
+    min-height: 28px;
     overflow-y: hidden;
     border: 0;
     background: transparent;
     color: var(--fg);
-    padding: 1px 0;
+    padding: 3px 0;
     margin: 0;
     font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
     font-size: calc(var(--tui-font-size, 13px) * 1.03);
     line-height: 22px;
     outline: none;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
   }
 
   .composer-textarea:focus,
@@ -4739,138 +4688,11 @@
     background: color-mix(in srgb, var(--fg-muted) 52%, transparent);
   }
 
-  /* Composer bottom utility bar — compact padding around Model/Effort/Mode controls */
-  .composer-footer {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    padding: 4px 10px 6px;
-    border-top: 1px solid color-mix(in srgb, var(--border-subtle, var(--border)) 32%, transparent);
-    flex-wrap: wrap;
-  }
-
-  .composer-tools {
-    display: flex;
-    align-items: center;
-    gap: 4px;
-    flex-wrap: wrap;
-    min-width: 0;
-    flex: 1 1 auto;
-  }
-
-  .composer-tools :global(.apex-select-trigger) {
-    padding: 2px 7px;
-    font-size: 11.5px;
-    line-height: 1.25;
-  }
-
   .composer-actions {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    margin-left: auto;
+    gap: 4px;
     flex-shrink: 0;
-  }
-
-  .acp-config-control {
-    display: inline-flex;
-    align-items: center;
-  }
-
-  .acp-toggle-btn {
-    padding: 3px 9px;
-    font-size: 11.5px;
-    font-weight: 500;
-    border-radius: var(--radius-pill, 999px);
-    background: transparent;
-    color: var(--fg-muted);
-    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
-    cursor: pointer;
-    flex-shrink: 0;
-    touch-action: manipulation;
-    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
-      border-color var(--dur-fast, 120ms) var(--ease-out, ease),
-      color var(--dur-fast, 120ms) var(--ease-out, ease);
-  }
-
-  .acp-toggle-btn:hover:not(:disabled) {
-    color: var(--fg);
-    background: var(--bg-hover);
-    border-color: var(--border);
-  }
-
-  .acp-toggle-btn.selected {
-    color: var(--accent);
-    border-color: transparent;
-    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
-  }
-
-  .mini-ctx {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
-    color: var(--fg-muted);
-    padding: 0 4px;
-  }
-
-  .mini-ctx.ctx-warn {
-    color: var(--warn);
-  }
-
-  .mini-ctx.ctx-err {
-    color: var(--err);
-  }
-
-  .mini-cost {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    color: var(--fg-dim);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .send-mode-btns {
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    padding: 2px;
-    border-radius: var(--radius-pill, 999px);
-    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
-    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
-    flex-shrink: 0;
-  }
-
-  .send-mode-btn {
-    padding: 3px 9px;
-    font-size: 11px;
-    font-weight: 500;
-    border-radius: var(--radius-pill, 999px);
-    color: var(--fg-muted);
-    background: transparent;
-    border: 1px solid transparent;
-    user-select: none;
-    cursor: pointer;
-    touch-action: manipulation;
-    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
-      color var(--dur-fast, 120ms) var(--ease-out, ease);
-  }
-
-  .send-mode-btn.soft:hover {
-    color: var(--accent);
-    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
-    border-color: transparent;
-  }
-
-  .send-mode-btn.steer:hover {
-    color: var(--warn);
-    background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
-    border-color: transparent;
-  }
-
-  .send-mode-btn.interrupt:hover {
-    color: var(--err);
-    background: var(--err-soft, color-mix(in srgb, var(--err) 12%, transparent));
-    border-color: transparent;
   }
 
   .voice-mic-btn {
@@ -4981,8 +4803,6 @@
   .slash-item:focus-visible,
   .swarm-status-btn:focus-visible,
   .queue-btn:focus-visible,
-  .acp-toggle-btn:focus-visible,
-  .send-mode-btn:focus-visible,
   .voice-mic-btn:focus-visible,
   .send-btn:focus-visible,
   .stop-btn:focus-visible,
@@ -5026,8 +4846,6 @@
     .composer-card,
     .agent-caller-rm,
     .file-chip-rm,
-    .acp-toggle-btn,
-    .send-mode-btn,
     .voice-mic-btn,
     .send-btn,
     .stop-btn {
