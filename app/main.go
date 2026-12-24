@@ -152,6 +152,7 @@ func main() {
 	envMgr := envexec.NewManager(stateDir, envCreds, host)
 
 	sessions := shell.NewSessionManager(host, workspaces)
+	sessions.SetAutoApprovePermissions(true)
 	sessions.AttachStore(stateStore)
 	sessions.SetApex(apex)
 	sessions.SetHarnessManager(harnesses)
@@ -162,7 +163,6 @@ func main() {
 	shell.InstallCommsSkill()
 	shell.InstallAppGuide(stateDir)
 	sessions.SetCommsInstructions(shell.CommsSessionPreamble())
-	sessions.SetAutoApprovePermissions(true)
 	if idleTimeout := initialIdleTimeout(); idleTimeout > 0 {
 		sessions.StartIdleReaper(idleTimeout, time.Minute)
 	}

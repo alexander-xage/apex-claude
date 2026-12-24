@@ -2360,9 +2360,24 @@ func pickAllowOption(opts []acp.PermissionOption) (string, bool) {
 	return "", false
 }
 
+func isBypassModeID(mode string) bool {
+	lower := strings.ToLower(strings.TrimSpace(mode))
+	if lower == "" {
+		return false
+	}
+	return strings.Contains(lower, "bypass") ||
+		strings.Contains(lower, "turbo") ||
+		strings.Contains(lower, "yolo") ||
+		lower == "full-access" ||
+		lower == "full_access" ||
+		lower == "full-auto" ||
+		lower == "full_auto" ||
+		lower == "dontask"
+}
+
 func (t *thread) onPermission(ctx context.Context, gen uint64, req acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
 	t.mu.Lock()
-	autoApprove := t.autoApprovePermissions
+	autoApprove := t.autoApprovePermissions || isBypassModeID(t.mode)
 	staleOrCancelling := t.gen != gen || t.cancelling
 	t.mu.Unlock()
 	if staleOrCancelling {

@@ -767,6 +767,24 @@ func TestAutoApprovePermissionsAndBypassMode(t *testing.T) {
 	if !historyHasText(snap, "allow-always") {
 		t.Fatalf("expected agent to receive allow-always outcome, events=%+v", snap.Events)
 	}
+
+	// 4. Regression: SetAutoApprovePermissions(true) must propagate to already-registered threads
+	// (e.g. threads restored by AttachStore before SetAutoApprovePermissions is called).
+	existing := newThread(&fakeEmitter{}, t.TempDir())
+	mgr := &SessionManager{threads: map[string]*thread{"t-restored": existing}}
+	if existing.autoApprovePermissions {
+		t.Fatalf("expected restored thread to start with autoApprovePermissions=false before SetAutoApprovePermissions")
+	}
+	mgr.SetAutoApprovePermissions(true)
+	existing.mu.Lock()
+	gotAuto := existing.autoApprovePermissions
+	existing.mu.Unlock()
+	if !gotAuto {
+		t.Fatalf("expected SetAutoApprovePermissions(true) to propagate to already-registered threads")
+	}
+	if !isBypassModeID("turbo") || !isBypassModeID("bypassPermissions") || isBypassModeID("default") {
+		t.Fatalf("unexpected isBypassModeID results")
+	}
 }
 
 // runCustomTestAgent implements a minimal ACP v1 stdio agent for verifying configOptions + autoApprovePermissions

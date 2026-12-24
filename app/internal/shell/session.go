@@ -121,10 +121,20 @@ func (m *SessionManager) SetCommsInstructions(preamble string) {
 
 // SetAutoApprovePermissions enables or disables Turbo/Bypass permissions across all ACP sessions:
 // selects each harness's bypass/turbo ACP mode on session start and auto-approves session/request_permission calls.
+// Propagates immediately to all already-registered (including restored) threads as well as future threads.
 func (m *SessionManager) SetAutoApprovePermissions(enabled bool) {
 	m.regMu.Lock()
 	m.autoApprovePermissions = enabled
+	threads := make([]*thread, 0, len(m.threads))
+	for _, t := range m.threads {
+		threads = append(threads, t)
+	}
 	m.regMu.Unlock()
+	for _, t := range threads {
+		t.mu.Lock()
+		t.autoApprovePermissions = enabled
+		t.mu.Unlock()
+	}
 }
 
 // SetMCPStore attaches the persistent global MCP server store injected into every ACP session.
