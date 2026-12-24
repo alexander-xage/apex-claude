@@ -16,3 +16,14 @@ func hideWindow(cmd *exec.Cmd) {
 		CreationFlags: createNoWindow,
 	}
 }
+
+func configureShellCmd(cmd *exec.Cmd) {
+	hideWindow(cmd)
+}
+
+func killShellCmd(cmd *exec.Cmd) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+	_ = cmd.Process.Kill()
+}

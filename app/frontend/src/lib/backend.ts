@@ -118,6 +118,7 @@ import type {
   SessionEvent,
   SessionSnapshot,
   SettingsNavigateEvent,
+  ShellCommandResult,
   SkillDetail,
   SkillListResult,
   SkillSummary,
@@ -300,6 +301,8 @@ export const SESSION_METHODS = {
   sendPrompt: `${SESSION_SERVICE_FQN}.SendPrompt`,
   sendPromptWithFiles: `${SESSION_SERVICE_FQN}.SendPromptWithFiles`,
   submitPrompt: `${SESSION_SERVICE_FQN}.SubmitPrompt`,
+  runShellCommand: `${SESSION_SERVICE_FQN}.RunShellCommand`,
+  cancelShellCommand: `${SESSION_SERVICE_FQN}.CancelShellCommand`,
   updateQueuedPrompt: `${SESSION_SERVICE_FQN}.UpdateQueuedPrompt`,
   removeQueuedPrompt: `${SESSION_SERVICE_FQN}.RemoveQueuedPrompt`,
   clearPromptQueue: `${SESSION_SERVICE_FQN}.ClearPromptQueue`,
@@ -531,6 +534,8 @@ export interface BackendClient {
     files: string[],
     mode: PromptDeliveryMode,
   ): Promise<SubmitPromptResult>;
+  runShellCommand(threadId: string, command: string): Promise<ShellCommandResult>;
+  cancelShellCommand(threadId: string, toolCallId?: string): Promise<void>;
   updateQueuedPrompt(
     threadId: string,
     queueId: string,
@@ -4130,6 +4135,22 @@ export function createWailsBackend(input?: BackendAdapterInput): BackendClient {
       mode: PromptDeliveryMode,
     ): Promise<void> {
       await adapter.callByName(SESSION_METHODS.updateQueuedPrompt, threadId, queueId, mode);
+    },
+
+    async runShellCommand(threadId: string, command: string): Promise<ShellCommandResult> {
+      const raw = (await adapter.callByName(
+        SESSION_METHODS.runShellCommand,
+        threadId,
+        command,
+      )) as Partial<ShellCommandResult> | null | undefined;
+      return {
+        toolCallId: typeof raw?.toolCallId === 'string' ? raw.toolCallId : '',
+        cwd: typeof raw?.cwd === 'string' ? raw.cwd : '',
+      };
+    },
+
+    async cancelShellCommand(threadId: string, toolCallId = ''): Promise<void> {
+      await adapter.callByName(SESSION_METHODS.cancelShellCommand, threadId, toolCallId);
     },
 
     async removeQueuedPrompt(threadId: string, queueId: string): Promise<QueuedPromptItem> {

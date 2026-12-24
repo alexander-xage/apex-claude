@@ -148,6 +148,7 @@
 
   const initialDraft = getThreadDraft(untrack(() => threadId));
   let promptText = $state(initialDraft.text);
+  let shellMode = $state(false);
   let historyCursor = $state<PromptHistoryCursor>({ index: null, draft: '' });
   let actionBusy = $state(false);
   let respondingPermissionId = $state<string | null>(null);
@@ -446,7 +447,7 @@
   });
 
   let slashQuery = $derived.by(() => {
-    if (slashMenuDismissed) return null;
+    if (shellMode || slashMenuDismissed) return null;
     if (!promptText.startsWith('/') || promptText.includes('\n')) return null;
     const firstSpace = promptText.indexOf(' ');
     if (firstSpace !== -1) return null;
@@ -764,7 +765,7 @@
   let fileSearchSeq = 0;
 
   let atMention = $derived.by<{ start: number; query: string } | null>(() => {
-    if (fileMenuDismissed || slashQuery !== null) return null;
+    if (shellMode || fileMenuDismissed || slashQuery !== null) return null;
     const match = /(?:^|\s)@([^\s@]*)$/.exec(promptText);
     if (!match) return null;
     const atOffset = promptText.lastIndexOf('@');
@@ -874,6 +875,11 @@
   let defaultBusyDelivery = $derived<'soft' | 'hard'>(
     midRunDelivery === 'steer' ? 'hard' : 'soft',
   );
+  let shellCwdLabel = $derived.by(() => {
+    if (!effectiveCwd) return 'project dir';
+    const parts = effectiveCwd.replace(/[\\/]+$/, '').split(/[\\/]/);
+    return parts[parts.length - 1] || effectiveCwd;
+  });
   let hasWaitingSteer = $derived(
     session.activeToolCount > 0 && session.queuedPrompts.some((q) => q.mode === 'hard'),
   );
@@ -1103,6 +1109,7 @@
       promptText = nextDraft.text;
       attachedFiles = [...nextDraft.files];
       selectedSkills = [];
+      shellMode = false;
       historyCursor = { index: null, draft: '' };
       localError = null;
       pinnedToBottom = true;
@@ -1519,6 +1526,35 @@
     const raw = promptText;
     const trimmed = raw.trim();
     const skillsToSend = [...selectedSkills];
+
+    // Shell mode (`!` prefix or interactive shellMode) runs locally in the project cwd
+    // regardless of ACP agent state (idle, busy, or stopped) and never sends to the LLM.
+    const isShellSubmit = shellMode || (skillsToSend.length === 0 && trimmed.startsWith('!'));
+    if (isShellSubmit) {
+      const shellCmd = (shellMode ? trimmed : trimmed.slice(1)).trim();
+      if (!shellCmd) return;
+      pushPromptHistory(`!${shellCmd}`);
+      historyCursor = { index: null, draft: '' };
+      promptText = '';
+      shellMode = false;
+      clearThreadDraft(threadId);
+      slashMenuDismissed = false;
+      fileMenuItems = [];
+      fileMenuDismissed = false;
+      localError = null;
+      pinnedToBottom = true;
+      void tick().then(resizePrompt);
+      try {
+        await client.runShellCommand(threadId, shellCmd);
+      } catch (err) {
+        promptText = shellCmd;
+        shellMode = true;
+        void tick().then(resizePrompt);
+        localError = formatError(err);
+      }
+      return;
+    }
+
     if (!trimmed && skillsToSend.length === 0) return;
 
     const cmd = skillsToSend.length === 0 ? parseSlashCommand(trimmed) : null;
@@ -1820,8 +1856,21 @@
     return promptEl.scrollHeight <= Math.ceil(lh + py + 4);
   }
 
+  function currentComposerHistoryText(): string {
+    if (shellMode) {
+      return promptText.length > 0 ? `!${promptText}` : '!';
+    }
+    return promptText;
+  }
+
   function applyHistoryEntry(nextText: string): void {
-    promptText = nextText;
+    if (nextText.startsWith('!')) {
+      shellMode = true;
+      promptText = nextText.slice(1);
+    } else {
+      shellMode = false;
+      promptText = nextText;
+    }
     slashMenuDismissed = true;
     fileMenuDismissed = true;
     fileMenuItems = [];
@@ -1835,6 +1884,38 @@
   }
 
   function handlePromptKeydown(event: KeyboardEvent): void {
+    if (
+      event.key === '!' &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !shellMode &&
+      promptText.length === 0 &&
+      selectedSkills.length === 0
+    ) {
+      event.preventDefault();
+      shellMode = true;
+      slashMenuDismissed = true;
+      fileMenuDismissed = true;
+      fileMenuItems = [];
+      return;
+    }
+
+    if (
+      event.key === 'Backspace' &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      shellMode &&
+      promptEl &&
+      (promptEl.selectionStart ?? 0) === 0 &&
+      (promptEl.selectionEnd ?? 0) === 0 &&
+      promptText.length === 0
+    ) {
+      event.preventDefault();
+      shellMode = false;
+      return;
+    }
     if (
       event.key === 'Backspace' &&
       !event.ctrlKey &&
@@ -1921,6 +2002,7 @@
         if (event.key === 'ArrowUp') {
           // Pressing Up in an empty prompt pops the most recently queued command for editing.
           if (
+            !shellMode &&
             session.queuedPrompts.length > 0 &&
             promptText.length === 0 &&
             selectedSkills.length === 0 &&
@@ -1938,7 +2020,12 @@
             isPromptSingleLine() ||
             (historyCursor.index !== null && !promptText.slice(0, selStart).includes('\n'));
           if (atTop) {
-            const stepped = stepPromptHistory('up', getPromptHistory(), historyCursor, promptText);
+            const stepped = stepPromptHistory(
+              'up',
+              getPromptHistory(),
+              historyCursor,
+              currentComposerHistoryText(),
+            );
             if (stepped.changed) {
               event.preventDefault();
               historyCursor = stepped.cursor;
@@ -1952,7 +2039,12 @@
             isPromptSingleLine() ||
             !promptText.slice(selEnd).includes('\n');
           if (atBottom) {
-            const stepped = stepPromptHistory('down', getPromptHistory(), historyCursor, promptText);
+            const stepped = stepPromptHistory(
+              'down',
+              getPromptHistory(),
+              historyCursor,
+              currentComposerHistoryText(),
+            );
             if (stepped.changed) {
               event.preventDefault();
               historyCursor = stepped.cursor;
@@ -1964,6 +2056,12 @@
       }
     }
 
+    if (shellMode && shouldSubmitPrompt(event)) {
+      event.preventDefault();
+      void handleSubmit('soft');
+      return;
+    }
+
     const delivery = resolvePromptSubmitDelivery(event, isBusyForQueue, defaultBusyDelivery);
     if (delivery) {
       event.preventDefault();
@@ -1973,7 +2071,9 @@
 
     if (event.key === 'Escape' && !activePermission) {
       event.preventDefault();
-      if (localNotice) {
+      if (shellMode) {
+        shellMode = false;
+      } else if (localNotice) {
         localNotice = null;
       } else if (isTurnActive) {
         void handleCancelTurn();
@@ -2084,6 +2184,15 @@
       event.preventDefault();
       if (promptText.length === 0) {
         promptText = '/';
+      }
+      promptEl?.focus();
+      return;
+    }
+
+    if (event.key === '!') {
+      event.preventDefault();
+      if (promptText.length === 0 && selectedSkills.length === 0) {
+        shellMode = true;
       }
       promptEl?.focus();
       return;
@@ -2867,6 +2976,7 @@
 
       <form
         class="composer-card"
+        class:shell-mode={shellMode}
         data-slot="composer"
         onsubmit={(e) => {
           e.preventDefault();
@@ -2965,54 +3075,88 @@
         {:else}
         <div class="composer-input-row">
           <div class="composer-input-main">
-            {#each selectedSkills as sk (sk)}
+            {#if shellMode}
               <span
-                class="agent-caller-chip"
-                data-slot="agent-caller-chip"
-                title={`Agent caller (/${sk}) · Backspace to remove`}
+                class="shell-mode-chip"
+                data-slot="shell-mode-chip"
+                title={`Shell mode · runs in ${effectiveCwd || 'project directory'} · Backspace or Esc to exit`}
               >
-                <ApexLogo variant="mark" size={12} className="agent-caller-icon" />
-                <span class="agent-caller-name" translate="no">{sk}</span>
+                <span class="shell-mode-bang" aria-hidden="true">!</span>
+                <span class="shell-mode-cwd truncate" translate="no">{shellCwdLabel}</span>
                 <button
                   type="button"
-                  class="agent-caller-rm"
-                  aria-label={`Remove agent caller ${sk}`}
-                  title={`Remove /${sk}`}
-                  onclick={() => removeAgentSkill(sk)}
+                  class="shell-mode-rm"
+                  aria-label="Exit shell mode"
+                  title="Exit shell mode (Esc)"
+                  onclick={() => {
+                    shellMode = false;
+                    promptEl?.focus();
+                  }}
                 >
                   ×
                 </button>
               </span>
-            {/each}
+            {:else}
+              {#each selectedSkills as sk (sk)}
+                <span
+                  class="agent-caller-chip"
+                  data-slot="agent-caller-chip"
+                  title={`Agent caller (/${sk}) · Backspace to remove`}
+                >
+                  <ApexLogo variant="mark" size={12} className="agent-caller-icon" />
+                  <span class="agent-caller-name" translate="no">{sk}</span>
+                  <button
+                    type="button"
+                    class="agent-caller-rm"
+                    aria-label={`Remove agent caller ${sk}`}
+                    title={`Remove /${sk}`}
+                    onclick={() => removeAgentSkill(sk)}
+                  >
+                    ×
+                  </button>
+                </span>
+              {/each}
+            {/if}
             <textarea
               bind:this={promptEl}
               bind:value={promptText}
               class="composer-textarea"
+              class:shell-input={shellMode}
               data-voice-composer="true"
               data-tui-autofocus
               rows="1"
-              placeholder={selectedSkills.length > 0
-                ? 'Describe the task…'
-                : isRecovering
-                  ? `Recovering agent… type or hold ${voiceShortcutLabel} to queue…`
-                  : session.runState === 'idle'
-                    ? `Ask anything, @file, / commands, or ${voiceShortcutLabel} for voice…`
-                    : session.runState === 'starting'
-                      ? `Starting agent… type or hold ${voiceShortcutLabel} to queue…`
-                      : session.runState === 'running'
-                        ? defaultBusyDelivery === 'hard'
-                          ? 'Type to steer · ↵ steer · Ctrl+↵ interrupt & clear backlog…'
-                          : 'Type to queue · ↵ queue · Ctrl+↵ interrupt & clear backlog…'
-                        : session.runState === 'waiting-permission'
-                          ? 'Permission pending (y/a/n) · or type to queue…'
-                          : 'Session stopped · type /resume or /restart…'}
-              aria-label={`Prompt for ${thread.info.title}`}
+              placeholder={shellMode
+                ? `Run shell command in ${effectiveCwd || 'project dir'}… (↵ run · Esc exit)`
+                : selectedSkills.length > 0
+                  ? 'Describe the task…'
+                  : isRecovering
+                    ? `Recovering agent… type or hold ${voiceShortcutLabel} to queue…`
+                    : session.runState === 'idle'
+                      ? `Ask anything, ! shell, @file, / commands, or ${voiceShortcutLabel} for voice…`
+                      : session.runState === 'starting'
+                        ? `Starting agent… type or hold ${voiceShortcutLabel} to queue…`
+                        : session.runState === 'running'
+                          ? defaultBusyDelivery === 'hard'
+                            ? 'Type to steer · ! shell · ↵ steer · Ctrl+↵ interrupt & clear backlog…'
+                            : 'Type to queue · ! shell · ↵ queue · Ctrl+↵ interrupt & clear backlog…'
+                          : session.runState === 'waiting-permission'
+                            ? 'Permission pending (y/a/n) · or type to queue…'
+                            : 'Session stopped · ! shell or /resume /restart…'}
+              aria-label={shellMode
+                ? `Shell command in ${effectiveCwd || 'project directory'}`
+                : `Prompt for ${thread.info.title}`}
               onfocus={() => onFocusPane?.()}
               oninput={() => {
                 historyCursor = { index: null, draft: '' };
+                if (!shellMode && selectedSkills.length === 0 && promptText.startsWith('!')) {
+                  shellMode = true;
+                  promptText = promptText.slice(1);
+                }
                 slashMenuDismissed = false;
                 fileMenuDismissed = false;
-                consumeInlineSkillTrigger();
+                if (!shellMode) {
+                  consumeInlineSkillTrigger();
+                }
                 resizePrompt();
               }}
               onkeydown={handlePromptKeydown}
@@ -3050,7 +3194,7 @@
               </button>
             {/if}
 
-            {#if isTurnActive && promptText.trim().length === 0 && selectedSkills.length === 0}
+            {#if !shellMode && isTurnActive && promptText.trim().length === 0 && selectedSkills.length === 0}
               <button
                 type="button"
                 class="stop-btn"
@@ -3066,17 +3210,24 @@
               <button
                 type="submit"
                 class="send-btn"
-                aria-label={isBusyForQueue
-                  ? defaultBusyDelivery === 'hard'
-                    ? 'Steer turn'
-                    : 'Queue prompt'
-                  : 'Send prompt'}
-                title={isBusyForQueue
-                  ? defaultBusyDelivery === 'hard'
-                    ? 'Steer turn (Enter)'
-                    : 'Queue prompt (Enter)'
-                  : 'Send prompt (Enter)'}
-                disabled={(!promptText.trim() && selectedSkills.length === 0) || canRestart}
+                class:shell-send={shellMode}
+                aria-label={shellMode
+                  ? 'Run shell command'
+                  : isBusyForQueue
+                    ? defaultBusyDelivery === 'hard'
+                      ? 'Steer turn'
+                      : 'Queue prompt'
+                    : 'Send prompt'}
+                title={shellMode
+                  ? `Run in ${effectiveCwd || 'project directory'} (Enter)`
+                  : isBusyForQueue
+                    ? defaultBusyDelivery === 'hard'
+                      ? 'Steer turn (Enter)'
+                      : 'Queue prompt (Enter)'
+                    : 'Send prompt (Enter)'}
+                disabled={shellMode
+                  ? !promptText.trim()
+                  : (!promptText.trim() && selectedSkills.length === 0) || canRestart}
               >
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <line x1="12" y1="19" x2="12" y2="5"></line>
@@ -4470,6 +4621,11 @@
     border-color: var(--border);
   }
 
+  .composer-card.shell-mode,
+  .composer-card.shell-mode:focus-within {
+    border-color: color-mix(in srgb, var(--warn) 48%, var(--border));
+  }
+
   .attached-files-bar {
     display: flex;
     align-items: center;
@@ -4681,6 +4837,68 @@
     max-width: 45%;
   }
 
+  .shell-mode-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    margin-top: 3px;
+    max-width: 180px;
+    padding: 0 5px 0 7px;
+    border-radius: 5px;
+    border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
+    border-left: 2.5px solid var(--warn);
+    background: var(--warn-soft, color-mix(in srgb, var(--warn) 14%, transparent));
+    color: var(--warn);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1;
+    flex-shrink: 0;
+    user-select: none;
+  }
+
+  .shell-mode-bang {
+    color: var(--warn);
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .shell-mode-cwd {
+    color: var(--fg);
+    font-weight: 500;
+    min-width: 0;
+  }
+
+  .shell-mode-rm {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-xs, 4px);
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 13px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0.7;
+    flex-shrink: 0;
+  }
+
+  .shell-mode-rm:hover {
+    opacity: 1;
+    background: color-mix(in srgb, var(--warn) 20%, transparent);
+    color: var(--fg);
+  }
+
+  .composer-textarea.shell-input {
+    font-family: var(--font-mono);
+    font-size: calc(var(--tui-font-size, 13px) * 0.98);
+  }
+
   /* Custom-shaped inline Agent-Caller boxed badge */
   .agent-caller-chip {
     display: inline-flex;
@@ -4860,6 +5078,11 @@
     color: var(--accent-fg, #fff);
   }
 
+  .send-btn.shell-send:not(:disabled) {
+    background: var(--warn);
+    color: var(--bg, #0b0c0f);
+  }
+
   .send-btn:hover:not(:disabled) {
     opacity: 0.9;
     border-color: transparent;
@@ -4902,6 +5125,7 @@
   .send-btn:focus-visible,
   .stop-btn:focus-visible,
   .agent-caller-rm:focus-visible,
+  .shell-mode-rm:focus-visible,
   .file-chip-rm:focus-visible {
     outline: none;
     box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));

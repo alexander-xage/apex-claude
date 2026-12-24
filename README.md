@@ -69,7 +69,7 @@ Wails) for running multiple coding agents side by side over the Agent Client Pro
   redacted Snapshot drawer, backed by a pure-Go control plane with **`ChromiumCEFDriver`** plus optional external
   **Chromium CDP** and **Gecko BiDi** fallbacks, 5-layer zero-leak Vault defense, and togglable internal/external 12-tool
   `apexcode-browser` MCP under **Settings → MCP**), live Claude `/ultracode [on|off]` mid-session, `@file`
-  prompt autocomplete with ACP embedded resource blocks, full-width left-aligned inline TUI chat composer with in-place `/mode`/`/model`/`/effort` picker
+  prompt autocomplete with ACP embedded resource blocks, full-width left-aligned inline TUI chat composer with `!` shell mode (running in the project's current working directory), 100-command prompt history (`↑`/`↓` + `↑` to edit queued commands), and in-place `/mode`/`/model`/`/effort` picker
   plus agent-advertised slash commands, diff-rendering permission prompts, session cost/context telemetry, right-click
   context menus, external & detached windows (`Cmd+Shift+T` / `Cmd+Shift+O`), launcher prompt box with per-account
   provider/model/effort selectors and `/onboard` guided project onboarding wizard (existing/clone/new repos with static

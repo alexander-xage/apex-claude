@@ -194,8 +194,10 @@ type thread struct {
 	promptQueue    []queuedUserPrompt // bounded delivery queue of user prompts submitted mid-run
 	promptQueueSeq int
 	queuePaused    bool            // paused after explicit user CancelTurn when prompts remain queued
-	activeTools     map[string]bool // toolCallIds currently pending/in_progress in the active turn
-	inFlightPrompts int             // count of active session/prompt RPCs (1 normally, >1 during concurrent agy steer)
+	activeTools     map[string]bool               // toolCallIds currently pending/in_progress in the active turn
+	inFlightPrompts int                           // count of active session/prompt RPCs (1 normally, >1 during concurrent agy steer)
+	shellCmdSeq     int                           // monotonic sequence for inline `!` shell blocks
+	shellCancels    map[string]context.CancelFunc // running inline `!` shell commands keyed by toolCallId
 	turnOutput      string
 	lastOutput   string
 	sentToParent           bool   // worker called send_message to parentThreadID during the active turn
@@ -1523,6 +1525,9 @@ func (t *thread) stop(closing bool, notice string) {
 	})
 	if cancelRecover != nil {
 		cancelRecover()
+	}
+	if closing {
+		t.cancelAllShellCommands()
 	}
 	t.revokeAllMCP()
 	if cancelStart != nil {

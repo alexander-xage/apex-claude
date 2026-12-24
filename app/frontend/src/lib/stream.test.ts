@@ -922,4 +922,41 @@ describe('groupToolBlocks and nextDisplayBlockFocus', () => {
     expect(hydrated.activeToolCount).toBe(1);
     expect(hydrated.queuedPrompts).toEqual([{ id: 'q9', text: 'hydrated prompt', mode: 'interrupt' }]);
   });
+
+  it('auto-expands inline shell-* tool blocks and keeps consecutive shell blocks ungrouped', () => {
+    let state = createInitialSessionState();
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 1,
+        kind: 'tool_call',
+        toolCallId: 'shell-1',
+        title: '! pwd',
+        toolKind: 'shell',
+        status: 'completed',
+        content: [{ type: 'text', text: '/repo' }],
+      }),
+    );
+    state = applySessionEvent(
+      state,
+      ev({
+        seq: 2,
+        kind: 'tool_call',
+        toolCallId: 'shell-2',
+        title: '! ls',
+        toolKind: 'shell',
+        status: 'completed',
+        content: [{ type: 'text', text: 'README.md' }],
+      }),
+    );
+
+    expect(state.blocks).toHaveLength(2);
+    expect(state.blocks[0].kind === 'tool_call' && state.blocks[0].collapsed).toBe(false);
+    expect(state.blocks[1].kind === 'tool_call' && state.blocks[1].collapsed).toBe(false);
+
+    const grouped = groupToolBlocks(state.blocks);
+    expect(grouped).toHaveLength(2);
+    expect(grouped[0].kind).toBe('tool_call');
+    expect(grouped[1].kind).toBe('tool_call');
+  });
 });

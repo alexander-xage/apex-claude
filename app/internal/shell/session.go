@@ -1207,6 +1207,24 @@ func (m *SessionManager) SubmitPrompt(id, text string, files []string, mode Prom
 	return t.SubmitPrompt(text, files, mode)
 }
 
+// RunShellCommand runs a user-initiated `!` shell command in the thread's current working directory.
+func (m *SessionManager) RunShellCommand(id, command string) (ShellCommandResult, error) {
+	t, err := m.get(id)
+	if err != nil {
+		return ShellCommandResult{}, err
+	}
+	return t.RunShellCommand(command)
+}
+
+// CancelShellCommand cancels a running `!` shell command (or all running shell commands when toolCallID == "").
+func (m *SessionManager) CancelShellCommand(id, toolCallID string) error {
+	t, err := m.get(id)
+	if err != nil {
+		return err
+	}
+	return t.CancelShellCommand(toolCallID)
+}
+
 // UpdateQueuedPrompt changes the delivery mode of a queued user prompt on a thread.
 func (m *SessionManager) UpdateQueuedPrompt(id, queueID string, mode PromptDeliveryMode) error {
 	t, err := m.get(id)

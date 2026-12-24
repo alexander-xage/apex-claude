@@ -648,6 +648,11 @@ export interface SubmitPromptResult {
   depth: number;
 }
 
+export interface ShellCommandResult {
+  toolCallId: string;
+  cwd: string;
+}
+
 /**
  * Flat camelCase wire DTO emitted on Wails event `session:event`
  * and carried inside `SessionSnapshot.events`.

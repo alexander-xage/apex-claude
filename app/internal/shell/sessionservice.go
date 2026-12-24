@@ -70,10 +70,20 @@ func (s *SessionService) SendPromptWithFiles(threadID, text string, files []stri
 	return s.m.SendPromptWithFiles(threadID, text, files)
 }
 
-// SubmitPrompt sends a prompt immediately when idle, or queues (soft), steers after active tools (hard),
+// SubmitPrompt sends a prompt immediately when idle, or queues (soft), steers (hard),
 // or cancels immediately (interrupt) when the thread is busy.
 func (s *SessionService) SubmitPrompt(threadID, text string, files []string, mode PromptDeliveryMode) (SubmitPromptResult, error) {
 	return s.m.SubmitPrompt(threadID, text, files, mode)
+}
+
+// RunShellCommand executes a user-initiated `!` shell command in the thread's current working directory.
+func (s *SessionService) RunShellCommand(threadID, command string) (ShellCommandResult, error) {
+	return s.m.RunShellCommand(threadID, command)
+}
+
+// CancelShellCommand aborts a running `!` shell command (or all running shell commands when toolCallID is empty).
+func (s *SessionService) CancelShellCommand(threadID, toolCallID string) error {
+	return s.m.CancelShellCommand(threadID, toolCallID)
 }
 
 // UpdateQueuedPrompt promotes or demotes a queued prompt's delivery mode (soft | hard | interrupt).

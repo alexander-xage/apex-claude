@@ -91,9 +91,14 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   `tokyo-night`, `gruvbox-dark`, `nord`, `catppuccin-mocha`, `light-tui`, `solarized-light`), font size, UI scale,
   `defaultProjectsDir` (used by `CloneWorkspace` and onboarding when no parent dir is supplied), `defaultOffloadRoot`
   (used to suggest per-project offload targets during onboarding), and per-harness default model, default effort, thought
-  visibility, tool-call auto-expand toggles, and per-ACP `midRunDelivery` (`queue` 1-by-1 FIFO vs `steer` post-tool
-  batch nudge via `_session/steering` / `session/steer` / MCP `<user_steer_nudge>`, with keybind-only `Ctrl/Cmd+Enter`
-  Interrupt clearing the full thread backlog) in `ui_state.json` (`Settings → General` / `Settings → TUI`). Both
+  visibility, tool-call auto-expand toggles, and per-ACP `midRunDelivery` (`queue` 1-by-1 FIFO vs `steer` immediate
+  mid-turn injection via native `_session/steering` / `session/steer`, Antigravity concurrent `session/prompt`
+  refcounted by `inFlightPrompts` with permission-wait safety and queue fallback, or MCP `<user_steer_nudge>` on
+  non-steering harnesses; plus keybind-only `Ctrl/Cmd+Enter` Interrupt clearing the full thread backlog) in
+  `ui_state.json` (`Settings → General` / `Settings → TUI`). Chat panes use a full-width left-aligned inline TUI
+  composer (`ChatCanvas.svelte`) with persistent 100-command history (`drafts.ts`), `↑`-arrow editing of queued
+  prompts, and `!` shell mode (`shell_cmd.go` / `SessionService.RunShellCommand`) executing commands in the thread's
+  current working directory into auto-expanded inline stream blocks without mutating ACP turn state. Both
   directory prefs are validated (empty or absolute path without control chars/NUL, never filesystem root) and normalized
   in `ValidateUIPrefs` / `normalizeUIPrefs`. `midnight-black` renders strictly monochrome black-and-white UI chrome with
   color confined to client-side syntax highlighting (`syntax.ts` / `HighlightedCode.svelte`).

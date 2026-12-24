@@ -204,7 +204,7 @@ export function groupToolBlocks(
   const out: DisplayBlock[] = [];
   for (let i = 0; i < blocks.length; i++) {
     const start = blocks[i];
-    if (start.kind !== 'tool_call') {
+    if (start.kind !== 'tool_call' || start.toolCallId.startsWith('shell-')) {
       out.push(start);
       continue;
     }
@@ -218,6 +218,9 @@ export function groupToolBlocks(
     while (j < blocks.length) {
       const cur = blocks[j];
       if (cur.kind === 'tool_call') {
+        if (cur.toolCallId.startsWith('shell-')) {
+          break;
+        }
         run.push(cur);
         toolCallIds.add(cur.toolCallId);
         toolCount++;
@@ -836,7 +839,7 @@ function applyToolEvent(blocks: StreamBlock[], ev: SessionEvent): StreamBlock[] 
     rawOutput: ev.rawOutput,
     content: ev.content ?? [],
     locations: ev.locations ?? [],
-    collapsed: true,
+    collapsed: !toolCallId.startsWith('shell-'),
     timestamp: ev.timestamp,
   };
   const nextBlocks: StreamBlock[] = [...blocks, created];
