@@ -511,6 +511,13 @@
         return;
       }
     }
+    if (item.source === 'builtin' && (item.cmd === '/mode' || item.cmd === '/model' || item.cmd === '/effort')) {
+      const pickerKind = item.cmd.slice(1) as InlineCmdPickerKind;
+      slashMenuDismissed = false;
+      if (openCmdPicker(pickerKind)) {
+        return;
+      }
+    }
     if (item.submitImmediately) {
       promptText = item.cmd;
       slashMenuDismissed = false;
@@ -523,6 +530,225 @@
       resizePrompt();
       promptEl?.focus();
     });
+  }
+
+  // In-place command picker (replaces composer textarea for bare /mode, /model, /effort)
+  type InlineCmdPickerKind = 'mode' | 'model' | 'effort';
+  interface InlineCmdPickerOption {
+    value: string;
+    label: string;
+    description?: string;
+    group?: string;
+    active: boolean;
+  }
+  let activeCmdPicker = $state<InlineCmdPickerKind | null>(null);
+  let cmdPickerFilter = $state('');
+  let cmdPickerIndex = $state(0);
+  let cmdPickerInputEl = $state<HTMLInputElement | null>(null);
+  let cmdPickerListEl = $state<HTMLDivElement | null>(null);
+
+  function getCmdPickerOptionsFor(kind: InlineCmdPickerKind): InlineCmdPickerOption[] {
+    if (kind === 'mode') {
+      const modeOpt = (session.configOptions ?? []).find(
+        (o) => o.category?.toLowerCase() === 'mode' || o.id.toLowerCase() === 'mode',
+      );
+      if (modeOpt && (modeOpt.options?.length ?? 0) > 0) {
+        const cur = modeOpt.currentValue || session.permissionMode || '';
+        return (modeOpt.options ?? []).map((o) => ({
+          value: o.value,
+          label: o.name || o.value,
+          description: o.description,
+          group: o.group,
+          active: o.value === cur,
+        }));
+      }
+      const cur = session.permissionMode || '';
+      return (session.availableModes ?? []).map((m) => ({
+        value: m.id,
+        label: m.name || m.id,
+        description: m.description,
+        active: m.id === cur,
+      }));
+    }
+    if (kind === 'model') {
+      const modelOpt = selectConfigOptions.find(
+        (o) => o.category?.toLowerCase() === 'model' || o.id.toLowerCase() === 'model',
+      );
+      const cur = modelOpt?.currentValue || session.model || '';
+      if (modelOpt && (modelOpt.options?.length ?? 0) > 0) {
+        return (modelOpt.options ?? []).map((o) => ({
+          value: o.value,
+          label: o.name || o.value,
+          description: o.description,
+          group: o.group,
+          active: o.value === cur,
+        }));
+      }
+      return [];
+    }
+    // kind === 'effort'
+    const effortOpt = selectConfigOptions.find(
+      (o) =>
+        o.category?.toLowerCase() === 'thought_level' ||
+        o.id.toLowerCase() === 'thought_level' ||
+        o.id.toLowerCase() === 'effort',
+    );
+    const cur = effortOpt?.currentValue || session.effort || '';
+    if (effortOpt && (effortOpt.options?.length ?? 0) > 0) {
+      return (effortOpt.options ?? []).map((o) => ({
+        value: o.value,
+        label: o.name || o.value,
+        description: o.description,
+        group: o.group,
+        active: o.value === cur,
+      }));
+    }
+    return [];
+  }
+
+  let cmdPickerAllOptions = $derived<InlineCmdPickerOption[]>(
+    activeCmdPicker ? getCmdPickerOptionsFor(activeCmdPicker) : [],
+  );
+
+  let cmdPickerFilteredOptions = $derived.by<InlineCmdPickerOption[]>(() => {
+    const q = cmdPickerFilter.trim().toLowerCase();
+    if (!q) return cmdPickerAllOptions;
+    return cmdPickerAllOptions.filter(
+      (opt) =>
+        opt.label.toLowerCase().includes(q) ||
+        opt.value.toLowerCase().includes(q) ||
+        (opt.description?.toLowerCase().includes(q) ?? false) ||
+        (opt.group?.toLowerCase().includes(q) ?? false),
+    );
+  });
+
+  $effect(() => {
+    if (cmdPickerFilteredOptions.length === 0) {
+      cmdPickerIndex = 0;
+    } else if (cmdPickerIndex >= cmdPickerFilteredOptions.length) {
+      cmdPickerIndex = 0;
+    }
+  });
+
+  function scrollCmdPickerActiveIntoView(): void {
+    void tick().then(() => {
+      const el = cmdPickerListEl?.querySelector<HTMLElement>(`[data-picker-idx="${cmdPickerIndex}"]`);
+      el?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+
+  function openCmdPicker(kind: InlineCmdPickerKind): boolean {
+    const opts = getCmdPickerOptionsFor(kind);
+    if (opts.length === 0) {
+      return false;
+    }
+    activeCmdPicker = kind;
+    cmdPickerFilter = '';
+    const activeIdx = opts.findIndex((o) => o.active);
+    cmdPickerIndex = activeIdx >= 0 ? activeIdx : 0;
+    promptText = '';
+    localNotice = null;
+    localError = null;
+    void tick().then(() => {
+      resizePrompt();
+      cmdPickerInputEl?.focus();
+      scrollCmdPickerActiveIntoView();
+    });
+    return true;
+  }
+
+  function closeCmdPicker(): void {
+    activeCmdPicker = null;
+    cmdPickerFilter = '';
+    cmdPickerIndex = 0;
+    void tick().then(() => {
+      resizePrompt();
+      promptEl?.focus();
+    });
+  }
+
+  async function selectCmdPickerOption(opt: InlineCmdPickerOption): Promise<void> {
+    const kind = activeCmdPicker;
+    if (!kind) return;
+    closeCmdPicker();
+    if (kind === 'mode') {
+      await handleSelectMode(opt.value);
+      return;
+    }
+    if (kind === 'model') {
+      const modelOpt = selectConfigOptions.find(
+        (o) => o.category?.toLowerCase() === 'model' || o.id.toLowerCase() === 'model',
+      );
+      if (modelOpt) {
+        await handleSelectConfigOption(modelOpt.id, opt.value);
+      } else {
+        configBusy = true;
+        localError = null;
+        try {
+          await client.setModel(threadId, opt.value);
+        } catch (err) {
+          localError = formatError(err);
+        } finally {
+          configBusy = false;
+        }
+      }
+      return;
+    }
+    const effortOpt = selectConfigOptions.find(
+      (o) =>
+        o.category?.toLowerCase() === 'thought_level' ||
+        o.id.toLowerCase() === 'thought_level' ||
+        o.id.toLowerCase() === 'effort',
+    );
+    if (effortOpt) {
+      await handleSelectConfigOption(effortOpt.id, opt.value);
+    }
+  }
+
+  function handleCmdPickerKeydown(event: KeyboardEvent): void {
+    const count = cmdPickerFilteredOptions.length;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeCmdPicker();
+      return;
+    }
+    if (event.key === 'ArrowDown' || (event.ctrlKey && event.key.toLowerCase() === 'n')) {
+      if (count > 0) {
+        event.preventDefault();
+        cmdPickerIndex = (cmdPickerIndex + 1) % count;
+        scrollCmdPickerActiveIntoView();
+      }
+      return;
+    }
+    if (event.key === 'ArrowUp' || (event.ctrlKey && event.key.toLowerCase() === 'p')) {
+      if (count > 0) {
+        event.preventDefault();
+        cmdPickerIndex = (cmdPickerIndex - 1 + count) % count;
+        scrollCmdPickerActiveIntoView();
+      }
+      return;
+    }
+    if (event.key === 'Home' && count > 0) {
+      event.preventDefault();
+      cmdPickerIndex = 0;
+      scrollCmdPickerActiveIntoView();
+      return;
+    }
+    if (event.key === 'End' && count > 0) {
+      event.preventDefault();
+      cmdPickerIndex = count - 1;
+      scrollCmdPickerActiveIntoView();
+      return;
+    }
+    if ((event.key === 'Enter' || event.key === 'Tab') && count > 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      const chosen = cmdPickerFilteredOptions[cmdPickerIndex] ?? cmdPickerFilteredOptions[0];
+      if (chosen) {
+        void selectCmdPickerOption(chosen);
+      }
+    }
   }
 
   // @file mention autocomplete & attached context chips
@@ -1342,16 +1568,8 @@
           return;
         case 'mode': {
           if (!cmd.modeId) {
-            const modeOpt = (session.configOptions ?? []).find(
-              (o) => o.category?.toLowerCase() === 'mode' || o.id.toLowerCase() === 'mode',
-            );
-            const names = modeOpt
-              ? (modeOpt.options ?? []).map((o) => o.value)
-              : (session.availableModes ?? []).map((m) => m.id);
-            localNotice =
-              names.length > 0
-                ? `Usage: /mode <id> · available: ${names.join(', ')} (current: ${session.permissionMode || 'default'})`
-                : `Usage: /mode <id> (current: ${session.permissionMode || 'default'})`;
+            if (openCmdPicker('mode')) return;
+            localNotice = `This ACP session does not expose switchable modes (current: ${session.permissionMode || 'default'}).`;
             return;
           }
           await handleSelectMode(cmd.modeId);
@@ -1359,14 +1577,8 @@
         }
         case 'model': {
           if (!cmd.modelId) {
-            const modelOpt = selectConfigOptions.find(
-              (o) => o.category?.toLowerCase() === 'model' || o.id.toLowerCase() === 'model',
-            );
-            const names = (modelOpt?.options ?? []).map((o) => o.value);
-            localNotice =
-              names.length > 0
-                ? `Usage: /model <id> · available: ${names.join(', ')} (current: ${session.model || 'default'})`
-                : `Usage: /model <id> (current: ${session.model || 'default'})`;
+            if (openCmdPicker('model')) return;
+            localNotice = `This ACP session does not expose switchable models (current: ${session.model || 'default'}).`;
             return;
           }
           configBusy = true;
@@ -1388,11 +1600,8 @@
               o.id.toLowerCase() === 'effort',
           );
           if (!cmd.effort) {
-            const names = (effortOpt?.options ?? []).map((o) => o.value);
-            localNotice =
-              names.length > 0
-                ? `Usage: /effort <level> · available: ${names.join(', ')} (current: ${session.effort || effortOpt?.currentValue || 'default'})`
-                : 'This ACP session does not expose a live effort/thought_level option.';
+            if (openCmdPicker('effort')) return;
+            localNotice = 'This ACP session does not expose a live effort/thought_level option.';
             return;
           }
           if (!effortOpt) {
@@ -2636,6 +2845,77 @@
           </div>
         {/if}
 
+        {#if activeCmdPicker}
+          <div
+            class="cmd-picker"
+            data-slot="cmd-picker"
+            role="region"
+            aria-label={`Select ${activeCmdPicker}`}
+          >
+            <div class="cmd-picker-head">
+              <span class="cmd-picker-badge" translate="no">/{activeCmdPicker}</span>
+              <input
+                bind:this={cmdPickerInputEl}
+                bind:value={cmdPickerFilter}
+                type="text"
+                class="cmd-picker-filter"
+                placeholder={`Filter ${activeCmdPicker}… (↑↓ move · ↵ select · Esc cancel)`}
+                aria-label={`Filter ${activeCmdPicker} options`}
+                onkeydown={handleCmdPickerKeydown}
+                oninput={() => {
+                  cmdPickerIndex = 0;
+                }}
+              />
+              <button
+                type="button"
+                class="cmd-picker-close"
+                title="Cancel (Esc)"
+                aria-label="Cancel selection"
+                onclick={closeCmdPicker}
+              >
+                ×
+              </button>
+            </div>
+            <div
+              bind:this={cmdPickerListEl}
+              class="cmd-picker-list"
+              role="listbox"
+              aria-label={`${activeCmdPicker} options`}
+            >
+              {#if cmdPickerFilteredOptions.length === 0}
+                <div class="cmd-picker-empty">No matching {activeCmdPicker} options</div>
+              {:else}
+                {#each cmdPickerFilteredOptions as opt, idx (opt.value)}
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={opt.active}
+                    data-picker-idx={idx}
+                    class="cmd-picker-item"
+                    class:highlighted={idx === cmdPickerIndex}
+                    class:active={opt.active}
+                    disabled={configBusy}
+                    onmouseenter={() => (cmdPickerIndex = idx)}
+                    onclick={() => void selectCmdPickerOption(opt)}
+                  >
+                    <span class="cmd-picker-check" aria-hidden="true">
+                      {opt.active ? '✓' : ''}
+                    </span>
+                    <span class="cmd-picker-label truncate">{opt.label}</span>
+                    {#if opt.label !== opt.value}
+                      <span class="cmd-picker-val truncate" translate="no">{opt.value}</span>
+                    {/if}
+                    {#if opt.description}
+                      <span class="cmd-picker-desc truncate">{opt.description}</span>
+                    {:else if opt.group}
+                      <span class="cmd-picker-desc truncate">{opt.group}</span>
+                    {/if}
+                  </button>
+                {/each}
+              {/if}
+            </div>
+          </div>
+        {:else}
         <div class="composer-input-row">
           {#each selectedSkills as sk (sk)}
             <span
@@ -2687,6 +2967,7 @@
             onkeydown={handlePromptKeydown}
           ></textarea>
         </div>
+        {/if}
 
         <div class="composer-footer" data-slot="composer-footer">
           <div class="composer-tools" aria-label="Session controls">
@@ -4284,6 +4565,145 @@
     align-items: flex-start;
     gap: 6px;
     padding: 10px 14px 8px;
+  }
+
+  /* In-place command picker (/mode, /model, /effort) replacing the typing box */
+  .cmd-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px 6px;
+  }
+
+  .cmd-picker-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border-subtle, var(--border)) 45%, transparent);
+  }
+
+  .cmd-picker-badge {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-soft, color-mix(in srgb, var(--accent) 12%, transparent));
+    padding: 2px 7px;
+    border-radius: var(--radius-sm, 6px);
+    flex-shrink: 0;
+  }
+
+  .cmd-picker-filter {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: 0;
+    background: transparent;
+    color: var(--fg);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
+    font-size: 12.5px;
+    line-height: 1.4;
+    padding: 2px 0;
+    outline: none;
+  }
+
+  .cmd-picker-filter::placeholder {
+    color: var(--fg-dim);
+  }
+
+  .cmd-picker-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: var(--radius-xs, 4px);
+    background: transparent;
+    color: var(--fg-muted);
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .cmd-picker-close:hover {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+
+  .cmd-picker-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 184px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .cmd-picker-empty {
+    padding: 10px 8px;
+    font-size: 12px;
+    color: var(--fg-dim);
+    text-align: center;
+  }
+
+  .cmd-picker-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    padding: 5px 8px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm, 6px);
+    background: transparent;
+    color: var(--fg);
+    font-family: var(--font-sans, -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif);
+    font-size: 12.5px;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      border-color var(--dur-fast, 120ms) var(--ease-out, ease);
+  }
+
+  .cmd-picker-item.highlighted {
+    background: var(--bg-hover);
+    border-color: var(--border-subtle, color-mix(in srgb, var(--border) 60%, transparent));
+  }
+
+  .cmd-picker-item.active .cmd-picker-label {
+    color: var(--accent);
+    font-weight: 600;
+  }
+
+  .cmd-picker-check {
+    width: 14px;
+    flex-shrink: 0;
+    text-align: center;
+    font-size: 11.5px;
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  .cmd-picker-label {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-weight: 500;
+  }
+
+  .cmd-picker-val {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--fg-dim);
+    flex-shrink: 0;
+  }
+
+  .cmd-picker-desc {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--fg-muted);
+    min-width: 0;
+    max-width: 45%;
   }
 
   /* Custom-shaped inline Agent-Caller boxed badge */
