@@ -618,25 +618,21 @@ function isSpaceKey(event: SpacePTTKeyEvent): boolean {
   return event.code === 'Space' || event.key === ' ';
 }
 
-function isMetaKey(event: SpacePTTKeyEvent): boolean {
-  return event.key === 'Meta' || event.code === 'MetaLeft' || event.code === 'MetaRight';
-}
-
 function isCtrlKey(event: SpacePTTKeyEvent): boolean {
   return event.key === 'Control' || event.code === 'ControlLeft' || event.code === 'ControlRight';
 }
 
 /**
- * Matches `Cmd+Space` / `Ctrl+Space` (and `Cmd+Shift+Space` / `Ctrl+Shift+Space`)
- * for Push-to-Talk. Plain Spacebar without Cmd/Ctrl NEVER matches.
+ * Matches `Ctrl+Space` (and `Ctrl+Shift+Space`) on macOS, Linux, and Windows
+ * for Push-to-Talk. Plain Spacebar and `Cmd+Space` (macOS Spotlight) NEVER match.
  */
 export function isPTTShortcut(event: SpacePTTKeyEvent): boolean {
-  return isSpaceKey(event) && Boolean(event.metaKey || event.ctrlKey) && !event.altKey;
+  return isSpaceKey(event) && Boolean(event.ctrlKey) && !event.metaKey && !event.altKey;
 }
 
 /**
- * Matches Push-to-Talk keyboard shortcuts (`Cmd+Space`, `Ctrl+Space`,
- * `Cmd+Shift+Space`, `Ctrl+Shift+Space`) for zero-delay Push-to-Talk.
+ * Matches Push-to-Talk keyboard shortcuts (`Ctrl+Space`, `Ctrl+Shift+Space`)
+ * for zero-delay Push-to-Talk.
  */
 export function isInstantPTTShortcut(event: SpacePTTKeyEvent): boolean {
   return isPTTShortcut(event);
@@ -721,7 +717,6 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
 
   let activeCapture: VoiceAudioCaptureLike | null = null;
   let keyboardPTTActive = false;
-  let pttUsedMeta = false;
   let pttUsedCtrl = false;
   let previewInFlight = false;
   let sessionGen = 0;
@@ -757,7 +752,6 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
     previewText = '';
     error = nextError;
     keyboardPTTActive = false;
-    pttUsedMeta = false;
     pttUsedCtrl = false;
     previewInFlight = false;
     emitState();
@@ -966,7 +960,6 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
 
     event.preventDefault?.();
     keyboardPTTActive = true;
-    pttUsedMeta = Boolean(event.metaKey);
     pttUsedCtrl = Boolean(event.ctrlKey);
     void beginRecording(false, false);
     return true;
@@ -982,12 +975,10 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
       return false;
     }
     const releasedSpace = isSpaceKey(event);
-    const releasedTriggerModifier =
-      (pttUsedMeta && isMetaKey(event)) || (pttUsedCtrl && isCtrlKey(event));
+    const releasedTriggerModifier = pttUsedCtrl && isCtrlKey(event);
     if (releasedSpace || releasedTriggerModifier) {
       event.preventDefault?.();
       keyboardPTTActive = false;
-      pttUsedMeta = false;
       pttUsedCtrl = false;
       void stopAndTranscribe();
       return true;
@@ -1000,7 +991,6 @@ export function createPTTController(options: PTTControllerOptions): PTTControlle
       return;
     }
     keyboardPTTActive = false;
-    pttUsedMeta = false;
     pttUsedCtrl = false;
     await beginRecording(false, false);
   }

@@ -57,7 +57,7 @@ describe('parseSlashCommand', () => {
     expect(HELP_TEXT).toContain('/onboard');
     expect(HELP_TEXT).toContain('/browser');
     expect(HELP_TEXT).toContain('Ctrl+~');
-    expect(HELP_TEXT).toContain('Cmd+Space / Ctrl+Space');
+    expect(HELP_TEXT).toContain('Ctrl+Space');
     expect(HELP_TEXT).not.toContain('Hold Spacebar');
     expect(HELP_TEXT).toContain('new screen');
   });

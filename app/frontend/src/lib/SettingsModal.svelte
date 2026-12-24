@@ -2634,7 +2634,7 @@
                     </span>
                   </div>
                   <p class="hint">
-                    100% local open-source transcription powered by MIT-licensed <code>whisper.cpp</code> and OpenAI Whisper GGML weights. Zero cloud APIs or OS ASR services are used. Hold <strong>Cmd+Space</strong> (macOS) or <strong>Ctrl+Space</strong> (Windows/Linux), hold the <strong>Mic</strong> button, or press <strong>Cmd/Ctrl+Shift+Space</strong> anytime. Plain Spacebar never triggers voice recording.
+                    100% local open-source transcription powered by MIT-licensed <code>whisper.cpp</code> and OpenAI Whisper GGML weights. Zero cloud APIs or OS ASR services are used. Hold <strong>Ctrl+Space</strong> (macOS &amp; Windows/Linux), hold the <strong>Mic</strong> button, or press <strong>Ctrl+Shift+Space</strong> anytime. Plain Spacebar and Cmd+Space never trigger voice recording.
                   </p>
 
                   {#if voiceError || voiceStatus.lastError}
@@ -2660,7 +2660,7 @@
                     <div class="pref-row">
                       <div class="pref-meta">
                         <span class="pref-label">Push-to-Talk Voice Mode</span>
-                        <span class="pref-desc">Hold Cmd+Space / Ctrl+Space (~{voiceStatus.config.holdDelayMs}ms) to dictate into the active prompt</span>
+                        <span class="pref-desc">Hold Ctrl+Space (~{voiceStatus.config.holdDelayMs}ms) to dictate into the active prompt</span>
                       </div>
                       <button
                         type="button"
@@ -2677,7 +2677,7 @@
                     <div class="pref-row">
                       <div class="pref-meta">
                         <span class="pref-label">Live Streaming Preview</span>
-                        <span class="pref-desc">Show rolling local transcript while holding Cmd+Space / Ctrl+Space; refine on release</span>
+                        <span class="pref-desc">Show rolling local transcript while holding Ctrl+Space; refine on release</span>
                       </div>
                       <button
                         type="button"

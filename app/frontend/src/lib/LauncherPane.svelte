@@ -1824,7 +1824,7 @@
             </button>
           {:else if pttSnapshot.state === 'holding'}
             <span class="launcher-voice-tag">Voice</span>
-            <span class="launcher-voice-preview">Hold ⌘Space / Ctrl+Space to start dictation…</span>
+            <span class="launcher-voice-preview">Hold Ctrl+Space to start dictation…</span>
           {:else if pttSnapshot.state === 'transcribing'}
             <span class="launcher-voice-tag">Transcribing</span>
             <span class="launcher-voice-preview truncate">
@@ -1968,7 +1968,7 @@
               class:recording={pttSnapshot.state === 'recording'}
               class:transcribing={pttSnapshot.state === 'transcribing'}
               aria-label="Hold to dictate (local whisper.cpp)"
-              title="Hold to dictate (or ⌘Space / Ctrl+Space)"
+              title="Hold to dictate (or Ctrl+Space)"
               onpointerdown={handleMicPointerDown}
               onpointerup={handleMicPointerUp}
               onpointerleave={handleMicPointerUp}

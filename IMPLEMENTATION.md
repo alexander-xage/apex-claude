@@ -139,7 +139,7 @@ confirmation) and isolates per-account profiles under `<stateDir>/harnesses/acco
   bounded text/code, image, audio (`25 MiB`), video (`50 MiB`), and PDF (`25 MiB`) previews, responsive `@container`
   minified hover-unwrap file rail on narrow panes, `#L...` line-range highlighting, XSS-safe inline chat file links and
   media (`ChatMarkdown.svelte` + `markdown.ts`, opening clicked links in a companion right-side pane via
-  `openFileInRightPane`), the built-in `open_file` MCP tool (`ui:open-file`), `Cmd+Space` / `Ctrl+Space` local voice PTT
+  `openFileInRightPane`), the built-in `open_file` MCP tool (`ui:open-file`), `Ctrl+Space` local voice PTT
   (`voice.ts`), dedicated singleton native Settings window (`KindSettings`, `AppService.OpenSettingsWindow`,
   `settings:navigate`, `SettingsShell.svelte`) alongside the Screen / Pane / Subtab model (`layout.ts`, `tabs.ts`),
   workspaceless scratch threads (`CreateThreadRequest.Scratch`), and macOS `.app` `os.Getwd() == "/"` workspace pruning

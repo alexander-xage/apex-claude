@@ -140,10 +140,8 @@
     onFocusPane,
   }: Props = $props();
 
-  const isMacPlatform =
-    typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent);
-  const voiceShortcutLabel = isMacPlatform ? '⌘Space' : 'Ctrl+Space';
-  const voiceAltShortcutLabel = isMacPlatform ? '⌘⇧Space' : 'Ctrl+Shift+Space';
+  const voiceShortcutLabel = 'Ctrl+Space';
+  const voiceAltShortcutLabel = 'Ctrl+Shift+Space';
 
   const initialDraft = getThreadDraft(untrack(() => threadId));
   let promptText = $state(initialDraft.text);
@@ -3765,7 +3763,7 @@
 
   /* ── Floating modern composer dock ──────────────────────────────────── */
   .composer-dock {
-    padding: 8px clamp(12px, 3%, 24px) 14px;
+    padding: 8px clamp(12px, 3%, 24px) 22px;
     background: var(--bg);
     flex-shrink: 0;
   }
@@ -4217,22 +4215,20 @@
     color: var(--err);
   }
 
-  /* Elevated modern composer card */
+  /* Elevated modern composer card — borders stay neutral on the outer box;
+     focus highlights belong on individual interactive elements inside. */
   .composer-card {
     display: flex;
     flex-direction: column;
     background: var(--bg-surface, var(--bg-elevated));
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 65%, transparent));
     border-radius: var(--radius-lg, 12px);
-    box-shadow: var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
-    transition: border-color var(--dur-fast, 120ms) var(--ease-out, ease),
-      box-shadow var(--dur-fast, 120ms) var(--ease-out, ease);
+    box-shadow: var(--shadow-xs, 0 1px 3px rgba(0, 0, 0, 0.14));
+    transition: border-color var(--dur-fast, 120ms) var(--ease-out, ease);
   }
 
   .composer-card:focus-within {
-    border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
-    box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent)),
-      var(--shadow-sm, 0 2px 8px rgba(0, 0, 0, 0.2));
+    border-color: var(--border);
   }
 
   .attached-files-bar {
@@ -4287,7 +4283,7 @@
     flex-wrap: wrap;
     align-items: flex-start;
     gap: 6px;
-    padding: 12px 14px 10px;
+    padding: 10px 14px 8px;
   }
 
   /* Custom-shaped inline Agent-Caller boxed badge */
@@ -4389,24 +4385,30 @@
     background: color-mix(in srgb, var(--fg-muted) 52%, transparent);
   }
 
-  /* Composer bottom utility bar */
+  /* Composer bottom utility bar — compact padding around Model/Effort/Mode controls */
   .composer-footer {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    padding: 8px 12px 10px;
-    border-top: 1px solid color-mix(in srgb, var(--border-subtle, var(--border)) 45%, transparent);
+    gap: 6px;
+    padding: 4px 10px 6px;
+    border-top: 1px solid color-mix(in srgb, var(--border-subtle, var(--border)) 32%, transparent);
     flex-wrap: wrap;
   }
 
   .composer-tools {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     flex-wrap: wrap;
     min-width: 0;
     flex: 1 1 auto;
+  }
+
+  .composer-tools :global(.apex-select-trigger) {
+    padding: 2px 7px;
+    font-size: 11.5px;
+    line-height: 1.25;
   }
 
   .composer-actions {

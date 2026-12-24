@@ -128,7 +128,7 @@ const SETTINGS_SUBTABS: ReadonlyArray<{
   {
     tab: 'voice',
     label: 'Settings: Voice',
-    subtitle: 'Voice dictation, Cmd+Space / Ctrl+Space push-to-talk & microphone setup',
+    subtitle: 'Voice dictation, Ctrl+Space push-to-talk & microphone setup',
     keywords: 'settings voice audio mic microphone dictation speech cmd space ctrl space',
   },
   {
@@ -421,7 +421,7 @@ export function buildPaletteItems(ctx: PaletteContext): PaletteItem[] {
     category: 'nav',
     badge: 'VOICE',
     title: 'Voice Mode',
-    subtitle: 'Toggle voice dictation (Cmd+Space / Ctrl+Space push-to-talk)',
+    subtitle: 'Toggle voice dictation (Ctrl+Space push-to-talk)',
     keywords: 'voice mode mic microphone dictation speech push to talk cmd space ctrl space toggle voice',
     action: { kind: 'toggle-voice' },
   });
