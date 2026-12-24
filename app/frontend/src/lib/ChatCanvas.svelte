@@ -2762,7 +2762,7 @@
                 <button
                   type="button"
                   class="send-mode-btn steer"
-                  title="Hard Send / Steer (Alt+Enter): wait for active tool(s) to finish cleanly, then steer"
+                  title="Steer (Alt+Enter): inject mid-turn without cancelling (or jump ahead of queue on next turn)"
                   onclick={() => void handleSubmit('hard')}
                 >
                   Steer

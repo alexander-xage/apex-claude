@@ -16,6 +16,7 @@ const (
 	MethodSessionLoad            = "session/load"
 	MethodSessionClose           = "session/close"
 	MethodSessionPrompt          = "session/prompt"
+	MethodSessionSteer           = "session/steer"
 	MethodSessionCancel          = "session/cancel"
 	MethodSessionSetMode         = "session/set_mode"
 	MethodSessionSetModel        = "session/set_model"
@@ -117,6 +118,24 @@ func (r InitializeResponse) SupportsLoadSession() bool {
 		return false
 	}
 	return caps.LoadSession || caps.LoadSessionSnake
+}
+
+// SupportsSteer reports whether AgentCapabilities advertises native mid-turn steering via session/steer
+// (agentCapabilities._meta.steer == true or agentCapabilities.steer == true).
+func (r InitializeResponse) SupportsSteer() bool {
+	if len(r.AgentCapabilities) == 0 {
+		return false
+	}
+	var caps struct {
+		Steer bool `json:"steer"`
+		Meta  *struct {
+			Steer bool `json:"steer"`
+		} `json:"_meta"`
+	}
+	if err := json.Unmarshal(r.AgentCapabilities, &caps); err != nil {
+		return false
+	}
+	return caps.Steer || (caps.Meta != nil && caps.Meta.Steer)
 }
 
 // SupportsSessionClose reports whether AgentCapabilities advertises session/close support.

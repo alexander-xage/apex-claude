@@ -56,13 +56,16 @@ func runQueueTestAgent() {
 	var (
 		cancelMu sync.Mutex
 		cancelCh chan struct{}
+		steerCh  chan string
 	)
-	setCancel := func() chan struct{} {
+	setCancel := func() (chan struct{}, chan string) {
 		cancelMu.Lock()
 		defer cancelMu.Unlock()
 		ch := make(chan struct{})
+		sch := make(chan string, 4)
 		cancelCh = ch
-		return ch
+		steerCh = sch
+		return ch, sch
 	}
 	triggerCancel := func() {
 		cancelMu.Lock()
@@ -74,6 +77,20 @@ func runQueueTestAgent() {
 			}
 		}
 		cancelMu.Unlock()
+	}
+	pushSteer := func(text string) bool {
+		cancelMu.Lock()
+		sch := steerCh
+		cancelMu.Unlock()
+		if sch == nil {
+			return false
+		}
+		select {
+		case sch <- text:
+			return true
+		default:
+			return false
+		}
 	}
 
 	scanner := bufio.NewScanner(os.Stdin)
@@ -89,12 +106,17 @@ func runQueueTestAgent() {
 		}
 		switch msg.Method {
 		case "initialize":
+			caps := map[string]any{}
+			if os.Getenv("APEXCODE_QUEUE_TEST_NATIVE_STEER") == "1" {
+				caps["_meta"] = map[string]any{"steer": true}
+			}
 			send(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      msg.ID,
 				"result": map[string]any{
-					"protocolVersion": 1,
-					"agentInfo":       map[string]any{"name": "queue-test-agent", "version": "1"},
+					"protocolVersion":   1,
+					"agentCapabilities": caps,
+					"agentInfo":         map[string]any{"name": "queue-test-agent", "version": "1"},
 				},
 			})
 		case "session/new":
@@ -107,6 +129,26 @@ func runQueueTestAgent() {
 			})
 		case "session/cancel":
 			triggerCancel()
+		case "session/steer":
+			var p struct {
+				SessionID string `json:"sessionId"`
+				Prompt    []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"prompt"`
+			}
+			_ = json.Unmarshal(msg.Params, &p)
+			var text string
+			for _, b := range p.Prompt {
+				if b.Type == "text" {
+					text += b.Text
+				}
+			}
+			if pushSteer(strings.TrimSpace(text)) {
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": map[string]any{"accepted": true}})
+			} else {
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "no active turn"}})
+			}
 		case "session/prompt":
 			idCopy := append(json.RawMessage(nil), msg.ID...)
 			var p struct {
@@ -123,8 +165,8 @@ func runQueueTestAgent() {
 					text += b.Text
 				}
 			}
-			ch := setCancel()
-			go func(reqID json.RawMessage, sid, prompt string, cancel <-chan struct{}) {
+			ch, sch := setCancel()
+			go func(reqID json.RawMessage, sid, prompt string, cancel <-chan struct{}, steers <-chan string) {
 				switch strings.TrimSpace(prompt) {
 				case "slow-tool":
 					sendUpdate(sid, map[string]any{
@@ -170,6 +212,9 @@ func runQueueTestAgent() {
 				case "slow-text":
 					sendChunk(sid, "thinking...")
 					select {
+					case steered := <-steers:
+						sendChunk(sid, " native-steer:"+steered)
+						send(map[string]any{"jsonrpc": "2.0", "id": reqID, "result": map[string]any{"stopReason": "end_turn"}})
 					case <-time.After(400 * time.Millisecond):
 						sendChunk(sid, " done")
 						send(map[string]any{"jsonrpc": "2.0", "id": reqID, "result": map[string]any{"stopReason": "end_turn"}})
@@ -181,7 +226,7 @@ func runQueueTestAgent() {
 					sendChunk(sid, fmt.Sprintf("reply:%s", strings.TrimSpace(prompt)))
 					send(map[string]any{"jsonrpc": "2.0", "id": reqID, "result": map[string]any{"stopReason": "end_turn"}})
 				}
-			}(idCopy, p.SessionID, text, ch)
+			}(idCopy, p.SessionID, text, ch, sch)
 		}
 	}
 }
@@ -290,18 +335,60 @@ func TestPromptQueue_HardSendWaitsForActiveToolThenSteers(t *testing.T) {
 	})
 
 	final := th.Snapshot()
-	// Tool MUST have completed cleanly ("tool-finished") and NEVER been aborted ("tool-aborted")!
-	if historyHasText(final, "tool-aborted") {
-		t.Fatalf("Hard Send must NOT kill an in-flight tool call")
+	// Steer on a non-native-steer harness MUST NEVER cancel the active turn or kill an in-flight tool call!
+	if historyHasText(final, "tool-aborted") || historyHasText(final, "steered-after-tool") {
+		t.Fatalf("Steer must NOT cancel the active turn on harnesses without native session/steer")
 	}
-	if !historyHasText(final, "tool-finished") {
-		t.Fatalf("expected tool to finish cleanly before steering")
-	}
-	if !historyHasText(final, "steered-after-tool") {
-		t.Fatalf("expected turn to be cancelled cleanly right after tool completion")
+	if !historyHasText(final, "tool-finished") || !historyHasText(final, "post-tool-done") {
+		t.Fatalf("expected active turn to finish naturally before priority steer runs")
 	}
 	if !historyHasText(final, "reply:steer now") || !historyHasText(final, "reply:later soft") {
 		t.Fatalf("expected both steered and later soft replies")
+	}
+}
+
+func TestPromptQueue_NativeSteerInjectsMidTurnWithoutCancelling(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	em := &fakeEmitter{}
+	th := newThread(em, t.TempDir())
+	th.lookup = func(string) (acp.AgentConfig, error) {
+		return acp.AgentConfig{
+			ID:      "claude",
+			Name:    "NativeSteerTest",
+			Command: exe,
+			Args:    []string{"-test.run=^TestHelperQueueAgent$"},
+			Env:     []string{"APEXCODE_QUEUE_TEST_AGENT=1", "APEXCODE_QUEUE_TEST_NATIVE_STEER=1"},
+		}, nil
+	}
+	th.branch = func(string) string { return "" }
+	if _, err := th.Start(StartSessionRequest{Harness: "claude"}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() { th.Stop() })
+
+	if _, err := th.SubmitPrompt("slow-text", nil, PromptDeliverySoft); err != nil {
+		t.Fatalf("start slow-text: %v", err)
+	}
+	waitQueueCond(t, 2*time.Second, "slow-text streaming", func() bool {
+		return historyHasText(th.Snapshot(), "thinking...")
+	})
+
+	resSteer, err := th.SubmitPrompt("pivot now", nil, PromptDeliveryHard)
+	if err != nil || resSteer.Delivery != "steering" {
+		t.Fatalf("native steer = (%+v, %v), want steering", resSteer, err)
+	}
+
+	waitQueueCond(t, 5*time.Second, "native steer injected and turn completed", func() bool {
+		s := th.Snapshot()
+		return s.State == StateIdle && historyHasText(s, "native-steer:pivot now")
+	})
+
+	final := th.Snapshot()
+	if historyHasText(final, "cancelled-text") {
+		t.Fatalf("native steer must NEVER call session/cancel")
 	}
 }
 

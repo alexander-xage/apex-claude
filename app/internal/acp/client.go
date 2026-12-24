@@ -214,6 +214,15 @@ func (c *Client) Prompt(ctx context.Context, sessionID string, prompt []ContentB
 	return resp.StopReason, nil
 }
 
+// Steer injects a user steering message into an active turn without cancelling it. Only call when
+// InitializeResponse.SupportsSteer() is true.
+func (c *Client) Steer(ctx context.Context, sessionID string, prompt []ContentBlock) error {
+	if err := c.conn.Call(ctx, MethodSessionSteer, PromptRequest{SessionID: sessionID, Prompt: prompt}, nil); err != nil {
+		return fmt.Errorf("session/steer: %w", c.explain(err))
+	}
+	return nil
+}
+
 // Cancel asks the agent to stop the session's running turn.
 func (c *Client) Cancel(sessionID string) error {
 	return c.conn.Notify(MethodSessionCancel, CancelNotification{SessionID: sessionID})

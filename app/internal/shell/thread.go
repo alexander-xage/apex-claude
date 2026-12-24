@@ -165,6 +165,7 @@ type thread struct {
 	mode                    string
 	supportsSessionClose    bool
 	supportsEmbeddedContext bool
+	supportsSteer           bool
 	availableModes          []SessionMode
 	configOptions        []ConfigOption
 	availableCommands    []AvailableCommand
@@ -996,6 +997,7 @@ func (t *thread) finish(p *startPlan) (SessionSnapshot, error) {
 			t.branchName = remoteBr
 		}
 		t.supportsSessionClose = init.SupportsSessionClose()
+		t.supportsSteer = init.SupportsSteer()
 		t.supportsEmbeddedContext = init.SupportsEmbeddedContext()
 		sid = sessID
 		t.availableModes = convertSessionModes(sessModes)
@@ -1371,6 +1373,7 @@ func (t *thread) stop(closing bool, notice string) {
 		closeSession, closeSID = t.supportsSessionClose, t.sessionID
 		t.client, t.startCancel = nil, nil
 		t.supportsSessionClose = false
+		t.supportsSteer = false
 		t.supportsEmbeddedContext = false
 		t.suppressReplay = false
 		evs := t.dropPendingLocked(&resolved)
@@ -1571,6 +1574,8 @@ func (t *thread) SubmitPrompt(text string, files []string, mode PromptDeliveryMo
 		gen          uint64
 		cancelClient *acp.Client
 		cancelSID    string
+		steerClient  *acp.Client
+		steerSID     string
 		resolved     []*pendingPermission
 	)
 	t.update(func() []SessionEvent {
@@ -1595,6 +1600,12 @@ func (t *thread) SubmitPrompt(text string, files []string, mode PromptDeliveryMo
 				err = ErrNoSession
 				return nil
 			}
+			activeTurn := t.state == StateRunning || t.state == StateWaitingPermission
+			if normMode == PromptDeliveryHard && activeTurn && t.supportsSteer && !t.cancelling && t.client != nil && t.sessionID != "" {
+				steerClient, steerSID = t.client, t.sessionID
+				res = SubmitPromptResult{Delivery: "steering", Depth: len(t.promptQueue)}
+				return nil
+			}
 			if len(t.promptQueue) >= maxPromptQueue {
 				err = fmt.Errorf("%w (limit %d)", ErrPromptQueueFull, maxPromptQueue)
 				return nil
@@ -1612,7 +1623,6 @@ func (t *thread) SubmitPrompt(text string, files []string, mode PromptDeliveryMo
 			}
 			t.insertQueuedPromptLocked(qp)
 			var evs []SessionEvent
-			activeTurn := t.state == StateRunning || t.state == StateWaitingPermission
 			switch normMode {
 			case PromptDeliveryInterrupt:
 				res = SubmitPromptResult{Delivery: "interrupting", QueueID: qid, Depth: len(t.promptQueue)}
@@ -1628,18 +1638,10 @@ func (t *thread) SubmitPrompt(text string, files []string, mode PromptDeliveryMo
 					}
 				}
 			case PromptDeliveryHard:
+				// Steer NEVER cancels the active turn (that is Interrupt). If the harness advertises
+				// native mid-turn steering (session/steer), inject directly without cancelling; otherwise
+				// keep the prompt at the priority head of the queue to run as soon as this turn finishes.
 				res = SubmitPromptResult{Delivery: "steering", QueueID: qid, Depth: len(t.promptQueue)}
-				if activeTurn && len(t.activeTools) == 0 {
-					t.cancelForQueue = true
-					if !t.cancelling {
-						t.cancelling = true
-						cancelClient, cancelSID = t.client, t.sessionID
-						evs = append(evs, t.dropPendingLocked(&resolved)...)
-						if t.state == StateWaitingPermission {
-							t.state = StateRunning
-						}
-					}
-				}
 			default:
 				res = SubmitPromptResult{Delivery: "queued", QueueID: qid, Depth: len(t.promptQueue)}
 			}
@@ -1651,6 +1653,48 @@ func (t *thread) SubmitPrompt(text string, files []string, mode PromptDeliveryMo
 	})
 	if err != nil {
 		return SubmitPromptResult{}, err
+	}
+	if steerClient != nil {
+		steerCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		steerErr := steerClient.Steer(steerCtx, steerSID, blocks)
+		cancel()
+		if steerErr == nil {
+			t.update(func() []SessionEvent {
+				res.Depth = len(t.promptQueue)
+				return []SessionEvent{{Kind: EvUserMessage, Text: text}, t.stateEventLocked()}
+			})
+			return res, nil
+		}
+		// Fallback if the active turn ended right as session/steer was sent: launch if idle or priority-queue.
+		t.update(func() []SessionEvent {
+			if t.archived || t.closed {
+				return nil
+			}
+			if t.state == StateIdle {
+				t.state, t.cancelling, t.cancelForQueue = StateRunning, false, false
+				t.resetTurnTrackingLocked()
+				client, sid, gen = t.client, t.sessionID, t.gen
+				startNow = true
+				res = SubmitPromptResult{Delivery: "sent", Depth: len(t.promptQueue)}
+				return []SessionEvent{{Kind: EvUserMessage, Text: text}, t.stateEventLocked()}
+			}
+			if len(t.promptQueue) < maxPromptQueue {
+				t.queuePaused = false
+				t.promptQueueSeq++
+				qid := fmt.Sprintf("q%d", t.promptQueueSeq)
+				t.insertQueuedPromptLocked(queuedUserPrompt{
+					id:       qid,
+					text:     text,
+					files:    slices.Clone(files),
+					blocks:   blocks,
+					mode:     PromptDeliveryHard,
+					queuedAt: t.now().UTC().Format(time.RFC3339),
+				})
+				res = SubmitPromptResult{Delivery: "steering", QueueID: qid, Depth: len(t.promptQueue)}
+				return []SessionEvent{t.stateEventLocked()}
+			}
+			return nil
+		})
 	}
 	if cancelClient != nil {
 		_ = cancelClient.Cancel(cancelSID)
@@ -1709,7 +1753,7 @@ func (t *thread) UpdateQueuedPrompt(queueID string, mode PromptDeliveryMode) err
 		t.insertQueuedPromptLocked(qp)
 		var evs []SessionEvent
 		activeTurn := t.state == StateRunning || t.state == StateWaitingPermission
-		if activeTurn && (normMode == PromptDeliveryInterrupt || (normMode == PromptDeliveryHard && len(t.activeTools) == 0)) {
+		if activeTurn && normMode == PromptDeliveryInterrupt {
 			t.cancelForQueue = true
 			if !t.cancelling {
 				t.cancelling = true
@@ -2157,11 +2201,8 @@ func hasOption(opts []PermissionOption, id string) bool {
 // onUpdate records a session/update from the client of generation gen.
 func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 	var (
-		agentTitle    string
-		swarmHint     bool
-		steerClient   *acp.Client
-		steerSID      string
-		steerResolved []*pendingPermission
+		agentTitle string
+		swarmHint  bool
 	)
 	t.update(func() []SessionEvent {
 		if t.gen != gen || (t.sessionID != "" && n.SessionID != "" && n.SessionID != t.sessionID) {
@@ -2234,20 +2275,7 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 				}
 			}
 			evs := []SessionEvent{ev}
-			// Safe-boundary Hard Send (Steer): the instant all in-flight tools complete cleanly,
-			// cancel the active turn at this post-tool boundary so the queued steering prompt fires next.
-			if prevActive > 0 && len(t.activeTools) == 0 && !t.queuePaused &&
-				t.hasHardOrInterruptQueuedLocked() && !t.cancelling &&
-				(t.state == StateRunning || t.state == StateWaitingPermission) {
-				t.cancelling = true
-				t.cancelForQueue = true
-				steerClient, steerSID = t.client, t.sessionID
-				evs = append(evs, t.dropPendingLocked(&steerResolved)...)
-				if t.state == StateWaitingPermission {
-					t.state = StateRunning
-				}
-				evs = append(evs, t.stateEventLocked())
-			} else if len(t.activeTools) != prevActive && len(t.promptQueue) > 0 {
+			if len(t.activeTools) != prevActive && len(t.promptQueue) > 0 {
 				evs = append(evs, t.stateEventLocked())
 			}
 			return evs
@@ -2277,10 +2305,6 @@ func (t *thread) onUpdate(gen uint64, n acp.SessionNotification) {
 			return nil // user_message_chunk and kinds from later ACP versions
 		}
 	})
-	if steerClient != nil {
-		_ = steerClient.Cancel(steerSID)
-		replyCancelled(steerResolved)
-	}
 	if agentTitle != "" && t.onTitle != nil {
 		t.onTitle(agentTitle)
 	}
