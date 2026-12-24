@@ -325,8 +325,13 @@ func TestClaudeSDKBridgeACPHandshake(t *testing.T) {
 		t.Fatal(err)
 	}
 	stubSDK := `export async function* query({ prompt, options }) {
+  let text = typeof prompt === 'string' ? prompt : '';
+  if (!text && prompt && typeof prompt[Symbol.asyncIterator] === 'function') {
+    const first = await prompt[Symbol.asyncIterator]().next();
+    text = first?.value?.message?.content ?? '';
+  }
   yield { type: 'system', subtype: 'init', session_id: 'sdk-sess-1' };
-  yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'echo:' + prompt + ':' + options.permissionMode } } };
+  yield { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: 'echo:' + text + ':' + options.permissionMode } } };
   yield { type: 'result', session_id: 'sdk-sess-1', is_error: false, usage: { input_tokens: 10, output_tokens: 5 } };
 }
 `

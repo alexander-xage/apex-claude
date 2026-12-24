@@ -330,7 +330,7 @@ func TestClaudeSDKACPBridgeConfigOptionsAndUltracode(t *testing.T) {
 	}
 	stubSDK := `
 export function query({ prompt, options }) {
-  if (typeof prompt !== 'string') {
+  if (options?.strictMcpConfig) {
     return {
       async supportedModels() {
         return [
@@ -343,6 +343,9 @@ export function query({ prompt, options }) {
     };
   }
   async function* run() {
+    if (prompt && typeof prompt[Symbol.asyncIterator] === 'function') {
+      await prompt[Symbol.asyncIterator]().next();
+    }
     yield { type: 'system', subtype: 'init', session_id: 'sdk-sess-1' };
     yield {
       type: 'assistant',
