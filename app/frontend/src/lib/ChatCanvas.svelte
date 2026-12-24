@@ -877,11 +877,6 @@
   let defaultBusyDelivery = $derived<'soft' | 'hard'>(
     midRunDelivery === 'steer' ? 'hard' : 'soft',
   );
-  let shellCwdLabel = $derived.by(() => {
-    if (!effectiveCwd) return 'project dir';
-    const parts = effectiveCwd.replace(/[\\/]+$/, '').split(/[\\/]/);
-    return parts[parts.length - 1] || effectiveCwd;
-  });
   let hasWaitingSteer = $derived(
     session.activeToolCount > 0 && session.queuedPrompts.some((q) => q.mode === 'hard'),
   );
@@ -3140,26 +3135,17 @@
         <div class="composer-input-row">
           <div class="composer-input-main">
             {#if shellMode}
-              <span
-                class="shell-mode-chip"
+              <button
+                type="button"
+                class="shell-mode-bang"
                 data-slot="shell-mode-chip"
-                title={`Shell mode · runs in ${effectiveCwd || 'project directory'} · Backspace or Esc to exit`}
-              >
-                <span class="shell-mode-bang" aria-hidden="true">!</span>
-                <span class="shell-mode-cwd truncate" translate="no">{shellCwdLabel}</span>
-                <button
-                  type="button"
-                  class="shell-mode-rm"
-                  aria-label="Exit shell mode"
-                  title="Exit shell mode (Esc)"
-                  onclick={() => {
-                    shellMode = false;
-                    promptEl?.focus();
-                  }}
-                >
-                  ×
-                </button>
-              </span>
+                aria-label="Exit shell mode"
+                title={`Shell mode (${effectiveCwd || 'project directory'}) · click, Backspace, or Esc to exit`}
+                onclick={() => {
+                  shellMode = false;
+                  promptEl?.focus();
+                }}
+              >!</button>
             {:else}
               {#each selectedSkills as sk (sk)}
                 <span
@@ -3189,23 +3175,6 @@
               data-voice-composer="true"
               data-tui-autofocus
               rows="1"
-              placeholder={shellMode
-                ? `Run shell command in ${effectiveCwd || 'project dir'}… (↵ run · Esc exit)`
-                : selectedSkills.length > 0
-                  ? 'Describe the task…'
-                  : isRecovering
-                    ? `Recovering agent… type or hold ${voiceShortcutLabel} to queue…`
-                    : session.runState === 'idle'
-                      ? `Ask anything, ! shell, @file, / commands, or ${voiceShortcutLabel} for voice…`
-                      : session.runState === 'starting'
-                        ? `Starting agent… type or hold ${voiceShortcutLabel} to queue…`
-                        : session.runState === 'running'
-                          ? defaultBusyDelivery === 'hard'
-                            ? 'Type to steer · ! shell · ↵ steer · Ctrl+↵ interrupt & clear backlog…'
-                            : 'Type to queue · ! shell · ↵ queue · Ctrl+↵ interrupt & clear backlog…'
-                          : session.runState === 'waiting-permission'
-                            ? 'Permission pending (y/a/n) · or type to queue…'
-                            : 'Session stopped · ! shell or /resume /restart…'}
               aria-label={shellMode
                 ? `Shell command in ${effectiveCwd || 'project directory'}`
                 : `Prompt for ${thread.info.title}`}
@@ -4720,7 +4689,9 @@
     border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 65%, transparent));
     border-radius: var(--radius-lg, 12px);
     box-shadow: var(--shadow-xs, 0 1px 3px rgba(0, 0, 0, 0.14));
-    transition: border-color var(--dur-fast, 120ms) var(--ease-out, ease);
+    transition:
+      border-color var(--dur-fast, 120ms) var(--ease-out, ease),
+      background-color var(--dur-fast, 120ms) var(--ease-out, ease);
   }
 
   .composer-card:focus-within {
@@ -4729,7 +4700,8 @@
 
   .composer-card.shell-mode,
   .composer-card.shell-mode:focus-within {
-    border-color: color-mix(in srgb, var(--warn) 48%, var(--border));
+    border-color: color-mix(in srgb, var(--syn-del, var(--err)) 72%, var(--border));
+    background: color-mix(in srgb, var(--syn-del, var(--err)) 11%, var(--bg-surface, var(--bg-elevated)));
   }
 
   .attached-files-bar {
@@ -4943,61 +4915,30 @@
     max-width: 45%;
   }
 
-  .shell-mode-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 22px;
-    margin-top: 3px;
-    max-width: 180px;
-    padding: 0 5px 0 7px;
-    border-radius: 5px;
-    border: 1px solid color-mix(in srgb, var(--warn) 45%, transparent);
-    border-left: 2.5px solid var(--warn);
-    background: var(--warn-soft, color-mix(in srgb, var(--warn) 14%, transparent));
-    color: var(--warn);
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    font-weight: 600;
-    line-height: 1;
-    flex-shrink: 0;
-    user-select: none;
-  }
-
   .shell-mode-bang {
-    color: var(--warn);
-    font-weight: 700;
-    flex-shrink: 0;
-  }
-
-  .shell-mode-cwd {
-    color: var(--fg);
-    font-weight: 500;
-    min-width: 0;
-  }
-
-  .shell-mode-rm {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 15px;
-    height: 15px;
+    height: 28px;
     padding: 0;
+    margin: 0;
     border: 0;
     border-radius: var(--radius-xs, 4px);
     background: transparent;
-    color: var(--fg-muted);
-    font-size: 13px;
-    line-height: 1;
-    cursor: pointer;
-    opacity: 0.7;
+    color: var(--syn-del, var(--err));
+    font-family: var(--font-mono);
+    font-size: calc(var(--tui-font-size, 13px) * 0.98);
+    font-weight: 700;
+    line-height: 22px;
     flex-shrink: 0;
+    cursor: pointer;
+    user-select: none;
   }
 
-  .shell-mode-rm:hover {
-    opacity: 1;
-    background: color-mix(in srgb, var(--warn) 20%, transparent);
-    color: var(--fg);
+  .shell-mode-bang:hover {
+    opacity: 0.78;
+    background: transparent;
+    border-color: transparent;
   }
 
   .composer-textarea.shell-input {
@@ -5185,8 +5126,8 @@
   }
 
   .send-btn.shell-send:not(:disabled) {
-    background: var(--warn);
-    color: var(--bg, #0b0c0f);
+    background: var(--syn-del, var(--err));
+    color: var(--accent-fg, #fff);
   }
 
   .send-btn:hover:not(:disabled) {
@@ -5231,7 +5172,7 @@
   .send-btn:focus-visible,
   .stop-btn:focus-visible,
   .agent-caller-rm:focus-visible,
-  .shell-mode-rm:focus-visible,
+  .shell-mode-bang:focus-visible,
   .file-chip-rm:focus-visible {
     outline: none;
     box-shadow: var(--ring, 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent));
