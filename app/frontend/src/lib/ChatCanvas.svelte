@@ -3080,7 +3080,7 @@
     justify-content: space-between;
     gap: 8px;
     min-height: 40px;
-    padding: 6px clamp(10px, 2%, 16px);
+    padding: 6px 14px;
     background: var(--bg);
     border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-shrink: 0;
@@ -3454,11 +3454,10 @@
   .notice-bar {
     position: absolute;
     top: 44px;
-    left: 50%;
-    transform: translateX(-50%);
+    left: 14px;
     z-index: 30;
-    width: max-content;
-    max-width: min(740px, calc(100% - 32px));
+    width: fit-content;
+    max-width: calc(100% - 28px);
     padding: 8px 10px 8px 14px;
     border: 1px solid var(--border);
     border-radius: var(--radius-lg, 12px);
@@ -3491,7 +3490,7 @@
   }
 
   .search-bar {
-    padding: 6px 16px;
+    padding: 6px 14px;
     background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
     border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-shrink: 0;
@@ -3499,8 +3498,6 @@
 
   .search-inner {
     width: 100%;
-    max-width: 780px;
-    margin: 0 auto;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -3548,7 +3545,7 @@
   }
 
   .banner {
-    padding: 7px 16px;
+    padding: 7px 14px;
     font-size: 12.5px;
     border-bottom: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
     flex-shrink: 0;
@@ -3556,8 +3553,6 @@
 
   .banner-inner {
     width: 100%;
-    max-width: 780px;
-    margin: 0 auto;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3589,7 +3584,7 @@
     flex-shrink: 0;
   }
 
-  /* ── Editorial conversation stream ──────────────────────────────────── */
+  /* ── Full-width left-aligned TUI conversation stream ────────────────── */
   .stream-wrap {
     position: relative;
     flex: 1;
@@ -3603,7 +3598,7 @@
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 18px clamp(12px, 3%, 24px) 24px;
+    padding: 14px 14px 20px;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -3611,8 +3606,6 @@
 
   .virtual-list {
     width: 100%;
-    max-width: 780px;
-    margin: 0 auto;
     display: flex;
     flex-direction: column;
     gap: 0;
@@ -3645,8 +3638,6 @@
 
   .stream-cap-notice {
     width: 100%;
-    max-width: 780px;
-    margin: 0 auto;
     padding: 7px 12px;
     border-radius: var(--radius-md, 8px);
     background: var(--warn-soft, color-mix(in srgb, var(--warn) 12%, transparent));
@@ -3656,15 +3647,14 @@
 
   .empty {
     width: 100%;
-    max-width: 780px;
-    margin: auto;
-    padding: 48px 16px;
+    margin: 0;
+    padding: 20px 2px;
     display: flex;
     flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    text-align: center;
-    gap: 8px;
+    align-items: flex-start;
+    justify-content: flex-start;
+    text-align: left;
+    gap: 6px;
   }
 
   .empty-dot {
@@ -3932,8 +3922,7 @@
   /* Resume bar */
   .resume-bar {
     width: 100%;
-    max-width: 780px;
-    margin: 8px auto 0;
+    margin: 8px 0 0;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -3955,8 +3944,7 @@
   /* Jump to bottom floating pill */
   .jump-bottom {
     position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
+    right: 16px;
     bottom: 14px;
     display: inline-flex;
     align-items: center;
@@ -3979,12 +3967,12 @@
   .jump-bottom:hover {
     background: var(--bg-hover);
     border-color: var(--border-strong);
-    transform: translateX(-50%) translateY(-1px);
+    transform: translateY(-1px);
   }
 
-  /* ── Floating modern composer dock ──────────────────────────────────── */
+  /* ── Full-width composer dock ───────────────────────────────────────── */
   .composer-dock {
-    padding: 8px clamp(12px, 3%, 24px) 22px;
+    padding: 8px 14px 22px;
     background: var(--bg);
     flex-shrink: 0;
   }
@@ -3992,8 +3980,6 @@
   .composer-dock-inner {
     position: relative;
     width: 100%;
-    max-width: 780px;
-    margin: 0 auto;
     display: flex;
     flex-direction: column;
     gap: 8px;
