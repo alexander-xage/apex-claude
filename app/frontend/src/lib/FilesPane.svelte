@@ -702,8 +702,41 @@
     });
   });
 
+  const EXPAND_SCREEN_RATIO = 0.75;
+  const MIN_EXPANDED_PANE_PX = 680;
+  let compactRail = $state(false);
+
+  function computeCompactRail(): boolean {
+    if (!paneRootEl) return false;
+    const paneW = paneRootEl.clientWidth;
+    if (paneW <= 0) return false;
+    const viewportW =
+      typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : paneW;
+    return paneW < viewportW * EXPAND_SCREEN_RATIO || paneW < MIN_EXPANDED_PANE_PX;
+  }
+
+  $effect(() => {
+    const el = paneRootEl;
+    if (!el) return;
+    const sync = (): void => {
+      compactRail = computeCompactRail();
+    };
+    sync();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(sync) : null;
+    ro?.observe(el);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', sync);
+    }
+    return () => {
+      ro?.disconnect();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('resize', sync);
+      }
+    };
+  });
+
   function isNarrowPane(): boolean {
-    return Boolean(paneRootEl && paneRootEl.clientWidth > 0 && paneRootEl.clientWidth <= 680);
+    return compactRail || computeCompactRail();
   }
 
   // Auto-focus active file row when the pane becomes focused (avoid expanding narrow rail over an open file).
@@ -1000,7 +1033,9 @@
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <div
   class="files-pane"
+  class:rail-compact={compactRail}
   data-slot="files-pane"
+  data-rail-mode={compactRail ? 'compact' : 'expanded'}
   bind:this={paneRootEl}
   role="region"
   aria-label="File Explorer"
@@ -2928,98 +2963,97 @@
     color: var(--err);
   }
 
-  /* Narrow / Split Pane Responsive Minified Hover File Rail */
-  @container files-pane (max-width: 680px) {
-    .explorer-topbar {
-      gap: 6px;
-      padding: 6px 8px;
-    }
+  /* Responsive Minified Hover File Rail: expanded only at >= 75% screen visibility (>= 680px);
+     anything under 75% screen visibility minifies into a 40px hover-unwrap overlay rail. */
+  .files-pane.rail-compact .explorer-topbar {
+    gap: 6px;
+    padding: 6px 8px;
+  }
 
-    .entry-count {
-      display: none;
-    }
+  .files-pane.rail-compact .entry-count {
+    display: none;
+  }
 
-    .explorer-body {
-      padding-left: 40px;
-    }
+  .files-pane.rail-compact .explorer-body {
+    padding-left: 40px;
+  }
 
-    .browser-col {
-      position: absolute;
-      top: 0;
-      bottom: 0;
-      left: 0;
-      z-index: 20;
-      width: 40px;
-      min-width: 40px;
-      max-width: 40px;
-      overflow: hidden;
-      background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
-      border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
-      box-shadow: none;
-      transition:
-        width 170ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
-        max-width 170ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
-        background-color 150ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
-        border-color 150ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
-        box-shadow 170ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
-    }
+  .files-pane.rail-compact .browser-col {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 20;
+    width: 40px;
+    min-width: 40px;
+    max-width: 40px;
+    overflow: hidden;
+    background: var(--bg-subtle, color-mix(in srgb, var(--bg-elevated) 55%, var(--bg)));
+    border-right: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 55%, transparent));
+    box-shadow: none;
+    transition:
+      width 170ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      max-width 170ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      background-color 150ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      border-color 150ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1)),
+      box-shadow 170ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
 
-    .browser-col:hover,
-    .browser-col:focus-within,
-    .browser-col.rail-pinned {
-      width: min(256px, calc(100% - 16px));
-      max-width: 256px;
-      background: var(--bg-elevated);
-      border-right-color: var(--border);
-      box-shadow:
-        0 12px 32px rgba(0, 0, 0, 0.34),
-        2px 0 12px rgba(0, 0, 0, 0.16);
-    }
+  .files-pane.rail-compact .browser-col:hover,
+  .files-pane.rail-compact .browser-col:focus-within,
+  .files-pane.rail-compact .browser-col.rail-pinned {
+    width: min(256px, calc(100% - 16px));
+    max-width: 256px;
+    background: var(--bg-elevated);
+    border-right-color: var(--border);
+    box-shadow:
+      0 12px 32px rgba(0, 0, 0, 0.34),
+      2px 0 12px rgba(0, 0, 0, 0.16);
+  }
 
-    .rail-strip {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 10px;
-      position: absolute;
-      inset: 0;
-      width: 40px;
-      padding: 10px 0;
-      z-index: 2;
-      opacity: 1;
-      pointer-events: auto;
-      transition: opacity 110ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
-    }
+  .files-pane.rail-compact .rail-strip {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    position: absolute;
+    inset: 0;
+    width: 40px;
+    padding: 10px 0;
+    z-index: 2;
+    opacity: 1;
+    pointer-events: auto;
+    transition: opacity 110ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
 
-    .browser-col:hover .rail-strip,
-    .browser-col:focus-within .rail-strip,
-    .browser-col.rail-pinned .rail-strip {
-      opacity: 0;
-      pointer-events: none;
-    }
+  .files-pane.rail-compact .browser-col:hover .rail-strip,
+  .files-pane.rail-compact .browser-col:focus-within .rail-strip,
+  .files-pane.rail-compact .browser-col.rail-pinned .rail-strip {
+    opacity: 0;
+    pointer-events: none;
+  }
 
-    .sidebar-inner {
-      width: 256px;
-      max-width: calc(100cqi - 16px);
-      opacity: 0;
-      pointer-events: none;
-      transition: opacity 130ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
-    }
+  .files-pane.rail-compact .sidebar-inner {
+    width: 256px;
+    max-width: calc(100cqi - 16px);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 130ms var(--ease-out, cubic-bezier(0.22, 1, 0.36, 1));
+  }
 
-    .browser-col:hover .sidebar-inner,
-    .browser-col:focus-within .sidebar-inner,
-    .browser-col.rail-pinned .sidebar-inner {
-      opacity: 1;
-      pointer-events: auto;
-    }
+  .files-pane.rail-compact .browser-col:hover .sidebar-inner,
+  .files-pane.rail-compact .browser-col:focus-within .sidebar-inner,
+  .files-pane.rail-compact .browser-col.rail-pinned .sidebar-inner {
+    opacity: 1;
+    pointer-events: auto;
+  }
 
-    .rail-overlay-header {
-      display: flex;
-    }
+  .files-pane.rail-compact .rail-overlay-header {
+    display: flex;
+  }
 
-    .viewer-head {
-      padding: 7px 10px;
-    }
+  .files-pane.rail-compact .viewer-head {
+    padding: 7px 10px;
   }
 
   @container files-pane (max-width: 480px) {
